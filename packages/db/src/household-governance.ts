@@ -27,6 +27,7 @@ import {
   type FieldProtectionContext,
   type FieldProtector,
 } from './field-protection.js';
+import { lockChannelIdentityAddress } from './channel-identity-address-lock.js';
 import type { Queryable, TransactionPort } from './index.js';
 
 export const CHANNEL_IDENTITY_ADDRESS_FINGERPRINT_PURPOSE = 'channel-identity-address:v1';
@@ -412,6 +413,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
       'externalUserId',
       record,
     );
+    await lockChannelIdentityAddress(this.db, record.address.channel, fingerprint);
     await expectOne(
       this.db.query(
         `INSERT INTO channel_identities
@@ -439,6 +441,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
 
   async saveBinding(record: ChannelIdentityBinding): Promise<void> {
     const fingerprint = await this.addressFingerprint(record.address);
+    await lockChannelIdentityAddress(this.db, record.address.channel, fingerprint);
     await expectOne(
       this.db.query(
         `UPDATE channel_identities

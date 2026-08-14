@@ -131,6 +131,15 @@ describe('transactional conversation queue consumer', () => {
     expect(manifest.main).toBe('./dist/transactional-conversation-consumer.js');
     expect(manifest.exports?.['.']?.default).toBe('./dist/transactional-conversation-consumer.js');
     expect(manifest.exports?.['.']?.default).not.toContain('conversation-job-worker.js');
+    expect(manifest.exports?.['./persistent-conversation-processor']?.default).toBe(
+      './dist/persistent-conversation-processor.js',
+    );
+    expect(manifest.exports?.['./authorized-delivery-handler']?.default).toBe(
+      './dist/authorized-delivery-handler.js',
+    );
+    expect(manifest.exports?.['./onboarding-delivery-dispatcher']?.default).toBe(
+      './dist/onboarding-delivery-dispatcher.js',
+    );
     expect(manifest.exports?.['./legacy-conversation-job-worker']?.default).toBe(
       './dist/conversation-job-worker.js',
     );

@@ -150,7 +150,9 @@ describe('InMemoryOutboundLedger', () => {
       throw new Error('Expected abandoned lease');
     }
     const firstRequest = ledger.readLeasedMessage(abandonedLease, START);
-    const firstChannelResult = await firstAdapter.send(firstRequest);
+    const firstChannelResult = await firstAdapter.send(firstRequest, {
+      signal: new AbortController().signal,
+    });
     expect(firstChannelResult.status).toBe('sent');
     // Simulate a process crash after the remote send but before ledger acknowledgement.
 
@@ -175,7 +177,9 @@ describe('InMemoryOutboundLedger', () => {
       new Date('2026-08-14T02:00:01.000Z'),
     );
     expect(recoveredRequest.idempotencyKey).toBe(firstRequest.idempotencyKey);
-    const recoveredChannelResult = await restartedAdapter.send(recoveredRequest);
+    const recoveredChannelResult = await restartedAdapter.send(recoveredRequest, {
+      signal: new AbortController().signal,
+    });
     expect(recoveredChannelResult).toEqual(firstChannelResult);
     ledger.recordSendResult(
       recoveredLease,

@@ -47,6 +47,9 @@ describe('PostgreSQL household governance repository', () => {
     const protector = new TestFieldProtector();
     let stored: Record<string, unknown> | undefined;
     const db = new HandlerQueryable((text, values = []) => {
+      if (text.includes('pg_advisory_xact_lock')) {
+        return queryResult([{}], 1);
+      }
       if (text.includes('INSERT INTO channel_identities')) {
         stored = {
           id: values[0],
@@ -107,12 +110,59 @@ describe('PostgreSQL household governance repository', () => {
     expect(stored?.['address_fingerprint']).toMatch(/^test-keyed-fingerprint-/);
     expect(stored?.['account_id_ciphertext']).toBeInstanceOf(Uint8Array);
     expect(stored?.['external_user_id_ciphertext']).toBeInstanceOf(Uint8Array);
+    const addressLockIndex = db.calls.findIndex((call) =>
+      call.text.includes('pg_advisory_xact_lock'),
+    );
+    const bindingInsertIndex = db.calls.findIndex((call) =>
+      call.text.includes('INSERT INTO channel_identities'),
+    );
+    expect(addressLockIndex).toBeGreaterThanOrEqual(0);
+    expect(addressLockIndex).toBeLessThan(bindingInsertIndex);
+    expect(db.calls[addressLockIndex]?.values[0]).toMatch(
+      /^channel-identity-address:mock_wechat:test-keyed-fingerprint-/,
+    );
     expect(
       db.calls.find((call) => call.text.includes('FROM household_memberships'))?.text,
     ).toContain('FOR UPDATE');
     expect(
       db.calls.find((call) => call.text.includes('FROM channel_identities AS identity'))?.text,
     ).toContain('FOR UPDATE OF identity');
+  });
+
+  it('takes the canonical address lock before every binding state transition', async () => {
+    const db = new HandlerQueryable((text) => {
+      if (text.includes('pg_advisory_xact_lock')) return queryResult([{}], 1);
+      if (text.includes('UPDATE channel_identities')) return queryResult([], 1);
+      throw new Error(`Unexpected SQL in binding transition test: ${text}`);
+    });
+    const repository = new PgHouseholdGovernanceRepository({
+      transactionPort: new DirectTransactionPort(db),
+      fieldProtector: new TestFieldProtector(),
+    });
+    await repository.transaction((transaction) =>
+      transaction.saveBinding({
+        id: BINDING_ID,
+        householdId: HOUSEHOLD_ID,
+        memberId: MEMBER_ID,
+        address: {
+          channel: 'mock_wechat',
+          accountId: 'sensitive-account-id',
+          externalUserId: 'sensitive-external-user-id',
+        },
+        status: 'active',
+        version: 2,
+        createdAt: CREATED_AT,
+      }),
+    );
+    const lockIndex = db.calls.findIndex((call) => call.text.includes('pg_advisory_xact_lock'));
+    const updateIndex = db.calls.findIndex((call) =>
+      call.text.includes('UPDATE channel_identities'),
+    );
+    expect(lockIndex).toBeGreaterThanOrEqual(0);
+    expect(lockIndex).toBeLessThan(updateIndex);
+    expect(db.calls[lockIndex]?.values[0]).toMatch(
+      /^channel-identity-address:mock_wechat:test-keyed-fingerprint-/,
+    );
   });
 
   it('fails closed when protected address data and its keyed fingerprint disagree', async () => {

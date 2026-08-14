@@ -66,6 +66,10 @@ describe('PostgreSQL authenticated text ingress', () => {
     expect(messageWrite.values[5]).toBeInstanceOf(Uint8Array);
     expect(messageWrite.values[6]).toBeInstanceOf(Uint8Array);
 
+    const inboundWrite = requiredCall(db, 'INSERT INTO inbound_events');
+    expect(inboundWrite.values[4]).toBe(event.adapterId);
+    expect(inboundWrite.values[5]).toBe(event.schemaVersion);
+
     const outboxWrite = requiredCall(db, 'INSERT INTO outbox_events');
     expect(outboxWrite.values[2]).toBe('conversation');
     expect(outboxWrite.values[3]).toBe('channel.message.received.v1');
@@ -152,6 +156,8 @@ describe('PostgreSQL authenticated text ingress', () => {
     expect(onboardingWrite.text).not.toMatch(/household_id|member_id|body|payload/);
     expect(onboardingWrite.values[5]).toBe('identity-binding-onboarding');
     expect(onboardingWrite.values[6]).toBe(1);
+    expect(onboardingWrite.values[8]).toBe(event.adapterId);
+    expect(onboardingWrite.values[9]).toBe(event.schemaVersion);
     expect(onboardingWrite.values[3]).toBeInstanceOf(Uint8Array);
     expect(onboardingWrite.values[4]).toBeInstanceOf(Uint8Array);
     expect(JSON.stringify(db.calls)).not.toContain(event.accountId);
@@ -194,6 +200,9 @@ describe.skipIf(liveDatabaseUrl === undefined)('persistent channel ingress on Po
         '0002_transactional_outbox.up.sql',
         '0003_household_governance.up.sql',
         '0004_channel_ingress.up.sql',
+        '0005_outbox_delivery_reconciliation.up.sql',
+        '0006_outbox_consumer_failures.up.sql',
+        '0007_durable_outbound_delivery.up.sql',
       ]) {
         await client.query(
           await readFile(new URL(`../migrations/${filename}`, import.meta.url), 'utf8'),

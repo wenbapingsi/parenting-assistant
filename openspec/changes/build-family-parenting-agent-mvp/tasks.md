@@ -1,14 +1,15 @@
-> P1 implementation checkpoint (2026-08-14): PostgreSQL governance/field protection,
-> durable bound/unbound ingress, transactional outbox/reconciliation/consumer-failure
-> repositories, BullMQ ID-only queues, a default-safe transactional worker boundary,
-> production API gates, and Aliyun ASR/OCR candidate adapters now have local
-> code/contract tests. The related end-to-end tasks remain unchecked where their
-> wording also requires live PostgreSQL/Redis, production composition, restart
-> recovery, provider approval, official WeChat, or a complete user flow. Local live
-> suites currently skip without explicit URLs; CI services are configured but await
-> their first verified green run. `apps/web` is an initialized placeholder directory,
-> which is sufficient for 2.1; it is not a runnable Web process, so 2.6 remains
-> unchecked.
+> P1.1 implementation checkpoint (2026-08-14): PostgreSQL governance/field protection,
+> durable bound/unbound ingress, transactional outbox/reconciliation/consumer-failure,
+> `0007` durable reply/delivery fencing, BullMQ ID-only queues, a deterministic
+> transaction-only processor, an independent authorized sender, a service-only
+> onboarding dispatcher, production API gates, and Aliyun ASR/OCR candidate adapters
+> now have local code/contract tests. `npm run check` is green locally; live suites
+> skip because this workstation has no explicit PostgreSQL/Redis URLs. The preceding
+> GitHub PR #3 passed its configured pgvector/PostgreSQL and Redis live CI, including
+> `0007` and the full PostgreSQL→Redis→Mock delivery loop. Related tasks remain
+> unchecked when their full wording also requires restart recovery, production
+> composition, provider approval, official WeChat, or a complete product flow.
+> `apps/web` is an initialized placeholder directory, sufficient for 2.1 but not 2.6.
 
 ## 1. P0 外部能力与发布门槛确认（wechat-conversation, privacy-operations, safety-triage）
 

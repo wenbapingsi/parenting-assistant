@@ -141,5 +141,7 @@ export * from './outbox.js';
 export * from './outbox-consumer-failures.js';
 export * from './node-field-protector.js';
 export * from './field-protection.js';
+export * from './channel-identity-address-lock.js';
 export * from './household-governance.js';
 export * from './channel-ingress.js';
+export * from './outbound-delivery.js';

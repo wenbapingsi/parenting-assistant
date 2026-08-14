@@ -62,6 +62,15 @@ export interface RawInboundRequest {
   readonly receivedAt?: Date;
 }
 
+export interface ChannelSendOptions {
+  /**
+   * Adapters must stop transport work when possible. A caller still treats an
+   * aborted or otherwise ambiguous send as outcome-unknown unless the channel
+   * provides independently verified idempotency or status reconciliation.
+   */
+  readonly signal: AbortSignal;
+}
+
 export interface ChannelAdapter {
   readonly id: string;
   readonly channel: string;
@@ -70,7 +79,7 @@ export interface ChannelAdapter {
 
   verifyAndNormalizeInbound(request: RawInboundRequest): Promise<StandardInboundEvent>;
 
-  send(request: OutboundSendRequest): Promise<ChannelSendResult>;
+  send(request: OutboundSendRequest, options: ChannelSendOptions): Promise<ChannelSendResult>;
 }
 
 export type ChannelRuntimeEnvironment = 'development' | 'test' | 'production';

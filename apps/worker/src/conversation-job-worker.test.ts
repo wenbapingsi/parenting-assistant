@@ -31,6 +31,7 @@ class ScriptedChannelAdapter implements WorkerChannelAdapter {
     outbound: ['text'],
     supportsAsyncReply: true,
     supportsDeliveryReceipt: true,
+    supportsIdempotentSend: true,
     maxPayloadBytes: 256 * 1024,
     activeWindowPolicy: 'synthetic-always-open',
   };
