@@ -40,9 +40,13 @@ describe('persistent channel ingress migration static contract', () => {
     );
     expect(receipt).toContain('external_user_fingerprint text NOT NULL');
     expect(receipt).toContain('payload_fingerprint text NOT NULL');
-    expect(receipt).toContain(
-      "disposition text NOT NULL CHECK (disposition IN ('bound', 'unbound'))",
+    expect(receipt).toContain('disposition text NOT NULL, household_id uuid');
+    expect(receipt).not.toMatch(
+      /\bdisposition text NOT NULL(?: CONSTRAINT [a-z_][a-z0-9_]*)? CHECK\b/u,
     );
+    expect(
+      receipt.match(/\bCONSTRAINT channel_callback_receipts_disposition_check\b/gu),
+    ).toHaveLength(1);
     expect(receipt).not.toMatch(/\bexternal_user_id\b/);
     expect(receipt).not.toMatch(/\bexternal_event_id\b/);
     expect(receipt).not.toMatch(/\baccount_id\b/);

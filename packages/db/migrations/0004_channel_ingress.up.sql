@@ -112,7 +112,7 @@ CREATE TABLE channel_callback_receipts (
   external_user_fingerprint text NOT NULL,
   address_fingerprint text NOT NULL,
   payload_fingerprint text NOT NULL,
-  disposition text NOT NULL CHECK (disposition IN ('bound', 'unbound')),
+  disposition text NOT NULL,
   household_id uuid,
   member_id uuid,
   channel_identity_id uuid,
