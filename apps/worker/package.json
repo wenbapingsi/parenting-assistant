@@ -1,0 +1,52 @@
+{
+  "name": "@parenting-assistant/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/transactional-conversation-consumer.js",
+  "types": "./dist/transactional-conversation-consumer.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/transactional-conversation-consumer.d.ts",
+      "default": "./dist/transactional-conversation-consumer.js"
+    },
+    "./transactional-conversation-consumer": {
+      "types": "./dist/transactional-conversation-consumer.d.ts",
+      "default": "./dist/transactional-conversation-consumer.js"
+    },
+    "./persistent-conversation-processor": {
+      "types": "./dist/persistent-conversation-processor.d.ts",
+      "default": "./dist/persistent-conversation-processor.js"
+    },
+    "./authorized-delivery-handler": {
+      "types": "./dist/authorized-delivery-handler.d.ts",
+      "default": "./dist/authorized-delivery-handler.js"
+    },
+    "./onboarding-delivery-dispatcher": {
+      "types": "./dist/onboarding-delivery-dispatcher.d.ts",
+      "default": "./dist/onboarding-delivery-dispatcher.js"
+    },
+    "./legacy-conversation-job-worker": {
+      "types": "./dist/conversation-job-worker.d.ts",
+      "default": "./dist/conversation-job-worker.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty false",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@parenting-assistant/agent": "0.1.0",
+    "@parenting-assistant/channels": "0.1.0",
+    "@parenting-assistant/config": "0.1.0",
+    "@parenting-assistant/contracts": "0.1.0",
+    "@parenting-assistant/db": "0.1.0",
+    "@parenting-assistant/observability": "0.1.0",
+    "@parenting-assistant/queue": "0.1.0",
+    "@parenting-assistant/safety": "0.1.0"
+  },
+  "devDependencies": {
+    "bullmq": "6.1.1"
+  }
+}

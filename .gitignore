@@ -1,0 +1,23 @@
+.env
+.env.*
+!.env.example
+
+# JavaScript / TypeScript
+node_modules/
+dist/
+.next/
+coverage/
+*.tsbuildinfo
+.eslintcache
+
+# Retained Python prototype artifacts
+data/
+*.pyc
+__pycache__/
+.venv/
+.pytest_cache/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

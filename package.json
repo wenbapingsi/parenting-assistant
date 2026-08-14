@@ -1,0 +1,56 @@
+{
+  "name": "parenting-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Private, safety-first family parenting assistant",
+  "license": "UNLICENSED",
+  "type": "module",
+  "packageManager": "npm@11.12.1",
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11 <12"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "tsc -b --clean",
+    "typecheck": "tsc -b --pretty false",
+    "lint": "eslint . --max-warnings 0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run build && vitest run",
+    "test:watch": "vitest",
+    "check:repository": "node scripts/check-repository-safety.mjs && node scripts/check-required-docs.mjs && node scripts/check-local-infra.mjs && node scripts/check-boundaries.mjs",
+    "check": "npm run check:repository && npm run format:check && npm run typecheck && npm run lint && npm run test && npm run openspec:validate",
+    "release:check": "npm run check && npm run golden --workspace @parenting-assistant/safety",
+    "openspec:validate": "openspec validate build-family-parenting-agent-mvp --strict",
+    "dev:api": "npm run build && tsx watch apps/api/src/index.ts",
+    "dev:worker": "npm run build && tsx watch apps/worker/src/index.ts",
+    "start:api": "node apps/api/dist/index.js",
+    "start:worker": "node apps/worker/dist/index.js"
+  },
+  "dependencies": {
+    "@fastify/helmet": "^13.0.0",
+    "@fastify/rate-limit": "^10.0.0",
+    "fastify": "^5.10.0",
+    "fastify-raw-body": "^5.0.0",
+    "ioredis": "^5.0.0",
+    "pg": "^8.0.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@fission-ai/openspec": "^1.7.0",
+    "@eslint/js": "^9.0.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.0.0",
+    "eslint": "^9.0.0",
+    "prettier": "^3.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.9.0",
+    "typescript-eslint": "^8.0.0",
+    "vitest": "^3.0.0"
+  }
+}

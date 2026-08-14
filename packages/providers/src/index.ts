@@ -1,0 +1,138 @@
+import type { z } from 'zod';
+
+export * from './aliyun-nls.js';
+export * from './aliyun-ocr.js';
+export * from './media.js';
+export * from './provider-errors.js';
+
+export type DataClassification = 'synthetic' | 'family_sensitive';
+
+export type ProviderMetadata = Readonly<{
+  provider: string;
+  model: string;
+  version: string;
+  region: string;
+  retention: string;
+  latencyMs: number;
+  inputUnits?: number;
+  outputUnits?: number;
+  correlationId: string;
+  upstreamRequestId?: string;
+}>;
+
+export type GenerationRequest<T> = Readonly<{
+  schema: z.ZodType<T>;
+  systemInstructions: string;
+  userInput: string;
+  context: Readonly<Record<string, unknown>>;
+  classification: DataClassification;
+  correlationId: string;
+  timeoutMs: number;
+}>;
+
+export type GenerationResult<T> = Readonly<{
+  value: T;
+  metadata: ProviderMetadata;
+}>;
+
+export interface GenerationProvider {
+  readonly provider: string;
+  readonly approvedForSensitiveData: boolean;
+  generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>>;
+}
+
+export class ProviderPolicyError extends Error {
+  readonly code: 'PROVIDER_REGION_NOT_APPROVED' | 'PROVIDER_INVALID_OUTPUT' | 'PROVIDER_TIMEOUT';
+
+  constructor(
+    code: 'PROVIDER_REGION_NOT_APPROVED' | 'PROVIDER_INVALID_OUTPUT' | 'PROVIDER_TIMEOUT',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ProviderPolicyError';
+    this.code = code;
+  }
+}
+
+export type MockGenerator = (request: Omit<GenerationRequest<unknown>, 'schema'>) => unknown;
+
+export class MockGenerationProvider implements GenerationProvider {
+  readonly provider = 'mock';
+  readonly approvedForSensitiveData = true;
+
+  constructor(private readonly generator: MockGenerator) {}
+
+  async generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>> {
+    const startedAt = Date.now();
+    const value = await runWithTimeout(
+      Promise.resolve(
+        this.generator({
+          systemInstructions: request.systemInstructions,
+          userInput: request.userInput,
+          context: request.context,
+          classification: request.classification,
+          correlationId: request.correlationId,
+          timeoutMs: request.timeoutMs,
+        }),
+      ),
+      request.timeoutMs,
+    );
+    const parsed = request.schema.safeParse(value);
+    if (!parsed.success) {
+      throw new ProviderPolicyError(
+        'PROVIDER_INVALID_OUTPUT',
+        'Provider output failed schema validation',
+      );
+    }
+
+    return {
+      value: parsed.data,
+      metadata: {
+        provider: this.provider,
+        model: 'deterministic-fixture',
+        version: '1',
+        region: 'local',
+        retention: 'none',
+        latencyMs: Date.now() - startedAt,
+        correlationId: request.correlationId,
+      },
+    };
+  }
+}
+
+export class PolicyEnforcedGenerationProvider implements GenerationProvider {
+  get provider(): string {
+    return this.delegate.provider;
+  }
+
+  get approvedForSensitiveData(): boolean {
+    return this.delegate.approvedForSensitiveData;
+  }
+
+  constructor(private readonly delegate: GenerationProvider) {}
+
+  async generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>> {
+    if (request.classification === 'family_sensitive' && !this.delegate.approvedForSensitiveData) {
+      throw new ProviderPolicyError(
+        'PROVIDER_REGION_NOT_APPROVED',
+        'Provider is not approved for family-sensitive data',
+      );
+    }
+    return this.delegate.generateStructured(request);
+  }
+}
+
+export async function runWithTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new ProviderPolicyError('PROVIDER_TIMEOUT', 'Provider operation timed out'));
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([operation, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

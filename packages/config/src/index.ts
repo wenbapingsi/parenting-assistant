@@ -1,0 +1,191 @@
+import { z } from 'zod';
+
+const booleanString = z
+  .enum(['true', 'false'])
+  .default('false')
+  .transform((value) => value === 'true');
+
+const optionalSecret = z.string().trim().min(1).optional();
+const optionalFieldEncryptionKey = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9_-]{43}$/u, 'Expected an unpadded 32-byte base64url key')
+  .refine(
+    (value) => Buffer.from(value, 'base64url').toString('base64url') === value,
+    'Expected a canonical base64url key',
+  )
+  .optional();
+
+export const RuntimeConfigSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .default('info'),
+    HOUSEHOLD_TIMEZONE: z.string().min(1).default('Asia/Shanghai'),
+    DATABASE_URL: z.string().url().optional(),
+    REDIS_URL: z.string().url().optional(),
+    OBJECT_STORAGE_ENDPOINT: z.string().url().optional(),
+    OBJECT_STORAGE_BUCKET: z.string().min(1).optional(),
+    OBJECT_STORAGE_ACCESS_KEY: optionalSecret,
+    OBJECT_STORAGE_SECRET_KEY: optionalSecret,
+    FIELD_ENCRYPTION_KEY: optionalFieldEncryptionKey,
+    MOCK_CHANNEL_SECRET: z.string().min(16).default('local-synthetic-secret-change-me'),
+    WECHAT_ADAPTER: z.enum(['mock', 'official']).default('mock'),
+    WECHAT_PRODUCTION_VERIFIED: booleanString,
+    WECHAT_OUTBOUND_ENABLED: booleanString,
+    HEALTH_ANSWERS_ENABLED: booleanString,
+    PROACTIVE_MESSAGES_ENABLED: booleanString,
+    VOICE_ENABLED: booleanString,
+    OCR_ENABLED: booleanString,
+    WEB_RETRIEVAL_ENABLED: booleanString,
+    GENERATION_PROVIDER: z.enum(['mock', 'openai', 'minimax', 'glm']).default('mock'),
+    GENERATION_PROVIDER_RETENTION: z
+      .enum(['unreviewed', 'none', 'contractual'])
+      .default('unreviewed'),
+    GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: booleanString,
+    OPENAI_API_KEY: optionalSecret,
+    OPENAI_MODEL: z.string().min(1).optional(),
+    ASR_PROVIDER: z.enum(['mock', 'aliyun']).default('mock'),
+    OCR_PROVIDER: z.enum(['mock', 'aliyun']).default('mock'),
+    ALIBABA_CLOUD_ACCESS_KEY_ID: optionalSecret,
+    ALIBABA_CLOUD_ACCESS_KEY_SECRET: optionalSecret,
+    ALIBABA_CLOUD_SECURITY_TOKEN: optionalSecret,
+    ALIYUN_NLS_APP_KEY: optionalSecret,
+    ALIYUN_NLS_REGION: z.enum(['cn-shanghai', 'cn-beijing', 'cn-shenzhen']).default('cn-shanghai'),
+    ALIYUN_ASR_RETENTION: z.enum(['unreviewed', 'none', 'contractual']).default('unreviewed'),
+    ALIYUN_OCR_ENDPOINT: z
+      .enum(['ocr-api.cn-hangzhou.aliyuncs.com', 'ocr-api-vpc.cn-hangzhou.aliyuncs.com'])
+      .default('ocr-api.cn-hangzhou.aliyuncs.com'),
+    ALIYUN_OCR_RETENTION: z.enum(['unreviewed', 'none', 'contractual']).default('unreviewed'),
+    ALIYUN_ASR_APPROVED_FOR_FAMILY_DATA: booleanString,
+    ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA: booleanString,
+  })
+  .readonly();
+
+export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;
+
+export type ReadinessCheck = Readonly<{
+  name: string;
+  ready: boolean;
+  code?: string;
+}>;
+
+export type ReadinessReport = Readonly<{
+  ready: boolean;
+  checks: readonly ReadinessCheck[];
+}>;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
+  return RuntimeConfigSchema.parse(env);
+}
+
+function present(value: string | undefined): boolean {
+  return typeof value === 'string' && value.length > 0;
+}
+
+export function evaluateStaticReadiness(config: RuntimeConfig): ReadinessReport {
+  const production = config.NODE_ENV === 'production';
+  const officialChannelReady =
+    !production || (config.WECHAT_ADAPTER === 'official' && config.WECHAT_PRODUCTION_VERIFIED);
+  const outboundReady =
+    !config.WECHAT_OUTBOUND_ENABLED ||
+    (config.WECHAT_ADAPTER === 'official' && config.WECHAT_PRODUCTION_VERIFIED);
+  const modelReady =
+    (config.GENERATION_PROVIDER === 'mock' && !production) ||
+    (config.GENERATION_PROVIDER === 'openai' &&
+      present(config.OPENAI_API_KEY) &&
+      present(config.OPENAI_MODEL) &&
+      (!production ||
+        (config.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA &&
+          config.GENERATION_PROVIDER_RETENTION !== 'unreviewed')));
+  const objectStorageReady =
+    !production ||
+    (present(config.OBJECT_STORAGE_ENDPOINT) &&
+      present(config.OBJECT_STORAGE_BUCKET) &&
+      present(config.OBJECT_STORAGE_ACCESS_KEY) &&
+      present(config.OBJECT_STORAGE_SECRET_KEY));
+  const aliyunCredentialsReady =
+    present(config.ALIBABA_CLOUD_ACCESS_KEY_ID) && present(config.ALIBABA_CLOUD_ACCESS_KEY_SECRET);
+  const speechProviderReady =
+    !config.VOICE_ENABLED ||
+    (config.ASR_PROVIDER === 'mock' && !production) ||
+    (config.ASR_PROVIDER === 'aliyun' &&
+      aliyunCredentialsReady &&
+      present(config.ALIYUN_NLS_APP_KEY) &&
+      (!production ||
+        (config.ALIYUN_ASR_APPROVED_FOR_FAMILY_DATA &&
+          config.ALIYUN_ASR_RETENTION !== 'unreviewed')));
+  const ocrProviderReady =
+    !config.OCR_ENABLED ||
+    (config.OCR_PROVIDER === 'mock' && !production) ||
+    (config.OCR_PROVIDER === 'aliyun' &&
+      aliyunCredentialsReady &&
+      (!production ||
+        (config.ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA &&
+          config.ALIYUN_OCR_RETENTION !== 'unreviewed')));
+
+  const checks: ReadinessCheck[] = [
+    {
+      name: 'database_configuration',
+      ready: !production || present(config.DATABASE_URL),
+      ...(!production || present(config.DATABASE_URL) ? {} : { code: 'DATABASE_URL_MISSING' }),
+    },
+    {
+      name: 'redis_configuration',
+      ready: !production || present(config.REDIS_URL),
+      ...(!production || present(config.REDIS_URL) ? {} : { code: 'REDIS_URL_MISSING' }),
+    },
+    {
+      name: 'field_encryption',
+      ready: !production || present(config.FIELD_ENCRYPTION_KEY),
+      ...(!production || present(config.FIELD_ENCRYPTION_KEY)
+        ? {}
+        : { code: 'FIELD_ENCRYPTION_KEY_MISSING' }),
+    },
+    {
+      name: 'object_storage_configuration',
+      ready: objectStorageReady,
+      ...(objectStorageReady ? {} : { code: 'OBJECT_STORAGE_CONFIGURATION_MISSING' }),
+    },
+    {
+      name: 'official_wechat_verification',
+      ready: officialChannelReady,
+      ...(officialChannelReady ? {} : { code: 'WECHAT_PRODUCTION_NOT_VERIFIED' }),
+    },
+    {
+      name: 'wechat_outbound_gate',
+      ready: outboundReady,
+      ...(outboundReady ? {} : { code: 'WECHAT_OUTBOUND_UNSAFE' }),
+    },
+    {
+      name: 'generation_provider',
+      ready: modelReady,
+      ...(modelReady ? {} : { code: 'GENERATION_PROVIDER_INCOMPLETE' }),
+    },
+    {
+      name: 'speech_provider',
+      ready: speechProviderReady,
+      ...(speechProviderReady ? {} : { code: 'ASR_PROVIDER_INCOMPLETE_OR_UNAPPROVED' }),
+    },
+    {
+      name: 'ocr_provider',
+      ready: ocrProviderReady,
+      ...(ocrProviderReady ? {} : { code: 'OCR_PROVIDER_INCOMPLETE_OR_UNAPPROVED' }),
+    },
+  ];
+
+  return { ready: checks.every((check) => check.ready), checks };
+}
+
+export function publicFeatureFlags(config: RuntimeConfig): Readonly<Record<string, boolean>> {
+  return {
+    healthAnswers: config.HEALTH_ANSWERS_ENABLED,
+    proactiveMessages: config.PROACTIVE_MESSAGES_ENABLED,
+    voice: config.VOICE_ENABLED,
+    ocr: config.OCR_ENABLED,
+    webRetrieval: config.WEB_RETRIEVAL_ENABLED,
+    wechatOutbound: config.WECHAT_OUTBOUND_ENABLED,
+  };
+}
