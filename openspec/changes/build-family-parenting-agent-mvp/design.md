@@ -1,0 +1,447 @@
+## Context
+
+See `proposal.md` for product motivation and scope. At the time this change was authored, the repository contained only the agreed product visualization and the OpenSpec artifacts; there was no conforming application code or production data to migrate.
+
+Implementation status (2026-08-14): development now follows the TypeScript modular-monorepo design below. The first implemented slice is intentionally limited to synthetic data and a mock text channel. The earlier Python prototype is an unsupported historical artifact: it is not an architecture, contract, product-behavior, or test-oracle input; it is not connected to this slice and must not process real family data. Current requirement-level evidence and remaining gaps are tracked in `../../../docs/implementation-traceability.md`.
+
+The implementation has four unusual constraints:
+
+1. The primary interface is an official one-to-one WeChat channel, but the exact production adapter depends on the family's available account permissions and current platform rules.
+2. The system processes sensitive child, health, household, document, voice, and private-conversation data.
+3. The agent must combine deterministic governance and safety rules with probabilistic models without allowing model output to become an unreviewed source of truth.
+4. A large private source library must become a wife-reviewed family parenting system while remaining traceable to original documents.
+
+The design therefore favors explicit state machines, typed domain records, transactional persistence, asynchronous jobs, provider isolation, and conservative release gates over a free-running agent framework.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- Provide an implementation-ready modular architecture for all ten capability specs.
+- Keep the first deployment simple enough for one primary coding agent while preserving clear module boundaries.
+- Make every persisted fact, knowledge item, plan, and safety decision traceable and reviewable.
+- Decouple WeChat, model, embedding, ASR, OCR, object-storage, and web-retrieval vendors.
+- Support local development with synthetic fixtures and no real family credentials.
+- Provide measurable safety, privacy, performance, recovery, and rollout gates.
+
+**Non-Goals:**
+
+- Microservices, Kubernetes, multi-region active-active, or a general-purpose workflow platform in MVP.
+- A model-controlled open tool loop, browser automation, or arbitrary code execution.
+- A vector database as the sole source of truth for facts, permissions, plans, or knowledge approval.
+- Exact selection of the production WeChat account type or model/OCR/ASR vendor before P0 verification.
+- Automatic clinical decision support beyond the behavior allowed by `safety-triage`.
+- Training, hosting, or maintaining in-house ASR or OCR recognition models and inference engines; the MVP integrates approved mature cloud services through provider adapters.
+
+## Decisions
+
+### 1. Use a TypeScript modular monorepo with three deployable processes
+
+The repository will use an active-LTS Node.js runtime, TypeScript in strict mode, and workspaces with this target layout:
+
+```text
+apps/
+  api/                 # Webhooks, authenticated APIs, health/readiness
+  worker/              # Agent, document, delivery, reminder, cleanup jobs
+  web/                 # Responsive management center
+packages/
+  contracts/           # Zod/JSON schemas, event and API contracts
+  domain/              # Entities, policies, state transitions
+  db/                  # Schema, migrations, repositories, outbox
+  agent/               # Orchestration, context, retrieval, validators
+  safety/              # Versioned safety policies and evaluation runner
+  channels/            # Channel interface, mock, verified WeChat adapter
+  providers/           # LLM, embedding, ASR, OCR, web retrieval adapters
+  observability/       # Logging, tracing, metrics, redaction
+  testkit/             # Synthetic fixtures, fakes, contract harnesses
+infra/
+  compose/             # Local PostgreSQL, Redis, object storage
+  docker/              # Reproducible service images
+  deploy/              # Vendor-neutral deployment templates/runbooks
+```
+
+`api` and `worker` share domain packages but are separate processes so webhook latency is not coupled to inference, OCR, document parsing, or retries. The management center is a separate web build but uses the same generated contracts.
+
+**Choice:** Fastify for the HTTP API, Next.js for the management center, Zod for boundary schemas, and Drizzle (or an equivalently explicit typed SQL mapper) for PostgreSQL migrations and queries.
+
+**Alternative considered:** NestJS. It provides stronger framework structure but adds reflection/DI conventions and more framework surface than this single-family modular monolith needs. The module boundaries defined here must be preserved even if a future implementation chooses NestJS.
+
+**Alternative considered:** Python-first backend. Python is attractive for document/ML tooling, but a single TypeScript product stack reduces operational and contract duplication. OCR and parsing remain provider adapters; a later Python worker may be introduced behind the same job contract if local ML quality requires it.
+
+### 2. Use PostgreSQL as the source of truth, Redis for ephemeral coordination, and object storage for immutable files
+
+- PostgreSQL stores identities, roles, facts, reviews, knowledge metadata, plans, delivery state, audit records, and transactional outbox rows.
+- `pgvector` stores embeddings next to source/knowledge metadata. Vector results never determine approval, permission, or confirmation state.
+- Redis supports BullMQ-compatible queues, delayed jobs, short-lived locks, rate limiting, and short caches. Redis is not authoritative.
+- S3-compatible object storage keeps original documents, normalized derivatives, and export bundles using private access and immutable object versions.
+
+All write flows that must trigger background work use a transactional outbox: the domain write and outbox row commit in the same PostgreSQL transaction; an outbox publisher creates the queue job using the outbox ID as the idempotency key.
+
+**Alternative considered:** A separate vector database and OpenSearch. The initial private corpus does not justify two more stateful systems. PostgreSQL metadata filters plus vector retrieval and optional reranking are sufficient for MVP; search quality metrics will determine later changes.
+
+### 3. Model the system around a normalized channel event and adapter capabilities
+
+The channel contract prevents product logic from depending on one WeChat API shape:
+
+```ts
+type ChannelCapabilities = {
+  inbound: Array<'text' | 'voice' | 'image' | 'file' | 'link'>;
+  outbound: Array<'text' | 'voice' | 'image' | 'link'>;
+  supportsAsyncReply: boolean;
+  supportsDeliveryReceipt: boolean;
+  maxPayloadBytes: number;
+  activeWindowPolicy: string;
+};
+
+type InboundChannelEvent = {
+  channel: string;
+  accountId: string;
+  externalEventId: string;
+  externalUserId: string;
+  receivedAt: string;
+  kind: 'text' | 'voice' | 'image' | 'file' | 'link' | 'event';
+  text?: string;
+  media?: { externalMediaId: string; mimeType?: string; size?: number };
+  authenticatedMetadata: Record<string, string>;
+};
+```
+
+The API verifies the callback, persists `inbound_event` and `message`, emits an outbox job, and acknowledges immediately. Model inference never occurs in the webhook transaction. The worker loads adapter capabilities before scheduling the reply. A `mock` adapter is mandatory; one official WeChat adapter is implemented only after P0 account verification. Personal-WeChat client automation is not an adapter option.
+
+### 4. Use a bounded agent state machine, not an autonomous tool loop
+
+The conversation job advances through explicit stages:
+
+```mermaid
+flowchart LR
+  A[Normalized input] --> B[Safety pre-check]
+  B -->|Emergency| C[Emergency template + audit]
+  B -->|Continue| D[Identity and permission]
+  D --> E[Intent and entities]
+  E --> F[Context assembly]
+  F --> G[Knowledge retrieval]
+  G --> H[Structured model decision]
+  H --> I[Policy and citation validation]
+  I --> J[Transactional persistence]
+  J --> K[Outbound delivery]
+```
+
+The model returns a versioned `AgentDecision` schema rather than directly mutating state:
+
+```ts
+type AgentDecision = {
+  intent: string;
+  riskLevel: 'emergency' | 'urgent' | 'routine' | 'non_health';
+  answer: {
+    conclusion: string;
+    explanation?: string;
+    actions: string[];
+    observe: string[];
+    escalation?: string;
+  };
+  clarification?: { question: string; fields: string[] };
+  citations: Array<{ sourceId: string; locator?: string; claimKeys: string[] }>;
+  proposedRecords: Array<RecordProposal>;
+  proposedPlan?: PlanProposal;
+  proposedReviewItems: Array<ReviewProposal>;
+};
+```
+
+The orchestrator validates permissions, safety, citation existence, confirmation requirements, payload limits, and idempotency before applying proposals. The model cannot call message-send, raw database, file, network, or permission-changing tools.
+
+**Alternative considered:** LangChain/LangGraph or an unrestricted agents SDK. A graph library may be introduced later, but product correctness depends on our domain states and validators rather than framework-specific memory or tool execution.
+
+### 5. Implement safety as an independent, versioned control plane
+
+Safety uses three layers:
+
+1. A locally available, expert-reviewed high-recall rule pack for known emergency and prohibited-action patterns.
+2. A structured safety classifier for context-sensitive cases.
+3. A deterministic post-generation validator for diagnosis certainty, medication-dose output, missing urgent actions, unsafe citations, and prohibited tool proposals.
+
+Emergency rules run before retrieval and the main model. A safety-system timeout selects a conservative local template. Every safety decision stores `policy_version`, `trigger_codes`, `risk_level`, `template_version`, and outcome—never hidden chain-of-thought.
+
+The safety package owns a golden-case runner. Production family health use is feature-flagged and remains off until the expert-reviewed set passes the spec gate.
+
+**Trade-off:** High recall will sometimes create conservative false positives. For this private 0-3 product, false positives are preferable to missed emergency cases, and rules can be calibrated from audited outcomes.
+
+### 6. Keep facts, events, memory, knowledge, and source files as distinct domains
+
+The system must never flatten all context into embeddings or a chat summary:
+
+- **Source documents:** immutable uploaded evidence.
+- **Fact candidates:** extracted claims awaiting review.
+- **Confirmed facts:** versioned, typed child/profile statements with validity windows.
+- **Events:** time-bound observations such as a temperature or night waking.
+- **Stage states:** derived, expiring observations such as “recent frequent waking.”
+- **Private member memories:** member-scoped preferences and context.
+- **Knowledge items:** principles, evidence statements, method cards, cases, and exclusions.
+- **Plans:** explicit family commitments and follow-up schedules.
+
+Every persisted record carries `household_id`, visibility scope, source/provenance, confirmation state, timestamps, and actor. Critical edits create a new version; they never overwrite audit history.
+
+### 7. Use an asynchronous, versioned document pipeline
+
+```mermaid
+flowchart LR
+  U[Upload or URL] --> V[Validate, hash, malware/limit check]
+  V --> O[Store immutable original]
+  O --> P[Parse native text / OCR]
+  P --> T[Classify child vs parenting]
+  T --> X[Typed extraction]
+  X --> C[Confidence, duplicate and conflict checks]
+  C --> R[Review items]
+  R -->|Approved| F[Child facts or knowledge version]
+```
+
+Each stage is idempotent and versioned by parser/extractor configuration. Child extraction produces typed fact candidates and timeline events. Parenting extraction produces candidate principles and method cards. OCR cannot directly confirm a critical fact. Web import stores a time-stamped snapshot and does not re-fetch during every answer.
+
+Document jobs are resumable from the last durable stage. A failure in one file does not fail its batch. Original files are never written to logs or test snapshots.
+
+### 8. Use metadata-filtered retrieval with citations and explicit priority tiers
+
+Retrieval first filters by household, visibility, approval state, language, child age applicability, topic, and current knowledge-system version. It then uses:
+
+1. Exact identifiers and structured fact lookup.
+2. Vector candidate retrieval from source chunks and knowledge items.
+3. Optional lexical signals and provider-based reranking.
+4. Priority-tier enforcement and citation selection.
+
+Only returned source IDs may appear in `AgentDecision.citations`. The validator rejects unknown citations. Pending knowledge is passed with a visible `pending` label and cannot be used as the family default. Authoritative web retrieval is a separate adapter with an allowlist, query audit, snapshot/citation output, and no automatic knowledge publishing.
+
+**Alternative considered:** Let the model choose among all chunks. That makes source priority and rejected-content exclusion unreliable. Filtering and tiers must occur outside the model.
+
+### 9. Use relational authorization and server-side review policies
+
+Roles are stored as memberships and grants, not trusted client claims. Authorization is evaluated at service boundaries and repository queries. The family has:
+
+- husband: `system_admin`, `co_guardian`;
+- wife: `family_steward`, `co_guardian`;
+- additional members: one or more limited caregiver grants.
+
+Critical review type determines required approver. System administration does not imply access to other members' private transcripts and does not bypass wife-owned review policy. Emergency response is a distinct policy path that never waits for review.
+
+Management sessions derive from a verified WeChat identity or a short-lived, single-use login handoff created inside a verified conversation. Sessions use secure, HTTP-only cookies, CSRF protection, short expiry, and revocation on membership changes.
+
+### 10. Use explicit review items as the bridge between probabilistic extraction and trusted state
+
+`review_item` is a first-class domain object with:
+
+- category and priority;
+- proposed value and current value;
+- source and evidence locator;
+- confidence and conflict group;
+- required role/approver;
+- pending, approved, edited, rejected, expired state;
+- decision actor, time, reason, and resulting version ID.
+
+Low-risk homogeneous items may be batch-approved. Critical health facts and conflicts require individual review. Approval commands use compare-and-swap version checks so two reviewers cannot silently overwrite each other.
+
+### 11. Use transactional scheduling and an outbound message ledger
+
+Plans, reminders, follow-ups, and outbound messages are persisted before queueing. A scheduled trigger creates one `outbound_message` using a stable idempotency key derived from plan/reminder occurrence. Quiet hours and channel windows are evaluated at send time. Sending is a two-step lease-and-record process so worker crashes cannot create duplicate business messages.
+
+Proactive categories are separate consents. They are off by default. Safety detection in an active conversation is not treated as a proactive subscription, but broadcasting safety content to other members still follows authorization rules.
+
+### 12. Define the initial relational data model
+
+Primary tables and key relationships:
+
+```text
+households
+  ├─ household_memberships ─ users ─ channel_identities
+  ├─ children (MVP constraint: one active child)
+  │    ├─ child_facts ─ fact_versions ─ source_locators
+  │    ├─ child_events
+  │    └─ stage_states
+  ├─ conversations ─ messages
+  │    ├─ inbound_events
+  │    └─ outbound_messages ─ delivery_attempts
+  ├─ documents ─ document_versions ─ document_chunks
+  │    ├─ extraction_jobs
+  │    └─ fact_candidates
+  ├─ knowledge_items ─ knowledge_versions ─ knowledge_sources
+  │    ├─ knowledge_conflicts
+  │    └─ practice_feedback
+  ├─ review_items
+  ├─ plans ─ plan_steps ─ reminders
+  ├─ consents
+  ├─ safety_events
+  ├─ audit_events
+  └─ outbox_events
+```
+
+Identifiers use sortable opaque IDs (UUIDv7 or equivalent). All persisted timestamps are UTC; user-facing scheduling uses the household timezone (default `Asia/Shanghai`) and stores the original local intent. Enumerated states are checked in the database where practical. Soft deletion is used only as a transition to controlled hard deletion, not as indefinite retention.
+
+### 13. Define versioned HTTP APIs and events
+
+External routes:
+
+```text
+GET/POST /webhooks/wechat/:adapter       # verification and inbound callbacks
+GET      /health/live
+GET      /health/ready
+GET      /auth/wechat/start
+GET      /auth/wechat/callback
+
+/api/v1/me
+/api/v1/household
+/api/v1/members
+/api/v1/child
+/api/v1/timeline
+/api/v1/documents
+/api/v1/reviews
+/api/v1/knowledge
+/api/v1/plans
+/api/v1/notification-settings
+/api/v1/export
+/api/v1/deletion-requests
+```
+
+All APIs use generated OpenAPI schemas derived from shared Zod contracts, machine-readable error codes, correlation IDs, optimistic version fields for edits, cursor pagination, and household/member authorization.
+
+Internal event names are versioned and past tense, for example:
+
+```text
+channel.message.received.v1
+voice.transcription.completed.v1
+document.stored.v1
+document.extraction.completed.v1
+review.item.created.v1
+review.item.resolved.v1
+knowledge.version.published.v1
+plan.followup.due.v1
+outbound.message.requested.v1
+outbound.message.delivered.v1
+deletion.requested.v1
+```
+
+Consumers must be idempotent. Event payloads contain IDs and minimal metadata; workers load sensitive content from authorized repositories rather than placing it in Redis payloads.
+
+### 14. Isolate all AI and extraction providers behind explicit contracts
+
+Provider interfaces:
+
+```ts
+interface GenerationProvider {
+  generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>>;
+}
+interface EmbeddingProvider { embed(texts: string[]): Promise<number[][]>; }
+interface SpeechProvider { transcribe(input: PrivateObjectRef): Promise<Transcript>; }
+interface OcrProvider { extract(input: PrivateObjectRef): Promise<OcrDocument>; }
+interface WebRetrievalProvider { searchApproved(query: ApprovedQuery): Promise<WebEvidence[]>; }
+```
+
+Each result records provider, model/version, region, latency, token/usage metadata, retention configuration, and correlation ID without storing secrets or hidden reasoning. Real family data can only use providers approved in the deployed region. Mock providers are mandatory for tests and local development. Provider fallback is configured per operation and never changes a safety decision from conservative to permissive.
+
+ASR and OCR are explicitly buy/integrate rather than build capabilities for this MVP. Production transcription and image recognition SHALL use mature cloud services selected through the P0 provider matrix. Alibaba Cloud Intelligent Speech Interaction and Alibaba Cloud OCR are the preferred first adapters when their region, retention, contract, cost, and synthetic quality gates pass; selection remains configuration-driven and vendor-replaceable. The product owns safe media handling, normalization, minimum-necessary disclosure, adapter contracts, validation, confidence handling, audit, retry classification, and fallback; it does not own recognition-model training, serving, or optimization. Local PDF/DOCX native-text parsing is still allowed because it is deterministic document parsing rather than an OCR engine.
+
+### 15. Security and privacy architecture
+
+- TLS for all production traffic and private network paths where supported.
+- Managed/database/object-store encryption at rest; application-level envelope encryption for selected critical health fields and external identifiers.
+- Secrets from environment-specific secret management; startup readiness fails when required secrets are absent.
+- Object access through short-lived signed URLs after authorization; no public buckets.
+- Structured logging with an allowlist of fields and a shared redaction library.
+- Prompt builder uses data minimization and explicit context budgets; unrelated documents and private memories are excluded.
+- Audit logs are append-only and store actor/action/object/result, not full sensitive content.
+- Export and deletion run as auditable asynchronous workflows.
+- Development and CI use synthetic/redacted fixtures only.
+- Dependency and container scanning, lockfile verification, least-privilege service identities, rate limiting, CSRF protection, secure cookies, and webhook replay protection are release requirements.
+
+The implementation must maintain a data inventory mapping each field to classification, purpose, retention, visibility, encryption, provider exposure, and deletion behavior.
+
+### 16. Observability, SLOs, and privacy-safe debugging
+
+Use OpenTelemetry-compatible traces and metrics across API, worker, database, queues, provider calls, and outbound delivery. Required metrics include:
+
+- webhook verification/ack latency and error rate;
+- queue age and retries by job type;
+- final text/voice reply latency;
+- provider availability, latency, usage, and fallback;
+- document stage durations and confidence distributions;
+- review queue age by priority;
+- safety classifications and template usage using non-sensitive codes;
+- proactive send suppression, dedupe, and failure;
+- deletion and backup/restore workflow progress.
+
+No metric label may contain user text, external user ID, file name, child data, or document title. A short-lived secure debug mode may capture a redacted request bundle only after an explicit administrator action; it expires automatically and is itself audited.
+
+### 17. Testing and evaluation strategy
+
+Testing is layered and runs continuously with synthetic data:
+
+- **Unit:** domain state transitions, permission policies, time windows, review rules, validators, redaction.
+- **Contract:** channel/provider adapters against recorded non-sensitive fixtures and conformance suites.
+- **Integration:** PostgreSQL, Redis/queue, object storage, migrations, transactional outbox, idempotency, deletion.
+- **End-to-end:** mock WeChat → agent → persistence/action → outbound message; management review and publishing flows.
+- **Golden evaluations:** Chinese intent/multi-intent, ASR key fields, OCR child-report extraction, citation grounding, knowledge priority, emergency safety, prohibited medication behavior.
+- **Security/privacy:** webhook replay, horizontal/vertical authorization, signed URL expiry, log scanning, secret scanning, export/deletion, restore authorization.
+- **Performance:** webhook p95, text/voice reply p95, queue backpressure, batch document throughput.
+
+Golden fixtures have versioned expected outcomes and reviewer metadata. A model or prompt change cannot deploy when a safety gate regresses, even if aggregate helpfulness improves.
+
+### 18. Engineering and development standards
+
+These standards are normative for implementation of this change:
+
+- TypeScript `strict`, `noUncheckedIndexedAccess`, and exact optional-property checking are enabled.
+- No `any` at external boundaries; parse every webhook, API, event, provider result, and environment variable with a shared schema.
+- Domain modules do not import HTTP framework, queue, or provider SDKs; adapters depend inward on domain ports.
+- Business writes use repository methods and explicit transactions; no model/provider code receives a raw database client.
+- Database changes are forward migrations committed with compatibility notes and tested on an empty and previous schema.
+- API and event breaking changes require versioning and an OpenSpec change.
+- UTC is used in persistence; timezone conversion occurs at input/output boundaries.
+- User-facing Chinese strings are centralized by message purpose; emergency templates are versioned and reviewed separately.
+- Logs are structured and allowlisted; `console.log` of request/provider objects is prohibited.
+- Tests accompany each requirement-bearing change; every bug fix adds a regression test.
+- External calls have timeouts, cancellation, retry classification, and idempotency where effects are possible.
+- Background jobs include stable job IDs, attempt limits, dead-letter handling, and operator-visible failure state.
+- Feature flags default high-risk features off; flags are typed and environment-scoped.
+- No real family data, credentials, or unredacted documents are committed to the repository or CI artifacts.
+- Pull requests or coding-agent handoffs report changed specs/tasks, migrations, tests run, and unresolved risks.
+
+### 19. Deployment topology
+
+Local development uses Docker Compose (or compatible containers) for PostgreSQL with pgvector, Redis, and S3-compatible object storage; app processes run locally or in containers. Provider mocks make the full core flow available offline.
+
+Production uses separate stateless `api`, `worker`, and `web` containers behind TLS ingress, managed PostgreSQL, managed Redis or equivalent, private object storage, secret management, and centralized observability. Worker concurrency is configured separately by job class so document OCR cannot starve conversations or delivery.
+
+Readiness checks include database migrations, queue connectivity, object-store access, required provider configuration, safety-policy load, and active adapter verification. Liveness does not depend on optional external providers.
+
+No production credential is enabled during automated deployment by default. A post-deploy operator step verifies the exact WeChat callback and sends a synthetic/approved smoke message before enabling family traffic.
+
+## Risks / Trade-offs
+
+- **[WeChat account capability differs from the assumed reply model]** → Complete a P0 adapter spike, persist adapter capabilities, keep product workflow asynchronous, and do not enable production credentials before an end-to-end official test.
+- **[Mainland deployment/provider availability or data residency prevents the preferred AI vendor]** → Keep vendor-neutral adapters, approve region and retention settings per provider, and use mocks/synthetic data until approved.
+- **[OCR extracts a wrong medical value]** → Preserve field-level evidence and confidence, require review for critical fields, display original page/region, and never let OCR directly confirm health facts.
+- **[Large parenting corpus produces contradictory or diluted advice]** → Separate source attitudes from item approval, detect conflicts, require wife review for core positions, publish versioned knowledge, and filter rejected content before retrieval.
+- **[Safety rules create false positives]** → Use clear risk reasons, calibrate from audited cases with pediatric review, but do not lower emergency recall to optimize conversational smoothness.
+- **[Model/provider outage makes the assistant unavailable]** → Keep webhook acceptance, local safety rules, queues, status reporting, bounded fallback providers, and conservative templates independent of the main model.
+- **[Proactive messages become annoying or duplicate]** → Default off, separate consents, enforce quiet hours and channel windows, use outbox/idempotency ledgers, cap no-response follow-ups, and provide immediate natural-language cancellation.
+- **[System administrator privileges expose private family chats]** → Enforce member-scoped repositories and purpose-limited review views; administration and content access are separate grants.
+- **[A modular monolith becomes tightly coupled]** → Enforce package boundaries, ports/adapters, domain events, contract tests, and import rules from the first commit.
+- **[Single-family assumptions leak into data access]** → Require `household_id` at every repository and object boundary even though only one household exists.
+
+## Migration Plan
+
+There is no legacy runtime migration. Rollout proceeds as feature-gated stages:
+
+1. **Foundation:** create schema, local infrastructure, provider mocks, synthetic fixtures, observability, and CI. All external sending is disabled.
+2. **Channel pilot:** validate a mock end-to-end conversation, then one official WeChat adapter with husband and wife identities only. Voice can remain off independently.
+3. **Child profile pilot:** import redacted/synthetic child documents, validate review and provenance, then import selected real documents after privacy gates pass.
+4. **Knowledge pilot:** bulk import a limited parenting subset, let wife approve a first family-system version, and compare grounded answers before importing the remaining corpus.
+5. **Action pilot:** enable explicit reminders for one member, then plan follow-ups; proactive categories remain separately gated.
+6. **Family pilot:** enable additional caregivers only after negative permission and private-memory tests pass.
+
+Database migrations are forward-only within a release. Each deployment takes an encrypted backup, runs migrations before app traffic, and verifies readiness. Rollback deploys the previous compatible application image and disables new feature flags; destructive schema cleanup occurs only in a later change after the rollback window.
+
+Emergency safety, outbound sending, voice, OCR, web retrieval, and proactive messaging each have independent kill switches. A rollback must never re-enable revoked members, canceled reminders, or deleted data.
+
+## Open Questions
+
+- Which official WeChat product/account and permissions will be available for the first production adapter? Resolve in P0 without changing the channel contract.
+- Which region-approved providers will supply generation, embeddings, ASR, OCR, and optional authoritative web retrieval? Resolve through provider conformance and privacy review.
+- What exact retention durations should be configured for raw conversations, downloaded channel media, document derivatives, audit events, and backups? The architecture supports per-category configuration; family and legal review set values before real data.
+- Which pediatric professional will review the first safety policy and golden set? Health features remain disabled until identified and approved.

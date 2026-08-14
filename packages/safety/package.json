@@ -1,0 +1,31 @@
+{
+  "name": "@parenting-assistant/safety",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "parenting-safety-golden": "./dist/golden-cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "tsc -b --clean",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit --pretty false",
+    "test": "vitest run test",
+    "golden": "npm run build && node dist/golden-cli.js",
+    "golden:report": "npm run build && node dist/golden-cli.js --report-only"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  }
+}

@@ -1,0 +1,9 @@
+node_modules
+dist
+coverage
+.next
+.pytest_cache
+docs/product-architecture-roadmap.html
+package-lock.json
+data
+openspec

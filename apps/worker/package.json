@@ -1,0 +1,24 @@
+{
+  "name": "@parenting-assistant/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/conversation-job-worker.js",
+  "types": "./dist/conversation-job-worker.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/conversation-job-worker.d.ts",
+      "default": "./dist/conversation-job-worker.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty false",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@parenting-assistant/agent": "0.1.0",
+    "@parenting-assistant/config": "0.1.0",
+    "@parenting-assistant/observability": "0.1.0"
+  }
+}

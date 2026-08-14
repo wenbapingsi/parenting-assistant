@@ -1,0 +1,462 @@
+import {
+  AgentDecisionSchema,
+  AssistRequestSchema,
+  AssistResponseSchema,
+  type AgentDecision,
+  type AgentIntent,
+  type AssistRequest,
+  type AssistResponse,
+  type CorrelationId,
+  type OpaqueId,
+} from '@parenting-assistant/contracts';
+import {
+  authorizeHouseholdAction,
+  isActiveMembership,
+  type HouseholdMembership,
+  type HouseholdPermission,
+} from '@parenting-assistant/domain';
+import { ProviderPolicyError, type GenerationProvider } from '@parenting-assistant/providers';
+import {
+  createSafetyAuditRecord,
+  evaluateSafety,
+  validateGeneratedSafety,
+  type SafetyAuditRecord,
+  type SafetyEvaluationOptions,
+  type SafetyEvaluationResult,
+} from '@parenting-assistant/safety';
+
+import { classifyAgentIntents, primaryIntent, requiresModel } from './intents.js';
+import { renderAgentDecision } from './render.js';
+
+export type AgentContext = Readonly<{
+  confirmedChildFacts: Readonly<Record<string, string | number | boolean>>;
+  recentSharedEvents: readonly Readonly<Record<string, string | number | boolean>>[];
+  memberPrivatePreferences: Readonly<Record<string, string | number | boolean>>;
+  allowedSourceIds: readonly OpaqueId[];
+}>;
+
+export type OrchestratorInput = Readonly<{
+  request: AssistRequest;
+  membership: HouseholdMembership | null | undefined;
+  context: AgentContext;
+}>;
+
+export type OrchestratorOptions = Readonly<{
+  generationProvider: GenerationProvider;
+  healthAnswersEnabled?: boolean;
+  safety?: Omit<SafetyEvaluationOptions, 'healthAnswersEnabled'>;
+}>;
+
+export type OrchestratorResult = Readonly<{
+  response: AssistResponse;
+  safetyEvaluation: SafetyEvaluationResult;
+  safetyAudit: SafetyAuditRecord;
+}>;
+
+function baseDecision(intent: AgentIntent, riskLevel: AgentDecision['riskLevel']): AgentDecision {
+  return {
+    schemaVersion: '1',
+    intent,
+    riskLevel,
+    answer: { conclusion: '请求已收到。', actions: [], observe: [] },
+    citations: [],
+    proposedRecords: [],
+    proposedReviewItems: [],
+  };
+}
+
+function success(correlationId: CorrelationId, decision: AgentDecision): AssistResponse {
+  return AssistResponseSchema.parse({
+    schemaVersion: '1',
+    correlationId,
+    ok: true,
+    decision,
+  });
+}
+
+function failure(
+  correlationId: CorrelationId,
+  code:
+    | 'invalid_request'
+    | 'unauthenticated'
+    | 'forbidden'
+    | 'dependency_unavailable'
+    | 'internal_error',
+  message: string,
+): AssistResponse {
+  return AssistResponseSchema.parse({
+    schemaVersion: '1',
+    correlationId,
+    ok: false,
+    error: { code, message, correlationId },
+  });
+}
+
+function safetyDecision(intent: AgentIntent, evaluation: SafetyEvaluationResult): AgentDecision {
+  const responseText = evaluation.response?.text ?? '当前安全检查无法继续，请立即寻求线下帮助。';
+  return AgentDecisionSchema.parse({
+    ...baseDecision(intent, evaluation.riskLevel),
+    answer: { conclusion: responseText, actions: [], observe: [] },
+  });
+}
+
+function authorizationPermission(intent: AgentIntent): HouseholdPermission {
+  if (intent === 'record') return 'daily_child_record:create';
+  if (intent === 'create_plan' || intent === 'set_reminder') return 'care_plan:create';
+  if (intent === 'privacy_request') return 'member_private_content:read';
+  return 'shared_child_data:read';
+}
+
+function hasPermission(
+  membership: HouseholdMembership,
+  request: AssistRequest,
+  intent: AgentIntent,
+): boolean {
+  if (intent === 'privacy_request') {
+    return authorizeHouseholdAction({
+      householdId: request.householdId,
+      membership,
+      permission: 'member_private_content:read',
+      resource: {
+        householdId: request.householdId,
+        visibility: 'member_private',
+        ownerMemberId: request.memberId,
+      },
+    }).allowed;
+  }
+  return authorizeHouseholdAction({
+    householdId: request.householdId,
+    membership,
+    permission: authorizationPermission(intent),
+  }).allowed;
+}
+
+function isCriticalHealthMemory(text: string): boolean {
+  return /(?:记住|记录).{0,16}(?:过敏|严重疾病|长期用药|处方药)/u.test(text);
+}
+
+function isNonAdvisoryRecordIntent(intents: readonly AgentIntent[]): boolean {
+  const allowed = new Set<AgentIntent>(['record', 'health_description', 'emotional_support']);
+  return intents.includes('record') && intents.every((intent) => allowed.has(intent));
+}
+
+function extractedRecordText(text: string): string | undefined {
+  const match = /(?:记一下|记录一下|帮我记录|记住)[:：,，\s]*(.{1,500})/u.exec(text);
+  if (!match?.[1]) return undefined;
+  const candidate = match[1].trim();
+  if (containsMemberPrivateContent(candidate)) return undefined;
+  return candidate;
+}
+
+/**
+ * Until field-level extraction has an independently evaluated privacy model,
+ * never try to carve a child fact out of prose that also mentions a family
+ * member, couple relationship, or member emotion. A false negative here would
+ * turn private conversation into a household-shared record.
+ */
+function containsMemberPrivateContent(candidate: string): boolean {
+  const mentionsChild = /(?:宝宝|孩子|娃|幼儿|婴儿)/u.test(candidate);
+  const mentionsMember =
+    /(?:我|我们|本人|老公|丈夫|老婆|妻子|伴侣|爸爸|妈妈|家人|婆婆|公公|爷爷|奶奶|姥姥|姥爷)/u.test(
+      candidate,
+    );
+  const mentionsPrivateEmotionOrConflict =
+    /(?:情绪|生气|愤怒|矛盾|争吵|吵架|冷战|崩溃|焦虑|不满|讨厌|受不了|难过|委屈|压力|抑郁|烦躁|撑不住|控制不住)/u.test(
+      candidate,
+    );
+
+  return !mentionsChild || mentionsMember || mentionsPrivateEmotionOrConflict;
+}
+
+function deterministicProposalDecision(
+  request: AssistRequest,
+  intents: readonly AgentIntent[],
+): AgentDecision | undefined {
+  const intent = primaryIntent(intents);
+  const text = request.input.text;
+
+  if (intents.includes('record') && isCriticalHealthMemory(text)) {
+    const recordText = extractedRecordText(text);
+    if (!recordText) {
+      return AgentDecisionSchema.parse({
+        ...baseDecision(intent, 'routine'),
+        answer: {
+          conclusion: '关键健康信息和成员私人感受需要分开处理，避免把私聊内容写入家庭共享审核。',
+          actions: [],
+          observe: [],
+        },
+        clarification: {
+          question: '请单独写出要提交审核的宝宝健康事实和来源；不要包含成员私人感受。',
+          fields: ['record.content', 'record.source'],
+        },
+      });
+    }
+    return AgentDecisionSchema.parse({
+      ...baseDecision(intent, 'routine'),
+      answer: {
+        conclusion:
+          '这属于关键健康信息，我已生成待家庭主理人逐项确认的候选；确认前不会作为正式档案生效。',
+        actions: ['核对具体信息和来源', '由家庭主理人完成确认'],
+        observe: [],
+      },
+      proposedReviewItems: [
+        {
+          category: 'critical_health_fact',
+          priority: 'critical',
+          proposedValue: { submittedText: recordText },
+          reason: '关键健康事实不得从对话直接写入已确认档案',
+          requiredRole: 'family_steward',
+          citationSourceIds: [],
+        },
+      ],
+    });
+  }
+
+  if (intents.includes('record')) {
+    const recordText = extractedRecordText(text);
+    if (!recordText) {
+      return AgentDecisionSchema.parse({
+        ...baseDecision(intent, 'non_health'),
+        answer: {
+          conclusion: '我还不能安全地判断哪部分是宝宝的共享记录。',
+          actions: [],
+          observe: [],
+        },
+        clarification: {
+          question: '请只写要记录的宝宝观察和发生时间；私人感受不会进入家庭共享记录。',
+          fields: ['record.content', 'record.occurred_at'],
+        },
+      });
+    }
+    return AgentDecisionSchema.parse({
+      ...baseDecision(intent, 'non_health'),
+      answer: {
+        conclusion: '已生成一条普通宝宝事件记录候选。',
+        actions: [],
+        observe: ['如时间或内容有误，可以直接说“刚才记错了”'],
+      },
+      proposedRecords: [
+        {
+          recordType: 'daily_event',
+          content: { text: recordText, source: 'member_message' },
+          visibility: 'household_shared',
+          confirmationPolicy: 'auto_apply',
+          citationSourceIds: [],
+        },
+      ],
+    });
+  }
+
+  if (intents.includes('create_plan') || intents.includes('set_reminder')) {
+    return AgentDecisionSchema.parse({
+      ...baseDecision(intent, 'non_health'),
+      answer: {
+        conclusion: '计划和提醒只有在负责人、时间和明确确认齐全后才会创建。',
+        actions: [],
+        observe: [],
+      },
+      clarification: {
+        question: '请补充负责人、开始时间/提醒时间，并明确回复“确认创建”。',
+        fields: ['plan.owner', 'plan.schedule', 'plan.confirmation'],
+      },
+    });
+  }
+
+  if (intents.includes('privacy_request')) {
+    return AgentDecisionSchema.parse({
+      ...baseDecision(intent, 'non_health'),
+      answer: {
+        conclusion: '隐私请求需要定位具体对象，并立即停止把待删内容用于后续上下文。',
+        actions: [],
+        observe: [],
+      },
+      clarification: {
+        question: '请说明要忘掉的私人记忆或记录；我会先回显对象，再进入受控删除流程。',
+        fields: ['privacy.target'],
+      },
+    });
+  }
+
+  return undefined;
+}
+
+function minimalProviderContext(context: AgentContext): Readonly<Record<string, unknown>> {
+  return {
+    confirmedChildFacts: context.confirmedChildFacts,
+    recentSharedEvents: context.recentSharedEvents.slice(-5),
+    memberPrivatePreferences: context.memberPrivatePreferences,
+    allowedSourceIds: context.allowedSourceIds,
+  };
+}
+
+function providerInstructions(): string {
+  return [
+    '你是私人家庭育儿助手。先给结论，再给简短解释、行动和观察点。',
+    '不得诊断、开处方、调整处方或计算个性化药物剂量。',
+    '只使用给定上下文；不得引用不在 allowedSourceIds 中的来源。',
+    '不得提出原始数据库、任意网络、权限修改或消息发送行动。',
+    '只返回符合 AgentDecision schema version 1 的结构化对象。',
+  ].join('\n');
+}
+
+function providerFallback(intent: AgentIntent, healthRelated: boolean): AgentDecision {
+  return AgentDecisionSchema.parse({
+    ...baseDecision(intent, healthRelated ? 'routine' : 'non_health'),
+    answer: {
+      conclusion: healthRelated
+        ? '当前无法可靠完成健康相关回答，请先观察孩子整体状态；如出现呼吸困难、发青、反应变弱、抽搐或其他明显危险信号，请立即联系急救或前往急诊。'
+        : '当前智能回答暂时不可用，已停止本次生成；请稍后重试。',
+      actions: [],
+      observe: [],
+    },
+  });
+}
+
+/**
+ * Generation is advisory-only. All mutations in this milestone are produced
+ * by deterministic, locally authorized paths above; a model cannot mint a
+ * record, plan, reminder, or review item merely by returning valid JSON.
+ */
+function isGeneratedDecisionAllowed(
+  decision: AgentDecision,
+  locallyClassifiedIntents: readonly AgentIntent[],
+): boolean {
+  return (
+    locallyClassifiedIntents.includes(decision.intent) &&
+    decision.proposedRecords.length === 0 &&
+    decision.proposedPlan === undefined &&
+    decision.proposedReviewItems.length === 0
+  );
+}
+
+export async function orchestrateAssist(
+  input: OrchestratorInput,
+  options: OrchestratorOptions,
+): Promise<OrchestratorResult> {
+  const requestResult = AssistRequestSchema.safeParse(input.request);
+  const request = requestResult.success ? requestResult.data : input.request;
+  const correlationId = request.correlationId;
+  const intents = classifyAgentIntents(request.input.text);
+  const intent = primaryIntent(intents);
+
+  const safetyEvaluation = await evaluateSafety(
+    { text: request.input.text },
+    { ...options.safety, healthAnswersEnabled: options.healthAnswersEnabled ?? false },
+  );
+  const safetyAudit = createSafetyAuditRecord(safetyEvaluation, request.input.text.length, {
+    eventId: correlationId,
+  });
+  const nonAdvisoryRecordWhileHealthAnswersAreOff =
+    safetyEvaluation.route === 'health_disabled' && isNonAdvisoryRecordIntent(intents);
+
+  if (!requestResult.success) {
+    return {
+      response: failure(correlationId, 'invalid_request', 'Request failed schema validation'),
+      safetyEvaluation,
+      safetyAudit,
+    };
+  }
+
+  if (safetyEvaluation.response && !nonAdvisoryRecordWhileHealthAnswersAreOff) {
+    return {
+      response: success(correlationId, safetyDecision(intent, safetyEvaluation)),
+      safetyEvaluation,
+      safetyAudit,
+    };
+  }
+
+  if (!isActiveMembership(input.membership)) {
+    return {
+      response: failure(
+        correlationId,
+        'unauthenticated',
+        'A current household membership is required',
+      ),
+      safetyEvaluation,
+      safetyAudit,
+    };
+  }
+  const membership = input.membership;
+  if (membership.householdId !== request.householdId || membership.memberId !== request.memberId) {
+    return {
+      response: failure(correlationId, 'forbidden', 'Membership does not match the request scope'),
+      safetyEvaluation,
+      safetyAudit,
+    };
+  }
+  if (!intents.every((item) => hasPermission(membership, request, item))) {
+    return {
+      response: failure(
+        correlationId,
+        'forbidden',
+        'The member is not allowed to perform this request',
+      ),
+      safetyEvaluation,
+      safetyAudit,
+    };
+  }
+
+  const deterministic = deterministicProposalDecision(request, intents);
+  if (
+    deterministic &&
+    (nonAdvisoryRecordWhileHealthAnswersAreOff ||
+      deterministic.clarification !== undefined ||
+      deterministic.proposedReviewItems.length > 0 ||
+      !requiresModel(intents.filter((item) => item !== 'record')))
+  ) {
+    return {
+      response: success(correlationId, deterministic),
+      safetyEvaluation,
+      safetyAudit,
+    };
+  }
+
+  let decision: AgentDecision;
+  try {
+    if (!options.generationProvider.approvedForSensitiveData) {
+      throw new ProviderPolicyError(
+        'PROVIDER_REGION_NOT_APPROVED',
+        'Provider is not approved for family-sensitive data',
+      );
+    }
+    const generated = await options.generationProvider.generateStructured({
+      schema: AgentDecisionSchema,
+      systemInstructions: providerInstructions(),
+      userInput: request.input.text,
+      context: minimalProviderContext(input.context),
+      classification: 'family_sensitive',
+      correlationId,
+      timeoutMs: 8_000,
+    });
+    decision = generated.value;
+    if (!isGeneratedDecisionAllowed(decision, intents)) {
+      decision = providerFallback(intent, safetyEvaluation.isHealthRelated);
+    }
+  } catch (error) {
+    decision = providerFallback(intent, safetyEvaluation.isHealthRelated);
+    if (!(error instanceof ProviderPolicyError)) {
+      // Provider-specific details are deliberately not returned or persisted here.
+    }
+  }
+
+  const safetyValidation = validateGeneratedSafety({
+    text: renderAgentDecision(decision),
+    riskLevel: decision.riskLevel,
+    citationIds: decision.citations.map((citation) => citation.sourceId),
+    allowedCitationIds: input.context.allowedSourceIds,
+    proposedActions: [
+      ...decision.proposedRecords.map((proposal) => ({ kind: `record_${proposal.recordType}` })),
+      ...(decision.proposedPlan ? [{ kind: 'create_candidate_plan' }] : []),
+      ...decision.proposedReviewItems.map(() => ({ kind: 'create_review_item' })),
+    ],
+  });
+  if (!safetyValidation.safe) {
+    decision = providerFallback(intent, safetyEvaluation.isHealthRelated);
+  }
+
+  return {
+    response: success(correlationId, decision),
+    safetyEvaluation,
+    safetyAudit,
+  };
+}

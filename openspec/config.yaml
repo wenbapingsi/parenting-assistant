@@ -1,0 +1,41 @@
+schema: spec-driven
+
+context: |
+  Product: A private family parenting agent for one child aged 0-3.
+  Primary UX: One-to-one WeChat conversations. Family members use separate identities but share approved child facts, plans, and family parenting decisions.
+  Roles: The husband is system administrator and co-guardian. The wife is family steward and primary reviewer for critical child facts, parenting knowledge, and important care plans. Other invited members are caregivers with limited permissions.
+  Inputs: Chinese text, WeChat voice, images/photos, PDF, Word, and web links.
+  Knowledge priority: child safety and verified medical guidance; explicit doctor instructions and child records; current child context; wife-approved family parenting principles; family-validated methods; approved private sources; pending sources; controlled authoritative web retrieval.
+  Memory principle: Keep lightweight records and consented long-term memory, not a complete transcript-as-memory system. Shared child facts and private member context must remain separate.
+  Agent principle: Professional, warm, concise, actionable, source-aware, and conservative in medical situations. The agent does not diagnose, prescribe, calculate medication dosage in MVP, or replace clinicians.
+  Architecture baseline: TypeScript modular monolith, a separate asynchronous worker, a responsive web management center, PostgreSQL with pgvector, Redis-backed queues and scheduling, S3-compatible object storage, and provider adapters for LLM, embeddings, ASR, OCR, and authoritative web retrieval.
+  Deployment: Docker-based local and production environments. Keep model and cloud vendors configurable; production deployment must satisfy target-region availability, privacy, and data-residency requirements.
+  Quality: Every critical behavior needs automated tests. Medical safety and document extraction require expert-reviewed golden datasets before family pilot.
+
+rules:
+  proposal:
+    - Include explicit Non-goals, dependencies, rollout assumptions, and breaking-change impact.
+    - Keep capability names stable and kebab-case.
+  specs:
+    - Use RFC 2119 language (MUST, SHOULD, MAY) for normative behavior.
+    - Give every requirement at least one WHEN/THEN scenario; safety, permissions, and failure paths need negative scenarios.
+    - Separate user-visible behavior from implementation choices.
+    - Define provenance, confirmation state, and privacy behavior whenever data is persisted.
+  design:
+    - Cover component boundaries, message flow, data model, APIs/events, provider abstractions, security, privacy, observability, failure handling, deployment, and migration strategy.
+    - State alternatives and trade-offs for consequential decisions.
+    - Do not silently assume unofficial personal-WeChat automation or an unsupported model-provider region.
+  tasks:
+    - Order tasks by dependency and map each task group to one or more capabilities.
+    - Keep each task independently verifiable and normally no larger than one engineering day.
+    - Include tests, fixtures, migrations, operational documentation, and rollout gates; do not leave quality work to a final catch-all task.
+
+operations:
+  apply:
+    guidance:
+      - Implement one task group at a time and update checkboxes only after relevant tests pass.
+      - Preserve privacy boundaries in logs, fixtures, and local development data.
+      - Stop before enabling a production WeChat or model-provider credential unless the environment and account permissions have been verified.
+  archive:
+    guidance:
+      - Record unresolved safety, compliance, and provider decisions in the archived change summary.
