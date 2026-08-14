@@ -62,7 +62,7 @@ function membershipKey(householdId: OpaqueId, memberId: OpaqueId): string {
 }
 
 function addressKey(address: ChannelIdentityAddress): string {
-  return `${address.channel}\u0000${address.accountId}\u0000${address.externalUserId}`;
+  return JSON.stringify([address.channel, address.accountId, address.externalUserId]);
 }
 
 function redemptionKey(invitationId: OpaqueId, identityFingerprint: string): string {

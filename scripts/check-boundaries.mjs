@@ -74,6 +74,13 @@ const knownPackageRules = new Map([
     },
   ],
   [
+    'queue',
+    {
+      allowedPackages: new Set([...foundationPackages, 'db']),
+      reason: 'queue may adapt db outbox ports but may not depend on domain orchestration or apps',
+    },
+  ],
+  [
     'agent',
     {
       allowedPackages: new Set([
@@ -97,6 +104,7 @@ const knownPackageRules = new Map([
         'channels',
         'providers',
         'db',
+        'queue',
         'agent',
       ]),
       reason: 'testkit may compose packages but may not depend on deployable apps',

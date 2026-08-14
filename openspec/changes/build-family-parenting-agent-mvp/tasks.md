@@ -1,3 +1,16 @@
+> P1.1 implementation checkpoint (2026-08-14): PostgreSQL governance/field protection,
+> durable bound/unbound ingress, transactional outbox/reconciliation/consumer-failure,
+> `0007` durable reply/delivery fencing, BullMQ ID-only queues, a deterministic
+> transaction-only processor, an independent authorized sender, a service-only
+> onboarding dispatcher, production API gates, and Aliyun ASR/OCR candidate adapters
+> now have local code/contract tests. `npm run check` is green locally; live suites
+> skip because this workstation has no explicit PostgreSQL/Redis URLs. The preceding
+> GitHub PR #3 passed its configured pgvector/PostgreSQL and Redis live CI, including
+> `0007` and the full PostgreSQL→Redis→Mock delivery loop. Related tasks remain
+> unchecked when their full wording also requires restart recovery, production
+> composition, provider approval, official WeChat, or a complete product flow.
+> `apps/web` is an initialized placeholder directory, sufficient for 2.1 but not 2.6.
+
 ## 1. P0 外部能力与发布门槛确认（wechat-conversation, privacy-operations, safety-triage）
 
 - [ ] 1.1 盘点可用的官方微信账号/应用权限，记录入站类型、异步回复、主动窗口、媒体和回执能力，并形成 `docs/adr/wechat-adapter-selection.md`

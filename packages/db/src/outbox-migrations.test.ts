@@ -28,6 +28,22 @@ const outboxDown = await readFile(
   new URL('../migrations/0002_transactional_outbox.down.sql', import.meta.url),
   'utf8',
 );
+const reconciliationUp = await readFile(
+  new URL('../migrations/0005_outbox_delivery_reconciliation.up.sql', import.meta.url),
+  'utf8',
+);
+const reconciliationDown = await readFile(
+  new URL('../migrations/0005_outbox_delivery_reconciliation.down.sql', import.meta.url),
+  'utf8',
+);
+const consumerFailuresUp = await readFile(
+  new URL('../migrations/0006_outbox_consumer_failures.up.sql', import.meta.url),
+  'utf8',
+);
+const consumerFailuresDown = await readFile(
+  new URL('../migrations/0006_outbox_consumer_failures.down.sql', import.meta.url),
+  'utf8',
+);
 
 function compactSql(sql: string): string {
   return sql.replaceAll(/\s+/g, ' ').trim();
@@ -120,6 +136,8 @@ describe.skipIf(liveDatabaseUrl === undefined)('transactional outbox on PostgreS
       await client.query(`SET search_path TO ${quotedSchema}`);
       await client.query(foundationUp);
       await client.query(outboxUp);
+      await client.query(reconciliationUp);
+      await client.query(consumerFailuresUp);
       await client.query(`INSERT INTO households (id) VALUES ($1), ($2)`, [
         householdId,
         otherHouseholdId,
@@ -188,8 +206,7 @@ describe.skipIf(liveDatabaseUrl === undefined)('transactional outbox on PostgreS
       expect(firstLease[0]).toMatchObject({ eventId, attemptCount: 1 });
       await expireLease(client, eventId);
       await expect(repository.recoverExpiredLeases(householdId, 'conversation')).resolves.toEqual({
-        retryWait: 1,
-        dead: 0,
+        publishUncertain: 1,
       });
 
       const secondLease = await repository.claimBatch({
@@ -218,12 +235,20 @@ describe.skipIf(liveDatabaseUrl === undefined)('transactional outbox on PostgreS
       expect(finalLease[0]).toMatchObject({ eventId, attemptCount: 3 });
       await expireLease(client, eventId);
       await expect(repository.recoverExpiredLeases(householdId, 'conversation')).resolves.toEqual({
-        retryWait: 0,
-        dead: 1,
+        publishUncertain: 1,
       });
-      await expect(repository.listTerminalFailures(householdId)).resolves.toMatchObject([
-        { eventId, status: 'dead', errorCode: 'WORKER_LEASE_EXPIRED' },
+      await expect(repository.listOperatorIssues(householdId)).resolves.toMatchObject([
+        { eventId, status: 'publish_uncertain', errorCode: 'PUBLISH_ACK_UNCERTAIN' },
       ]);
+
+      const unsafeReconciliationDowngrade = await captureDatabaseError(
+        client.query(reconciliationDown),
+      );
+      expect(unsafeReconciliationDowngrade).toMatchObject({ code: '55000' });
+      // The migration owns an explicit transaction. PostgreSQL leaves it
+      // aborted after the fail-closed guard raises, so release its table lock
+      // before continuing this live contract test.
+      await client.query('ROLLBACK');
 
       const documentLease = await repository.claimBatch({
         householdId,
@@ -259,10 +284,12 @@ describe.skipIf(liveDatabaseUrl === undefined)('transactional outbox on PostgreS
       const consumeInput = {
         householdId,
         outboxEventId: eventId,
+        queueName: 'conversation',
+        eventName: 'channel.message.received.v1',
         consumerName: 'profile.projector.v1',
       } as const;
       await expect(
-        consumer.consumeOnce(consumeInput, async (transaction) => {
+        consumer.consumeOnce(consumeInput, async (_event, transaction) => {
           await transaction.query('INSERT INTO synthetic_domain_writes (event_id) VALUES ($1)', [
             eventId,
           ]);
@@ -271,6 +298,11 @@ describe.skipIf(liveDatabaseUrl === undefined)('transactional outbox on PostgreS
       await expect(consumer.consumeOnce(consumeInput, async () => undefined)).resolves.toBe(
         'duplicate',
       );
+      const normalizedEvent = await client.query<{
+        status: string;
+        last_error_code: string | null;
+      }>('SELECT status, last_error_code FROM outbox_events WHERE id = $1', [eventId]);
+      expect(normalizedEvent.rows[0]).toEqual({ status: 'published', last_error_code: null });
 
       const rollbackConsumerName = 'profile.rollback-projector.v1';
       await expect(
@@ -286,6 +318,8 @@ describe.skipIf(liveDatabaseUrl === undefined)('transactional outbox on PostgreS
       );
       expect(rollbackReceipt.rows[0]?.count).toBe('0');
 
+      await client.query(consumerFailuresDown);
+      await client.query(reconciliationDown);
       await client.query(outboxDown);
       await client.query(foundationDown);
       const remaining = await client.query<{ table_name: string }>(

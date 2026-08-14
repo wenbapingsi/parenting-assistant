@@ -127,6 +127,7 @@ export interface DeliverOutboundJobOptions {
   readonly job: MinimalOutboundQueueJob;
   readonly workerId: string;
   readonly leaseMs: number;
+  readonly signal?: AbortSignal;
   readonly now?: () => Date;
 }
 
@@ -438,7 +439,11 @@ export async function deliverOutboundJob(
   const sendRequest = options.ledger.readLeasedMessage(lease, clock());
   let sendResult: ChannelSendResult;
   try {
-    const candidate = ChannelSendResultSchema.safeParse(await options.adapter.send(sendRequest));
+    const candidate = ChannelSendResultSchema.safeParse(
+      await options.adapter.send(sendRequest, {
+        signal: options.signal ?? new AbortController().signal,
+      }),
+    );
     sendResult = candidate.success
       ? candidate.data
       : { status: 'retryable_failure', errorCode: 'ADAPTER_INVALID_RESULT' };

@@ -24,17 +24,41 @@ export async function withTransaction<T>(
   operation: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
+  let releaseError: Error | undefined;
   try {
-    await client.query('BEGIN');
-    const result = await operation(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
+    try {
+      await client.query('BEGIN');
+    } catch (error) {
+      releaseError = connectionFailure(error);
+      throw error;
+    }
+
+    try {
+      const result = await operation(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (transactionError) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        releaseError = connectionFailure(rollbackError);
+        throw new AggregateError(
+          [transactionError, rollbackError],
+          'Database transaction and rollback both failed',
+        );
+      }
+      throw transactionError;
+    }
   } finally {
-    client.release();
+    // pg-pool removes rather than reuses a client when release receives an
+    // error. This is mandatory after BEGIN/ROLLBACK failure because transaction
+    // state is unknown and must never return to the shared pool.
+    client.release(releaseError);
   }
+}
+
+function connectionFailure(error: unknown): Error {
+  return error instanceof Error ? error : new Error('Database connection state is invalid');
 }
 
 export class PgTransactionPort implements TransactionPort {
@@ -104,7 +128,20 @@ export function createPool(connectionString: string): Pool {
     max: 10,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 5_000,
+    // Application transactions must remain shorter than queue leases. These
+    // server/driver bounds prevent an AbortSignal-ignorant query from keeping a
+    // transaction and worker attempt alive indefinitely.
+    statement_timeout: 30_000,
+    query_timeout: 35_000,
+    idle_in_transaction_session_timeout: 45_000,
   });
 }
 
 export * from './outbox.js';
+export * from './outbox-consumer-failures.js';
+export * from './node-field-protector.js';
+export * from './field-protection.js';
+export * from './channel-identity-address-lock.js';
+export * from './household-governance.js';
+export * from './channel-ingress.js';
+export * from './outbound-delivery.js';

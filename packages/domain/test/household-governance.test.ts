@@ -117,6 +117,33 @@ describe('household initialization', () => {
       ),
     ).toMatchObject({ status: 'active' });
   });
+
+  it('rejects control characters before deriving an external identity key', async () => {
+    const services = setup();
+    const base = identity('synthetic-user', services.now());
+
+    await expect(
+      services.service.initializeHousehold({
+        idempotencyKey: 'synthetic-idempotency-key-0001',
+        husbandIdentity: {
+          ...base,
+          address: { ...base.address, accountId: 'synthetic\u0000account' },
+        },
+        wifeIdentity: identity('wife', services.now()),
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+
+    await expect(
+      services.service.initializeHousehold({
+        idempotencyKey: 'synthetic-idempotency-key-0001',
+        husbandIdentity: {
+          ...base,
+          address: { ...base.address, externalUserId: 'synthetic\u001fuser' },
+        },
+        wifeIdentity: identity('wife', services.now()),
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+  });
 });
 
 describe('controlled household invitations', () => {

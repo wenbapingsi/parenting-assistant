@@ -31,6 +31,8 @@ export interface ChannelIdentityProofVerifier {
 }
 
 export type GovernanceApiComposition = Readonly<{
+  /** Production accepts only a composition explicitly backed by PostgreSQL. */
+  durability: 'memory' | 'postgresql';
   service: HouseholdGovernanceService;
   identityProofVerifier: ChannelIdentityProofVerifier;
   authorizeBootstrap(credential: string | undefined): boolean | Promise<boolean>;
@@ -50,6 +52,7 @@ const governanceErrors = {
   403: governanceErrorResponseSchema,
   404: governanceErrorResponseSchema,
   409: governanceErrorResponseSchema,
+  503: governanceErrorResponseSchema,
 } as const;
 
 export async function registerGovernanceRoutes(

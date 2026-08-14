@@ -2,7 +2,7 @@
 
 See `proposal.md` for product motivation and scope. At the time this change was authored, the repository contained only the agreed product visualization and the OpenSpec artifacts; there was no conforming application code or production data to migrate.
 
-Implementation status (2026-08-14): development now follows the TypeScript modular-monorepo design below. The first implemented slice is intentionally limited to synthetic data and a mock text channel. The earlier Python prototype is an unsupported historical artifact: it is not an architecture, contract, product-behavior, or test-oracle input; it is not connected to this slice and must not process real family data. Current requirement-level evidence and remaining gaps are tracked in `../../../docs/implementation-traceability.md`.
+Implementation status (2026-08-14): development now follows the TypeScript modular-monorepo design below. The executable end-to-end slice remains intentionally limited to synthetic data and a mock text channel. P1.1 now includes PostgreSQL governance/field protection, durable bound/unbound ingress, transactional outbox/reconciliation, BullMQ ID-only queues, a deterministic transaction-only processor, durable outbound/delivery fencing, an independent authorized sender, a service-only onboarding dispatcher, production API gates, and Aliyun ASR/OCR candidate adapters. GitHub PR #3 passed the PostgreSQL/Redis live Mock loop, including migration `0007`. This is still not a production composition: official WeChat, real cloud calls, durable model-generation runs, RLS, key rotation, restart/repair evidence, and pediatric sign-off remain absent. The earlier Python prototype is an unsupported historical artifact: it is not an architecture, contract, product-behavior, or test-oracle input; it is not connected to this slice and must not process real family data. Current requirement-level evidence and remaining gaps are tracked in `../../../docs/implementation-traceability.md`.
 
 The implementation has four unusual constraints:
 
@@ -89,6 +89,7 @@ type ChannelCapabilities = {
   outbound: Array<'text' | 'voice' | 'image' | 'link'>;
   supportsAsyncReply: boolean;
   supportsDeliveryReceipt: boolean;
+  supportsIdempotentSend: boolean;
   maxPayloadBytes: number;
   activeWindowPolicy: string;
 };
@@ -239,7 +240,13 @@ Low-risk homogeneous items may be batch-approved. Critical health facts and conf
 
 ### 11. Use transactional scheduling and an outbound message ledger
 
-Plans, reminders, follow-ups, and outbound messages are persisted before queueing. A scheduled trigger creates one `outbound_message` using a stable idempotency key derived from plan/reminder occurrence. Quiet hours and channel windows are evaluated at send time. Sending is a two-step lease-and-record process so worker crashes cannot create duplicate business messages.
+Plans, reminders, follow-ups, and outbound messages are persisted before queueing. A scheduled trigger creates one `outbound_message` using a stable idempotency key derived from its source and purpose. Redis jobs carry only household/outbox IDs; the recipient, binding, adapter route and protected body are loaded from PostgreSQL.
+
+Conversation processing and channel delivery are separate consumers. The conversation consumer may only perform deterministic/local work and database writes inside the receipt transaction; it writes the response, outbound ledger and delivery outbox atomically. Provider or model calls require a later durable run state machine with short transactions around the external call and must never be added to this transaction.
+
+Sending uses `pending/retry_wait → leased → sending → delivered|failed_permanent|blocked|send_uncertain`. Before `sending`, the repository locks and revalidates membership, binding, their version snapshots, source adapter route and household scope, then decrypts the target/body only for the current random fencing token. The sender independently checks the environment, kill switch, exact registered adapter/account/version, message capability, payload limit and active window. Quiet hours and proactive-message consent remain additional gates for their future message kinds.
+
+Exactly-once network delivery is not assumed. A stable provider idempotency key is mandatory for automatic retry. An explicit retryable channel result may create the next delivery outbox in the same transaction as the current receipt; a throw, abort, invalid result, expired `sending` lease, or post-send acknowledgement gap becomes `send_uncertain` and is not blindly retried. Production remains blocked until the official channel's idempotency/status-query behavior and an operator reconciliation runbook are verified.
 
 Proactive categories are separate consents. They are off by default. Safety detection in an active conversation is not treated as a proactive subscription, but broadcasting safety content to other members still follows authorization rules.
 

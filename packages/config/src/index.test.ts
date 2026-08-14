@@ -33,8 +33,40 @@ describe('runtime config', () => {
     );
   });
 
+  it('never treats a mock or unapproved generation provider as production-ready', () => {
+    const mockReport = evaluateStaticReadiness(
+      loadConfig({ NODE_ENV: 'production', GENERATION_PROVIDER: 'mock' }),
+    );
+    const unapprovedReport = evaluateStaticReadiness(
+      loadConfig({
+        NODE_ENV: 'production',
+        GENERATION_PROVIDER: 'openai',
+        OPENAI_API_KEY: 'synthetic-key',
+        OPENAI_MODEL: 'synthetic-model',
+      }),
+    );
+    const approvedReport = evaluateStaticReadiness(
+      loadConfig({
+        NODE_ENV: 'production',
+        GENERATION_PROVIDER: 'openai',
+        OPENAI_API_KEY: 'synthetic-key',
+        OPENAI_MODEL: 'synthetic-model',
+        GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'true',
+        GENERATION_PROVIDER_RETENTION: 'contractual',
+      }),
+    );
+
+    expect(mockReport.checks.find(({ name }) => name === 'generation_provider')?.ready).toBe(false);
+    expect(unapprovedReport.checks.find(({ name }) => name === 'generation_provider')?.ready).toBe(
+      false,
+    );
+    expect(approvedReport.checks.find(({ name }) => name === 'generation_provider')?.ready).toBe(
+      true,
+    );
+  });
+
   it('never exposes configured secret values through feature flags', () => {
-    const secret = 'this-must-never-be-returned';
+    const secret = Buffer.alloc(32, 7).toString('base64url');
     const flags = publicFeatureFlags(
       loadConfig({ NODE_ENV: 'test', OPENAI_API_KEY: secret, FIELD_ENCRYPTION_KEY: secret }),
     );
@@ -66,6 +98,22 @@ describe('runtime config', () => {
     });
 
     expect(config.OPENAI_API_KEY).toBe('synthetic-api-key');
+  });
+
+  it('requires a canonical 32-byte base64url field protection key', () => {
+    const key = Buffer.alloc(32, 9).toString('base64url');
+    expect(loadConfig({ NODE_ENV: 'test', FIELD_ENCRYPTION_KEY: `  ${key}  ` })).toMatchObject({
+      FIELD_ENCRYPTION_KEY: key,
+    });
+    const zeroKey = Buffer.alloc(32).toString('base64url');
+    for (const invalid of [
+      'x',
+      `${key}=`,
+      Buffer.alloc(31).toString('base64url'),
+      `${zeroKey.slice(0, -1)}B`,
+    ]) {
+      expect(() => loadConfig({ NODE_ENV: 'test', FIELD_ENCRYPTION_KEY: invalid })).toThrow();
+    }
   });
 
   it('keeps enabled cloud media providers unready until configuration is complete', () => {

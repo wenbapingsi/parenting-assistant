@@ -3,10 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   IdempotentOutboxConsumer,
+  OutboxEventLoader,
   OutboxIdempotencyConflictError,
   OutboxRepository,
   OutboxValidationError,
   publishAvailable,
+  reconcilePublishedButUnconsumed,
   withTransaction,
   type OutboxLease,
   type TransactionPort,
@@ -91,6 +93,25 @@ describe('transactional outbox repository', () => {
     ]);
   });
 
+  it('canonicalizes canonically-equivalent Unicode keys by code unit, not locale', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [storedRow()], rowCount: 1 });
+    const repository = new OutboxRepository({ query });
+    const composed = '\u00e9';
+    const decomposed = 'e\u0301';
+
+    await repository.enqueue(eventInput({ [composed]: 'composed', [decomposed]: 'decomposed' }));
+    await repository.enqueue(eventInput({ [decomposed]: 'decomposed', [composed]: 'composed' }));
+
+    const calls = query.mock.calls as unknown as ReadonlyArray<
+      readonly [sql: string, parameters: readonly unknown[]]
+    >;
+    const firstParameters = calls[0]?.[1];
+    const secondParameters = calls[1]?.[1];
+    expect(firstParameters?.[8]).toBe('{"é":"decomposed","é":"composed"}');
+    expect(secondParameters?.[8]).toBe(firstParameters?.[8]);
+    expect(secondParameters?.[7]).toBe(firstParameters?.[7]);
+  });
+
   it('returns an identical prior event but rejects an idempotency collision', async () => {
     const matchingFingerprint = 'c8479e3ee50534cb67d8c517a2bf942b7a2e0b69429e373d14543e56c6d0dddf';
     const query = vi
@@ -157,7 +178,9 @@ describe('transactional outbox repository', () => {
     });
 
     expect(claimed).toEqual([lease({ attemptCount: 2 })]);
-    expect(query.mock.calls[0]?.[0]).toContain("status IN ('pending', 'retry_wait')");
+    expect(query.mock.calls[0]?.[0]).toContain(
+      "status IN ('pending', 'publish_uncertain', 'retry_wait')",
+    );
     expect(query.mock.calls[0]?.[0]).toContain('FOR UPDATE SKIP LOCKED');
     expect(query.mock.calls[0]?.[0]).toContain('attempt_count < max_attempts');
     expect(query.mock.calls[0]?.[1]).toEqual([
@@ -170,20 +193,23 @@ describe('transactional outbox repository', () => {
     ]);
   });
 
-  it('recovers expired leases into retry or dead without exposing payloads', async () => {
+  it('recovers every expired publisher lease as uncertain without exposing payloads', async () => {
     const query = vi.fn().mockResolvedValue({
-      rows: [{ status: 'retry_wait' }, { status: 'dead' }, { status: 'retry_wait' }],
+      rows: [
+        { status: 'publish_uncertain' },
+        { status: 'publish_uncertain' },
+        { status: 'publish_uncertain' },
+      ],
       rowCount: 3,
     });
     const repository = new OutboxRepository({ query });
 
     await expect(repository.recoverExpiredLeases(householdId, 'document')).resolves.toEqual({
-      retryWait: 2,
-      dead: 1,
+      publishUncertain: 3,
     });
     const sql = String(query.mock.calls[0]?.[0]);
-    expect(sql).toContain("attempt_count >= max_attempts THEN 'dead'");
-    expect(sql).toContain("last_error_code = 'WORKER_LEASE_EXPIRED'");
+    expect(sql).toContain("status = 'publish_uncertain'");
+    expect(sql).toContain("last_error_code = 'PUBLISH_ACK_UNCERTAIN'");
     expect(sql).not.toContain('payload');
   });
 
@@ -213,6 +239,7 @@ describe('transactional outbox repository', () => {
     expect(acknowledgeSql).toContain('leased_until > clock_timestamp()');
     const failureSql = String(query.mock.calls[1]?.[0]);
     expect(failureSql).toContain("WHEN $5 = 'permanent' THEN 'failed_permanent'");
+    expect(failureSql).toContain("WHEN $5 = 'uncertain' THEN 'publish_uncertain'");
     expect(failureSql).toContain("attempt_count >= max_attempts THEN 'dead'");
     expect(failureSql).not.toContain('payload');
   });
@@ -238,7 +265,7 @@ describe('transactional outbox repository', () => {
     });
     const repository = new OutboxRepository({ query });
 
-    const failures = await repository.listTerminalFailures(householdId);
+    const failures = await repository.listOperatorIssues(householdId);
 
     expect(failures[0]).toMatchObject({
       householdId,
@@ -246,14 +273,93 @@ describe('transactional outbox repository', () => {
       errorCode: 'UNSUPPORTED_FILE',
     });
     expect(query.mock.calls[0]?.[0]).not.toContain('payload');
+    expect(query.mock.calls[0]?.[0]).toContain("status = 'published'");
     expect(query.mock.calls[0]?.[1]).toEqual([householdId, 50]);
+  });
+
+  it('claims published jobs only when the expected consumer receipt is absent', async () => {
+    const query = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          id: eventId,
+          household_id: householdId,
+          queue_name: 'conversation',
+          event_name: 'channel.message.received.v1',
+          attempt_count: 1,
+          max_attempts: 3,
+          lease_owner: 'outbox.reconciler',
+          lease_token: 'a'.repeat(64),
+          leased_until: '2026-08-14T03:01:00.000Z',
+        },
+      ],
+      rowCount: 1,
+    });
+    const repository = new OutboxRepository({ query });
+    const olderThan = new Date('2026-08-14T02:55:00.000Z');
+
+    await expect(
+      repository.claimPublishedWithoutConsumption({
+        householdId,
+        queueName: 'conversation',
+        consumerName: 'conversation.consumer.v1',
+        workerId: 'outbox.reconciler',
+        olderThan,
+        limit: 7,
+        leaseMs: 20_000,
+        maxReconciliations: 4,
+      }),
+    ).resolves.toEqual([lease({ leaseOwner: 'outbox.reconciler' })]);
+
+    const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).toContain("event.status = 'published'");
+    expect(sql).toContain('NOT EXISTS');
+    expect(sql).toContain('outbox_consumptions');
+    expect(sql).toContain('outbox_consumer_failures');
+    expect(sql).toContain("failure.status = 'dead'");
+    expect(sql).toContain('FOR UPDATE OF event SKIP LOCKED');
+    expect(sql).not.toContain('event.payload');
+    expect(query.mock.calls[0]?.[1]).toEqual([
+      householdId,
+      'conversation',
+      olderThan,
+      4,
+      'conversation.consumer.v1',
+      7,
+      'outbox.reconciler',
+      expect.stringMatching(/^[0-9a-f]{64}$/),
+      20_000,
+    ]);
+  });
+
+  it('flags exhausted receipt reconciliation without making a late job unconsumable', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [], rowCount: 2 });
+    const repository = new OutboxRepository({ query });
+
+    await expect(
+      repository.flagPublishedReconciliationExhausted({
+        householdId,
+        queueName: 'conversation',
+        consumerName: 'conversation.consumer.v1',
+        workerId: 'outbox.reconciler',
+        olderThan: now,
+      }),
+    ).resolves.toBe(2);
+
+    const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).not.toContain("SET status = 'failed_permanent'");
+    expect(sql).toContain("last_error_code = 'CONSUMER_RECEIPT_MISSING'");
+    expect(sql).toContain("last_error_code IS DISTINCT FROM 'CONSUMER_RECEIPT_MISSING'");
+    expect(sql).toContain('NOT EXISTS');
+    expect(sql).toContain('outbox_consumer_failures');
+    expect(sql).toContain('FOR UPDATE OF event SKIP LOCKED');
+    expect(sql).not.toContain('payload');
   });
 });
 
 describe('outbox publisher', () => {
   it('puts only opaque IDs on the queue and accepts queue-level duplicate acknowledgement', async () => {
     const repository = new OutboxRepository({ query: vi.fn() });
-    vi.spyOn(repository, 'recoverExpiredLeases').mockResolvedValue({ retryWait: 1, dead: 0 });
+    vi.spyOn(repository, 'recoverExpiredLeases').mockResolvedValue({ publishUncertain: 1 });
     vi.spyOn(repository, 'claimBatch').mockResolvedValue([
       lease(),
       lease({ eventId: '00000000-0000-7000-8000-000000000004' }),
@@ -282,11 +388,13 @@ describe('outbox publisher', () => {
     expect(JSON.stringify(publish.mock.calls)).not.toContain('messageId');
   });
 
-  it('uses a finite retry transition and never copies an exception message into failure metadata', async () => {
+  it('records ambiguous queue acceptance without copying exception details', async () => {
     const repository = new OutboxRepository({ query: vi.fn() });
-    vi.spyOn(repository, 'recoverExpiredLeases').mockResolvedValue({ retryWait: 0, dead: 0 });
+    vi.spyOn(repository, 'recoverExpiredLeases').mockResolvedValue({ publishUncertain: 0 });
     vi.spyOn(repository, 'claimBatch').mockResolvedValue([lease()]);
-    const recordFailure = vi.spyOn(repository, 'recordFailure').mockResolvedValue('retry_wait');
+    const recordFailure = vi
+      .spyOn(repository, 'recordFailure')
+      .mockResolvedValue('publish_uncertain');
     const publish = vi.fn().mockRejectedValue(new Error('sensitive child message appeared here'));
 
     const result = await publishAvailable({
@@ -299,11 +407,11 @@ describe('outbox publisher', () => {
       baseRetryDelayMs: 2_000,
     });
 
-    expect(result.retryWait).toBe(1);
+    expect(result.publishUncertain).toBe(1);
     expect(recordFailure.mock.calls[0]?.[1]).toEqual({
-      kind: 'retryable',
-      errorCode: 'QUEUE_PUBLISH_EXCEPTION',
-      operatorSafeSummary: 'Queue publisher returned an unclassified exception',
+      kind: 'uncertain',
+      errorCode: 'QUEUE_PUBLISH_UNCERTAIN',
+      operatorSafeSummary: 'Queue acceptance could not be confirmed',
     });
     expect(recordFailure.mock.calls[0]?.[2]).toEqual(new Date('2026-08-14T03:00:02.000Z'));
     expect(JSON.stringify(recordFailure.mock.calls)).not.toContain('sensitive child');
@@ -311,7 +419,7 @@ describe('outbox publisher', () => {
 
   it('leaves a queue-accepted event for lease recovery when acknowledgement storage fails', async () => {
     const repository = new OutboxRepository({ query: vi.fn() });
-    vi.spyOn(repository, 'recoverExpiredLeases').mockResolvedValue({ retryWait: 0, dead: 0 });
+    vi.spyOn(repository, 'recoverExpiredLeases').mockResolvedValue({ publishUncertain: 0 });
     vi.spyOn(repository, 'claimBatch').mockResolvedValue([lease()]);
     vi.spyOn(repository, 'markPublished').mockRejectedValue(new Error('database unavailable'));
     const recordFailure = vi.spyOn(repository, 'recordFailure');
@@ -327,9 +435,112 @@ describe('outbox publisher', () => {
     expect(result).toMatchObject({ claimed: 1, leaseLost: 1, retryWait: 0 });
     expect(recordFailure).not.toHaveBeenCalled();
   });
+
+  it('re-publishes a lost Redis job with the original ID and no event payload', async () => {
+    const repository = new OutboxRepository({ query: vi.fn() });
+    vi.spyOn(repository, 'flagPublishedReconciliationExhausted').mockResolvedValue(1);
+    vi.spyOn(repository, 'claimPublishedWithoutConsumption').mockResolvedValue([lease()]);
+    vi.spyOn(repository, 'markPublished').mockResolvedValue(true);
+    const publish = vi.fn().mockResolvedValue({ outcome: 'published' });
+
+    const result = await reconcilePublishedButUnconsumed({
+      repository,
+      queue: { publish },
+      householdId,
+      queueName: 'conversation',
+      consumerName: 'conversation.consumer.v1',
+      workerId: 'outbox.reconciler',
+      olderThan: new Date('2026-08-14T02:55:00.000Z'),
+    });
+
+    expect(result).toEqual({
+      claimed: 1,
+      republished: 1,
+      duplicate: 0,
+      leaseLost: 0,
+      publishFailed: 0,
+      exhausted: 1,
+    });
+    expect(publish).toHaveBeenCalledWith('conversation', {
+      id: eventId,
+      type: 'channel.message.received.v1',
+      payload: { householdId, outboxEventId: eventId },
+    });
+    expect(JSON.stringify(publish.mock.calls)).not.toContain('messageId');
+  });
 });
 
 describe('transaction and idempotent-consumer boundaries', () => {
+  it('loads and integrity-checks the event payload only inside an explicit household scope', async () => {
+    const query = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          id: eventId,
+          household_id: householdId,
+          queue_name: 'conversation',
+          event_name: 'channel.message.received.v1',
+          aggregate_type: 'inbound_event',
+          aggregate_id: aggregateId,
+          payload: { messageId: 'msg-1' },
+          payload_fingerprint: 'c8479e3ee50534cb67d8c517a2bf942b7a2e0b69429e373d14543e56c6d0dddf',
+          status: 'published',
+        },
+      ],
+      rowCount: 1,
+    });
+    const loader = new OutboxEventLoader({ query });
+
+    await expect(
+      loader.load({
+        householdId,
+        outboxEventId: eventId,
+        queueName: 'conversation',
+        eventName: 'channel.message.received.v1',
+      }),
+    ).resolves.toEqual({
+      id: eventId,
+      householdId,
+      queueName: 'conversation',
+      eventName: 'channel.message.received.v1',
+      aggregateType: 'inbound_event',
+      aggregateId,
+      payload: { messageId: 'msg-1' },
+    });
+    expect(query.mock.calls[0]?.[0]).toContain("status IN ('publishing', 'published'");
+    expect(query.mock.calls[0]?.[0]).toContain('FOR UPDATE');
+    expect(query.mock.calls[0]?.[1]).toEqual([
+      householdId,
+      eventId,
+      'conversation',
+      'channel.message.received.v1',
+    ]);
+
+    query.mockResolvedValueOnce({
+      rows: [
+        {
+          id: eventId,
+          household_id: householdId,
+          queue_name: 'conversation',
+          event_name: 'channel.message.received.v1',
+          aggregate_type: 'inbound_event',
+          aggregate_id: aggregateId,
+          payload: { messageId: 'tampered' },
+          payload_fingerprint: '0'.repeat(64),
+          status: 'published',
+        },
+      ],
+      rowCount: 1,
+    });
+    await expect(
+      loader.load({
+        householdId,
+        outboxEventId: eventId,
+        queueName: 'conversation',
+        eventName: 'channel.message.received.v1',
+      }),
+    ).rejects.toThrow('integrity');
+  });
+
   it('rolls back and releases the PostgreSQL client when a transactional write fails', async () => {
     const commands: string[] = [];
     const query = vi.fn(async (sql: string) => {
@@ -354,18 +565,45 @@ describe('transaction and idempotent-consumer boundaries', () => {
   it('commits a consumer receipt with handler writes and retries after handler rollback', async () => {
     let receiptCommitted = false;
     let domainWrites = 0;
+    const statusUpdates: string[] = [];
     const transactions: TransactionPort = {
       async withTransaction(operation) {
         let receiptInTransaction = receiptCommitted;
         let writesInTransaction = domainWrites;
         const transaction = {
           query: vi.fn(async (sql: string) => {
+            if (sql.includes('FROM outbox_events')) {
+              return {
+                rows: [
+                  {
+                    id: eventId,
+                    household_id: householdId,
+                    queue_name: 'conversation',
+                    event_name: 'channel.message.received.v1',
+                    aggregate_type: 'inbound_event',
+                    aggregate_id: aggregateId,
+                    payload: { messageId: 'msg-1' },
+                    payload_fingerprint:
+                      'c8479e3ee50534cb67d8c517a2bf942b7a2e0b69429e373d14543e56c6d0dddf',
+                    status: 'published',
+                  },
+                ],
+                rowCount: 1,
+              };
+            }
             if (sql.includes('INSERT INTO outbox_consumptions')) {
               if (receiptInTransaction) {
                 return { rows: [], rowCount: 0 };
               }
               receiptInTransaction = true;
               return { rows: [], rowCount: 1 };
+            }
+            if (sql.includes('UPDATE outbox_events')) {
+              statusUpdates.push(sql);
+              return { rows: [], rowCount: 1 };
+            }
+            if (sql.includes('DELETE FROM outbox_consumer_failures')) {
+              return { rows: [], rowCount: 0 };
             }
             writesInTransaction += 1;
             return { rows: [], rowCount: 1 };
@@ -381,11 +619,13 @@ describe('transaction and idempotent-consumer boundaries', () => {
     const input = {
       householdId,
       outboxEventId: eventId,
+      queueName: 'conversation',
+      eventName: 'channel.message.received.v1',
       consumerName: 'profile.projector.v1',
     } as const;
 
     await expect(
-      consumer.consumeOnce(input, async (transaction) => {
+      consumer.consumeOnce(input, async (_event, transaction) => {
         await transaction.query('UPDATE synthetic_domain_state SET version = version + 1');
         throw new Error('simulated crash');
       }),
@@ -394,12 +634,16 @@ describe('transaction and idempotent-consumer boundaries', () => {
     expect(domainWrites).toBe(0);
 
     await expect(
-      consumer.consumeOnce(input, async (transaction) => {
+      consumer.consumeOnce(input, async (_event, transaction) => {
         await transaction.query('UPDATE synthetic_domain_state SET version = version + 1');
       }),
     ).resolves.toBe('processed');
     await expect(consumer.consumeOnce(input, async () => undefined)).resolves.toBe('duplicate');
     expect(receiptCommitted).toBe(true);
     expect(domainWrites).toBe(1);
+    expect(statusUpdates).toHaveLength(2);
+    expect(statusUpdates[0]).toContain(
+      "status IN ('publishing', 'published', 'publish_uncertain')",
+    );
   });
 });

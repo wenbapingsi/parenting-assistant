@@ -17,7 +17,13 @@ export type JsonValue = JsonPrimitive | readonly JsonValue[] | JsonObject;
 export type JsonObject = Readonly<{ [key: string]: JsonValue }>;
 
 export type OutboxStatus =
-  'pending' | 'publishing' | 'published' | 'retry_wait' | 'dead' | 'failed_permanent';
+  | 'pending'
+  | 'publishing'
+  | 'published'
+  | 'publish_uncertain'
+  | 'retry_wait'
+  | 'dead'
+  | 'failed_permanent';
 
 export class OutboxValidationError extends Error {
   readonly code = 'OUTBOX_VALIDATION_FAILED';
@@ -91,8 +97,14 @@ export interface ClaimOutboxOptions {
   readonly leaseMs?: number;
 }
 
+export interface ClaimPublishedReconciliationOptions extends ClaimOutboxOptions {
+  readonly consumerName: string;
+  readonly olderThan: Date;
+  readonly maxReconciliations?: number;
+}
+
 export interface OutboxFailure {
-  readonly kind: 'retryable' | 'permanent';
+  readonly kind: 'retryable' | 'uncertain' | 'permanent';
   readonly errorCode: string;
   /** Must be an operator-safe category summary, never an exception or payload excerpt. */
   readonly operatorSafeSummary: string;
@@ -100,8 +112,7 @@ export interface OutboxFailure {
 }
 
 export interface RecoveredLeaseCount {
-  readonly retryWait: number;
-  readonly dead: number;
+  readonly publishUncertain: number;
 }
 
 export interface OperatorVisibleOutboxFailure {
@@ -109,7 +120,7 @@ export interface OperatorVisibleOutboxFailure {
   readonly householdId: string;
   readonly queueName: string;
   readonly eventName: string;
-  readonly status: 'dead' | 'failed_permanent';
+  readonly status: 'published' | 'publish_uncertain' | 'dead' | 'failed_permanent';
   readonly attemptCount: number;
   readonly maxAttempts: number;
   readonly errorCode: string | undefined;
@@ -155,13 +166,25 @@ interface OperatorFailureRow {
   readonly household_id: string;
   readonly queue_name: string;
   readonly event_name: string;
-  readonly status: 'dead' | 'failed_permanent';
+  readonly status: 'published' | 'publish_uncertain' | 'dead' | 'failed_permanent';
   readonly attempt_count: number;
   readonly max_attempts: number;
   readonly last_error_code: string | null;
   readonly last_error_summary: string | null;
   readonly last_failed_at: Date | string | null;
   readonly updated_at: Date | string;
+}
+
+interface ConsumableEventRow {
+  readonly id: string;
+  readonly household_id: string;
+  readonly queue_name: string;
+  readonly event_name: string;
+  readonly aggregate_type: string;
+  readonly aggregate_id: string;
+  readonly payload: unknown;
+  readonly payload_fingerprint: string;
+  readonly status: OutboxStatus;
 }
 
 /**
@@ -225,13 +248,13 @@ export class OutboxRepository {
     assertPattern(queueName, QUEUE_NAME_PATTERN, 'queueName');
     const recovered = await this.db.query<StatusRow>(
       `UPDATE outbox_events
-       SET status = CASE WHEN attempt_count >= max_attempts THEN 'dead' ELSE 'retry_wait' END,
+       SET status = 'publish_uncertain',
            available_at = clock_timestamp(),
            lease_owner = NULL,
            lease_token = NULL,
            leased_until = NULL,
-           last_error_code = 'WORKER_LEASE_EXPIRED',
-           last_error_summary = 'Worker lease expired before acknowledgement',
+           last_error_code = 'PUBLISH_ACK_UNCERTAIN',
+           last_error_summary = 'Publisher lease expired before durable acknowledgement',
            last_failed_at = clock_timestamp(),
            updated_at = clock_timestamp()
        WHERE household_id = $1
@@ -241,16 +264,7 @@ export class OutboxRepository {
        RETURNING status`,
       [scope, queueName],
     );
-    let retryWait = 0;
-    let dead = 0;
-    for (const row of recovered.rows) {
-      if (row.status === 'dead') {
-        dead += 1;
-      } else if (row.status === 'retry_wait') {
-        retryWait += 1;
-      }
-    }
-    return Object.freeze({ retryWait, dead });
+    return Object.freeze({ publishUncertain: recovered.rowCount ?? recovered.rows.length });
   }
 
   async claimBatch(options: ClaimOutboxOptions): Promise<readonly OutboxLease[]> {
@@ -262,7 +276,7 @@ export class OutboxRepository {
          FROM outbox_events
          WHERE household_id = $1
            AND queue_name = $2
-           AND status IN ('pending', 'retry_wait')
+           AND status IN ('pending', 'publish_uncertain', 'retry_wait')
            AND available_at <= clock_timestamp()
            AND attempt_count < max_attempts
          ORDER BY available_at, created_at, id
@@ -293,6 +307,125 @@ export class OutboxRepository {
     return Object.freeze(claimed.rows.map(mapLease));
   }
 
+  /**
+   * Reclaims rows which PostgreSQL recorded as published but whose expected
+   * consumer receipt is still absent after a grace period. The stable outbox ID
+   * remains the queue job ID, so a Redis loss can be repaired without creating a
+   * second logical job.
+   */
+  async claimPublishedWithoutConsumption(
+    options: ClaimPublishedReconciliationOptions,
+  ): Promise<readonly OutboxLease[]> {
+    const normalized = normalizeReconciliationOptions(options);
+    const leaseToken = randomBytes(32).toString('hex');
+    const claimed = await this.db.query<LeaseRow>(
+      `WITH candidates AS (
+         SELECT event.id
+         FROM outbox_events AS event
+         WHERE event.household_id = $1
+           AND event.queue_name = $2
+           AND event.status = 'published'
+           AND event.published_at <= $3
+           AND event.reconciliation_attempt_count < $4
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumptions AS consumption
+             WHERE consumption.household_id = event.household_id
+               AND consumption.outbox_event_id = event.id
+               AND consumption.consumer_name = $5
+           )
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumer_failures AS failure
+             WHERE failure.household_id = event.household_id
+               AND failure.outbox_event_id = event.id
+               AND failure.consumer_name = $5
+               AND failure.status = 'dead'
+           )
+         ORDER BY event.published_at, event.id
+         FOR UPDATE OF event SKIP LOCKED
+         LIMIT $6
+       )
+       UPDATE outbox_events AS event
+       SET status = 'publishing',
+           published_at = NULL,
+           lease_owner = $7,
+           lease_token = $8,
+           leased_until = clock_timestamp() + ($9::integer * interval '1 millisecond'),
+           reconciliation_attempt_count = event.reconciliation_attempt_count + 1,
+           last_reconciled_at = clock_timestamp(),
+           updated_at = clock_timestamp()
+       FROM candidates
+       WHERE event.id = candidates.id
+       RETURNING event.id, event.household_id, event.queue_name, event.event_name,
+                 event.attempt_count, event.max_attempts, event.lease_owner,
+                 event.lease_token, event.leased_until`,
+      [
+        normalized.householdId,
+        normalized.queueName,
+        normalized.olderThan,
+        normalized.maxReconciliations,
+        normalized.consumerName,
+        normalized.limit,
+        normalized.workerId,
+        leaseToken,
+        normalized.leaseMs,
+      ],
+    );
+    return Object.freeze(claimed.rows.map(mapLease));
+  }
+
+  async flagPublishedReconciliationExhausted(
+    options: ClaimPublishedReconciliationOptions,
+  ): Promise<number> {
+    const normalized = normalizeReconciliationOptions(options);
+    const failed = await this.db.query(
+      `WITH candidates AS (
+         SELECT event.id
+         FROM outbox_events AS event
+         WHERE event.household_id = $1
+           AND event.queue_name = $2
+           AND event.status = 'published'
+           AND event.published_at <= $3
+           AND event.reconciliation_attempt_count >= $4
+           AND event.last_error_code IS DISTINCT FROM 'CONSUMER_RECEIPT_MISSING'
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumptions AS consumption
+             WHERE consumption.household_id = event.household_id
+               AND consumption.outbox_event_id = event.id
+               AND consumption.consumer_name = $5
+           )
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumer_failures AS failure
+             WHERE failure.household_id = event.household_id
+               AND failure.outbox_event_id = event.id
+               AND failure.consumer_name = $5
+           )
+         ORDER BY event.published_at, event.id
+         FOR UPDATE OF event SKIP LOCKED
+         LIMIT $6
+       )
+       UPDATE outbox_events AS event
+       SET last_error_code = 'CONSUMER_RECEIPT_MISSING',
+           last_error_summary = 'Published queue job exhausted receipt reconciliation',
+           last_failed_at = clock_timestamp(),
+           updated_at = clock_timestamp()
+       FROM candidates
+       WHERE event.id = candidates.id`,
+      [
+        normalized.householdId,
+        normalized.queueName,
+        normalized.olderThan,
+        normalized.maxReconciliations,
+        normalized.consumerName,
+        normalized.limit,
+      ],
+    );
+    return failed.rowCount ?? 0;
+  }
+
   async markPublished(lease: OutboxLease): Promise<boolean> {
     validateLease(lease);
     const result = await this.db.query(
@@ -303,6 +436,7 @@ export class OutboxRepository {
            leased_until = NULL,
            last_error_code = NULL,
            last_error_summary = NULL,
+           last_failed_at = NULL,
            published_at = clock_timestamp(),
            updated_at = clock_timestamp()
        WHERE household_id = $1
@@ -328,11 +462,13 @@ export class OutboxRepository {
       `UPDATE outbox_events
        SET status = CASE
              WHEN $5 = 'permanent' THEN 'failed_permanent'
+             WHEN $5 = 'uncertain' THEN 'publish_uncertain'
              WHEN attempt_count >= max_attempts THEN 'dead'
              ELSE 'retry_wait'
            END,
            available_at = CASE
-             WHEN $5 = 'retryable' AND attempt_count < max_attempts
+             WHEN $5 IN ('retryable', 'uncertain')
+               AND ($5 = 'uncertain' OR attempt_count < max_attempts)
                THEN GREATEST($8::timestamptz, clock_timestamp())
              ELSE available_at
            END,
@@ -364,7 +500,7 @@ export class OutboxRepository {
     return result.rows[0]?.status;
   }
 
-  async listTerminalFailures(
+  async listOperatorIssues(
     householdId: string,
     limit = 50,
   ): Promise<readonly OperatorVisibleOutboxFailure[]> {
@@ -375,7 +511,12 @@ export class OutboxRepository {
       `SELECT id, household_id, queue_name, event_name, status, attempt_count,
               max_attempts, last_error_code, last_error_summary, last_failed_at, updated_at
        FROM outbox_events
-       WHERE household_id = $1 AND status IN ('dead', 'failed_permanent')
+       WHERE household_id = $1
+         AND (
+           status IN ('dead', 'failed_permanent')
+           OR (status = 'publish_uncertain' AND attempt_count >= max_attempts)
+           OR (status = 'published' AND last_error_code = 'CONSUMER_RECEIPT_MISSING')
+         )
        ORDER BY updated_at DESC, id DESC
        LIMIT $2`,
       [scope, normalizedLimit],
@@ -422,11 +563,34 @@ export interface PublishAvailableResult {
   readonly claimed: number;
   readonly published: number;
   readonly duplicate: number;
+  readonly publishUncertain: number;
   readonly retryWait: number;
   readonly dead: number;
   readonly failedPermanent: number;
   readonly leaseLost: number;
   readonly recovered: RecoveredLeaseCount;
+}
+
+export interface ReconcilePublishedOptions {
+  readonly repository: OutboxRepository;
+  readonly queue: OutboxQueuePort;
+  readonly householdId: string;
+  readonly queueName: string;
+  readonly consumerName: string;
+  readonly workerId: string;
+  readonly olderThan: Date;
+  readonly limit?: number;
+  readonly leaseMs?: number;
+  readonly maxReconciliations?: number;
+}
+
+export interface ReconcilePublishedResult {
+  readonly claimed: number;
+  readonly republished: number;
+  readonly duplicate: number;
+  readonly leaseLost: number;
+  readonly publishFailed: number;
+  readonly exhausted: number;
 }
 
 /**
@@ -465,6 +629,7 @@ export async function publishAvailable(
   const counters = {
     published: 0,
     duplicate: 0,
+    publishUncertain: 0,
     retryWait: 0,
     dead: 0,
     failedPermanent: 0,
@@ -473,14 +638,7 @@ export async function publishAvailable(
 
   await Promise.all(
     claimed.map(async (lease) => {
-      const job: MinimalOutboxQueueJob = Object.freeze({
-        id: lease.eventId,
-        type: lease.eventName,
-        payload: Object.freeze({
-          householdId: lease.householdId,
-          outboxEventId: lease.eventId,
-        }),
-      });
+      const job = outboxQueueJob(lease);
       let published: OutboxQueuePublishResult;
       try {
         published = await options.queue.publish(lease.queueName, job);
@@ -503,6 +661,8 @@ export async function publishAvailable(
           counters.leaseLost += 1;
         } else if (status === 'retry_wait') {
           counters.retryWait += 1;
+        } else if (status === 'publish_uncertain') {
+          counters.publishUncertain += 1;
         } else if (status === 'dead') {
           counters.dead += 1;
         } else if (status === 'failed_permanent') {
@@ -532,10 +692,138 @@ export async function publishAvailable(
   return Object.freeze({ claimed: claimed.length, ...counters, recovered });
 }
 
+/**
+ * Repairs the durable-published/ephemeral-queue failure window. This is not a
+ * replacement for normal publication: run it after a conservative grace period
+ * and map each queue to the consumer that commits its PostgreSQL receipt.
+ */
+export async function reconcilePublishedButUnconsumed(
+  options: ReconcilePublishedOptions,
+): Promise<ReconcilePublishedResult> {
+  const claimOptions: ClaimPublishedReconciliationOptions = {
+    householdId: options.householdId,
+    queueName: options.queueName,
+    consumerName: options.consumerName,
+    workerId: options.workerId,
+    olderThan: options.olderThan,
+    ...(options.limit === undefined ? {} : { limit: options.limit }),
+    ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
+    ...(options.maxReconciliations === undefined
+      ? {}
+      : { maxReconciliations: options.maxReconciliations }),
+  };
+  const exhausted = await options.repository.flagPublishedReconciliationExhausted(claimOptions);
+  const claimed = await options.repository.claimPublishedWithoutConsumption(claimOptions);
+  const counters = { republished: 0, duplicate: 0, leaseLost: 0, publishFailed: 0 };
+
+  await Promise.all(
+    claimed.map(async (lease) => {
+      const job = outboxQueueJob(lease);
+      let published: OutboxQueuePublishResult;
+      try {
+        published = await options.queue.publish(lease.queueName, job);
+        if (published.outcome !== 'published' && published.outcome !== 'duplicate') {
+          throw new OutboxValidationError('queue publisher returned an invalid outcome');
+        }
+      } catch {
+        counters.publishFailed += 1;
+        const status = await options.repository.recordFailure(
+          lease,
+          {
+            kind: 'uncertain',
+            errorCode: 'QUEUE_RECONCILIATION_FAILED',
+            operatorSafeSummary: 'Queue reconciliation could not publish the stable job ID',
+          },
+          new Date(),
+        );
+        if (status === undefined) counters.leaseLost += 1;
+        return;
+      }
+
+      try {
+        const acknowledged = await options.repository.markPublished(lease);
+        if (!acknowledged) {
+          counters.leaseLost += 1;
+        } else if (published.outcome === 'duplicate') {
+          counters.duplicate += 1;
+        } else {
+          counters.republished += 1;
+        }
+      } catch {
+        counters.leaseLost += 1;
+      }
+    }),
+  );
+
+  return Object.freeze({ claimed: claimed.length, ...counters, exhausted });
+}
+
 export interface ConsumeOutboxOnceInput {
   readonly householdId: string;
   readonly outboxEventId: string;
+  readonly queueName: string;
+  readonly eventName: string;
   readonly consumerName: string;
+}
+
+export interface ConsumableOutboxEvent {
+  readonly id: string;
+  readonly householdId: string;
+  readonly queueName: string;
+  readonly eventName: string;
+  readonly aggregateType: string;
+  readonly aggregateId: string;
+  readonly payload: JsonObject;
+}
+
+export type LoadConsumableOutboxEventInput = Readonly<{
+  householdId: string;
+  outboxEventId: string;
+  queueName: string;
+  eventName: string;
+}>;
+
+/** Loads sensitive event metadata inside the consumer's authorized transaction. */
+export class OutboxEventLoader {
+  constructor(private readonly db: Queryable) {}
+
+  async load(input: LoadConsumableOutboxEventInput): Promise<ConsumableOutboxEvent> {
+    const scope = requireHouseholdScope(input.householdId);
+    assertUuidV7(scope, 'householdId');
+    assertUuidV7(input.outboxEventId, 'outboxEventId');
+    assertPattern(input.queueName, QUEUE_NAME_PATTERN, 'queueName');
+    assertPattern(input.eventName, EVENT_NAME_PATTERN, 'eventName');
+    const result = await this.db.query<ConsumableEventRow>(
+      `SELECT id, household_id, queue_name, event_name, aggregate_type, aggregate_id,
+              payload, payload_fingerprint, status
+       FROM outbox_events
+       WHERE household_id = $1
+         AND id = $2
+         AND queue_name = $3
+         AND event_name = $4
+         AND status IN ('publishing', 'published', 'publish_uncertain')
+       FOR UPDATE`,
+      [scope, input.outboxEventId, input.queueName, input.eventName],
+    );
+    const row = result.rows[0];
+    if (row === undefined) {
+      throw new OutboxValidationError('outbox event is unavailable in the authorized household');
+    }
+    const payload = parseJsonObject(row.payload);
+    const fingerprint = createHash('sha256').update(canonicalizeJson(payload)).digest('hex');
+    if (fingerprint !== row.payload_fingerprint) {
+      throw new OutboxValidationError('outbox event payload integrity check failed');
+    }
+    return Object.freeze({
+      id: row.id,
+      householdId: row.household_id,
+      queueName: row.queue_name,
+      eventName: row.event_name,
+      aggregateType: row.aggregate_type,
+      aggregateId: row.aggregate_id,
+      payload: Object.freeze(payload),
+    });
+  }
 }
 
 export type ConsumeOutboxOnceResult = 'processed' | 'duplicate';
@@ -550,14 +838,25 @@ export class IdempotentOutboxConsumer {
 
   async consumeOnce(
     input: ConsumeOutboxOnceInput,
-    handler: (transaction: Queryable) => Promise<void>,
+    handler: (event: ConsumableOutboxEvent, transaction: Queryable) => Promise<void>,
   ): Promise<ConsumeOutboxOnceResult> {
     const householdId = requireHouseholdScope(input.householdId);
     assertUuidV7(householdId, 'householdId');
     assertUuidV7(input.outboxEventId, 'outboxEventId');
+    assertPattern(input.queueName, QUEUE_NAME_PATTERN, 'queueName');
+    assertPattern(input.eventName, EVENT_NAME_PATTERN, 'eventName');
     assertPattern(input.consumerName, CONSUMER_NAME_PATTERN, 'consumerName');
 
     return this.transactions.withTransaction(async (transaction) => {
+      // This validation is intentionally inseparable from first-time receipt
+      // insertion. A caller cannot acknowledge an arbitrary outbox ID without
+      // proving its household, route, status and payload integrity.
+      const event = await new OutboxEventLoader(transaction).load({
+        householdId,
+        outboxEventId: input.outboxEventId,
+        queueName: input.queueName,
+        eventName: input.eventName,
+      });
       const receipt = await transaction.query(
         `INSERT INTO outbox_consumptions (household_id, outbox_event_id, consumer_name)
          VALUES ($1, $2, $3)
@@ -565,11 +864,64 @@ export class IdempotentOutboxConsumer {
         [householdId, input.outboxEventId, input.consumerName],
       );
       if (receipt.rowCount !== 1) {
+        await clearConsumerFailure(
+          transaction,
+          householdId,
+          input.outboxEventId,
+          input.consumerName,
+        );
+        await normalizeConsumedOutboxStatus(transaction, householdId, input.outboxEventId);
         return 'duplicate';
       }
-      await handler(transaction);
+      await handler(event, transaction);
+      await clearConsumerFailure(transaction, householdId, input.outboxEventId, input.consumerName);
+      await normalizeConsumedOutboxStatus(transaction, householdId, input.outboxEventId);
       return 'processed';
     });
+  }
+}
+
+async function clearConsumerFailure(
+  transaction: Queryable,
+  householdId: string,
+  outboxEventId: string,
+  consumerName: string,
+): Promise<void> {
+  const result = await transaction.query(
+    `DELETE FROM outbox_consumer_failures
+     WHERE household_id = $1
+       AND outbox_event_id = $2
+       AND consumer_name = $3`,
+    [householdId, outboxEventId, consumerName],
+  );
+  if (result.rowCount !== null && result.rowCount > 1) {
+    throw new OutboxValidationError('consumer failure cleanup was not uniquely scoped');
+  }
+}
+
+async function normalizeConsumedOutboxStatus(
+  transaction: Queryable,
+  householdId: string,
+  outboxEventId: string,
+): Promise<void> {
+  const result = await transaction.query(
+    `UPDATE outbox_events
+     SET status = 'published',
+         published_at = COALESCE(published_at, clock_timestamp()),
+         lease_owner = NULL,
+         lease_token = NULL,
+         leased_until = NULL,
+         last_error_code = NULL,
+         last_error_summary = NULL,
+         last_failed_at = NULL,
+         updated_at = clock_timestamp()
+     WHERE household_id = $1
+       AND id = $2
+       AND status IN ('publishing', 'published', 'publish_uncertain')`,
+    [householdId, outboxEventId],
+  );
+  if (result.rowCount !== null && result.rowCount > 1) {
+    throw new OutboxValidationError('outbox consumption status update was not uniquely scoped');
   }
 }
 
@@ -630,6 +982,35 @@ function normalizeClaimOptions(options: ClaimOutboxOptions): Required<ClaimOutbo
   });
 }
 
+function normalizeReconciliationOptions(
+  options: ClaimPublishedReconciliationOptions,
+): Required<ClaimPublishedReconciliationOptions> {
+  const claim = normalizeClaimOptions(options);
+  assertPattern(options.consumerName, CONSUMER_NAME_PATTERN, 'consumerName');
+  return Object.freeze({
+    ...claim,
+    consumerName: options.consumerName,
+    olderThan: validDate(options.olderThan, 'olderThan'),
+    maxReconciliations: boundedInteger(
+      options.maxReconciliations ?? 3,
+      1,
+      10,
+      'maxReconciliations',
+    ),
+  });
+}
+
+function outboxQueueJob(lease: OutboxLease): MinimalOutboxQueueJob {
+  return Object.freeze({
+    id: lease.eventId,
+    type: lease.eventName,
+    payload: Object.freeze({
+      householdId: lease.householdId,
+      outboxEventId: lease.eventId,
+    }),
+  });
+}
+
 function validateLease(lease: OutboxLease): void {
   const householdId = requireHouseholdScope(lease.householdId);
   assertUuidV7(householdId, 'householdId');
@@ -649,7 +1030,11 @@ function validateLease(lease: OutboxLease): void {
 }
 
 function validateFailure(failure: OutboxFailure): void {
-  if (failure.kind !== 'retryable' && failure.kind !== 'permanent') {
+  if (
+    failure.kind !== 'retryable' &&
+    failure.kind !== 'uncertain' &&
+    failure.kind !== 'permanent'
+  ) {
     throw new OutboxValidationError('failure kind is invalid');
   }
   assertPattern(failure.errorCode, ERROR_CODE_PATTERN, 'errorCode');
@@ -748,13 +1133,59 @@ function canonicalizeJson(value: JsonValue, seen: WeakSet<object> = new WeakSet(
     if (prototype !== Object.prototype && prototype !== null) {
       throw new OutboxValidationError('payload objects must be plain JSON objects');
     }
-    const entries = Object.entries(value).sort(([left], [right]) => left.localeCompare(right));
+    const entries = Object.entries(value).sort(([left], [right]) =>
+      left < right ? -1 : left > right ? 1 : 0,
+    );
     return `{${entries
       .map(([key, item]) => `${JSON.stringify(key)}:${canonicalizeJson(item, seen)}`)
       .join(',')}}`;
   } finally {
     seen.delete(value);
   }
+}
+
+function parseJsonObject(value: unknown): JsonObject {
+  if (!isJsonObject(value)) {
+    throw new OutboxValidationError('outbox event payload is not a valid JSON object');
+  }
+  // PostgreSQL's JSON parser owns this object. Clone through canonical JSON so
+  // callers cannot mutate driver-owned nested structures after validation.
+  const cloned: unknown = JSON.parse(canonicalizeJson(value));
+  if (!isJsonObject(cloned)) {
+    throw new OutboxValidationError('outbox event payload is not a valid JSON object');
+  }
+  return cloned;
+}
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return isRecord(value) && Object.values(value).every((item) => isJsonValue(item, new WeakSet()));
+}
+
+function isJsonValue(value: unknown, seen: WeakSet<object>): value is JsonValue {
+  if (
+    value === null ||
+    typeof value === 'boolean' ||
+    typeof value === 'string' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  ) {
+    return true;
+  }
+  if (typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.every((item) => isJsonValue(item, seen));
+    }
+    return isRecord(value) && Object.values(value).every((item) => isJsonValue(item, seen));
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value) as object | null;
+  return prototype === Object.prototype || prototype === null;
 }
 
 function toIsoTimestamp(value: Date | string, field: string): string {
@@ -809,10 +1240,24 @@ function retryDelayMs(
   return Math.min(maximumDelayMs, baseDelayMs * 2 ** Math.max(0, attemptCount - 1));
 }
 
-function defaultFailureClassifier(): OutboxFailure {
+function defaultFailureClassifier(error: unknown): OutboxFailure {
+  const code = safeErrorCode(error);
+  if (code === 'QUEUE_JOB_ID_CONFLICT' || code === 'QUEUE_JOB_CONTRACT_INVALID') {
+    return Object.freeze({
+      kind: 'permanent',
+      errorCode: code,
+      operatorSafeSummary: 'Queue rejected the canonical outbox job identity',
+    });
+  }
   return Object.freeze({
-    kind: 'retryable',
-    errorCode: 'QUEUE_PUBLISH_EXCEPTION',
-    operatorSafeSummary: 'Queue publisher returned an unclassified exception',
+    kind: 'uncertain',
+    errorCode: 'QUEUE_PUBLISH_UNCERTAIN',
+    operatorSafeSummary: 'Queue acceptance could not be confirmed',
   });
+}
+
+function safeErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const code = (error as Readonly<{ code?: unknown }>).code;
+  return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : undefined;
 }

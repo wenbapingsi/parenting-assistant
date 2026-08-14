@@ -58,6 +58,7 @@ export const ChannelCapabilitiesSchema = z
       .refine(uniqueKinds, 'Outbound capabilities must not contain duplicates'),
     supportsAsyncReply: z.boolean(),
     supportsDeliveryReceipt: z.boolean(),
+    supportsIdempotentSend: z.boolean(),
     maxPayloadBytes: z
       .number()
       .int()

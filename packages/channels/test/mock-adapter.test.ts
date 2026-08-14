@@ -4,10 +4,14 @@ import { StandardInboundEventSchema, type RawInboundRequest } from '../src/contr
 import { ChannelError } from '../src/errors.js';
 import {
   createMockWebhookSignature,
+  InMemoryMockTransport,
   MOCK_SIGNATURE_HEADERS,
   MockChannelAdapter,
 } from '../src/mock-adapter.js';
-import { assertChannelAdapterAllowed } from '../src/runtime-policy.js';
+import {
+  assertChannelAdapterAllowed,
+  assertChannelAdapterRouteAllowed,
+} from '../src/runtime-policy.js';
 
 const SECRET = 'test-only-secret-at-least-16-bytes';
 const NOW = new Date('2026-08-14T02:00:00.000Z');
@@ -146,6 +150,28 @@ describe('MockChannelAdapter', () => {
       expect(JSON.stringify(error)).not.toContain(sensitiveText);
     }
   });
+
+  it('does not enter the transport when the required send signal is already aborted', async () => {
+    const transport = new InMemoryMockTransport();
+    const adapter = new MockChannelAdapter({ secret: SECRET, transport });
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      adapter.send(
+        {
+          outboundMessageId: 'outmsg_0123456789abcdef0123456789abcdef',
+          idempotencyKey: 'channel.reply.v1.0123456789abcdef',
+          accountId: 'family-test-account',
+          externalUserId: 'member-001',
+          kind: 'text',
+          text: '合成回复',
+        },
+        { signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ code: 'CHANNEL_SEND_ABORTED' });
+    expect(transport.getAttemptCount('channel.reply.v1.0123456789abcdef')).toBe(0);
+  });
 });
 
 describe('production adapter policy', () => {
@@ -186,6 +212,38 @@ describe('production adapter policy', () => {
         'production',
       ),
     ).not.toThrow();
+  });
+
+  it('binds delivery to the persisted adapter route and declared capability', () => {
+    const mock = new MockChannelAdapter({ secret: SECRET });
+
+    expect(() =>
+      assertChannelAdapterRouteAllowed(mock, {
+        adapterId: mock.id,
+        channel: mock.channel,
+        kind: 'text',
+        environment: 'test',
+        requireIdempotentSend: true,
+      }),
+    ).not.toThrow();
+    const routeMismatch = captureChannelError(() =>
+      assertChannelAdapterRouteAllowed(mock, {
+        adapterId: 'another-adapter',
+        channel: mock.channel,
+        kind: 'text',
+        environment: 'test',
+      }),
+    );
+    expect(routeMismatch.code).toBe('CHANNEL_ADAPTER_ROUTE_MISMATCH');
+    const unsupported = captureChannelError(() =>
+      assertChannelAdapterRouteAllowed(mock, {
+        adapterId: mock.id,
+        channel: mock.channel,
+        kind: 'voice',
+        environment: 'test',
+      }),
+    );
+    expect(unsupported.code).toBe('CHANNEL_CAPABILITY_UNSUPPORTED');
   });
 });
 

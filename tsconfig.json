@@ -9,6 +9,7 @@
     { "path": "packages/channels" },
     { "path": "packages/providers" },
     { "path": "packages/db" },
+    { "path": "packages/queue" },
     { "path": "packages/agent" },
     { "path": "packages/testkit" },
     { "path": "apps/api" },
