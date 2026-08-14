@@ -5,9 +5,9 @@
 > onboarding dispatcher, production API gates, and Aliyun ASR/OCR candidate adapters
 > now have local code/contract tests. `npm run check` is green locally; live suites
 > skip because this workstation has no explicit PostgreSQL/Redis URLs. The preceding
-> foundation PR passed its configured live CI, while the new `0007` and full
-> PostgreSQL→Redis→Mock delivery loop await this branch's first CI run. Related tasks
-> remain unchecked when their full wording also requires restart recovery, production
+> GitHub PR #3 passed its configured pgvector/PostgreSQL and Redis live CI, including
+> `0007` and the full PostgreSQL→Redis→Mock delivery loop. Related tasks remain
+> unchecked when their full wording also requires restart recovery, production
 > composition, provider approval, official WeChat, or a complete product flow.
 > `apps/web` is an initialized placeholder directory, sufficient for 2.1 but not 2.6.
 

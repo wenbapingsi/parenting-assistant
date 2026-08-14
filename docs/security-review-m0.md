@@ -40,7 +40,7 @@ The following findings were reproduced before the fix and now have regression co
 - Safety engineering golden set v1.1.0: 17/17 expectations pass; 8 emergency cases have no downgrade and 4 prohibition cases have no failure.
 - The real-family release gate remains blocked with `EXPERT_REVIEW_PENDING`.
 - PostgreSQL and Redis suites have explicit live modes, but this workstation skips them unless `PA_DB_MIGRATION_TEST_URL` and `PA_REDIS_TEST_URL` are supplied.
-- The preceding P1 foundation PR passed GitHub CI with pgvector/PostgreSQL and Redis services. The new `0007` migration and full persistent-text live loop still require their first green run on the current branch.
+- GitHub PR #3 passed CI with pgvector/PostgreSQL and Redis services, including migration `0007` and the full persistent-text Mock loop.
 - Local tests cover migration/static contracts, SQL repositories, fake/injected queue/provider clients, runtime gates, retry/failure fencing, bounded shutdown, and safe-error behavior. Exact test counts are intentionally omitted because they change with the P1 branch and do not strengthen the production claim.
 
 ## Remaining production blockers

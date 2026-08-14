@@ -41,7 +41,7 @@ P1 当前已有以下可独立测试、尚未完成生产接线的基础切片�
 - `SpeechProvider`、`OcrProvider` 及阿里云 NLS/OCR 候选适配器已经实现 fail-closed、超时、严格输出解析和净化错误测试；测试全部使用 injected transport/client，没有真实凭证、live 云调用或真实家庭数据审批，API/worker 也尚未组合这些适配器。
 - 本地 compose 声明 PostgreSQL/pgvector、Redis 和私有 S3-compatible object storage，`packages/testkit` 提供语音关键数字、合成报告、知识冲突和多成员私聊语料；这些仅是合成本地开发资产，不是基础设施联通或恢复演练证据。
 
-本机没有提供 `PA_DB_MIGRATION_TEST_URL` 或 `PA_REDIS_TEST_URL`，因此本轮新增的完整持久闭环 live 用例在本机明确跳过。此前 P1 基座 PR 已在 GitHub CI 的 pgvector/PostgreSQL 与 Redis services 上通过；新增 `0007` 与跨队列闭环仍须由本分支 CI 首次验证。此外还没有官方微信验证、真实阿里云调用、RLS/生产数据库角色、密钥轮换、production composition、重启/网络分区演练或儿科专家签署。上述任一缺口都不能用 mock/SQL 静态测试替代。
+本机没有提供 `PA_DB_MIGRATION_TEST_URL` 或 `PA_REDIS_TEST_URL`，因此本轮新增的完整持久闭环 live 用例在本机明确跳过。GitHub PR #3 已在 pgvector/PostgreSQL 与 Redis services 上通过 `0007` 和跨队列 Mock 闭环验证。此外还没有官方微信验证、真实阿里云调用、RLS/生产数据库角色、密钥轮换、production composition、重启/网络分区演练或儿科专家签署。上述任一缺口都不能用 mock/SQL 静态测试替代。
 
 当前已覆盖的基础能力包括：
 

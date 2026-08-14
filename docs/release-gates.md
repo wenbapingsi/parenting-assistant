@@ -20,7 +20,7 @@ Passing the development gate never implies that real family data or production o
 
 The P1 repositories, deterministic processor, authorized mock sender, and onboarding dispatcher do not close these blockers. Before production composition is allowed, the project also needs:
 
-- a green CI run for the new `0007` PostgreSQL migration and full PostgreSQL→Redis→processor→delivery Mock loop, followed by process/Redis restart, network-partition, and recovery evidence;
+- process/Redis restart, network-partition, expired-sender, and recovery evidence beyond the green `0007` PostgreSQL→Redis→processor→delivery Mock CI loop;
 - a reviewed default production composition; the implemented deterministic processor and independent sender are available only as explicit components while the default worker remains fail-closed;
 - an operator runbook and approved repair path for `send_uncertain`; unknown channel outcomes are intentionally not retried automatically;
 - PostgreSQL RLS/production role separation and an approved encryption keyring/rotation path (the current field protector is single-key only);
