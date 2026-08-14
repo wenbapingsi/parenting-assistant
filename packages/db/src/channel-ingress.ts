@@ -274,14 +274,17 @@ export class PgTextWebhookIngress {
     await expectOne(
       transaction.query(
         `INSERT INTO inbound_events
-          (id, household_id, message_id, channel, account_id, external_event_id,
-           payload_hash, received_at, processing_status, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'accepted', $9)`,
+          (id, household_id, message_id, channel, adapter_id, adapter_version,
+           account_id, external_event_id, payload_hash, received_at,
+           processing_status, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'accepted', $11)`,
         [
           inboundEventId,
           binding.household_id,
           messageId,
           event.channel,
+          event.adapterId,
+          event.schemaVersion,
           fingerprints.account,
           fingerprints.externalEvent,
           fingerprints.payload,
@@ -388,9 +391,10 @@ export class PgTextWebhookIngress {
         `INSERT INTO onboarding_outbound_messages
           (id, channel, address_fingerprint, account_id_ciphertext,
            target_external_user_id_ciphertext, template_key, template_version,
-           idempotency_key, status, version, attempt_count, available_at, created_at)
+           idempotency_key, status, version, attempt_count, adapter_id, adapter_version,
+           available_at, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-                 'pending', 1, 0, $9, $9)`,
+                 'pending', 1, 0, $9, $10, $11, $11, $11)`,
         [
           onboardingId,
           event.channel,
@@ -400,6 +404,8 @@ export class PgTextWebhookIngress {
           ONBOARDING_TEMPLATE_KEY,
           ONBOARDING_TEMPLATE_VERSION,
           `onboarding.v1.${onboardingId}`,
+          event.adapterId,
+          event.schemaVersion,
           createdAt,
         ],
       ),

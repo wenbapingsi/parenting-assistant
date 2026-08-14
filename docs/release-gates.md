@@ -18,13 +18,13 @@ Passing the development gate never implies that real family data or production o
 - A qualified pediatric reviewer owns the safety policy and golden set; every emergency and medication-prohibition case passes.
 - Negative authorization, private-member isolation, webhook replay, idempotency, deletion, log scanning, backup/restore, and signed-object access tests pass.
 
-The P1 repositories and adapters do not close these blockers. Before production composition is allowed, the project also needs:
+The P1 repositories, deterministic processor, authorized mock sender, and onboarding dispatcher do not close these blockers. Before production composition is allowed, the project also needs:
 
-- an actual green live PostgreSQL/Redis CI run plus restart/recovery evidence;
-- a production conversation processor that writes response, outbound message, and delivery outbox state transactionally, followed by an independent authorized delivery worker;
-- an onboarding dispatcher that cannot disclose household data to unbound identities;
+- a green CI run for the new `0007` PostgreSQL migration and full PostgreSQL→Redis→processor→delivery Mock loop, followed by process/Redis restart, network-partition, and recovery evidence;
+- a reviewed default production composition; the implemented deterministic processor and independent sender are available only as explicit components while the default worker remains fail-closed;
+- an operator runbook and approved repair path for `send_uncertain`; unknown channel outcomes are intentionally not retried automatically;
 - PostgreSQL RLS/production role separation and an approved encryption keyring/rotation path (the current field protector is single-key only);
-- a reviewed migration path for non-empty databases, because governance migration `0003` is bootstrap-only.
+- a reviewed migration path for non-empty databases, because governance migration `0003` and durable-delivery migration `0007` are bootstrap/empty-boundary only.
 
 ## Default-off capabilities
 

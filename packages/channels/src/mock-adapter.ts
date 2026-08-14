@@ -93,6 +93,7 @@ export class MockChannelAdapter implements ChannelAdapter {
       outbound: ['text'],
       supportsAsyncReply: true,
       supportsDeliveryReceipt: true,
+      supportsIdempotentSend: true,
       maxPayloadBytes,
       activeWindowPolicy: 'mock-always-open',
     });
@@ -169,7 +170,13 @@ export class MockChannelAdapter implements ChannelAdapter {
     return Object.freeze(event.data);
   }
 
-  async send(request: OutboundSendRequest): Promise<ChannelSendResult> {
+  async send(
+    request: OutboundSendRequest,
+    options: Readonly<{ signal: AbortSignal }>,
+  ): Promise<ChannelSendResult> {
+    if (options.signal.aborted) {
+      throw new ChannelError('CHANNEL_SEND_ABORTED', 'Mock channel send was aborted');
+    }
     const parsed = OutboundSendRequestSchema.safeParse(request);
     if (!parsed.success) {
       return { status: 'permanent_failure', errorCode: 'INVALID_OUTBOUND_PAYLOAD' };
@@ -183,7 +190,11 @@ export class MockChannelAdapter implements ChannelAdapter {
     ) {
       return { status: 'permanent_failure', errorCode: 'PAYLOAD_TOO_LARGE' };
     }
-    return ChannelSendResultSchema.parse(await this.#transport.send(parsed.data));
+    const result = await this.#transport.send(parsed.data);
+    if (options.signal.aborted) {
+      throw new ChannelError('CHANNEL_SEND_ABORTED', 'Mock channel send was aborted');
+    }
+    return ChannelSendResultSchema.parse(result);
   }
 }
 

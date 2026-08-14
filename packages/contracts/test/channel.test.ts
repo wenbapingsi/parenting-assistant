@@ -106,6 +106,7 @@ describe('channel contracts', () => {
       outbound: ['text'],
       supportsAsyncReply: true,
       supportsDeliveryReceipt: false,
+      supportsIdempotentSend: true,
       maxPayloadBytes: 1_000_000,
       activeWindowPolicy: 'reply within 48 hours',
     } as const;

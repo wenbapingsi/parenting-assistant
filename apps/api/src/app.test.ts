@@ -299,6 +299,7 @@ function verifiedProductionAdapter(): ChannelAdapter {
       outbound: ['text'],
       supportsAsyncReply: true,
       supportsDeliveryReceipt: false,
+      supportsIdempotentSend: true,
       maxPayloadBytes: 256 * 1024,
       activeWindowPolicy: 'synthetic test policy',
     },

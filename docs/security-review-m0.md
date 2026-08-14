@@ -1,7 +1,7 @@
-# M0 security review with P1 foundation addendum
+# M0 security review with P1.1 durable text addendum
 
 - Review date: 2026-08-14
-- Scope: synthetic mock-text vertical slice plus separately tested, uncomposed P1 persistence/queue foundations
+- Scope: synthetic mock-text vertical slice plus explicit P1.1 PostgreSQL/Redis deterministic text-loop components
 - Production status: blocked
 
 ## Resolved findings
@@ -28,28 +28,34 @@ The following findings were reproduced before the fix and now have regression co
 - Migrations `0005`/`0006` add publish-uncertain/published-but-unconsumed reconciliation and PostgreSQL-authoritative consumer failure/repair state. BullMQ jobs remain ID-only, use the outbox ID as `jobId`, and retain only fixed failure categories.
 - The worker package defaults to the transactional conversation consumer boundary. It grants a processor only validated IDs, one PostgreSQL transaction, and an `AbortSignal`; the legacy class that performs direct delivery is available only through an explicit legacy subpath.
 - Production API webhook and governance requests now pass static configuration, declared durability, and bounded/single-flight runtime probes before business services. Governance requires PostgreSQL durability and returns a fixed 503 before identity verification or service execution when database/field protection is unavailable.
+- Migration `0007` persists the authenticated adapter ID/version, recipient membership/binding versions, encrypted delivery targets, keyed business/content fingerprints, stable outbox IDs, random lease fencing, delivery attempts, and explicit `blocked`/`send_uncertain` outcomes. It refuses non-empty message boundaries instead of inventing upgrade data.
+- `PgDeterministicReplyWriter` writes the response message, outbound ledger and delivery outbox in the same transaction as the consumption receipt. The processor performs only local deterministic safety/fallback work and has no provider or channel capability.
+- The independent authorized sender derives its route and recipient from PostgreSQL, locks in the order outbox → membership → binding → outbound, rechecks active versions before decrypting, requires an exact allowlisted adapter/account/version plus idempotent-send/window capability, and treats throw/abort/invalid result as outcome-unknown rather than blindly retrying.
+- Expired `leased` work can be retried, while expired `sending` work becomes `send_uncertain`. Failure metadata accepts only fixed code/summary pairs and rejects provider-specific text until a dedicated allowlist exists.
+- The unbound onboarding dispatcher can claim only service-only fixed-template rows. It exposes no household/member/body field, rechecks whether the identity became bound before starting a send, and uses the same route, capability, fencing and uncertain-result rules.
 
 ## Verification evidence
 
-- `npm run check` is the required integrated gate for repository checks, format, typecheck, lint, build, tests, and OpenSpec strict validation. The P1 branch must record its final local/remote result separately; this document does not infer it from targeted package tests.
+- `npm run check` passed locally for repository checks, format, typecheck, lint, build, tests, and OpenSpec strict validation. Live PostgreSQL/Redis cases were explicitly skipped because this workstation has neither URL configured.
 - Safety engineering golden set v1.1.0: 17/17 expectations pass; 8 emergency cases have no downgrade and 4 prohibition cases have no failure.
 - The real-family release gate remains blocked with `EXPERT_REVIEW_PENDING`.
 - PostgreSQL and Redis suites have explicit live modes, but this workstation skips them unless `PA_DB_MIGRATION_TEST_URL` and `PA_REDIS_TEST_URL` are supplied.
-- PR CI is configured with pgvector/PostgreSQL and Redis services and plans to pass both live-test variables. This is configuration evidence only until the first remote CI run actually succeeds.
+- The preceding P1 foundation PR passed GitHub CI with pgvector/PostgreSQL and Redis services. The new `0007` migration and full persistent-text live loop still require their first green run on the current branch.
 - Local tests cover migration/static contracts, SQL repositories, fake/injected queue/provider clients, runtime gates, retry/failure fencing, bounded shutdown, and safe-error behavior. Exact test counts are intentionally omitted because they change with the P1 branch and do not strengthen the production claim.
 
 ## Remaining production blockers
 
 - No official WeChat adapter or real provider is approved, live-tested, or composed. Aliyun NLS/OCR code and injected-client tests are not cloud validation.
-- Core Agent/product decisions remain in-memory. PostgreSQL governance, durable ingress, outbox/reconciliation and BullMQ adapters exist, but no production conversation processor→delivery outbox→independent channel sender is composed.
+- Core Agent/product decisions remain in-memory. P1.1 intentionally uses only deterministic safety/fallback replies; there is no durable generation-run workflow, retrieval, context assembly or model result persistence.
 - Identity governance has PostgreSQL schema/repository and encrypted external-identity lookup, but `0003` is bootstrap-only and refuses non-empty foundations. There is no reviewed upgrade path, real WeChat proof issuer, Agent/worker resolver composition, or live cross-process revocation evidence.
-- Unbound ingress writes an onboarding ledger, but there is no onboarding dispatcher. It must not be described as a delivered join message.
+- The onboarding dispatcher exists only as an explicit service component with a fixed local template; it is not wired into the default production worker and has no official-channel evidence.
 - `NodeAes256GcmFieldProtector` is a single-key prototype without key IDs, a keyring, rotation, or historical-key decryption. Critical health-field protection is also incomplete.
 - Composite household integrity does not constitute PostgreSQL RLS or production role separation; both remain unimplemented.
-- The safe transactional worker is only a boundary/factory. There is no production processor, delivery outbox consumer, outbound authorization re-resolution, PostgreSQL query cancellation, or restart/data-loss runbook.
+- The transactional processor and authorized delivery consumer now exist, but the default production worker remains deliberately uncomposed. PostgreSQL drivers do not yet bind `AbortSignal` to query cancellation, and there is no restart/data-loss/uncertain-repair runbook.
 - The local compose and synthetic corpus are development assets only; they do not prove that PostgreSQL, Redis, or object storage was started, migrated, restored, or secured for production.
 - No official WeChat or real Alibaba Cloud call has run. Provider code/injected tests do not prove region, retention, cost, credential, or upstream-cancellation behavior.
-- Real-channel idempotency, lease-expiry/restart races, deletion, backup/restore, signed-object authorization, and CI live-service execution still require evidence.
+- Official-channel idempotency/status lookup, lease-expiry across real process restarts, deletion, backup/restore, signed-object authorization, and the current branch's live-service execution still require evidence.
+- Migration `0007`, like `0003`, is fail-closed for non-empty affected tables; a staged production upgrade/backfill procedure does not exist.
 - The family retention policy and pediatric expert review/sign-off are not complete.
 
 Until these blockers are closed, only synthetic local data is permitted. Health answers, real outbound delivery, proactive messages, voice, OCR, and web retrieval remain disabled.
