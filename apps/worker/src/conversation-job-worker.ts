@@ -1,12 +1,32 @@
-import type { TrustedTextRuntime } from '@parenting-assistant/agent';
+import type {
+  ChannelAdapter,
+  ChannelRuntimeEnvironment,
+  DeliveryRunResult,
+  MinimalInboundOutboxJob,
+  MinimalOutboundQueueJob,
+  OutboundLedgerRecord,
+} from '@parenting-assistant/channels';
 
-/**
- * Derive the contracts from TrustedTextRuntime so this application layer cannot
- * drift from the agent/channel boundary that it coordinates.
- */
-export type MinimalInboundOutboxJob = Parameters<TrustedTextRuntime['processInboundJob']>[0];
-export type WorkerChannelAdapter = Parameters<TrustedTextRuntime['deliver']>[0];
-export type WorkerChannelEnvironment = NonNullable<Parameters<TrustedTextRuntime['deliver']>[2]>;
+export type { MinimalInboundOutboxJob } from '@parenting-assistant/channels';
+export type WorkerChannelAdapter = ChannelAdapter;
+export type WorkerChannelEnvironment = ChannelRuntimeEnvironment;
+
+export interface ConversationRuntimePort {
+  readonly inboundStore: Readonly<{
+    getOutboxJob(jobId: string): MinimalInboundOutboxJob | undefined;
+  }>;
+  readonly outboundLedger: Readonly<{
+    getRecord(outboundMessageId: string): OutboundLedgerRecord | undefined;
+  }>;
+  processInboundJob(
+    job: MinimalInboundOutboxJob,
+  ): Promise<Readonly<{ duplicate: boolean; outboundJob: MinimalOutboundQueueJob }>>;
+  deliver(
+    adapter: WorkerChannelAdapter,
+    job: MinimalOutboundQueueJob,
+    environment: WorkerChannelEnvironment,
+  ): Promise<DeliveryRunResult>;
+}
 
 type ProcessingFailureCode =
   | 'INVALID_INBOUND_JOB_SHAPE'
@@ -88,7 +108,7 @@ export type ConversationJobRunResult =
 export type ChannelAdapterResolver = (adapterId: string) => WorkerChannelAdapter | undefined;
 
 export type ConversationJobWorkerOptions = Readonly<{
-  runtime: TrustedTextRuntime;
+  runtime: ConversationRuntimePort;
   resolveAdapter: ChannelAdapterResolver;
   environment: WorkerChannelEnvironment;
 }>;
@@ -100,9 +120,13 @@ export type ConversationJobWorkerOptions = Readonly<{
  * runtime from its authorized repositories, and no response text is returned
  * in this job result. In-flight jobs with the same canonical outbox ID are
  * serialized so concurrent redelivery cannot race the model or channel send.
+ *
+ * @deprecated Offline/test-only reference. This class calls channel delivery
+ * directly and must never be composed by the production worker. Production
+ * code must use the package's default transactional consumer entry point.
  */
 export class ConversationJobWorker {
-  readonly #runtime: TrustedTextRuntime;
+  readonly #runtime: ConversationRuntimePort;
   readonly #resolveAdapter: ChannelAdapterResolver;
   readonly #environment: WorkerChannelEnvironment;
   readonly #inFlight = new Map<string, Promise<ConversationJobRunResult>>();
@@ -157,7 +181,7 @@ export class ConversationJobWorker {
       };
     }
 
-    let processed: Awaited<ReturnType<TrustedTextRuntime['processInboundJob']>>;
+    let processed: Awaited<ReturnType<ConversationRuntimePort['processInboundJob']>>;
     try {
       processed = await this.#runtime.processInboundJob(job);
     } catch {
@@ -191,7 +215,7 @@ export class ConversationJobWorker {
       };
     }
 
-    let delivery: Awaited<ReturnType<TrustedTextRuntime['deliver']>>;
+    let delivery: Awaited<ReturnType<ConversationRuntimePort['deliver']>>;
     try {
       delivery = await this.#runtime.deliver(adapter, processed.outboundJob, this.#environment);
     } catch {

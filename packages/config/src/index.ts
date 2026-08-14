@@ -6,6 +6,15 @@ const booleanString = z
   .transform((value) => value === 'true');
 
 const optionalSecret = z.string().trim().min(1).optional();
+const optionalFieldEncryptionKey = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9_-]{43}$/u, 'Expected an unpadded 32-byte base64url key')
+  .refine(
+    (value) => Buffer.from(value, 'base64url').toString('base64url') === value,
+    'Expected a canonical base64url key',
+  )
+  .optional();
 
 export const RuntimeConfigSchema = z
   .object({
@@ -21,7 +30,7 @@ export const RuntimeConfigSchema = z
     OBJECT_STORAGE_BUCKET: z.string().min(1).optional(),
     OBJECT_STORAGE_ACCESS_KEY: optionalSecret,
     OBJECT_STORAGE_SECRET_KEY: optionalSecret,
-    FIELD_ENCRYPTION_KEY: optionalSecret,
+    FIELD_ENCRYPTION_KEY: optionalFieldEncryptionKey,
     MOCK_CHANNEL_SECRET: z.string().min(16).default('local-synthetic-secret-change-me'),
     WECHAT_ADAPTER: z.enum(['mock', 'official']).default('mock'),
     WECHAT_PRODUCTION_VERIFIED: booleanString,
@@ -32,6 +41,10 @@ export const RuntimeConfigSchema = z
     OCR_ENABLED: booleanString,
     WEB_RETRIEVAL_ENABLED: booleanString,
     GENERATION_PROVIDER: z.enum(['mock', 'openai', 'minimax', 'glm']).default('mock'),
+    GENERATION_PROVIDER_RETENTION: z
+      .enum(['unreviewed', 'none', 'contractual'])
+      .default('unreviewed'),
+    GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: booleanString,
     OPENAI_API_KEY: optionalSecret,
     OPENAI_MODEL: z.string().min(1).optional(),
     ASR_PROVIDER: z.enum(['mock', 'aliyun']).default('mock'),
@@ -80,10 +93,13 @@ export function evaluateStaticReadiness(config: RuntimeConfig): ReadinessReport 
     !config.WECHAT_OUTBOUND_ENABLED ||
     (config.WECHAT_ADAPTER === 'official' && config.WECHAT_PRODUCTION_VERIFIED);
   const modelReady =
-    config.GENERATION_PROVIDER === 'mock' ||
+    (config.GENERATION_PROVIDER === 'mock' && !production) ||
     (config.GENERATION_PROVIDER === 'openai' &&
       present(config.OPENAI_API_KEY) &&
-      present(config.OPENAI_MODEL));
+      present(config.OPENAI_MODEL) &&
+      (!production ||
+        (config.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA &&
+          config.GENERATION_PROVIDER_RETENTION !== 'unreviewed')));
   const objectStorageReady =
     !production ||
     (present(config.OBJECT_STORAGE_ENDPOINT) &&

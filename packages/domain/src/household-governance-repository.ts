@@ -24,6 +24,11 @@ export class HouseholdGovernanceRepositoryConflictError extends Error {
 /**
  * Persistence operations are transaction-scoped. Implementations must enforce unique
  * initialization scopes, token hashes, channel addresses, and redemption fingerprints.
+ * Authorization-bearing membership, binding, invitation, handoff, and session reads must
+ * serialize with competing consume/logout/revocation writes until the transaction ends.
+ * PostgreSQL adapters must use a consistent membership -> binding -> credential lock order;
+ * a non-locking snapshot is not sufficient for these methods. In-memory implementations may
+ * satisfy the same guarantee by serializing the complete transaction callback.
  */
 export interface HouseholdGovernanceTransaction {
   findInitialization(scope: string): Promise<HouseholdInitializationRecord | undefined>;

@@ -8,7 +8,11 @@
   "include": ["src/**/*.ts"],
   "references": [
     { "path": "../../packages/agent" },
+    { "path": "../../packages/channels" },
     { "path": "../../packages/config" },
-    { "path": "../../packages/observability" }
+    { "path": "../../packages/contracts" },
+    { "path": "../../packages/db" },
+    { "path": "../../packages/observability" },
+    { "path": "../../packages/queue" }
   ]
 }

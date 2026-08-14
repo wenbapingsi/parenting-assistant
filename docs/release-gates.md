@@ -18,6 +18,14 @@ Passing the development gate never implies that real family data or production o
 - A qualified pediatric reviewer owns the safety policy and golden set; every emergency and medication-prohibition case passes.
 - Negative authorization, private-member isolation, webhook replay, idempotency, deletion, log scanning, backup/restore, and signed-object access tests pass.
 
+The P1 repositories and adapters do not close these blockers. Before production composition is allowed, the project also needs:
+
+- an actual green live PostgreSQL/Redis CI run plus restart/recovery evidence;
+- a production conversation processor that writes response, outbound message, and delivery outbox state transactionally, followed by an independent authorized delivery worker;
+- an onboarding dispatcher that cannot disclose household data to unbound identities;
+- PostgreSQL RLS/production role separation and an approved encryption keyring/rotation path (the current field protector is single-key only);
+- a reviewed migration path for non-empty databases, because governance migration `0003` is bootstrap-only.
+
 ## Default-off capabilities
 
 - Real WeChat outbound messaging

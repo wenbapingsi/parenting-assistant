@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   HouseholdGovernanceService,
@@ -9,6 +9,7 @@ import {
   type HouseholdInitializationResult,
   type VerifiedChannelIdentity,
 } from '@parenting-assistant/domain';
+import { loadConfig } from '@parenting-assistant/config';
 
 import { buildApp } from './app.js';
 import type {
@@ -67,6 +68,7 @@ function setup() {
     },
   };
   const governance: GovernanceApiComposition = {
+    durability: 'memory',
     service,
     identityProofVerifier,
     authorizeBootstrap: (credential) => credential === 'synthetic-bootstrap-authorization',
@@ -350,3 +352,196 @@ describe('household governance API boundaries', () => {
     });
   });
 });
+
+describe('production household governance gate', () => {
+  it('does not register governance routes without a composition', async () => {
+    const app = await buildApp({ config: loadConfig({ NODE_ENV: 'test' }) });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/household/initialize',
+      payload: {},
+    });
+    await app.close();
+
+    expect(response.statusCode).toBe(404);
+  });
+
+  it('rejects every governance route before validation or service execution for memory durability', async () => {
+    const services = setup();
+    const database = vi.fn(async () => true);
+    const fieldProtection = vi.fn(async () => true);
+    const serviceSpies = [
+      vi.spyOn(services.service, 'initializeHousehold'),
+      vi.spyOn(services.service, 'createInvitation'),
+      vi.spyOn(services.service, 'acceptInvitation'),
+      vi.spyOn(services.service, 'revokeInvitation'),
+      vi.spyOn(services.service, 'createLoginHandoff'),
+      vi.spyOn(services.service, 'consumeLoginHandoff'),
+      vi.spyOn(services.service, 'authenticateManagementSession'),
+      vi.spyOn(services.service, 'revokeMember'),
+      vi.spyOn(services.service, 'revokeManagementSession'),
+    ];
+    const identityVerification = vi.spyOn(services.governance.identityProofVerifier, 'verify');
+    const app = await buildApp({
+      config: productionConfig(),
+      governance: services.governance,
+      runtimeDependencies: {
+        database,
+        queue: async () => true,
+        fieldProtection,
+      },
+    });
+    const routeRequests = [
+      { method: 'POST', url: '/api/v1/household/initialize', payload: {} },
+      { method: 'POST', url: '/api/v1/invitations', payload: {} },
+      { method: 'POST', url: '/api/v1/invitations/accept', payload: {} },
+      {
+        method: 'POST',
+        url: '/api/v1/invitations/00000000-0000-7000-8000-000000000001/revoke',
+        payload: {},
+      },
+      { method: 'POST', url: '/api/v1/auth/handoffs', payload: {} },
+      { method: 'POST', url: '/api/v1/auth/sessions', payload: {} },
+      { method: 'GET', url: '/api/v1/me' },
+      {
+        method: 'POST',
+        url: '/api/v1/members/00000000-0000-7000-8000-000000000001/revoke',
+        payload: {},
+      },
+      { method: 'POST', url: '/api/v1/auth/logout', payload: {} },
+    ] as const;
+
+    for (const request of routeRequests) {
+      const response = await app.inject(request);
+      expect(response.statusCode).toBe(503);
+      expect(response.json()).toEqual({
+        code: 'governance_unavailable',
+        message: 'Governance is unavailable',
+      });
+    }
+    await app.close();
+
+    for (const serviceSpy of serviceSpies) expect(serviceSpy).not.toHaveBeenCalled();
+    expect(identityVerification).not.toHaveBeenCalled();
+    expect(database).not.toHaveBeenCalled();
+    expect(fieldProtection).not.toHaveBeenCalled();
+  });
+
+  it('rejects a static configuration failure without probing or executing governance', async () => {
+    const services = setup();
+    const initializeHousehold = vi.spyOn(services.service, 'initializeHousehold');
+    const database = vi.fn(async () => true);
+    const fieldProtection = vi.fn(async () => true);
+    const app = await buildApp({
+      config: productionConfig({ WECHAT_PRODUCTION_VERIFIED: 'false' }),
+      governance: { ...services.governance, durability: 'postgresql' },
+      runtimeDependencies: {
+        database,
+        queue: async () => true,
+        fieldProtection,
+      },
+    });
+
+    const response = await initialize(app);
+    await app.close();
+
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toEqual({
+      code: 'governance_unavailable',
+      message: 'Governance is unavailable',
+    });
+    expect(initializeHousehold).not.toHaveBeenCalled();
+    expect(database).not.toHaveBeenCalled();
+    expect(fieldProtection).not.toHaveBeenCalled();
+  });
+
+  it.each(['database', 'fieldProtection'] as const)(
+    'rejects a failed %s runtime gate without leaking probe details',
+    async (failedDependency) => {
+      const sensitiveMarker = `postgresql://private-${failedDependency}-probe`;
+      const services = setup();
+      const initializeHousehold = vi.spyOn(services.service, 'initializeHousehold');
+      const app = await buildApp({
+        config: productionConfig(),
+        governance: { ...services.governance, durability: 'postgresql' },
+        runtimeDependencies: {
+          database:
+            failedDependency === 'database'
+              ? async () => {
+                  throw new Error(sensitiveMarker);
+                }
+              : async () => true,
+          queue: async () => true,
+          fieldProtection:
+            failedDependency === 'fieldProtection'
+              ? async () => {
+                  throw new Error(sensitiveMarker);
+                }
+              : async () => true,
+        },
+      });
+
+      const response = await initialize(app);
+      await app.close();
+
+      expect(response.statusCode).toBe(503);
+      expect(response.json()).toEqual({
+        code: 'governance_unavailable',
+        message: 'Governance is unavailable',
+      });
+      expect(response.body).not.toContain(sensitiveMarker);
+      expect(initializeHousehold).not.toHaveBeenCalled();
+    },
+  );
+
+  it('allows a PostgreSQL-declared composition and reuses the bounded readiness result', async () => {
+    const services = setup();
+    const initializeHousehold = vi.spyOn(services.service, 'initializeHousehold');
+    const database = vi.fn(async () => true);
+    const fieldProtection = vi.fn(async () => true);
+    const app = await buildApp({
+      config: productionConfig(),
+      governance: { ...services.governance, durability: 'postgresql' },
+      runtimeDependencies: {
+        database,
+        // Governance does not require queue connectivity, but the full app
+        // readiness endpoint still evaluates this dependency independently.
+        queue: async () => false,
+        fieldProtection,
+      },
+    });
+
+    const response = await initialize(app);
+    const replay = await initialize(app);
+    await app.close();
+
+    expect(response.statusCode).toBe(201);
+    expect(replay.statusCode).toBe(200);
+    expect(initializeHousehold).toHaveBeenCalledTimes(2);
+    expect(database).toHaveBeenCalledTimes(1);
+    expect(fieldProtection).toHaveBeenCalledTimes(1);
+  });
+});
+
+function productionConfig(overrides: Record<string, string> = {}) {
+  return loadConfig({
+    NODE_ENV: 'production',
+    DATABASE_URL: 'postgresql://synthetic:synthetic@localhost:5432/synthetic',
+    REDIS_URL: 'redis://localhost:6379',
+    FIELD_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64url'),
+    OBJECT_STORAGE_ENDPOINT: 'http://localhost:9000',
+    OBJECT_STORAGE_BUCKET: 'synthetic-private',
+    OBJECT_STORAGE_ACCESS_KEY: 'synthetic-access',
+    OBJECT_STORAGE_SECRET_KEY: 'synthetic-secret',
+    WECHAT_ADAPTER: 'official',
+    WECHAT_PRODUCTION_VERIFIED: 'true',
+    WECHAT_OUTBOUND_ENABLED: 'false',
+    GENERATION_PROVIDER: 'openai',
+    OPENAI_API_KEY: 'synthetic-key',
+    OPENAI_MODEL: 'synthetic-model',
+    GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'true',
+    GENERATION_PROVIDER_RETENTION: 'contractual',
+    ...overrides,
+  });
+}

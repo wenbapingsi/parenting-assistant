@@ -877,7 +877,16 @@ function boundedText(value: string, field: string, max: number, min = 1): string
 
 function authenticatedText(value: string, field: string, max: number, min = 1): string {
   try {
-    return boundedText(value, field, max, min);
+    const normalized = boundedText(value, field, max, min);
+    if (
+      Array.from(normalized).some((character) => {
+        const codePoint = character.codePointAt(0) ?? 0;
+        return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f);
+      })
+    ) {
+      throw new GovernanceError('INVALID_COMMAND', `${field} is invalid`);
+    }
+    return normalized;
   } catch (error) {
     if (error instanceof GovernanceError) {
       throw new GovernanceError('UNAUTHENTICATED', 'Channel identity proof is invalid');
@@ -912,7 +921,7 @@ function parseOpaqueId(value: string, field: string): OpaqueId {
 }
 
 function identityAddressKey(address: ChannelIdentityAddress): string {
-  return `${address.channel}\u0000${address.accountId}\u0000${address.externalUserId}`;
+  return JSON.stringify([address.channel, address.accountId, address.externalUserId]);
 }
 
 function sameAddress(left: ChannelIdentityAddress, right: ChannelIdentityAddress): boolean {

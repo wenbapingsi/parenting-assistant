@@ -3,10 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "main": "./dist/conversation-job-worker.js",
-  "types": "./dist/conversation-job-worker.d.ts",
+  "main": "./dist/transactional-conversation-consumer.js",
+  "types": "./dist/transactional-conversation-consumer.d.ts",
   "exports": {
     ".": {
+      "types": "./dist/transactional-conversation-consumer.d.ts",
+      "default": "./dist/transactional-conversation-consumer.js"
+    },
+    "./transactional-conversation-consumer": {
+      "types": "./dist/transactional-conversation-consumer.d.ts",
+      "default": "./dist/transactional-conversation-consumer.js"
+    },
+    "./legacy-conversation-job-worker": {
       "types": "./dist/conversation-job-worker.d.ts",
       "default": "./dist/conversation-job-worker.js"
     }
@@ -18,7 +26,11 @@
   },
   "dependencies": {
     "@parenting-assistant/agent": "0.1.0",
+    "@parenting-assistant/channels": "0.1.0",
     "@parenting-assistant/config": "0.1.0",
-    "@parenting-assistant/observability": "0.1.0"
+    "@parenting-assistant/contracts": "0.1.0",
+    "@parenting-assistant/db": "0.1.0",
+    "@parenting-assistant/observability": "0.1.0",
+    "@parenting-assistant/queue": "0.1.0"
   }
 }

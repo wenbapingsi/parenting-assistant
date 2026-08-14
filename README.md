@@ -26,15 +26,21 @@
   → 出站 ledger、有限重试和幂等投递
 ```
 
-这条可执行链路仍用于本地合成测试，核心业务状态以 in-memory 实现为主。API 已提供 mock webhook、liveness 和静态 readiness；worker 已有可注入的 ID-only job 应用与重试测试，但生产入口在真实数据库、队列和渠道 composition 缺失时会以 `WORKER_COMPOSITION_MISSING` 拒绝就绪。它不是官方微信集成，也不是可处理真实家庭数据的生产系统。
+这条完整可执行链路仍只用于本地合成测试，Agent 业务状态仍以 in-memory 实现为主。P1 已增加持久化和队列组件，但还没有把它们组合成一条可启动的生产会话链路。API 和 worker 在生产 composition 不完整时保持 fail-closed。它不是官方微信集成，也不是可处理真实家庭数据的生产系统。
 
-P1 当前新增的是可独立测试、尚未完成生产接线的基础切片：
+P1 当前已有以下可独立测试、尚未完成生产接线的基础切片：
 
 - 渠道事件、能力、发送结果和 ID-only queue/outbox 使用 `packages/contracts` 的共享 Zod schema；mock webhook ingress 负责验签、标准化、快速确认和失败前不落库。
-- `packages/db` 已有 PostgreSQL transactional outbox 的 `0002` 正反迁移、household/queue scoped claim、租约 fencing、重试/死信和幂等消费基座；两项 live PostgreSQL 测试在没有 `PA_DB_MIGRATION_TEST_URL` 时仍会跳过，且尚未连接 Redis 或 worker 生产 composition。
-- 家庭初始化、受控邀请、渠道身份绑定、单次登录 handoff、短期管理会话、CSRF 和撤权失效已完成 domain/in-memory repository 与 Fastify API 验收切片；没有对应 PostgreSQL schema/repository，也没有接入真实微信身份签发、Agent identity resolver 或 Web 管理端。
+- `packages/db` 的 `0003` migration 与 `PgHouseholdGovernanceRepository` 已持久化家庭初始化、邀请、渠道绑定、单次 handoff、短期管理会话、撤权和最小审计；外部身份使用 context-bound 字段保护与 keyed fingerprint。`0003` 只允许空库 bootstrap，不是已有数据的通用升级路径。
+- `0004` 与 `PgTextWebhookIngress` 已实现 durable bound/unbound 入站：已绑定身份在同一事务写入私聊消息、入站事件、outbox 和回调 receipt；未绑定身份只写回调 receipt 与加密 onboarding outbound ledger，不创建伪家庭。onboarding dispatcher 仍未实现。
+- `0002`、`0005`、`0006` 与 outbox repositories 已覆盖事务写入、租约 fencing、发布不确定状态、published-but-unconsumed reconciliation、幂等消费和 durable consumer failure/operator repair 状态。
+- `packages/queue` 已实现按任务类别隔离的 BullMQ 队列、严格 ID-only job、稳定 outbox job ID、有限重试、安全失败摘要和有界关闭；PostgreSQL 仍是消费 receipt 和失败状态的权威来源。
+- `@parenting-assistant/worker` 默认导出只允许同一 PostgreSQL 事务内写 response/outbound/delivery-outbox 的安全 conversation consumer；会直接调用渠道投递的旧实现只能从显式 legacy subpath 使用。实际 production conversation processor、delivery outbox handler 和渠道发送 worker 尚未组合。
+- API 已对 production webhook 和 household governance 路由实施静态配置、durability 与有界 runtime dependency gate；治理路由要求显式 PostgreSQL durability，并在数据库或字段保护探测失败时于业务服务之前返回固定 503。
 - `SpeechProvider`、`OcrProvider` 及阿里云 NLS/OCR 候选适配器已经实现 fail-closed、超时、严格输出解析和净化错误测试；测试全部使用 injected transport/client，没有真实凭证、live 云调用或真实家庭数据审批，API/worker 也尚未组合这些适配器。
 - 本地 compose 声明 PostgreSQL/pgvector、Redis 和私有 S3-compatible object storage，`packages/testkit` 提供语音关键数字、合成报告、知识冲突和多成员私聊语料；这些仅是合成本地开发资产，不是基础设施联通或恢复演练证据。
+
+本机没有提供 `PA_DB_MIGRATION_TEST_URL` 或 `PA_REDIS_TEST_URL`，因此不能声称 PostgreSQL/Redis live 用例已执行。PR CI 已配置 pgvector/PostgreSQL 与 Redis services，但在首个远端 CI 实际绿灯前只能记为“已配置、待验证”。此外还没有官方微信验证、真实阿里云调用、RLS/生产数据库角色、密钥轮换、onboarding dispatcher、production conversation processor/delivery composition 或儿科专家签署。上述任一缺口都不能用 mock/SQL 静态测试替代。
 
 当前已覆盖的基础能力包括：
 
@@ -42,7 +48,7 @@ P1 当前新增的是可独立测试、尚未完成生产接线的基础切片�
 - 安全优先编排：危险信号在身份和模型调用前处理，禁止诊断、处方调整和个性化儿童药量计算，依赖失败时保守回退。
 - 家庭治理策略：`system_admin`、`family_steward`、`co_guardian`、`caregiver`，未知或已撤销成员默认拒绝，管理员不能越权查看他人私聊。
 - 分级确认：普通日常记录可自动生效，关键健康事实、知识冲突、核心原则和重要计划需要家庭主理人审核，紧急安全响应不等待审核。
-- 本地可靠性骨架：回调验签与双向重放窗口、入站/处理/行动/发送幂等、内存出站 lease，以及尚未接入运行进程的 PostgreSQL transactional outbox。
+- 本地可靠性骨架：回调验签与双向重放窗口、持久入站/治理 repositories、transactional outbox/reconciliation、BullMQ ID-only adapter，以及尚未接入生产运行进程的事务 conversation consumer。
 
 完整的 Requirement/Scenario 状态见 [`docs/implementation-traceability.md`](docs/implementation-traceability.md)，M0 安全复核及残余风险见 [`docs/security-review-m0.md`](docs/security-review-m0.md)。
 
@@ -53,7 +59,8 @@ P1 当前新增的是可独立测试、尚未完成生产接线的基础切片�
 ```text
 apps/
   api/              Fastify mock webhook、liveness、readiness
-  worker/           可注入 conversation job 应用与 fail-closed readiness
+  worker/           默认安全事务 consumer、显式 legacy 离线 worker、fail-closed readiness
+  web/              管理中心占位目录；尚无可运行 Web package
 
 packages/
   contracts/        共享 Zod 合同与 API/Agent/channel 边界
@@ -63,7 +70,8 @@ packages/
   agent/            受控编排与离线可信文字运行时
   providers/        生成/ASR/OCR provider 端口、mock、阿里云候选适配器与 fail-closed 策略
   config/           类型化配置、功能开关与静态 readiness
-  db/               UUIDv7/复合家庭约束迁移、事务、membership 与 transactional outbox 基座
+  db/               PostgreSQL 治理/入站、字段保护、outbox/reconciliation 与消费失败状态
+  queue/            BullMQ ID-only 队列、worker 生命周期和 PostgreSQL 事务消费组合
   observability/    隐私安全日志 allowlist
   testkit/          合成测试标识、语音/报告/冲突/私聊语料与 fixture
 ```
@@ -120,7 +128,7 @@ npm run golden:report --workspace @parenting-assistant/safety
 
 测试通过只证明合成/mock 边界内的行为，不替代官方渠道 smoke test、真实数据库恢复演练或儿科专家验收。
 
-当前集成基线为 28 个测试文件、247 项通过；另有 2 项需要 `PA_DB_MIGRATION_TEST_URL` 的真实 PostgreSQL 用例在本机明确跳过。
+常规测试使用合成数据、mock/injected transport、fake Redis client 或 SQL mock。只有显式提供 `PA_DB_MIGRATION_TEST_URL` 和 `PA_REDIS_TEST_URL` 才会运行对应 live PostgreSQL/Redis 套件；没有这些变量的普通通过结果不得写成真实基础设施证据。
 
 `npm run release:check` 是单独的真实家庭发布门槛；当前会因为儿科黄金集仍为 `pending` 而有意失败，不能用日常 CI 通过替代。
 
@@ -145,6 +153,7 @@ npm run golden:report --workspace @parenting-assistant/safety
 2. **外部供应商**：阿里云 NLS/OCR 候选代码已通过 injected transport 测试，但仍须为生成、Embedding、ASR、OCR 和网络检索批准部署区域、数据保留、超时与失败行为，并完成无真实家庭数据的 live smoke 后才能组合。
 3. **家庭保留策略**：家庭确认各类数据的保留时间、删除期限、备份轮转和导出范围。
 4. **儿科安全审核**：指定合格审核人，建立黄金用例和发布阈值，所有紧急与禁止药量场景通过。
+5. **生产数据与异步链路**：完成 RLS/生产角色、密钥轮换、onboarding dispatcher、conversation processor→delivery outbox→独立发送 worker 的组合，并通过 PostgreSQL/Redis 重启与恢复测试。
 
 当前状态分别记录在：
 

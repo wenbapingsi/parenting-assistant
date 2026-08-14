@@ -12,6 +12,7 @@ export {
   CHANNEL_OUTBOUND_KINDS,
   ChannelCapabilitiesSchema,
   ChannelExternalIdSchema,
+  ChannelInternalIdSchema,
   ChannelNameSchema,
   ChannelMessageReceivedEventSchema,
   ChannelSendResultSchema,
