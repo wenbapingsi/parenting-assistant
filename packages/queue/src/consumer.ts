@@ -73,6 +73,7 @@ export function createTransactionalOutboxHandler(
           // transaction to roll back instead of committing a late receipt.
           assertNotAborted(delivery.signal);
         },
+        delivery.signal,
       );
     } catch (error) {
       if (error instanceof QueueHandlerError) throw error;

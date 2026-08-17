@@ -438,17 +438,22 @@ export async function deliverOutboundJob(
 
   const sendRequest = options.ledger.readLeasedMessage(lease, clock());
   let sendResult: ChannelSendResult;
+  // This deprecated demo ledger has no `send_uncertain` state. Its terminal
+  // marker only prevents an automatic retry; it proves neither delivery nor
+  // non-acceptance and must not be used as a production recovery decision.
+  const unknownOutcome = Object.freeze({
+    status: 'permanent_failure' as const,
+    errorCode: 'ADAPTER_OUTCOME_UNKNOWN',
+  });
   try {
     const candidate = ChannelSendResultSchema.safeParse(
       await options.adapter.send(sendRequest, {
         signal: options.signal ?? new AbortController().signal,
       }),
     );
-    sendResult = candidate.success
-      ? candidate.data
-      : { status: 'retryable_failure', errorCode: 'ADAPTER_INVALID_RESULT' };
+    sendResult = candidate.success ? candidate.data : unknownOutcome;
   } catch {
-    sendResult = { status: 'retryable_failure', errorCode: 'ADAPTER_EXCEPTION' };
+    sendResult = unknownOutcome;
   }
   const updated = options.ledger.recordSendResult(lease, sendResult, clock());
   const outcome =

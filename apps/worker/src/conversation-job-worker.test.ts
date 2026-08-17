@@ -315,6 +315,7 @@ describe('ConversationJobWorker', () => {
     const { adapter, advanceBy, runtime, worker } = setup();
     adapter.queueResult({
       status: 'retryable_failure',
+      effect: 'not_accepted',
       errorCode: 'SYNTHETIC_TIMEOUT',
       retryAfterMs: 500,
     });

@@ -67,7 +67,12 @@ describe('InMemoryOutboundLedger', () => {
     }
     const retry = ledger.recordSendResult(
       firstLease,
-      { status: 'retryable_failure', errorCode: 'TIMEOUT', retryAfterMs: 500 },
+      {
+        status: 'retryable_failure',
+        effect: 'not_accepted',
+        errorCode: 'TIMEOUT',
+        retryAfterMs: 500,
+      },
       START,
     );
     expect(retry).toMatchObject({ status: 'retry_scheduled', attemptCount: 1 });
@@ -91,7 +96,7 @@ describe('InMemoryOutboundLedger', () => {
     }
     const exhausted = ledger.recordSendResult(
       secondLease,
-      { status: 'retryable_failure', errorCode: 'TIMEOUT' },
+      { status: 'retryable_failure', effect: 'not_accepted', errorCode: 'TIMEOUT' },
       new Date('2026-08-14T02:00:00.500Z'),
     );
     expect(exhausted).toMatchObject({
@@ -132,6 +137,52 @@ describe('InMemoryOutboundLedger', () => {
       lastErrorCode: 'MEMBER_UNREACHABLE',
     });
   });
+
+  it.each([
+    [
+      'adapter throw',
+      async () => {
+        throw new Error('unknown external effect');
+      },
+    ],
+    [
+      'result without non-acceptance proof',
+      async () => ({ status: 'retryable_failure', errorCode: 'UNPROVEN_RETRY' }) as never,
+    ],
+  ])(
+    'stops the deprecated demo sender after an %s without claiming retry safety',
+    async (_case, send) => {
+      const ledger = new InMemoryOutboundLedger({ now: () => START });
+      const adapter = new MockChannelAdapter({ secret: SECRET });
+      adapter.send = send;
+      const enqueued = ledger.enqueueBusinessReply(replyInput());
+
+      const result = await deliverOutboundJob({
+        ledger,
+        adapter,
+        environment: 'test',
+        job: enqueued.queueJob,
+        workerId: 'worker-a',
+        leaseMs: 10_000,
+        now: () => START,
+      });
+
+      // `permanent_failure` is only this non-production ledger's no-retry stop
+      // marker. ADAPTER_OUTCOME_UNKNOWN deliberately makes no effect assertion.
+      expect(result).toMatchObject({
+        outcome: 'permanent_failure',
+        sendResult: {
+          status: 'permanent_failure',
+          errorCode: 'ADAPTER_OUTCOME_UNKNOWN',
+        },
+      });
+      expect(ledger.getRecord(enqueued.record.id)).toMatchObject({
+        status: 'permanent_failure',
+        attemptCount: 1,
+        lastErrorCode: 'ADAPTER_OUTCOME_UNKNOWN',
+      });
+    },
+  );
 
   it('survives a worker restart with the same idempotency key and no duplicate business send', async () => {
     const ledger = new InMemoryOutboundLedger({ now: () => START });

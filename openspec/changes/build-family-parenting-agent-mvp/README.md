@@ -8,6 +8,9 @@ evidence and production blockers are tracked conservatively in
 or mock test does not complete a task whose wording requires live dependencies, production
 composition, an approved provider/channel, recovery evidence, or expert review.
 
-The current P1.1 slice adds a deterministic PostgreSQL/Redis mock-text path with durable
-reply/delivery fencing and service-only onboarding. It intentionally does not enable model
-generation or real outbound traffic; the default production worker remains fail-closed.
+The current P1.2 slice adds bounded service-wide outbox recovery, retained-job semantics,
+audited PostgreSQL→Redis→PostgreSQL queue repair, cancellable database transactions, and
+bounded delivery finalization to the P1.1 deterministic Mock path. Its live recovery harness
+skips on a workstation without explicit PostgreSQL/Redis URLs and still awaits current-branch
+service CI. It intentionally does not enable model generation or real outbound traffic; the
+default production worker remains fail-closed, and `send_uncertain` is never blindly retried.

@@ -182,7 +182,10 @@ describe('transactional outbox repository', () => {
       "status IN ('pending', 'publish_uncertain', 'retry_wait')",
     );
     expect(query.mock.calls[0]?.[0]).toContain('FOR UPDATE SKIP LOCKED');
-    expect(query.mock.calls[0]?.[0]).toContain('attempt_count < max_attempts');
+    expect(query.mock.calls[0]?.[0]).toContain('event.attempt_count < event.max_attempts');
+    expect(query.mock.calls[0]?.[0]).toContain('outbox_consumer_failures');
+    expect(query.mock.calls[0]?.[0]).not.toContain('failure.status');
+    expect(query.mock.calls[0]?.[0]).toContain("publisher_lease_kind = 'publish'");
     expect(query.mock.calls[0]?.[1]).toEqual([
       householdId,
       'conversation',
@@ -193,11 +196,11 @@ describe('transactional outbox repository', () => {
     ]);
   });
 
-  it('recovers every expired publisher lease as uncertain without exposing payloads', async () => {
+  it('recovers expired publisher leases without spending a crashed reconciliation budget', async () => {
     const query = vi.fn().mockResolvedValue({
       rows: [
         { status: 'publish_uncertain' },
-        { status: 'publish_uncertain' },
+        { status: 'published' },
         { status: 'publish_uncertain' },
       ],
       rowCount: 3,
@@ -205,11 +208,14 @@ describe('transactional outbox repository', () => {
     const repository = new OutboxRepository({ query });
 
     await expect(repository.recoverExpiredLeases(householdId, 'document')).resolves.toEqual({
-      publishUncertain: 3,
+      publishUncertain: 2,
     });
     const sql = String(query.mock.calls[0]?.[0]);
-    expect(sql).toContain("status = 'publish_uncertain'");
-    expect(sql).toContain("last_error_code = 'PUBLISH_ACK_UNCERTAIN'");
+    expect(sql).toContain("publisher_lease_kind = 'reconcile'");
+    expect(sql).toContain("THEN 'published'");
+    expect(sql).toContain("ELSE 'publish_uncertain'");
+    expect(sql).toContain("THEN 'QUEUE_RECONCILIATION_FAILED'");
+    expect(sql).not.toContain('reconciliation_attempt_count =');
     expect(sql).not.toContain('payload');
   });
 
@@ -235,12 +241,14 @@ describe('transactional outbox repository', () => {
 
     const acknowledgeSql = String(query.mock.calls[0]?.[0]);
     expect(acknowledgeSql).toContain('household_id = $1');
+    expect(acknowledgeSql).toContain("publisher_lease_kind = 'publish'");
     expect(acknowledgeSql).toContain('lease_token = $4');
     expect(acknowledgeSql).toContain('leased_until > clock_timestamp()');
     const failureSql = String(query.mock.calls[1]?.[0]);
     expect(failureSql).toContain("WHEN $5 = 'permanent' THEN 'failed_permanent'");
     expect(failureSql).toContain("WHEN $5 = 'uncertain' THEN 'publish_uncertain'");
     expect(failureSql).toContain("attempt_count >= max_attempts THEN 'dead'");
+    expect(failureSql).toContain("publisher_lease_kind = 'publish'");
     expect(failureSql).not.toContain('payload');
   });
 
@@ -315,7 +323,9 @@ describe('transactional outbox repository', () => {
     expect(sql).toContain('NOT EXISTS');
     expect(sql).toContain('outbox_consumptions');
     expect(sql).toContain('outbox_consumer_failures');
-    expect(sql).toContain("failure.status = 'dead'");
+    expect(sql).not.toContain('failure.status');
+    expect(sql).not.toContain('reconciliation_attempt_count + 1');
+    expect(sql).toContain("publisher_lease_kind = 'reconcile'");
     expect(sql).toContain('FOR UPDATE OF event SKIP LOCKED');
     expect(sql).not.toContain('event.payload');
     expect(query.mock.calls[0]?.[1]).toEqual([
@@ -354,9 +364,136 @@ describe('transactional outbox repository', () => {
     expect(sql).toContain('FOR UPDATE OF event SKIP LOCKED');
     expect(sql).not.toContain('payload');
   });
+
+  it.each([
+    [
+      'runnable duplicate',
+      {
+        outcome: 'duplicate' as const,
+        retainedState: 'waiting' as const,
+        attemptsMade: 0,
+        maxAttempts: 5,
+      },
+      'runnable',
+      'observed_runnable',
+    ],
+    [
+      'completed duplicate',
+      {
+        outcome: 'duplicate' as const,
+        retainedState: 'completed' as const,
+        attemptsMade: 1,
+        maxAttempts: 5,
+      },
+      'counted',
+      'reconciled',
+    ],
+    [
+      'newly restored absent job',
+      {
+        outcome: 'published' as const,
+        retainedState: 'waiting' as const,
+        attemptsMade: 0,
+        maxAttempts: 5,
+      },
+      'counted',
+      'reconciled',
+    ],
+  ])(
+    'atomically finalizes a %s observation after receipt-first fencing',
+    async (_case, queueResult, observation, outcome) => {
+      const query = vi.fn().mockResolvedValue({ rows: [{ outcome }], rowCount: 1 });
+      const repository = new OutboxRepository({ query });
+
+      await expect(
+        repository.finalizePublishedReconciliation(
+          lease(),
+          'conversation.consumer.v1',
+          queueResult,
+        ),
+      ).resolves.toBe(outcome);
+
+      const sql = String(query.mock.calls[0]?.[0]);
+      expect(sql.indexOf('receipt AS MATERIALIZED')).toBeLessThan(
+        sql.indexOf('written_failure AS'),
+      );
+      expect(sql).toContain('event.reconciliation_attempt_count + 1');
+      expect(sql).toContain('ELSE event.last_reconciled_at');
+      expect(sql).toContain('publisher_lease_kind = NULL');
+      expect(sql).toContain("event.publisher_lease_kind = 'reconcile' OR $10 = 'failed'");
+      expect(sql).toContain("WHEN EXISTS (SELECT 1 FROM receipt) THEN 'consumed'");
+      const parameters = query.mock.calls[0]?.[1] as readonly unknown[] | undefined;
+      expect(parameters?.[9]).toBe(observation);
+    },
+  );
+
+  it('terminalizes retained failed state with a conservative valid durable attempt budget', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [{ outcome: 'terminal' }], rowCount: 1 });
+    const repository = new OutboxRepository({ query });
+
+    await expect(
+      repository.finalizePublishedReconciliation(lease(), 'conversation.consumer.v1', {
+        outcome: 'terminal',
+        retainedState: 'failed',
+        attemptsMade: 0,
+        maxAttempts: 5,
+      }),
+    ).resolves.toBe('terminal');
+
+    const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).toContain("'QUEUE_REPAIR_TERMINAL'");
+    expect(sql).toContain('GREATEST');
+    const parameters = query.mock.calls[0]?.[1] as readonly unknown[] | undefined;
+    expect(parameters?.slice(9)).toEqual(['failed', 1, 5]);
+  });
+
+  it('rejects an incomplete retained-state result before touching reconciliation state', async () => {
+    const query = vi.fn();
+    const repository = new OutboxRepository({ query });
+
+    await expect(
+      repository.finalizePublishedReconciliation(lease(), 'conversation.consumer.v1', {
+        outcome: 'duplicate',
+        retainedState: 'waiting',
+      } as never),
+    ).rejects.toBeInstanceOf(OutboxValidationError);
+    expect(query).not.toHaveBeenCalled();
+  });
 });
 
 describe('outbox publisher', () => {
+  it('writes retained failed state through the exact consumer route before reporting terminal', async () => {
+    const repository = new OutboxRepository({ query: vi.fn() });
+    vi.spyOn(repository, 'recoverExpiredLeases').mockResolvedValue({ publishUncertain: 0 });
+    vi.spyOn(repository, 'claimBatch').mockResolvedValue([lease()]);
+    const finalize = vi
+      .spyOn(repository, 'finalizePublishedReconciliation')
+      .mockResolvedValue('terminal');
+
+    await expect(
+      publishAvailable({
+        repository,
+        queue: {
+          publish: vi.fn().mockResolvedValue({
+            outcome: 'terminal',
+            retainedState: 'failed',
+            attemptsMade: 1,
+            maxAttempts: 5,
+          }),
+        },
+        householdId,
+        queueName: 'conversation',
+        consumerName: 'conversation.consumer.v1',
+        workerId: 'conversation.worker-1',
+      }),
+    ).resolves.toMatchObject({ claimed: 1, terminal: 1, published: 0 });
+    expect(finalize).toHaveBeenCalledWith(
+      expect.objectContaining({ eventId }),
+      'conversation.consumer.v1',
+      expect.objectContaining({ retainedState: 'failed' }),
+    );
+  });
+
   it('puts only opaque IDs on the queue and accepts queue-level duplicate acknowledgement', async () => {
     const repository = new OutboxRepository({ query: vi.fn() });
     vi.spyOn(repository, 'recoverExpiredLeases').mockResolvedValue({ publishUncertain: 1 });
@@ -367,14 +504,25 @@ describe('outbox publisher', () => {
     vi.spyOn(repository, 'markPublished').mockResolvedValue(true);
     const publish = vi
       .fn()
-      .mockResolvedValueOnce({ outcome: 'published' })
-      .mockResolvedValueOnce({ outcome: 'duplicate' });
+      .mockResolvedValueOnce({
+        outcome: 'published',
+        retainedState: 'waiting',
+        attemptsMade: 0,
+        maxAttempts: 5,
+      })
+      .mockResolvedValueOnce({
+        outcome: 'duplicate',
+        retainedState: 'waiting',
+        attemptsMade: 0,
+        maxAttempts: 5,
+      });
 
     const result = await publishAvailable({
       repository,
       queue: { publish },
       householdId,
       queueName: 'conversation',
+      consumerName: 'conversation.consumer.v1',
       workerId: 'conversation.worker-1',
     });
 
@@ -402,6 +550,7 @@ describe('outbox publisher', () => {
       queue: { publish },
       householdId,
       queueName: 'conversation',
+      consumerName: 'conversation.consumer.v1',
       workerId: 'conversation.worker-1',
       now: () => now,
       baseRetryDelayMs: 2_000,
@@ -426,9 +575,17 @@ describe('outbox publisher', () => {
 
     const result = await publishAvailable({
       repository,
-      queue: { publish: vi.fn().mockResolvedValue({ outcome: 'published' }) },
+      queue: {
+        publish: vi.fn().mockResolvedValue({
+          outcome: 'published',
+          retainedState: 'waiting',
+          attemptsMade: 0,
+          maxAttempts: 5,
+        }),
+      },
       householdId,
       queueName: 'conversation',
+      consumerName: 'conversation.consumer.v1',
       workerId: 'conversation.worker-1',
     });
 
@@ -440,8 +597,13 @@ describe('outbox publisher', () => {
     const repository = new OutboxRepository({ query: vi.fn() });
     vi.spyOn(repository, 'flagPublishedReconciliationExhausted').mockResolvedValue(1);
     vi.spyOn(repository, 'claimPublishedWithoutConsumption').mockResolvedValue([lease()]);
-    vi.spyOn(repository, 'markPublished').mockResolvedValue(true);
-    const publish = vi.fn().mockResolvedValue({ outcome: 'published' });
+    vi.spyOn(repository, 'finalizePublishedReconciliation').mockResolvedValue('reconciled');
+    const publish = vi.fn().mockResolvedValue({
+      outcome: 'published',
+      retainedState: 'waiting',
+      attemptsMade: 0,
+      maxAttempts: 5,
+    });
 
     const result = await reconcilePublishedButUnconsumed({
       repository,
@@ -457,6 +619,7 @@ describe('outbox publisher', () => {
       claimed: 1,
       republished: 1,
       duplicate: 0,
+      terminal: 0,
       leaseLost: 0,
       publishFailed: 0,
       exhausted: 1,

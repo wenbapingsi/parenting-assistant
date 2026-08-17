@@ -68,7 +68,7 @@ describe.skipIf(liveRedisUrl === undefined)('BullMQ outbox adapter on explicit R
           type: 'channel.message.received.v1',
           payload: { householdId, outboxEventId },
         }),
-      ).resolves.toEqual({ outcome: 'published' });
+      ).resolves.toMatchObject({ outcome: 'published', maxAttempts: 5 });
       await consumed;
       await expect(
         publisher.publish('conversation', {
@@ -76,7 +76,10 @@ describe.skipIf(liveRedisUrl === undefined)('BullMQ outbox adapter on explicit R
           type: 'channel.message.received.v1',
           payload: { householdId, outboxEventId },
         }),
-      ).resolves.toEqual({ outcome: 'duplicate' });
+      ).resolves.toMatchObject({
+        outcome: 'duplicate',
+        maxAttempts: 5,
+      });
     } finally {
       await worker?.close();
       await registry.close();

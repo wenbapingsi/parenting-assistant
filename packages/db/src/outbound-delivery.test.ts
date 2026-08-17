@@ -227,7 +227,6 @@ describe('fenced bound outbound delivery repository', () => {
     const lease = await repository.acquireLease({
       locator: found.locator,
       workerId: 'worker-1',
-      leaseMs: 60_000,
     });
     expect(lease).toMatchObject({ attemptNumber: 1, leaseToken: LEASE_TOKEN });
     if (lease === undefined) throw new Error('lease unavailable');
@@ -238,6 +237,7 @@ describe('fenced bound outbound delivery repository', () => {
         attemptNumber: 1,
         leaseOwner: 'worker-1',
         leaseToken: LEASE_TOKEN,
+        leaseExpiresAt: '2026-08-14T08:01:00.000Z',
         idempotencyKey: outbound['business_fingerprint'],
         adapterId: 'mock_wechat',
         adapterVersion: '1',
@@ -247,6 +247,7 @@ describe('fenced bound outbound delivery repository', () => {
         sourceReceivedAt: '2026-08-14T07:59:00.000Z',
       },
     });
+    expect(db.requiredCall('UPDATE outbound_messages').values[8]).toBe(60_000);
     expect(db.requiredCall('FROM messages').text).toContain("direction = 'outbound'");
   });
 
@@ -330,6 +331,36 @@ describe('fenced bound outbound delivery repository', () => {
     expect(attempt.values[6]).toBe(LEASE_TOKEN);
   });
 
+  it('rejects stale bound finalization under the PostgreSQL clock without any write or attempt', async () => {
+    const protector = protectorForTest();
+    const sending = await outboundRow(protector, 'sending');
+    Object.assign(sending, {
+      attempt_count: 1,
+      max_attempts: 5,
+      lease_outbox_event_id: DELIVERY_OUTBOX_ID,
+      lease_consumer_name: CONSUMER,
+      lease_owner: 'worker-1',
+      lease_token: LEASE_TOKEN,
+      lease_expires_at: '2026-08-14T07:59:59.000Z',
+    });
+    const db = new SequenceQueryable([step('FROM outbound_messages', [])]);
+    const repository = outboundRepository(db, protector, [ATTEMPT_ID]);
+
+    await expect(
+      repository.recordDeliveredInTransaction(db, {
+        ...fencing(sending),
+        channelMessageId: 'channel-message-stale',
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(db.calls).toHaveLength(1);
+    expect(db.calls[0]?.text).toContain('lease_expires_at > clock_timestamp()');
+    expect(db.calls.some((call) => call.text.includes('UPDATE outbound_messages'))).toBe(false);
+    expect(db.calls.some((call) => call.text.includes('INSERT INTO delivery_attempts'))).toBe(
+      false,
+    );
+  });
+
   it('rejects unapproved or provider-derived failure metadata before any database write', async () => {
     const protector = protectorForTest();
     const sending = await outboundRow(protector, 'sending');
@@ -383,6 +414,8 @@ describe('fenced bound outbound delivery repository', () => {
       step('FROM channel_identities', [activeDeliveryBinding()]),
       step('FROM outbound_messages', [sending]),
       step('INSERT INTO outbox_consumptions'),
+      step('DELETE FROM outbox_consumer_failures'),
+      step('UPDATE outbox_events'),
       step("SET status = 'send_uncertain'"),
       step('INSERT INTO delivery_attempts'),
     ]);
@@ -393,6 +426,14 @@ describe('fenced bound outbound delivery repository', () => {
       sendUncertain: 1,
     });
     expect(db.calls.some((call) => call.text.includes('INSERT INTO outbox_events'))).toBe(false);
+    expect(db.requiredCall('DELETE FROM outbox_consumer_failures').values).toEqual([
+      HOUSEHOLD_ID,
+      DELIVERY_OUTBOX_ID,
+      CONSUMER,
+    ]);
+    expect(db.requiredCall('UPDATE outbox_events').text).toContain(
+      'reconciliation_attempt_count = 0',
+    );
     const outboxLock = db.calls.findIndex((call) => call.text.includes('FROM outbox_events'));
     const membershipLock = db.calls.findIndex((call) =>
       call.text.includes('FROM household_memberships AS membership'),
@@ -452,8 +493,10 @@ describe('fenced onboarding delivery repository', () => {
         targetExternalUserId: 'external-unbound',
         templateKey: 'identity-binding-onboarding',
         templateVersion: 1,
+        leaseExpiresAt: '2026-08-14T08:01:00.000Z',
       },
     });
+    expect(db.requiredCall('UPDATE onboarding_outbound_messages').values[3]).toBe(60_000);
     const addressLock = db.requiredCall('pg_advisory_xact_lock');
     const activeBindingCheck = db.requiredCall('SELECT EXISTS');
     expect(addressLock.values[0]).toBe(
@@ -484,6 +527,128 @@ describe('fenced onboarding delivery repository', () => {
       }),
     ).rejects.toBeInstanceOf(OutboundDeliveryValidationError);
     expect(db.calls).toHaveLength(0);
+  });
+
+  it('rejects stale onboarding finalization under the PostgreSQL clock without any update', async () => {
+    const db = new SequenceQueryable([step('FROM onboarding_outbound_messages', [])]);
+    const repository = new PgOnboardingDeliveryRepository({
+      transactionPort: new DirectTransactionPort(db),
+      fieldProtector: protectorForTest(),
+    });
+
+    await expect(
+      repository.recordDelivered({
+        locator: {
+          onboardingOutboundMessageId: ONBOARDING_ID,
+          adapterId: 'mock_wechat',
+          adapterVersion: '1',
+          channel: 'mock',
+        },
+        attemptNumber: 1,
+        leaseOwner: 'worker-1',
+        leaseToken: LEASE_TOKEN,
+        channelMessageId: 'onboarding-channel-stale',
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(db.calls).toHaveLength(1);
+    expect(db.calls[0]?.text).toContain('lease_expires_at > clock_timestamp()');
+    expect(db.calls.some((call) => call.text.includes('UPDATE onboarding_outbound_messages'))).toBe(
+      false,
+    );
+  });
+});
+
+describe('delivery transaction cancellation propagation', () => {
+  it('passes caller signals through bound and onboarding transaction entry points', async () => {
+    const signal = new AbortController().signal;
+    const boundTransactions = new CapturingTransactionPort(undefined);
+    const bound = new PgOutboundDeliveryRepository({
+      transactionPort: boundTransactions,
+      fieldProtector: protectorForTest(),
+    });
+    const boundLocator = locator();
+    const boundLease: OutboundDeliveryLease = {
+      locator: boundLocator,
+      triggerOutboxEventId: DELIVERY_OUTBOX_ID,
+      attemptNumber: 1,
+      maxAttempts: 5,
+      leaseOwner: 'worker-1',
+      leaseToken: LEASE_TOKEN,
+      leasedUntil: '2099-08-14T08:01:00.000Z',
+      rowVersion: 2,
+    };
+    await bound.findLocator(
+      { householdId: HOUSEHOLD_ID, outboxEventId: DELIVERY_OUTBOX_ID, consumerName: CONSUMER },
+      signal,
+    );
+    await bound.acquireLease({ locator: boundLocator, workerId: 'worker-1' }, signal);
+    await bound.authorizeAndStartSend(boundLease, signal);
+    await bound.findTerminalState(boundLocator, signal);
+    expect(boundTransactions.signals).toEqual([signal, signal, signal, signal]);
+
+    const claimTransactions = new CapturingTransactionPort([]);
+    const claimRepository = new PgOnboardingDeliveryRepository({
+      transactionPort: claimTransactions,
+      fieldProtector: protectorForTest(),
+    });
+    await claimRepository.claimReady(
+      { adapterId: 'mock_wechat', adapterVersion: '1', workerId: 'worker-1' },
+      signal,
+    );
+    expect(claimTransactions.signals).toEqual([signal]);
+
+    const onboardingTransactions = new CapturingTransactionPort(undefined);
+    const onboarding = new PgOnboardingDeliveryRepository({
+      transactionPort: onboardingTransactions,
+      fieldProtector: protectorForTest(),
+    });
+    const onboardingLocator = {
+      onboardingOutboundMessageId: ONBOARDING_ID,
+      adapterId: 'mock_wechat',
+      adapterVersion: '1',
+      channel: 'mock',
+    } as const;
+    const fence = {
+      locator: onboardingLocator,
+      attemptNumber: 1,
+      leaseOwner: 'worker-1',
+      leaseToken: LEASE_TOKEN,
+    } as const;
+    await onboarding.authorizeAndStartSend(
+      { ...fence, maxAttempts: 5, leasedUntil: '2099-08-14T08:01:00.000Z', rowVersion: 2 },
+      signal,
+    );
+    await onboarding.recordDelivered(
+      { ...fence, channelMessageId: 'onboarding-channel-message' },
+      signal,
+    );
+    await onboarding.recordRetryableFailure(
+      {
+        ...fence,
+        errorCode: 'ONBOARDING_RETRYABLE_FAILURE',
+        operatorSafeSummary: 'The channel returned an explicit retryable onboarding result',
+        retryAt: new Date('2099-08-14T08:02:00.000Z'),
+      },
+      signal,
+    );
+    await onboarding.recordPermanentFailure(
+      {
+        ...fence,
+        errorCode: 'ONBOARDING_PERMANENT_FAILURE',
+        operatorSafeSummary: 'The channel returned an explicit permanent onboarding result',
+      },
+      signal,
+    );
+    await onboarding.recordSendUncertain(
+      {
+        ...fence,
+        errorCode: 'ONBOARDING_SEND_UNCERTAIN',
+        operatorSafeSummary: 'The onboarding send outcome could not be proven',
+      },
+      signal,
+    );
+    expect(onboardingTransactions.signals).toEqual([signal, signal, signal, signal, signal]);
   });
 });
 
@@ -643,6 +808,20 @@ class DirectTransactionPort implements TransactionPort {
     operation: (client: Queryable) => Promise<Result>,
   ): Promise<Result> {
     return operation(this.db);
+  }
+}
+
+class CapturingTransactionPort implements TransactionPort {
+  readonly signals: Array<AbortSignal | undefined> = [];
+
+  constructor(private readonly result: unknown) {}
+
+  async withTransaction<Result>(
+    _operation: (client: Queryable) => Promise<Result>,
+    signal?: AbortSignal,
+  ): Promise<Result> {
+    this.signals.push(signal);
+    return this.result as Result;
   }
 }
 

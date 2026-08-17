@@ -122,6 +122,20 @@ export class QueueJobIdConflictError extends Error {
   }
 }
 
+export class QueueRepairError extends Error {
+  readonly code: 'QUEUE_REPAIR_FAILED' | 'QUEUE_REPAIR_LEASE_EXPIRED';
+
+  constructor(code: 'QUEUE_REPAIR_FAILED' | 'QUEUE_REPAIR_LEASE_EXPIRED' = 'QUEUE_REPAIR_FAILED') {
+    super(
+      code === 'QUEUE_REPAIR_LEASE_EXPIRED'
+        ? 'Queue repair lease expired'
+        : 'Queue repair operation failed',
+    );
+    this.name = 'QueueRepairError';
+    this.code = code;
+  }
+}
+
 export function safeFailureCode(error: unknown): QueueFailureCode {
   if (error instanceof QueueHandlerError) return error.code;
   return 'QUEUE_HANDLER_EXCEPTION';

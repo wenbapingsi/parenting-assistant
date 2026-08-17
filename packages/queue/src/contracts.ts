@@ -93,7 +93,11 @@ export const DEFAULT_QUEUE_POLICIES: Readonly<Record<QueueClass, QueuePolicy>> =
     concurrency: 8,
     attempts: 5,
     timeoutMs: 30_000,
-    backoffDelayMs: 1_000,
+    // PostgreSQL delivery ownership is leased for 60 seconds. Keep the first
+    // retry beyond that lease with recovery margin so ordinary BullMQ backoff
+    // cannot burn the full physical attempt budget against one active lease.
+    // Durable recovery remains required; this is not non-attempt deferral.
+    backoffDelayMs: 75_000,
     lockDurationMs: 45_000,
     maxStalledCount: 1,
     completedRetentionSeconds: 604_800,

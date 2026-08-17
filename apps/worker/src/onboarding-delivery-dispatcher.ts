@@ -6,8 +6,14 @@ import {
 } from '@parenting-assistant/contracts';
 
 import {
+  beginBoundedTransport,
+  invokeBoundedTransport,
+  resolveDeliveryExecutionTiming,
   resolveAuthorizedTextAdapter,
+  withIndependentFinalizationSignal,
   type AuthorizedChannelAdapterResolver,
+  type DeliveryExecutionTiming,
+  type DeliveryExecutionTimingInput,
   type DeliveryRetryPolicy,
   type DeliveryRetryPolicyInput,
   type DeliveryWindowPolicy,
@@ -62,6 +68,7 @@ export type AuthorizedOnboardingSend = Readonly<{
   maxAttempts: number;
   leaseOwner: string;
   leaseToken: string;
+  leaseExpiresAt: string;
   idempotencyKey: string;
   targetAccountId: string;
   targetExternalUserId: string;
@@ -89,17 +96,24 @@ type OnboardingFence = Readonly<{
 
 export interface OnboardingDeliveryRepositoryPort {
   /** This repository is backed by a service-only role and exposes no household data. */
-  claimReady(input: {
-    adapterId: string;
-    adapterVersion: string;
-    workerId: string;
-    limit?: number;
-    leaseMs?: number;
-  }): Promise<readonly OnboardingDeliveryLease[]>;
-  authorizeAndStartSend(lease: OnboardingDeliveryLease): Promise<OnboardingAuthorizationResult>;
+  claimReady(
+    input: {
+      adapterId: string;
+      adapterVersion: string;
+      workerId: string;
+      limit?: number;
+      leaseMs?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<readonly OnboardingDeliveryLease[]>;
+  authorizeAndStartSend(
+    lease: OnboardingDeliveryLease,
+    signal?: AbortSignal,
+  ): Promise<OnboardingAuthorizationResult>;
   recordDelivered(
     input: OnboardingFence &
       Readonly<{ channelMessageId: string; delivered?: boolean; durationMs?: number }>,
+    signal?: AbortSignal,
   ): Promise<unknown>;
   recordRetryableFailure(
     input: OnboardingFence &
@@ -109,14 +123,17 @@ export interface OnboardingDeliveryRepositoryPort {
         retryAt: Date;
         durationMs?: number;
       }>,
+    signal?: AbortSignal,
   ): Promise<unknown>;
   recordPermanentFailure(
     input: OnboardingFence &
       Readonly<{ errorCode: string; operatorSafeSummary: string; durationMs?: number }>,
+    signal?: AbortSignal,
   ): Promise<unknown>;
   recordSendUncertain(
     input: OnboardingFence &
       Readonly<{ errorCode: string; operatorSafeSummary: string; durationMs?: number }>,
+    signal?: AbortSignal,
   ): Promise<unknown>;
 }
 
@@ -131,7 +148,9 @@ export type OnboardingDispatcherOptions = Readonly<{
   workerId: string;
   signal: AbortSignal;
   limit?: number;
+  /** @deprecated Prefer `timing.leaseMs`; retained for composition compatibility. */
   leaseMs?: number;
+  timing?: DeliveryExecutionTimingInput;
   retryPolicy?: DeliveryRetryPolicy;
   now?: () => Date;
 }>;
@@ -157,18 +176,24 @@ export async function dispatchOnboardingBatch(
   options: OnboardingDispatcherOptions,
 ): Promise<OnboardingDispatchResult> {
   validateOptions(options);
-  if (options.signal.aborted) throw new Error('Onboarding dispatcher was aborted');
-  const leases = await options.repository.claimReady({
-    adapterId: options.adapterId,
-    adapterVersion: options.adapterVersion,
-    workerId: options.workerId,
-    ...(options.limit === undefined ? {} : { limit: options.limit }),
-    ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
-  });
+  assertDispatcherActive(options.signal);
+  const timing = resolveDeliveryExecutionTiming(options.timing, options.leaseMs);
+  const leases = await runParentCancellable(options.signal, () =>
+    options.repository.claimReady(
+      {
+        adapterId: options.adapterId,
+        adapterVersion: options.adapterVersion,
+        workerId: options.workerId,
+        ...(options.limit === undefined ? {} : { limit: options.limit }),
+        leaseMs: timing.leaseMs,
+      },
+      options.signal,
+    ),
+  );
   const clock = options.now ?? (() => new Date());
   const retryPolicy = options.retryPolicy ?? defaultRetryPolicy;
   const outcomes = await Promise.all(
-    leases.map((lease) => dispatchOne(options, lease, retryPolicy, clock)),
+    leases.map((lease) => dispatchOne(options, lease, retryPolicy, clock, timing)),
   );
   const result = {
     claimed: leases.length,
@@ -188,22 +213,38 @@ async function dispatchOne(
   lease: OnboardingDeliveryLease,
   retryPolicy: DeliveryRetryPolicy,
   clock: () => Date,
+  timing: DeliveryExecutionTiming,
 ): Promise<OnboardingOutcome> {
+  const handlerStartedAt = clock();
   if (options.signal.aborted) return 'leaseLost';
   let authorization: OnboardingAuthorizationResult;
   try {
-    authorization = await options.repository.authorizeAndStartSend(lease);
+    authorization = await runParentCancellable(
+      options.signal,
+      () => options.repository.authorizeAndStartSend(lease, options.signal),
+      false,
+    );
   } catch {
     return 'leaseLost';
   }
   if (authorization.kind === 'blocked') return 'blocked';
   const authorized = authorization.delivery;
   if (!sameFence(lease, authorized)) return 'leaseLost';
+  if (options.signal.aborted) {
+    const abortedAt = clock();
+    return completeUncertain(
+      options.repository,
+      authorized,
+      abortedAt,
+      abortedAt,
+      timing.finalizationReserveMs,
+    );
+  }
   if (
     authorized.templateKey !== ONBOARDING_TEMPLATE.key ||
     authorized.templateVersion !== ONBOARDING_TEMPLATE.version
   ) {
-    return completePermanent(options.repository, authorized);
+    return completePermanent(options.repository, authorized, timing.finalizationReserveMs);
   }
 
   const channelAdapter = resolveAuthorizedTextAdapter({
@@ -223,7 +264,9 @@ async function dispatchOne(
     sourceAt: authorized.createdAt,
     now: clock(),
   });
-  if (channelAdapter === undefined) return completePermanent(options.repository, authorized);
+  if (channelAdapter === undefined) {
+    return completePermanent(options.repository, authorized, timing.finalizationReserveMs);
+  }
 
   const request = OutboundSendRequestSchema.safeParse({
     outboundMessageId: authorized.locator.onboardingOutboundMessageId,
@@ -233,26 +276,63 @@ async function dispatchOne(
     kind: 'text',
     text: ONBOARDING_TEMPLATE.text,
   });
-  if (!request.success) return completePermanent(options.repository, authorized);
+  if (!request.success) {
+    return completePermanent(options.repository, authorized, timing.finalizationReserveMs);
+  }
 
   const startedAt = clock();
-  if (options.signal.aborted) {
-    return completeUncertain(options.repository, authorized, startedAt, startedAt);
+  const transport = beginBoundedTransport({
+    parentSignal: options.signal,
+    leaseExpiresAt: authorized.leaseExpiresAt,
+    handlerStartedAt,
+    now: startedAt,
+    timing,
+  });
+  if (transport === undefined) {
+    return completeUncertain(
+      options.repository,
+      authorized,
+      startedAt,
+      startedAt,
+      timing.finalizationReserveMs,
+    );
   }
-  let candidate: unknown;
+  let transportResult: Awaited<ReturnType<typeof invokeBoundedTransport>>;
   try {
-    candidate = await channelAdapter.send(request.data, { signal: options.signal });
-  } catch {
-    return completeUncertain(options.repository, authorized, startedAt, clock());
+    transportResult = await invokeBoundedTransport(transport, (signal) =>
+      channelAdapter.send(request.data, { signal }),
+    );
+  } finally {
+    transport.dispose();
   }
-  if (options.signal.aborted) {
-    return completeUncertain(options.repository, authorized, startedAt, clock());
+  if (transportResult.kind !== 'completed' || options.signal.aborted || transport.signal.aborted) {
+    return completeUncertain(
+      options.repository,
+      authorized,
+      startedAt,
+      clock(),
+      timing.finalizationReserveMs,
+    );
   }
-  const parsed = ChannelSendResultSchema.safeParse(candidate);
+  const parsed = ChannelSendResultSchema.safeParse(transportResult.value);
   if (!parsed.success) {
-    return completeUncertain(options.repository, authorized, startedAt, clock());
+    return completeUncertain(
+      options.repository,
+      authorized,
+      startedAt,
+      clock(),
+      timing.finalizationReserveMs,
+    );
   }
-  return completeResult(options.repository, authorized, parsed.data, startedAt, clock, retryPolicy);
+  return completeResult(
+    options.repository,
+    authorized,
+    parsed.data,
+    startedAt,
+    clock,
+    retryPolicy,
+    timing.finalizationReserveMs,
+  );
 }
 
 async function completeResult(
@@ -262,22 +342,32 @@ async function completeResult(
   startedAt: Date,
   clock: () => Date,
   retryPolicy: DeliveryRetryPolicy,
+  finalizationTimeoutMs: number,
 ): Promise<OnboardingOutcome> {
   const completedAt = clock();
   const durationMs = elapsedMilliseconds(startedAt, completedAt);
   if (result.status === 'sent') {
-    const recorded = await safelyRecord(() =>
-      repository.recordDelivered({
-        ...fence(delivery),
-        channelMessageId: result.externalMessageId,
-        ...(result.delivered === undefined ? {} : { delivered: result.delivered }),
-        durationMs,
-      }),
+    const recorded = await safelyRecord(finalizationTimeoutMs, (finalizationSignal) =>
+      repository.recordDelivered(
+        {
+          ...fence(delivery),
+          channelMessageId: result.externalMessageId,
+          ...(result.delivered === undefined ? {} : { delivered: result.delivered }),
+          durationMs,
+        },
+        finalizationSignal,
+      ),
     );
     return recorded ? 'delivered' : 'leaseLost';
   }
   if (result.status === 'permanent_failure') {
-    return completePermanent(repository, delivery, durationMs, SAFE_FAILURES.permanent);
+    return completePermanent(
+      repository,
+      delivery,
+      finalizationTimeoutMs,
+      durationMs,
+      SAFE_FAILURES.permanent,
+    );
   }
   let retryAt: Date;
   try {
@@ -290,15 +380,18 @@ async function completeResult(
       throw new Error('Invalid onboarding retry policy result');
     }
   } catch {
-    return completeUncertain(repository, delivery, completedAt, completedAt);
+    return completeUncertain(repository, delivery, completedAt, completedAt, finalizationTimeoutMs);
   }
-  const recorded = await safelyRecord(() =>
-    repository.recordRetryableFailure({
-      ...fence(delivery),
-      ...SAFE_FAILURES.retryable,
-      retryAt,
-      durationMs,
-    }),
+  const recorded = await safelyRecord(finalizationTimeoutMs, (finalizationSignal) =>
+    repository.recordRetryableFailure(
+      {
+        ...fence(delivery),
+        ...SAFE_FAILURES.retryable,
+        retryAt,
+        durationMs,
+      },
+      finalizationSignal,
+    ),
   );
   return recorded ? 'retryScheduled' : 'leaseLost';
 }
@@ -306,18 +399,22 @@ async function completeResult(
 async function completePermanent(
   repository: OnboardingDeliveryRepositoryPort,
   delivery: AuthorizedOnboardingSend,
+  finalizationTimeoutMs: number,
   durationMs?: number,
   failure: Readonly<{
     errorCode: string;
     operatorSafeSummary: string;
   }> = SAFE_FAILURES.configuration,
 ): Promise<OnboardingOutcome> {
-  const recorded = await safelyRecord(() =>
-    repository.recordPermanentFailure({
-      ...fence(delivery),
-      ...failure,
-      ...(durationMs === undefined ? {} : { durationMs }),
-    }),
+  const recorded = await safelyRecord(finalizationTimeoutMs, (finalizationSignal) =>
+    repository.recordPermanentFailure(
+      {
+        ...fence(delivery),
+        ...failure,
+        ...(durationMs === undefined ? {} : { durationMs }),
+      },
+      finalizationSignal,
+    ),
   );
   return recorded ? 'permanentFailed' : 'leaseLost';
 }
@@ -327,13 +424,17 @@ async function completeUncertain(
   delivery: AuthorizedOnboardingSend,
   startedAt: Date,
   completedAt: Date,
+  finalizationTimeoutMs: number,
 ): Promise<OnboardingOutcome> {
-  const recorded = await safelyRecord(() =>
-    repository.recordSendUncertain({
-      ...fence(delivery),
-      ...SAFE_FAILURES.uncertain,
-      durationMs: elapsedMilliseconds(startedAt, completedAt),
-    }),
+  const recorded = await safelyRecord(finalizationTimeoutMs, (finalizationSignal) =>
+    repository.recordSendUncertain(
+      {
+        ...fence(delivery),
+        ...SAFE_FAILURES.uncertain,
+        durationMs: elapsedMilliseconds(startedAt, completedAt),
+      },
+      finalizationSignal,
+    ),
   );
   return recorded ? 'uncertain' : 'leaseLost';
 }
@@ -356,16 +457,42 @@ function sameFence(lease: OnboardingDeliveryLease, delivery: AuthorizedOnboardin
     delivery.attemptNumber === lease.attemptNumber &&
     delivery.maxAttempts === lease.maxAttempts &&
     delivery.leaseOwner === lease.leaseOwner &&
-    delivery.leaseToken === lease.leaseToken
+    delivery.leaseToken === lease.leaseToken &&
+    delivery.leaseExpiresAt === lease.leasedUntil
   );
 }
 
-async function safelyRecord(operation: () => Promise<unknown>): Promise<boolean> {
+async function safelyRecord(
+  finalizationTimeoutMs: number,
+  operation: (signal: AbortSignal) => Promise<unknown>,
+): Promise<boolean> {
   try {
-    return (await operation()) !== undefined;
+    return (
+      (await withIndependentFinalizationSignal(finalizationTimeoutMs, operation)) !== undefined
+    );
   } catch {
     return false;
   }
+}
+
+async function runParentCancellable<Value>(
+  signal: AbortSignal,
+  operation: () => Promise<Value>,
+  assertActiveAfter = true,
+): Promise<Value> {
+  assertDispatcherActive(signal);
+  try {
+    const result = await operation();
+    if (assertActiveAfter) assertDispatcherActive(signal);
+    return result;
+  } catch (error) {
+    if (signal.aborted) throw new Error('Onboarding dispatcher was aborted');
+    throw error;
+  }
+}
+
+function assertDispatcherActive(signal: AbortSignal): void {
+  if (signal.aborted) throw new Error('Onboarding dispatcher was aborted');
 }
 
 function defaultRetryPolicy(input: DeliveryRetryPolicyInput): Date {
@@ -407,12 +534,7 @@ function validateOptions(options: OnboardingDispatcherOptions): void {
   ) {
     throw new TypeError('limit must be an integer from 1 to 100');
   }
-  if (
-    options.leaseMs !== undefined &&
-    (!Number.isSafeInteger(options.leaseMs) || options.leaseMs < 1_000 || options.leaseMs > 900_000)
-  ) {
-    throw new TypeError('leaseMs must be an integer from 1000 to 900000');
-  }
+  resolveDeliveryExecutionTiming(options.timing, options.leaseMs);
 }
 
 function isRuntimeEnvironment(value: unknown): value is ChannelRuntimeEnvironment {

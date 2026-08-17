@@ -1,7 +1,7 @@
-# M0 security review with P1.1 durable text addendum
+# M0 security review with P1.2 async-recovery addendum
 
-- Review date: 2026-08-14
-- Scope: synthetic mock-text vertical slice plus explicit P1.1 PostgreSQL/Redis deterministic text-loop components
+- Review date: 2026-08-17
+- Scope: synthetic mock-text vertical slice plus explicit P1.1 durable loop and P1.2 PostgreSQL/Redis recovery components
 - Production status: blocked
 
 ## Resolved findings
@@ -33,14 +33,20 @@ The following findings were reproduced before the fix and now have regression co
 - The independent authorized sender derives its route and recipient from PostgreSQL, locks in the order outbox → membership → binding → outbound, rechecks active versions before decrypting, requires an exact allowlisted adapter/account/version plus idempotent-send/window capability, and treats throw/abort/invalid result as outcome-unknown rather than blindly retrying.
 - Expired `leased` work can be retried, while expired `sending` work becomes `send_uncertain`. Failure metadata accepts only fixed code/summary pairs and rejects provider-specific text until a dedicated allowlist exists.
 - The unbound onboarding dispatcher can claim only service-only fixed-template rows. It exposes no household/member/body field, rechecks whether the identity became bound before starting a send, and uses the same route, capability, fencing and uncertain-result rules.
+- Migration `0008` adds bounded service-role indexes and an explicit publisher/reconciliation lease purpose, so recovery workers can claim across households with PostgreSQL server time and `SKIP LOCKED` without enumerating household data in application memory.
+- BullMQ retained jobs are classified as `waiting`, `delayed`, `active`, `completed`, or `failed`; `unknown` fails closed. A retained failed job is a durable terminal consumption outcome, not a successful duplicate, and its immutable attempt budget is preserved.
+- Queue receipt-gap repair is a fenced three-phase saga: commit a minimal PostgreSQL intent, inspect or mutate only the exact canonical Redis job, then finalize the observation in PostgreSQL. Existing consumer failures select `terminalize`; they cannot be revived after Redis data loss or a deployment retry-policy change.
+- PostgreSQL transactions accept an `AbortSignal`; aborting an active query removes the connection and releases transaction-scoped locks, while entry into COMMIT remains the linearization point. Delivery timing reserves bounded transport and database finalization time inside the Bull lock and PostgreSQL lease.
+- Queue receipt repair does not alter outbound `send_uncertain`. Timeout, abort, invalid adapter result, late ignored result, acknowledgement gap, or expired `sending` lease remains unknown and cannot trigger an automatic resend.
 
 ## Verification evidence
 
-- `npm run check` passed locally for repository checks, format, typecheck, lint, build, tests, and OpenSpec strict validation. Live PostgreSQL/Redis cases were explicitly skipped because this workstation has neither URL configured.
+- Scoped local checks cover repository format/types/lint/unit/OpenSpec validation; live PostgreSQL/Redis cases explicitly skip because this workstation has neither URL configured. The final all-workspace gate is rerun by the owning branch before publication.
 - Safety engineering golden set v1.1.0: 17/17 expectations pass; 8 emergency cases have no downgrade and 4 prohibition cases have no failure.
 - The real-family release gate remains blocked with `EXPERT_REVIEW_PENDING`.
 - PostgreSQL and Redis suites have explicit live modes, but this workstation skips them unless `PA_DB_MIGRATION_TEST_URL` and `PA_REDIS_TEST_URL` are supplied.
 - GitHub PR #3 passed CI with pgvector/PostgreSQL and Redis services, including migration `0007` and the full persistent-text Mock loop.
+- The P1.2 live harness now contains eight synthetic recovery scenarios, including an independently `SIGKILL`ed publisher, Redis job loss, retained failure, historical 4/5 retry state under a current 3-attempt policy, and add-before-finalize repair replay. Current-branch GitHub service CI has not run yet, so these are implemented tests rather than accepted live evidence.
 - Local tests cover migration/static contracts, SQL repositories, fake/injected queue/provider clients, runtime gates, retry/failure fencing, bounded shutdown, and safe-error behavior. Exact test counts are intentionally omitted because they change with the P1 branch and do not strengthen the production claim.
 
 ## Remaining production blockers
@@ -51,10 +57,10 @@ The following findings were reproduced before the fix and now have regression co
 - The onboarding dispatcher exists only as an explicit service component with a fixed local template; it is not wired into the default production worker and has no official-channel evidence.
 - `NodeAes256GcmFieldProtector` is a single-key prototype without key IDs, a keyring, rotation, or historical-key decryption. Critical health-field protection is also incomplete.
 - Composite household integrity does not constitute PostgreSQL RLS or production role separation; both remain unimplemented.
-- The transactional processor and authorized delivery consumer now exist, but the default production worker remains deliberately uncomposed. PostgreSQL drivers do not yet bind `AbortSignal` to query cancellation, and there is no restart/data-loss/uncertain-repair runbook.
+- The transactional processor and authorized delivery consumer now exist, but the default production worker remains deliberately uncomposed. Query cancellation and the synthetic recovery harness do not constitute a reviewed production composition.
 - The local compose and synthetic corpus are development assets only; they do not prove that PostgreSQL, Redis, or object storage was started, migrated, restored, or secured for production.
 - No official WeChat or real Alibaba Cloud call has run. Provider code/injected tests do not prove region, retention, cost, credential, or upstream-cancellation behavior.
-- Official-channel idempotency/status lookup, lease-expiry across real process restarts, deletion, backup/restore, signed-object authorization, and the current branch's live-service execution still require evidence.
+- Official-channel idempotency/status lookup, explicit non-delivery evidence/repair, network partition, deletion, backup/restore, signed-object authorization, and the current branch's live-service execution still require evidence. The queue repair runbook forbids using receipt-gap repair for `send_uncertain` or directly editing database state.
 - Migration `0007`, like `0003`, is fail-closed for non-empty affected tables; a staged production upgrade/backfill procedure does not exist.
 - The family retention policy and pediatric expert review/sign-off are not complete.
 

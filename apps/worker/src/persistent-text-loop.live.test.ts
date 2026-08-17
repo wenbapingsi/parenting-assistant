@@ -166,7 +166,7 @@ describe.skipIf(!liveDependenciesConfigured)(
           environment: 'test',
           outboundEnabled: true,
           workerId: `delivery-${suffix}`,
-          leaseMs: 10_000,
+          leaseMs: 60_000,
         });
         deliveryWorker = new BullMqOutboxWorker({
           registry,
@@ -217,6 +217,7 @@ describe.skipIf(!liveDependenciesConfigured)(
           queue,
           householdId: HOUSEHOLD_ID,
           queueName: 'conversation',
+          consumerName: TRANSACTIONAL_CONVERSATION_CONSUMER,
           workerId: `publisher-conversation-${suffix}`,
         });
         expect(conversationPublish.claimed).toBe(1);
@@ -254,6 +255,7 @@ describe.skipIf(!liveDependenciesConfigured)(
           queue,
           householdId: HOUSEHOLD_ID,
           queueName: OUTBOUND_DELIVERY_QUEUE,
+          consumerName: AUTHORIZED_DELIVERY_CONSUMER,
           workerId: `publisher-delivery-${suffix}`,
         });
         expect(deliveryPublish.claimed).toBe(1);
@@ -306,7 +308,7 @@ describe.skipIf(!liveDependenciesConfigured)(
               outboxEventId: conversationEvent.id,
             },
           }),
-        ).resolves.toEqual({ outcome: 'duplicate' });
+        ).resolves.toMatchObject({ outcome: 'duplicate' });
         await expect(
           queue.publish(OUTBOUND_DELIVERY_QUEUE, {
             id: deliveryEvent.id,
@@ -316,7 +318,7 @@ describe.skipIf(!liveDependenciesConfigured)(
               outboxEventId: deliveryEvent.id,
             },
           }),
-        ).resolves.toEqual({ outcome: 'duplicate' });
+        ).resolves.toMatchObject({ outcome: 'duplicate' });
 
         expect(transport.getAttemptCount(outbound.business_fingerprint)).toBe(1);
         expect(transport.getBusinessDeliveryCount(outbound.business_fingerprint)).toBe(1);

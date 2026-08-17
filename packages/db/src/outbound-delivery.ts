@@ -43,7 +43,12 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_CIPHERTEXT_BYTES = MAX_BODY_BYTES + 64;
 const MAX_LOCATOR_CIPHERTEXT_BYTES = 4096;
 const DEFAULT_MAX_ATTEMPTS = 5;
-const DEFAULT_LEASE_MS = 30_000;
+/**
+ * Must remain greater than the default BullMQ delivery lock (45 seconds).
+ * Worker composition additionally reserves a shorter transport and durable
+ * finalization budget inside this lease.
+ */
+export const DEFAULT_OUTBOUND_DELIVERY_LEASE_MS = 60_000;
 const MAX_LEASE_MS = 15 * 60_000;
 
 const OUTBOUND_FAILURE_SUMMARIES: Readonly<Record<string, string>> = Object.freeze({
@@ -764,6 +769,7 @@ export interface OutboundDeliveryLease extends OutboundDeliveryFencing {
 
 export interface AuthorizedOutboundSend extends OutboundDeliveryFencing {
   readonly maxAttempts: number;
+  readonly leaseExpiresAt: string;
   readonly idempotencyKey: string;
   readonly adapterId: string;
   readonly adapterVersion: string;
@@ -937,6 +943,7 @@ export class PgOutboundDeliveryRepository {
 
   async findLocator(
     input: FindOutboundDeliveryLocatorInput,
+    signal?: AbortSignal,
   ): Promise<OutboundDeliveryLocatorResult> {
     const normalized = normalizeFindLocatorInput(input);
     return this.#transactions.withTransaction(async (transaction) => {
@@ -964,11 +971,12 @@ export class PgOutboundDeliveryRepository {
           consumerName: normalized.consumerName,
         }),
       });
-    });
+    }, signal);
   }
 
   async acquireLease(
     input: AcquireOutboundDeliveryLeaseInput,
+    signal?: AbortSignal,
   ): Promise<OutboundDeliveryLease | undefined> {
     const normalized = normalizeAcquireInput(input);
     const leaseToken = randomBytes(32).toString('hex');
@@ -1057,11 +1065,12 @@ export class PgOutboundDeliveryRepository {
         leasedUntil: toIsoString(row.lease_expires_at),
         rowVersion: row.version,
       });
-    });
+    }, signal);
   }
 
   async authorizeAndStartSend(
     lease: OutboundDeliveryLease,
+    signal?: AbortSignal,
   ): Promise<OutboundDeliveryAuthorizationResult> {
     const normalized = normalizeLease(lease);
     return this.#transactions.withTransaction(async (transaction) => {
@@ -1177,6 +1186,9 @@ export class PgOutboundDeliveryRepository {
           maxAttempts: sending.max_attempts,
           leaseOwner: normalized.leaseOwner,
           leaseToken: normalized.leaseToken,
+          leaseExpiresAt: toIsoString(
+            requiredLeaseExpiry(sending.lease_expires_at, 'Outbound sending lease is incomplete'),
+          ),
           idempotencyKey: sending.business_fingerprint,
           adapterId: sending.adapter_id,
           adapterVersion: sending.adapter_version,
@@ -1188,7 +1200,7 @@ export class PgOutboundDeliveryRepository {
           sourceReceivedAt: toIsoString(source.received_at),
         }),
       });
-    });
+    }, signal);
   }
 
   async recordDelivered(
@@ -1281,9 +1293,11 @@ export class PgOutboundDeliveryRepository {
 
   async findTerminalState(
     locator: OutboundDeliveryLocator,
+    signal?: AbortSignal,
   ): Promise<OutboundDeliveryTerminalState | undefined> {
-    return this.#transactions.withTransaction((transaction) =>
-      this.findTerminalStateInTransaction(transaction, locator),
+    return this.#transactions.withTransaction(
+      (transaction) => this.findTerminalStateInTransaction(transaction, locator),
+      signal,
     );
   }
 
@@ -1367,6 +1381,7 @@ export class PgOutboundDeliveryRepository {
            ON CONFLICT (household_id, consumer_name, outbox_event_id) DO NOTHING`,
           [row.household_id, row.lease_outbox_event_id, row.lease_consumer_name],
         );
+        await normalizeRecoveredDeliveryTrigger(transaction, route);
         const attemptId = this.#nextId(validNow(this.#now));
         if (row.status === 'sending') {
           await expectOne(
@@ -1696,6 +1711,42 @@ async function hasConsumption(
   return result.rows[0]?.exists === true;
 }
 
+async function normalizeRecoveredDeliveryTrigger(
+  transaction: Queryable,
+  input: FindOutboundDeliveryLocatorInput,
+): Promise<void> {
+  await transaction.query(
+    `DELETE FROM outbox_consumer_failures
+     WHERE household_id = $1
+       AND outbox_event_id = $2
+       AND consumer_name = $3`,
+    [input.householdId, input.outboxEventId, input.consumerName],
+  );
+  await expectOne(
+    transaction.query(
+      `UPDATE outbox_events
+       SET status = 'published',
+           published_at = COALESCE(published_at, clock_timestamp()),
+           lease_owner = NULL,
+           lease_token = NULL,
+           leased_until = NULL,
+           publisher_lease_kind = NULL,
+           reconciliation_attempt_count = 0,
+           last_reconciled_at = NULL,
+           last_error_code = NULL,
+           last_error_summary = NULL,
+           last_failed_at = NULL,
+           updated_at = clock_timestamp()
+       WHERE household_id = $1
+         AND id = $2
+         AND queue_name = 'delivery'
+         AND event_name = 'outbound.message.requested.v1'
+         AND status IN ('publishing', 'published', 'publish_uncertain')`,
+      [input.householdId, input.outboxEventId],
+    ),
+  );
+}
+
 async function lockDeliveryAuthority(
   transaction: Queryable,
   locator: OutboundDeliveryLocator,
@@ -1900,6 +1951,7 @@ async function lockFencedSending(
        AND lease_token = $7
        AND lease_outbox_event_id = $8
        AND lease_consumer_name = $9
+       AND lease_expires_at > clock_timestamp()
      FOR UPDATE`,
     [
       normalized.locator.householdId,
@@ -2165,7 +2217,12 @@ function normalizeAcquireInput(
   return Object.freeze({
     locator,
     workerId: input.workerId,
-    leaseMs: boundedInteger(input.leaseMs ?? DEFAULT_LEASE_MS, 1, MAX_LEASE_MS, 'leaseMs'),
+    leaseMs: boundedInteger(
+      input.leaseMs ?? DEFAULT_OUTBOUND_DELIVERY_LEASE_MS,
+      1,
+      MAX_LEASE_MS,
+      'leaseMs',
+    ),
   });
 }
 
@@ -2269,6 +2326,7 @@ export interface OnboardingDeliveryLease extends OnboardingDeliveryFencing {
 
 export interface AuthorizedOnboardingSend extends OnboardingDeliveryFencing {
   readonly maxAttempts: number;
+  readonly leaseExpiresAt: string;
   readonly idempotencyKey: string;
   readonly targetAccountId: string;
   readonly targetExternalUserId: string;
@@ -2376,6 +2434,7 @@ export class PgOnboardingDeliveryRepository {
 
   async claimReady(
     input: ClaimOnboardingDeliveryInput,
+    signal?: AbortSignal,
   ): Promise<readonly OnboardingDeliveryLease[]> {
     const normalized = normalizeOnboardingClaim(input);
     return this.#transactions.withTransaction(async (transaction) => {
@@ -2445,11 +2504,12 @@ export class PgOnboardingDeliveryRepository {
         );
       }
       return Object.freeze(leases);
-    });
+    }, signal);
   }
 
   async authorizeAndStartSend(
     lease: OnboardingDeliveryLease,
+    signal?: AbortSignal,
   ): Promise<OnboardingDeliveryAuthorizationResult> {
     const normalized = normalizeOnboardingLease(lease);
     return this.#transactions.withTransaction(async (transaction) => {
@@ -2560,6 +2620,9 @@ export class PgOnboardingDeliveryRepository {
           maxAttempts: sending.max_attempts,
           leaseOwner: normalized.leaseOwner,
           leaseToken: normalized.leaseToken,
+          leaseExpiresAt: toIsoString(
+            requiredLeaseExpiry(sending.lease_expires_at, 'Onboarding sending lease is incomplete'),
+          ),
           idempotencyKey: sending.idempotency_key,
           targetAccountId,
           targetExternalUserId,
@@ -2569,59 +2632,71 @@ export class PgOnboardingDeliveryRepository {
           availableAt: toIsoString(sending.available_at),
         }),
       });
-    });
+    }, signal);
   }
 
   async recordDelivered(
     input: RecordOnboardingDeliveredInput,
+    signal?: AbortSignal,
   ): Promise<OnboardingDeliveryRecordResult | undefined> {
     const normalized = normalizeOnboardingDelivered(input);
-    return this.#transactions.withTransaction((transaction) =>
-      recordOnboardingOutcome(transaction, normalized, {
-        kind: 'delivered',
-        channelMessageId: normalized.channelMessageId,
-        deliveryConfirmed: normalized.delivered ?? false,
-      }),
+    return this.#transactions.withTransaction(
+      (transaction) =>
+        recordOnboardingOutcome(transaction, normalized, {
+          kind: 'delivered',
+          channelMessageId: normalized.channelMessageId,
+          deliveryConfirmed: normalized.delivered ?? false,
+        }),
+      signal,
     );
   }
 
   async recordRetryableFailure(
     input: RecordOnboardingRetryableFailureInput,
+    signal?: AbortSignal,
   ): Promise<OnboardingDeliveryRecordResult | undefined> {
     const normalized = normalizeOnboardingRetryable(input);
-    return this.#transactions.withTransaction((transaction) =>
-      recordOnboardingOutcome(transaction, normalized, {
-        kind: 'retryable',
-        errorCode: normalized.errorCode,
-        operatorSafeSummary: normalized.operatorSafeSummary,
-        retryAt: normalized.retryAt,
-      }),
+    return this.#transactions.withTransaction(
+      (transaction) =>
+        recordOnboardingOutcome(transaction, normalized, {
+          kind: 'retryable',
+          errorCode: normalized.errorCode,
+          operatorSafeSummary: normalized.operatorSafeSummary,
+          retryAt: normalized.retryAt,
+        }),
+      signal,
     );
   }
 
   async recordPermanentFailure(
     input: RecordOnboardingPermanentFailureInput,
+    signal?: AbortSignal,
   ): Promise<OnboardingDeliveryRecordResult | undefined> {
     const normalized = normalizeOnboardingFailure(input);
-    return this.#transactions.withTransaction((transaction) =>
-      recordOnboardingOutcome(transaction, normalized, {
-        kind: 'permanent',
-        errorCode: normalized.errorCode,
-        operatorSafeSummary: normalized.operatorSafeSummary,
-      }),
+    return this.#transactions.withTransaction(
+      (transaction) =>
+        recordOnboardingOutcome(transaction, normalized, {
+          kind: 'permanent',
+          errorCode: normalized.errorCode,
+          operatorSafeSummary: normalized.operatorSafeSummary,
+        }),
+      signal,
     );
   }
 
   async recordSendUncertain(
     input: RecordOnboardingSendUncertainInput,
+    signal?: AbortSignal,
   ): Promise<OnboardingDeliveryRecordResult | undefined> {
     const normalized = normalizeOnboardingFailure(input);
-    return this.#transactions.withTransaction((transaction) =>
-      recordOnboardingOutcome(transaction, normalized, {
-        kind: 'uncertain',
-        errorCode: normalized.errorCode,
-        operatorSafeSummary: normalized.operatorSafeSummary,
-      }),
+    return this.#transactions.withTransaction(
+      (transaction) =>
+        recordOnboardingOutcome(transaction, normalized, {
+          kind: 'uncertain',
+          errorCode: normalized.errorCode,
+          operatorSafeSummary: normalized.operatorSafeSummary,
+        }),
+      signal,
     );
   }
 
@@ -2865,6 +2940,7 @@ async function lockFencedOnboardingSending(
        AND attempt_count = $5
        AND lease_owner = $6
        AND lease_token = $7
+       AND lease_expires_at > clock_timestamp()
      FOR UPDATE`,
     [
       normalized.locator.onboardingOutboundMessageId,
@@ -2967,7 +3043,12 @@ function normalizeOnboardingClaim(
     adapterVersion: input.adapterVersion,
     workerId: input.workerId,
     limit: boundedInteger(input.limit ?? 25, 1, 100, 'limit'),
-    leaseMs: boundedInteger(input.leaseMs ?? DEFAULT_LEASE_MS, 1, MAX_LEASE_MS, 'leaseMs'),
+    leaseMs: boundedInteger(
+      input.leaseMs ?? DEFAULT_OUTBOUND_DELIVERY_LEASE_MS,
+      1,
+      MAX_LEASE_MS,
+      'leaseMs',
+    ),
   });
 }
 
@@ -3129,6 +3210,11 @@ function toDate(value: DateColumn): Date {
     throw new OutboundDeliveryPersistenceError('Database timestamp is invalid');
   }
   return date;
+}
+
+function requiredLeaseExpiry(value: DateColumn | null, message: string): DateColumn {
+  if (value === null) throw new OutboundDeliveryPersistenceError(message);
+  return value;
 }
 
 function toIsoString(value: DateColumn): string {

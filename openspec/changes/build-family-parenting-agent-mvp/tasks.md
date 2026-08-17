@@ -1,15 +1,13 @@
-> P1.1 implementation checkpoint (2026-08-14): PostgreSQL governance/field protection,
-> durable bound/unbound ingress, transactional outbox/reconciliation/consumer-failure,
-> `0007` durable reply/delivery fencing, BullMQ ID-only queues, a deterministic
-> transaction-only processor, an independent authorized sender, a service-only
-> onboarding dispatcher, production API gates, and Aliyun ASR/OCR candidate adapters
-> now have local code/contract tests. `npm run check` is green locally; live suites
-> skip because this workstation has no explicit PostgreSQL/Redis URLs. The preceding
-> GitHub PR #3 passed its configured pgvector/PostgreSQL and Redis live CI, including
-> `0007` and the full PostgreSQL→Redis→Mock delivery loop. Related tasks remain
-> unchecked when their full wording also requires restart recovery, production
-> composition, provider approval, official WeChat, or a complete product flow.
-> `apps/web` is an initialized placeholder directory, sufficient for 2.1 but not 2.6.
+> P1.2 implementation checkpoint (2026-08-17): migration `0008`, bounded service-wide
+> publisher/reconciliation, explicit retained-job semantics, audited three-phase queue
+> repair, cancellable PostgreSQL transactions, and bounded delivery finalization now
+> extend the P1.1 deterministic Mock path. The eight-scenario PostgreSQL/Redis recovery
+> harness includes an independent publisher `SIGKILL`, Redis job loss, historical retry
+> preservation, and repair replay, but this workstation skips it without explicit live
+> URLs and current-branch GitHub service CI has not run. PR #3 proves only the preceding
+> `0007` Mock loop. Related tasks remain unchecked when their full wording or evidence
+> still requires live CI, HTTP webhook composition, production composition, provider
+> approval, official WeChat/status lookup, network-partition recovery, or expert review.
 
 ## 1. P0 外部能力与发布门槛确认（wechat-conversation, privacy-operations, safety-triage）
 
@@ -43,6 +41,10 @@
 - [ ] 3.7 创建 review_item、plan、plan_step、reminder、consent、safety_event、audit_event 和 outbox_event 迁移
 - [ ] 3.8 为所有关键状态机添加数据库约束和仓储层乐观版本检查，并测试非法转换被拒绝
 - [ ] 3.9 实现事务 outbox 写入、发布和幂等消费基座，测试事务回滚、重复投递和 worker 崩溃恢复
+
+> 3.9 evidence note: transactional rollback/dedupe、service recovery、独立 `SIGKILL`
+> harness 与 exact-route repair 已实现；保持未勾选，直到当前分支 PostgreSQL/Redis
+> service CI 无 skip 通过并复核证据。
 - [ ] 3.10 实现按任务类型隔离的队列、重试分类、死信状态和 operator-visible 错误摘要
 - [ ] 3.11 实现私有对象存储封装、内容哈希、短期签名 URL 和授权检查，并测试过期和跨家庭访问拒绝
 - [ ] 3.12 实现字段级加密端口与本地测试密钥提供者，为外部身份和关键健康字段添加加解密往返测试
@@ -70,6 +72,10 @@
 - [ ] 5.6 实现微信身份到家庭成员的绑定与未绑定加入流程，验证未绑定用户无法读取宝宝信息
 - [ ] 5.7 实现渠道窗口/消息类型能力检查和不可投递恢复状态，禁止任何非官方绕过逻辑
 - [ ] 5.8 用合成消息完成 mock 端到端收发、重复回调、渠道超时和服务重启测试
+
+> 5.8 evidence note: 持久 Mock 收发、duplicate、timeout/`send_uncertain` 与异步恢复
+> 分支已有代码/测试；保持未勾选，直到当前 live CI 通过并确认完整 HTTP webhook
+> 场景与服务重启证据。queue repair 不构成官方渠道状态查询或未知发送重试许可。
 - [ ] 5.9 在禁用真实外发的测试环境完成官方回调验证和合成/批准的 smoke message，记录操作手册
 
 ## 6. 安全控制面（safety-triage）

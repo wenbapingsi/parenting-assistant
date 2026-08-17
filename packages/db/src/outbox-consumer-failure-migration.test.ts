@@ -83,6 +83,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await client.query(outboxUp);
         await client.query(reconciliationUp);
         await client.query(failureUp);
+        await installRuntimePublisherLeaseKind(client);
         await client.query('INSERT INTO households (id) VALUES ($1), ($2)', [
           householdId,
           otherHouseholdId,
@@ -238,6 +239,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await expect(
           failures.clearFailure({ householdId, outboxEventId: secondEventId, consumerName }),
         ).resolves.toBe(true);
+        await uninstallRuntimePublisherLeaseKind(client);
         await client.query(failureDown);
         await client.query(reconciliationDown);
         await client.query(outboxDown);
@@ -254,6 +256,28 @@ describe.skipIf(liveDatabaseUrl === undefined)(
 
 async function sql(relativePath: string): Promise<string> {
   return await readFile(new URL(relativePath, import.meta.url), 'utf8');
+}
+
+async function installRuntimePublisherLeaseKind(client: Client): Promise<void> {
+  await client.query(
+    `ALTER TABLE outbox_events
+       ADD COLUMN publisher_lease_kind text,
+       ADD CONSTRAINT outbox_events_publisher_lease_kind_check
+         CHECK (
+           (status = 'publishing'
+             AND publisher_lease_kind IS NOT NULL
+             AND publisher_lease_kind IN ('publish', 'reconcile'))
+           OR (status <> 'publishing' AND publisher_lease_kind IS NULL)
+         )`,
+  );
+}
+
+async function uninstallRuntimePublisherLeaseKind(client: Client): Promise<void> {
+  await client.query(
+    `ALTER TABLE outbox_events
+       DROP CONSTRAINT outbox_events_publisher_lease_kind_check,
+       DROP COLUMN publisher_lease_kind`,
+  );
 }
 
 function transactionPortForClient(client: Client): TransactionPort {

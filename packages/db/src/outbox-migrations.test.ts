@@ -138,6 +138,7 @@ describe.skipIf(liveDatabaseUrl === undefined)('transactional outbox on PostgreS
       await client.query(outboxUp);
       await client.query(reconciliationUp);
       await client.query(consumerFailuresUp);
+      await installRuntimePublisherLeaseKind(client);
       await client.query(`INSERT INTO households (id) VALUES ($1), ($2)`, [
         householdId,
         otherHouseholdId,
@@ -318,6 +319,7 @@ describe.skipIf(liveDatabaseUrl === undefined)('transactional outbox on PostgreS
       );
       expect(rollbackReceipt.rows[0]?.count).toBe('0');
 
+      await uninstallRuntimePublisherLeaseKind(client);
       await client.query(consumerFailuresDown);
       await client.query(reconciliationDown);
       await client.query(outboxDown);
@@ -362,6 +364,31 @@ async function rowCount(client: Client, table: string): Promise<number> {
     `SELECT count(*)::text AS count FROM ${table}`,
   );
   return Number(result.rows[0]?.count ?? '0');
+}
+
+// This historical rollback fixture intentionally stops before migrations 0007
+// and 0008. Install only the latest repository's lease-purpose dependency;
+// the complete 0008 migration is exercised by its dedicated live fixture.
+async function installRuntimePublisherLeaseKind(client: Client): Promise<void> {
+  await client.query(
+    `ALTER TABLE outbox_events
+       ADD COLUMN publisher_lease_kind text,
+       ADD CONSTRAINT outbox_events_publisher_lease_kind_check
+         CHECK (
+           (status = 'publishing'
+             AND publisher_lease_kind IS NOT NULL
+             AND publisher_lease_kind IN ('publish', 'reconcile'))
+           OR (status <> 'publishing' AND publisher_lease_kind IS NULL)
+         )`,
+  );
+}
+
+async function uninstallRuntimePublisherLeaseKind(client: Client): Promise<void> {
+  await client.query(
+    `ALTER TABLE outbox_events
+       DROP CONSTRAINT outbox_events_publisher_lease_kind_check,
+       DROP COLUMN publisher_lease_kind`,
+  );
 }
 
 async function expireLease(client: Client, outboxEventId: string): Promise<void> {

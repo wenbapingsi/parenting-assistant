@@ -275,6 +275,10 @@ export const ChannelSendResultSchema = z.discriminatedUnion('status', [
   z
     .object({
       status: z.literal('retryable_failure'),
+      // A retryable result is an effect claim, not merely an error category.
+      // Adapters may emit it only when the mapped channel response proves that
+      // the send was not accepted and therefore produced no external effect.
+      effect: z.literal('not_accepted'),
       errorCode: ChannelErrorCodeSchema,
       retryAfterMs: z
         .number()

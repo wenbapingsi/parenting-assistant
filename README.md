@@ -13,7 +13,7 @@
 
 ## 当前里程碑
 
-当前已有一个可运行的 **M0：离线可信文字闭环（Mock WeChat）**，并在其上完成了 **P1.1：合成数据持久文字闭环**的代码切片：
+当前已有一个可运行的 **M0：离线可信文字闭环（Mock WeChat）**，并在其上完成了 **P1.1：合成数据持久文字闭环**与 **P1.2：合成异步恢复/不确定发送处置**的代码切片：
 
 ```text
 签名 Mock 回调
@@ -28,20 +28,24 @@
 
 P1.1 另有一条显式测试 composition：签名 Mock 回调在 PostgreSQL 中原子写入消息与 outbox，BullMQ 只接收 ID，事务型 processor 写入固定安全回复、outbound ledger 与 delivery outbox，独立 sender 在发送前重新校验成员、绑定、版本、渠道能力和窗口，再投递到幂等 Mock transport。默认 API/worker 入口在生产 composition 不完整时仍保持 fail-closed。这不是官方微信集成，也不是可处理真实家庭数据的生产系统。
 
+P1.2 在此基础上加入 `0008` service-wide recovery 索引、PostgreSQL 权威的全局 publisher/reconciler、五种可信 BullMQ retained 状态、审计化三段 queue repair、可取消 PostgreSQL transaction，以及 transport/finalization/handler/lock/lease 的有界时序。queue receipt gap 与渠道 `send_uncertain` 严格分离：后者没有官方状态查询或明确未送达证据时绝不自动重发。操作边界见[异步恢复与发送结果不确定处置手册](docs/runbooks/async-recovery-and-uncertain-delivery.md)。
+
 P1 当前已有以下可独立测试、尚未完成生产接线的基础切片：
 
 - 渠道事件、能力、发送结果和 ID-only queue/outbox 使用 `packages/contracts` 的共享 Zod schema；mock webhook ingress 负责验签、标准化、快速确认和失败前不落库。
 - `packages/db` 的 `0003` migration 与 `PgHouseholdGovernanceRepository` 已持久化家庭初始化、邀请、渠道绑定、单次 handoff、短期管理会话、撤权和最小审计；外部身份使用 context-bound 字段保护与 keyed fingerprint。`0003` 只允许空库 bootstrap，不是已有数据的通用升级路径。
 - `0004` 与 `PgTextWebhookIngress` 已实现 durable bound/unbound 入站：已绑定身份在同一事务写入私聊消息、入站事件、outbox 和回调 receipt；未绑定身份只写回调 receipt 与加密 onboarding outbound ledger，不创建伪家庭。
 - `0002`、`0005`、`0006` 与 outbox repositories 已覆盖事务写入、租约 fencing、发布不确定状态、published-but-unconsumed reconciliation、幂等消费和 durable consumer failure/operator repair 状态。
+- `0008`、service maintenance 与 queue repair 已增加无需应用枚举家庭的有界全局 claim/reconciliation、retained failed terminal 语义及 PG intent → Redis exact observation/mutation → PG fenced finalization；repair 审计不保存正文、外部身份或异常原文。
 - `0007`、`PgDeterministicReplyWriter`、`PgOutboundDeliveryRepository` 和 `PgOnboardingDeliveryRepository` 已实现可信 adapter route、加密目标、成员/绑定版本快照、`leased → sending` fencing、稳定幂等键、有限重试及 `send_uncertain` 终态；未知发送结果不会盲目重试。
+- PostgreSQL transaction 接受 `AbortSignal`；取消中的活动 query 会使连接退出 pool 并释放 transaction lock，COMMIT 仍是线性化点。delivery 默认时序为 10 秒 transport、5 秒 finalization reserve、30 秒 handler、45 秒 Bull lock、60 秒 PG lease，开始 transport 前必须证明两个 deadline 都有足够余量。
 - `packages/queue` 已实现按任务类别隔离的 BullMQ 队列、严格 ID-only job、稳定 outbox job ID、有限重试、安全失败摘要和有界关闭；PostgreSQL 仍是消费 receipt 和失败状态的权威来源。
 - `@parenting-assistant/worker` 新增 deterministic safety/fallback processor、独立授权 delivery handler 和 service-only 固定模板 onboarding dispatcher；旧的直接投递实现只能从显式 legacy subpath 使用，默认生产入口仍因缺少真实 composition 而拒绝启动。
 - API 已对 production webhook 和 household governance 路由实施静态配置、durability 与有界 runtime dependency gate；治理路由要求显式 PostgreSQL durability，并在数据库或字段保护探测失败时于业务服务之前返回固定 503。
 - `SpeechProvider`、`OcrProvider` 及阿里云 NLS/OCR 候选适配器已经实现 fail-closed、超时、严格输出解析和净化错误测试；测试全部使用 injected transport/client，没有真实凭证、live 云调用或真实家庭数据审批，API/worker 也尚未组合这些适配器。
 - 本地 compose 声明 PostgreSQL/pgvector、Redis 和私有 S3-compatible object storage，`packages/testkit` 提供语音关键数字、合成报告、知识冲突和多成员私聊语料；这些仅是合成本地开发资产，不是基础设施联通或恢复演练证据。
 
-本机没有提供 `PA_DB_MIGRATION_TEST_URL` 或 `PA_REDIS_TEST_URL`，因此本轮新增的完整持久闭环 live 用例在本机明确跳过。GitHub PR #3 已在 pgvector/PostgreSQL 与 Redis services 上通过 `0007` 和跨队列 Mock 闭环验证。此外还没有官方微信验证、真实阿里云调用、RLS/生产数据库角色、密钥轮换、production composition、重启/网络分区演练或儿科专家签署。上述任一缺口都不能用 mock/SQL 静态测试替代。
+本机没有提供 `PA_DB_MIGRATION_TEST_URL` 或 `PA_REDIS_TEST_URL`，因此 P1.2 独立进程 `SIGKILL`、Redis 数据丢失和 repair live 用例在本机明确跳过，当前 GitHub service CI 结果仍待运行。GitHub PR #3 只已证明较早的 `0007` 与跨队列 Mock 闭环。此外还没有官方微信验证、真实阿里云调用、RLS/生产数据库角色、密钥轮换、production composition、network partition/备份恢复演练或儿科专家签署。上述任一缺口都不能用 mock/SQL 静态测试替代。
 
 当前已覆盖的基础能力包括：
 
@@ -71,8 +75,8 @@ packages/
   agent/            受控编排与离线可信文字运行时
   providers/        生成/ASR/OCR provider 端口、mock、阿里云候选适配器与 fail-closed 策略
   config/           类型化配置、功能开关与静态 readiness
-  db/               PostgreSQL 治理/入站、字段保护、outbox/reconciliation、持久回复与发送状态
-  queue/            BullMQ ID-only 队列、worker 生命周期和 PostgreSQL 事务消费组合
+  db/               PostgreSQL 治理/入站、字段保护、outbox/recovery/repair、持久回复与发送状态
+  queue/            BullMQ ID-only 队列、retained 状态、审计 repair 和 PostgreSQL 事务消费组合
   observability/    隐私安全日志 allowlist
   testkit/          合成测试标识、语音/报告/冲突/私聊语料与 fixture
 ```
