@@ -45,7 +45,7 @@ P1 当前已有以下可独立测试、尚未完成生产接线的基础切片�
 - `SpeechProvider`、`OcrProvider` 及阿里云 NLS/OCR 候选适配器已经实现 fail-closed、超时、严格输出解析和净化错误测试；测试全部使用 injected transport/client，没有真实凭证、live 云调用或真实家庭数据审批，API/worker 也尚未组合这些适配器。
 - 本地 compose 声明 PostgreSQL/pgvector、Redis 和私有 S3-compatible object storage，`packages/testkit` 提供语音关键数字、合成报告、知识冲突和多成员私聊语料；这些仅是合成本地开发资产，不是基础设施联通或恢复演练证据。
 
-本机没有提供 `PA_DB_MIGRATION_TEST_URL` 或 `PA_REDIS_TEST_URL`，因此 P1.2 独立进程 `SIGKILL`、Redis 数据丢失和 repair live 用例在本机明确跳过，当前 GitHub service CI 结果仍待运行。GitHub PR #3 只已证明较早的 `0007` 与跨队列 Mock 闭环。此外还没有官方微信验证、真实阿里云调用、RLS/生产数据库角色、密钥轮换、production composition、network partition/备份恢复演练或儿科专家签署。上述任一缺口都不能用 mock/SQL 静态测试替代。
+[PR #4 CI run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) 已在 commit `48242e8` 上使用 PostgreSQL/pgvector 与 Redis services 通过完整 `npm run check`：53 个测试文件、541 个测试、0 skip。P1.2 runtime recovery 8 项、持久文字闭环 1 项、outbox repair 1 项、PG cancellation 1 项及 queue live 1 项均实际运行。这证明当前合成故障切片的 service-CI 行为，不证明 production。当前仍没有官方微信验证、真实阿里云调用、RLS/生产数据库角色、密钥轮换、production composition、完整 HTTP webhook/全服务 restart、network partition/备份恢复演练或儿科专家签署。上述任一缺口都不能由这次 CI 推断完成。
 
 当前已覆盖的基础能力包括：
 

@@ -20,8 +20,9 @@ Passing the development gate never implies that real family data or production o
 
 The P1 repositories, deterministic processor, authorized mock sender, onboarding dispatcher, `0008` service recovery indexes, audited queue repair, cancellable PostgreSQL transaction, and bounded delivery finalization do not close these blockers. Before production composition is allowed, the project also needs:
 
-- the current P1.2 independent-process/Redis-loss recovery harness to pass without skips in PostgreSQL/Redis service CI; the workstation currently skips it and PR #3 proves only the earlier `0007` Mock loop;
-- separate network-partition, production-role, backup/restore, and operational alert evidence;
+- complete HTTP webhook composition and whole-service restart evidence; PR #4 [run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) at commit `48242e8` passed the current synthetic PostgreSQL/Redis recovery slice with 53 test files, 541 tests, and 0 skips, but does not exercise that larger boundary;
+- CI log redaction for service endpoints and expected database failures: run 31995209811 contains runner-local Redis/PostgreSQL endpoint fragments and PostgreSQL `ERROR/DETAIL/STATEMENT` diagnostics with synthetic UUIDs/fixed test hashes. No message body or real external user ID was found, but this is not a passed log-scanning gate and is not evidence of a real-secret leak;
+- separate network-partition, production-role, backup/restore, and operational-alert evidence;
 - a reviewed default production composition; the implemented deterministic processor and independent sender are available only as explicit components while the default worker remains fail-closed;
 - an approved official-channel status lookup or explicit non-delivery repair path for `send_uncertain`; the current [async recovery runbook](runbooks/async-recovery-and-uncertain-delivery.md) deliberately permits only preserving unknown state and forbids blind retry or direct database edits;
 - PostgreSQL RLS/production role separation and an approved encryption keyring/rotation path (the current field protector is single-key only);

@@ -41,12 +41,11 @@ The following findings were reproduced before the fix and now have regression co
 
 ## Verification evidence
 
-- Scoped local checks cover repository format/types/lint/unit/OpenSpec validation; live PostgreSQL/Redis cases explicitly skip because this workstation has neither URL configured. The final all-workspace gate is rerun by the owning branch before publication.
+- PR #4 [run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) passed the complete repository/format/type/lint/build/test/OpenSpec gate at commit `48242e8`: 53 test files, 541 tests, and 0 skips.
+- Security review of that run found runner-local Redis/PostgreSQL endpoint fragments and expected PostgreSQL constraint-failure `ERROR/DETAIL/STATEMENT` diagnostics containing synthetic UUIDs/fixed test hashes. It found no message body or real external user ID; this is an incomplete CI-log redaction gate, not a claim that a real secret leaked.
 - Safety engineering golden set v1.1.0: 17/17 expectations pass; 8 emergency cases have no downgrade and 4 prohibition cases have no failure.
 - The real-family release gate remains blocked with `EXPERT_REVIEW_PENDING`.
-- PostgreSQL and Redis suites have explicit live modes, but this workstation skips them unless `PA_DB_MIGRATION_TEST_URL` and `PA_REDIS_TEST_URL` are supplied.
-- GitHub PR #3 passed CI with pgvector/PostgreSQL and Redis services, including migration `0007` and the full persistent-text Mock loop.
-- The P1.2 live harness now contains eight synthetic recovery scenarios, including an independently `SIGKILL`ed publisher, Redis job loss, retained failure, historical 4/5 retry state under a current 3-attempt policy, and add-before-finalize repair replay. Current-branch GitHub service CI has not run yet, so these are implemented tests rather than accepted live evidence.
+- The same run used PostgreSQL/pgvector and Redis services and actually executed runtime recovery 8, persistent Mock loop 1, outbox repair 1, PostgreSQL cancellation 1, and queue live 1. The recovery scenarios include an independently `SIGKILL`ed publisher, Redis job loss, retained failure, historical 4/5 retry state under a current 3-attempt policy, and add-before-finalize repair replay.
 - Local tests cover migration/static contracts, SQL repositories, fake/injected queue/provider clients, runtime gates, retry/failure fencing, bounded shutdown, and safe-error behavior. Exact test counts are intentionally omitted because they change with the P1 branch and do not strengthen the production claim.
 
 ## Remaining production blockers
@@ -60,7 +59,8 @@ The following findings were reproduced before the fix and now have regression co
 - The transactional processor and authorized delivery consumer now exist, but the default production worker remains deliberately uncomposed. Query cancellation and the synthetic recovery harness do not constitute a reviewed production composition.
 - The local compose and synthetic corpus are development assets only; they do not prove that PostgreSQL, Redis, or object storage was started, migrated, restored, or secured for production.
 - No official WeChat or real Alibaba Cloud call has run. Provider code/injected tests do not prove region, retention, cost, credential, or upstream-cancellation behavior.
-- Official-channel idempotency/status lookup, explicit non-delivery evidence/repair, network partition, deletion, backup/restore, signed-object authorization, and the current branch's live-service execution still require evidence. The queue repair runbook forbids using receipt-gap repair for `send_uncertain` or directly editing database state.
+- Complete HTTP webhook composition, whole-service restart, official-channel idempotency/status lookup, explicit non-delivery evidence/repair, network partition, deletion, backup/restore, and signed-object authorization still require evidence. The queue repair runbook forbids using receipt-gap repair for `send_uncertain` or directly editing database state.
+- GitHub Actions and service-container logs still require endpoint redaction and suppression/sanitization of expected database `ERROR/DETAIL/STATEMENT` output, followed by an artifact/log scan. Synthetic-only input does not waive this production gate.
 - Migration `0007`, like `0003`, is fail-closed for non-empty affected tables; a staged production upgrade/backfill procedure does not exist.
 - The family retention policy and pediatric expert review/sign-off are not complete.
 

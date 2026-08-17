@@ -92,7 +92,7 @@ PA_REDIS_TEST_URL='redis://…/test-db' \
 npm test --workspace @parenting-assistant/worker -- runtime-recovery.live.test.ts
 ```
 
-当前 live harness 覆盖独立 child process `SIGKILL`、Redis add/PG ack 缺口、Redis job 丢失后的 reconciliation、retained failed、旧 4/5 failure 在当前 3-attempt 策略下的 terminalization、absent receipt-gap repair 及 add-before-finalize 重放等合成场景。本机未配置上述 URL 时测试会明确 skip；只有当前分支在 GitHub PostgreSQL/Redis service CI 真实通过后，才能把它记为本阶段 live 证据。PR #3 只证明较早的 `0007` 持久 Mock 闭环，不证明 P1.2 restart/repair。
+live harness 覆盖独立 child process `SIGKILL`、Redis add/PG ack 缺口、Redis job 丢失后的 reconciliation、retained failed、旧 4/5 failure 在当前 3-attempt 策略下的 terminalization、absent receipt-gap repair 及 add-before-finalize 重放等合成场景。PR #4 [CI run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) 已在 commit `48242e8` 的 PostgreSQL/pgvector 与 Redis services 上通过完整门禁：53 个测试文件、541 个测试、0 skip；runtime recovery 8 项、persistent loop 1 项、outbox repair 1 项、PG cancellation 1 项和 queue live 1 项均实际运行。这是 P1.2 合成 restart/repair 证据，不是完整 HTTP webhook、整个服务 restart 或 production 证据。
 
 证据包只能包含：commit/PR、CI run、固定测试名、schema/namespace 随机标识、状态/计数器和无敏感内容的机器码。不得保存连接串、Redis key 内容、消息正文、外部用户 ID 或原始异常。
 
@@ -106,10 +106,10 @@ npm test --workspace @parenting-assistant/worker -- runtime-recovery.live.test.t
 
 ## 验收清单
 
-- [ ] 当前分支的 live recovery suite 在隔离 PostgreSQL/Redis CI 中通过且没有 skip
-- [ ] CI artifact/log 扫描确认无连接串、正文、外部 ID 或异常原文
-- [ ] 同一 outbox ID 最终只有一个 canonical job、一个消费 receipt 和一个 domain effect
-- [ ] retained failed 与历史 durable failure 不会因 Redis 丢失或部署策略变化而复活
-- [ ] `send_uncertain` 在 timeout/abort/lease expiry 后保持终态且 adapter 调用不增加
+- [x] live recovery suite 在隔离 PostgreSQL/Redis CI 中通过且没有 skip（PR #4/run 31995209811，commit `48242e8`）
+- [ ] CI artifact/log redaction 门槛：run 31995209811 仍输出 runner-local Redis URL、PostgreSQL endpoint 片段，以及预期约束失败的 `ERROR/DETAIL/STATEMENT`（含合成 UUID/固定测试 hash）；未发现消息正文或真实 external user ID，但在这些诊断字段被抑制/redact 并重新扫描前不得勾选
+- [x] 同一 outbox ID 最终只有一个 canonical job、一个消费 receipt 和一个 domain effect
+- [x] retained failed 与历史 durable failure 不会因 Redis 丢失或部署策略变化而复活
+- [x] `send_uncertain` 在 timeout/abort/lease expiry 后保持终态且 adapter 调用不增加
 - [ ] 默认 production worker、真实外发及所有高风险能力仍 fail-closed
 - [ ] network partition、官方状态查询和明确未送达修复仍被列为未完成，而非由本次演练推断完成

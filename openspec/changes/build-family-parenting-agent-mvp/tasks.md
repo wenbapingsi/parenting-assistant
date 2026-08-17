@@ -1,13 +1,13 @@
 > P1.2 implementation checkpoint (2026-08-17): migration `0008`, bounded service-wide
 > publisher/reconciliation, explicit retained-job semantics, audited three-phase queue
 > repair, cancellable PostgreSQL transactions, and bounded delivery finalization now
-> extend the P1.1 deterministic Mock path. The eight-scenario PostgreSQL/Redis recovery
-> harness includes an independent publisher `SIGKILL`, Redis job loss, historical retry
-> preservation, and repair replay, but this workstation skips it without explicit live
-> URLs and current-branch GitHub service CI has not run. PR #3 proves only the preceding
-> `0007` Mock loop. Related tasks remain unchecked when their full wording or evidence
-> still requires live CI, HTTP webhook composition, production composition, provider
-> approval, official WeChat/status lookup, network-partition recovery, or expert review.
+> extend the P1.1 deterministic Mock path. PR #4 CI
+> [run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811)
+> passed commit `48242e8` with PostgreSQL/Redis services: 53 test files, 541 tests, 0
+> skips. Runtime recovery 8, persistent loop 1, outbox repair 1, PG cancellation 1, and
+> queue live 1 all executed. Tasks remain unchecked when their full wording still requires
+> complete HTTP webhook/whole-service restart, production composition, provider approval,
+> official WeChat/status lookup, network-partition recovery, or expert review.
 
 ## 1. P0 外部能力与发布门槛确认（wechat-conversation, privacy-operations, safety-triage）
 
@@ -40,11 +40,12 @@
 - [ ] 3.6 创建 knowledge_item、knowledge_version、knowledge_source、knowledge_conflict、practice_feedback 和 pgvector 索引迁移
 - [ ] 3.7 创建 review_item、plan、plan_step、reminder、consent、safety_event、audit_event 和 outbox_event 迁移
 - [ ] 3.8 为所有关键状态机添加数据库约束和仓储层乐观版本检查，并测试非法转换被拒绝
-- [ ] 3.9 实现事务 outbox 写入、发布和幂等消费基座，测试事务回滚、重复投递和 worker 崩溃恢复
+- [x] 3.9 实现事务 outbox 写入、发布和幂等消费基座，测试事务回滚、重复投递和 worker 崩溃恢复
 
-> 3.9 evidence note: transactional rollback/dedupe、service recovery、独立 `SIGKILL`
-> harness 与 exact-route repair 已实现；保持未勾选，直到当前分支 PostgreSQL/Redis
-> service CI 无 skip 通过并复核证据。
+> 3.9 evidence: transaction rollback and idempotent-consumption tests plus PR #4
+> run 31995209811 at `48242e8`; its PostgreSQL/Redis service job ran 8 recovery scenarios
+> (including an independently `SIGKILL`ed publisher), the persistent loop, exact-route
+> outbox repair, PG cancellation, and queue live tests with 541/541 tests and 0 skips.
 - [ ] 3.10 实现按任务类型隔离的队列、重试分类、死信状态和 operator-visible 错误摘要
 - [ ] 3.11 实现私有对象存储封装、内容哈希、短期签名 URL 和授权检查，并测试过期和跨家庭访问拒绝
 - [ ] 3.12 实现字段级加密端口与本地测试密钥提供者，为外部身份和关键健康字段添加加解密往返测试
@@ -74,8 +75,8 @@
 - [ ] 5.8 用合成消息完成 mock 端到端收发、重复回调、渠道超时和服务重启测试
 
 > 5.8 evidence note: 持久 Mock 收发、duplicate、timeout/`send_uncertain` 与异步恢复
-> 分支已有代码/测试；保持未勾选，直到当前 live CI 通过并确认完整 HTTP webhook
-> 场景与服务重启证据。queue repair 不构成官方渠道状态查询或未知发送重试许可。
+> 分支已在 PR #4/run 31995209811 实际运行；保持未勾选，因为仍缺完整 HTTP webhook
+> composition 和整个服务 restart 证据。queue repair 不构成官方渠道状态查询或未知发送重试许可。
 - [ ] 5.9 在禁用真实外发的测试环境完成官方回调验证和合成/批准的 smoke message，记录操作手册
 
 ## 6. 安全控制面（safety-triage）
