@@ -216,12 +216,20 @@ function repairInput(repairId: string, requestId: string): PrepareOutboxRepairIn
 }
 
 async function expirePrepared(client: Client, repairId: string): Promise<void> {
-  await client.query(
+  // Keep the synthetic expiry strictly after the immutable creation time while
+  // advancing the PostgreSQL server clock far enough to make it unambiguously
+  // expired. This preserves outbox_operator_repairs_time_check.
+  await client.query('SELECT pg_sleep(0.01)');
+  const result = await client.query<{ expired: boolean }>(
     `UPDATE outbox_operator_repairs
-     SET repair_expires_at = clock_timestamp() - interval '1 second'
-     WHERE id = $1 AND status = 'prepared'`,
+     SET repair_expires_at = created_at + interval '1 millisecond'
+     WHERE id = $1 AND status = 'prepared'
+     RETURNING repair_expires_at <= clock_timestamp() AS expired`,
     [repairId],
   );
+  if (result.rowCount !== 1 || result.rows[0]?.expired !== true) {
+    throw new Error('live outbox repair was not deterministically expired');
+  }
 }
 
 class ClientTransactionPort implements TransactionPort {
