@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { TrustedTextRuntime } from '@parenting-assistant/agent';
 import {
@@ -21,6 +21,47 @@ describe('service health', () => {
     expect(response.json()).toEqual({ status: 'ok' });
   });
 
+  it('enforces an optional exact Host allowlist without changing the default API', async () => {
+    const defaultApp = await buildApp({ config: loadConfig({ NODE_ENV: 'test' }) });
+    const defaultResponse = await defaultApp.inject({
+      method: 'GET',
+      url: '/health/live',
+      headers: { host: 'rebound.example.test' },
+    });
+    await defaultApp.close();
+
+    const restrictedApp = await buildApp({
+      config: loadConfig({ NODE_ENV: 'test' }),
+      allowedHost: '127.0.0.1:3211',
+    });
+    const accepted = await restrictedApp.inject({
+      method: 'GET',
+      url: '/health/live',
+      headers: { host: '127.0.0.1:3211' },
+    });
+    const rebound = await restrictedApp.inject({
+      method: 'GET',
+      url: '/health/live',
+      headers: { host: '127.0.0.1:3211.attacker.example' },
+    });
+    const differentPort = await restrictedApp.inject({
+      method: 'GET',
+      url: '/health/live',
+      headers: { host: '127.0.0.1:3212' },
+    });
+    await restrictedApp.close();
+
+    expect(defaultResponse.statusCode).toBe(200);
+    expect(accepted.statusCode).toBe(200);
+    for (const rejected of [rebound, differentPort]) {
+      expect(rejected.statusCode).toBe(403);
+      expect(rejected.json()).toEqual({
+        code: 'invalid_host',
+        message: 'Request host is not allowed',
+      });
+    }
+  });
+
   it('reports failed production readiness by machine-readable codes only', async () => {
     const app = await buildApp({ config: loadConfig({ NODE_ENV: 'production' }) });
     const response = await app.inject({ method: 'GET', url: '/health/ready' });
@@ -31,12 +72,9 @@ describe('service health', () => {
     const payload = response.json<{ status: string; failedChecks: string[] }>();
     expect(payload.status).toBe('not_ready');
     expect(payload.failedChecks).toEqual(
-      expect.arrayContaining([
-        'DATABASE_UNAVAILABLE',
-        'QUEUE_UNAVAILABLE',
-        'FIELD_PROTECTION_UNAVAILABLE',
-      ]),
+      expect.arrayContaining(['DATABASE_UNAVAILABLE', 'FIELD_PROTECTION_UNAVAILABLE']),
     );
+    expect(payload.failedChecks).not.toContain('QUEUE_UNAVAILABLE');
   });
 
   it('fails production readiness when the verified webhook composition is missing', async () => {
@@ -157,6 +195,8 @@ describe('service health', () => {
       webhook: {
         adapter: verifiedProductionAdapter(),
         durability: 'postgresql',
+        securityRecorder: noopSecurityRecorder(),
+        securityEventDurability: 'postgresql',
         ingress: {
           acceptInbound: async () => {
             ingressCalls += 1;
@@ -185,6 +225,8 @@ describe('service health', () => {
       webhook: {
         adapter: verifiedProductionAdapter(),
         durability: 'postgresql',
+        securityRecorder: noopSecurityRecorder(),
+        securityEventDurability: 'postgresql',
         ingress: {
           acceptInbound: async () => {
             ingressCalls += 1;
@@ -209,12 +251,167 @@ describe('service health', () => {
     expect(ingressCalls).toBe(0);
   });
 
+  it.each([
+    ['production', 'missing'],
+    ['production', 'memory'],
+    ['persistent synthetic', 'missing'],
+    ['persistent synthetic', 'memory'],
+  ] as const)(
+    'fails closed for %s webhook traffic when the security recorder is %s',
+    async (environment, recorderMode) => {
+      const persistent = environment === 'persistent synthetic';
+      const config = persistent ? persistentSyntheticConfig() : productionConfig();
+      const adapter = persistent
+        ? new MockChannelAdapter({
+            secret: config.MOCK_CHANNEL_SECRET,
+            accountId: 'synthetic-account',
+          })
+        : verifiedProductionAdapter();
+      const app = await buildApp({
+        config,
+        webhook: {
+          adapter,
+          durability: 'postgresql',
+          ingress: {
+            acceptInbound: async () => ({
+              duplicate: false,
+              inboundEventId: '00000000-0000-7000-8000-000000000001',
+            }),
+          },
+          ...(recorderMode === 'memory'
+            ? {
+                securityRecorder: noopSecurityRecorder(),
+                securityEventDurability: 'memory' as const,
+              }
+            : {}),
+        },
+        runtimeDependencies: alwaysReadyRuntimeDependencies(),
+      });
+
+      const ready = await app.inject({ method: 'GET', url: '/health/ready' });
+      const webhook = await app.inject({
+        method: 'POST',
+        url: '/webhooks/wechat/mock',
+        payload: {},
+      });
+      await app.close();
+
+      expect(ready.statusCode).toBe(503);
+      expect(ready.json<{ failedChecks: string[] }>().failedChecks).toContain(
+        'DURABLE_WEBHOOK_SECURITY_RECORDER_MISSING',
+      );
+      expect(webhook.statusCode).toBe(503);
+      expect(webhook.json()).toEqual({
+        code: 'channel_unavailable',
+        message: 'Channel is not configured',
+      });
+    },
+  );
+
+  it('fails closed when persistent synthetic mode receives a non-mock adapter', async () => {
+    const app = await buildApp({
+      config: persistentSyntheticConfig(),
+      webhook: {
+        adapter: verifiedProductionAdapter(),
+        durability: 'postgresql',
+        securityRecorder: noopSecurityRecorder(),
+        securityEventDurability: 'postgresql',
+        ingress: {
+          acceptInbound: async () => ({
+            duplicate: false,
+            inboundEventId: '00000000-0000-7000-8000-000000000001',
+          }),
+        },
+      },
+      runtimeDependencies: alwaysReadyRuntimeDependencies(),
+    });
+
+    const ready = await app.inject({ method: 'GET', url: '/health/ready' });
+    const webhook = await app.inject({
+      method: 'POST',
+      url: '/webhooks/wechat/mock',
+      payload: {},
+    });
+    await app.close();
+
+    expect(ready.statusCode).toBe(503);
+    expect(ready.json<{ failedChecks: string[] }>().failedChecks).toContain(
+      'PERSISTENT_SYNTHETIC_WEBHOOK_ADAPTER_NOT_MOCK',
+    );
+    expect(webhook.statusCode).toBe(503);
+  });
+
+  it('does not probe or gate webhook acceptance and API readiness on queue connectivity', async () => {
+    const now = new Date('2026-08-14T03:00:00.000Z');
+    const config = persistentSyntheticConfig();
+    const adapter = new MockChannelAdapter({
+      secret: config.MOCK_CHANNEL_SECRET,
+      accountId: 'synthetic-account',
+      now: () => now,
+    });
+    const queue = vi.fn(async () => false);
+    const runtimeDependencies = {
+      ...alwaysReadyRuntimeDependencies(),
+      queue,
+    };
+    const app = await buildApp({
+      config,
+      webhook: {
+        adapter,
+        durability: 'postgresql',
+        securityRecorder: noopSecurityRecorder(),
+        securityEventDurability: 'postgresql',
+        ingress: {
+          acceptInbound: async () => ({
+            duplicate: false,
+            inboundEventId: '00000000-0000-7000-8000-000000000001',
+          }),
+        },
+      },
+      runtimeDependencies,
+    });
+    const body = JSON.stringify({
+      event_id: 'queue-independent-event',
+      account_id: 'synthetic-account',
+      user_id: 'synthetic-user',
+      type: 'text',
+      text: 'queue-independent-body',
+    });
+    const timestamp = String(Math.floor(now.valueOf() / 1_000));
+    const nonce = 'queue-independent-nonce';
+
+    const ready = await app.inject({ method: 'GET', url: '/health/ready' });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/webhooks/wechat/mock',
+      payload: body,
+      headers: {
+        'content-type': 'application/json',
+        'x-mock-timestamp': timestamp,
+        'x-mock-nonce': nonce,
+        'x-mock-signature': createMockWebhookSignature(
+          config.MOCK_CHANNEL_SECRET,
+          timestamp,
+          nonce,
+          body,
+        ),
+      },
+    });
+    await app.close();
+
+    expect(ready.statusCode).toBe(200);
+    expect(response.statusCode).toBe(202);
+    expect(queue).not.toHaveBeenCalled();
+  });
+
   it('rejects a verified production adapter attached to the wrong channel route', async () => {
     const app = await buildApp({
       config: productionConfig(),
       webhook: {
         adapter: { ...verifiedProductionAdapter(), channel: 'not-wechat' },
         durability: 'postgresql',
+        securityRecorder: noopSecurityRecorder(),
+        securityEventDurability: 'postgresql',
         ingress: {
           acceptInbound: async () => ({
             duplicate: false,
@@ -240,6 +437,8 @@ describe('service health', () => {
       webhook: {
         adapter: verifiedProductionAdapter(),
         durability: 'postgresql',
+        securityRecorder: noopSecurityRecorder(),
+        securityEventDurability: 'postgresql',
         ingress: {
           acceptInbound: async () => ({
             duplicate: false,
@@ -282,6 +481,20 @@ function productionConfig(overrides: Record<string, string> = {}) {
   });
 }
 
+function persistentSyntheticConfig() {
+  return loadConfig({
+    NODE_ENV: 'development',
+    PA_PERSISTENT_SYNTHETIC: 'true',
+    DATABASE_URL: 'postgresql://synthetic:synthetic@127.0.0.1:5432/synthetic',
+    REDIS_URL: 'redis://127.0.0.1:6379/15',
+    FIELD_ENCRYPTION_KEY: Buffer.alloc(32, 17).toString('base64url'),
+    PA_SYNTHETIC_QUEUE_NAMESPACE: 'p13_0123456789abcdef',
+    PA_SYNTHETIC_QUEUE_KEY_PREFIX: 'p13_0123456789abcdef',
+    PA_SYNTHETIC_SINK_URL: 'http://127.0.0.1:3213/send',
+    PA_SYNTHETIC_SINK_TOKEN: 'synthetic_sink_token_0123456789abcdef',
+  });
+}
+
 function verifiedProductionAdapter(): ChannelAdapter {
   return {
     id: 'official-wechat',
@@ -315,9 +528,12 @@ function verifiedProductionAdapter(): ChannelAdapter {
 function alwaysReadyRuntimeDependencies() {
   return {
     database: async () => true,
-    queue: async () => true,
     fieldProtection: async () => true,
   };
+}
+
+function noopSecurityRecorder() {
+  return { recordRejected: async () => undefined };
 }
 
 describe('mock WeChat webhook', () => {
@@ -360,9 +576,14 @@ describe('mock WeChat webhook', () => {
 
   it('verifies, persists, and acknowledges without model inference', async () => {
     const services = setup();
+    const securityRecorder = { recordRejected: vi.fn(async () => undefined) };
     const app = await buildApp({
       config: loadConfig({ NODE_ENV: 'test' }),
-      webhook: { adapter: services.adapter, ingress: services.runtime },
+      webhook: {
+        adapter: services.adapter,
+        ingress: services.runtime,
+        securityRecorder,
+      },
     });
     const body = JSON.stringify({
       event_id: 'api-event-1',
@@ -383,13 +604,65 @@ describe('mock WeChat webhook', () => {
     expect(services.runtime.inboundStore.eventCount).toBe(1);
     expect(services.runtime.inboundStore.outboxJobCount).toBe(1);
     expect(services.modelCalls()).toBe(0);
+    expect(securityRecorder.recordRejected).not.toHaveBeenCalled();
+  });
+
+  it('records an in-memory ingress conflict carried by ChannelError and returns 409', async () => {
+    const services = setup();
+    const securityRecorder = { recordRejected: vi.fn(async () => undefined) };
+    const app = await buildApp({
+      config: loadConfig({ NODE_ENV: 'test' }),
+      webhook: {
+        adapter: services.adapter,
+        ingress: services.runtime,
+        securityRecorder,
+      },
+    });
+    const firstBody = JSON.stringify({
+      event_id: 'api-event-channel-conflict',
+      account_id: 'synthetic-account',
+      user_id: 'synthetic-user',
+      type: 'text',
+      text: 'first authenticated callback',
+    });
+    const conflictingBody = JSON.stringify({
+      event_id: 'api-event-channel-conflict',
+      account_id: 'synthetic-account',
+      user_id: 'synthetic-user',
+      type: 'text',
+      text: 'different authenticated callback',
+    });
+
+    const first = await app.inject(signedRequest(firstBody));
+    const conflict = await app.inject(signedRequest(conflictingBody));
+    await app.close();
+
+    expect(first.statusCode).toBe(202);
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toEqual({
+      code: 'inbound_event_conflict',
+      message: 'Callback rejected',
+    });
+    expect(securityRecorder.recordRejected).toHaveBeenCalledWith(
+      {
+        channel: 'mock-wechat',
+        adapterId: 'mock-wechat',
+        reasonCode: 'INBOUND_EVENT_CONFLICT',
+      },
+      expect.any(AbortSignal),
+    );
   });
 
   it('rejects an invalid signature without creating a message', async () => {
     const services = setup();
+    const securityRecorder = { recordRejected: vi.fn(async () => undefined) };
     const app = await buildApp({
       config: loadConfig({ NODE_ENV: 'test' }),
-      webhook: { adapter: services.adapter, ingress: services.runtime },
+      webhook: {
+        adapter: services.adapter,
+        ingress: services.runtime,
+        securityRecorder,
+      },
     });
     const body = JSON.stringify({
       event_id: 'api-event-invalid',
@@ -407,8 +680,176 @@ describe('mock WeChat webhook', () => {
       code: 'invalid_callback_authentication',
       message: 'Callback rejected',
     });
+    expect(securityRecorder.recordRejected).toHaveBeenCalledWith(
+      {
+        channel: 'mock-wechat',
+        adapterId: 'mock-wechat',
+        reasonCode: 'INVALID_SIGNATURE',
+      },
+      expect.any(AbortSignal),
+    );
     expect(services.runtime.inboundStore.eventCount).toBe(0);
     expect(services.runtime.inboundStore.messageCount).toBe(0);
+  });
+
+  it('records an expired signed callback with the fixed body-free reason', async () => {
+    const services = setup();
+    const securityRecorder = { recordRejected: vi.fn(async () => undefined) };
+    const app = await buildApp({
+      config: loadConfig({ NODE_ENV: 'test' }),
+      webhook: {
+        adapter: services.adapter,
+        ingress: services.runtime,
+        securityRecorder,
+      },
+    });
+    const body = JSON.stringify({
+      event_id: 'api-event-expired',
+      account_id: 'synthetic-account',
+      user_id: 'synthetic-user',
+      type: 'text',
+      text: 'sensitive expired callback body',
+    });
+    const timestamp = String(Math.floor(now.valueOf() / 1_000) - 600);
+    const nonce = 'expired-nonce';
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/webhooks/wechat/mock',
+      payload: body,
+      headers: {
+        'content-type': 'application/json',
+        'x-mock-timestamp': timestamp,
+        'x-mock-nonce': nonce,
+        'x-mock-signature': createMockWebhookSignature(secret, timestamp, nonce, body),
+      },
+    });
+    await app.close();
+
+    expect(response.statusCode).toBe(401);
+    expect(securityRecorder.recordRejected).toHaveBeenCalledWith(
+      {
+        channel: 'mock-wechat',
+        adapterId: 'mock-wechat',
+        reasonCode: 'REPLAY_WINDOW_EXCEEDED',
+      },
+      expect.any(AbortSignal),
+    );
+    expect(JSON.stringify(securityRecorder.recordRejected.mock.calls)).not.toContain(
+      'sensitive expired callback body',
+    );
+  });
+
+  it('waits for the independent security-event commit before returning 401', async () => {
+    const services = setup();
+    let releaseCommit: (() => void) | undefined;
+    const securityRecorder = {
+      recordRejected: vi.fn(
+        async () =>
+          await new Promise<void>((resolve) => {
+            releaseCommit = resolve;
+          }),
+      ),
+    };
+    const app = await buildApp({
+      config: loadConfig({ NODE_ENV: 'test' }),
+      webhook: {
+        adapter: services.adapter,
+        ingress: services.runtime,
+        securityRecorder,
+      },
+    });
+    const body = JSON.stringify({
+      event_id: 'api-event-security-latch',
+      account_id: 'synthetic-account',
+      user_id: 'synthetic-user',
+      type: 'text',
+      text: 'security latch callback',
+    });
+    let responseSettled = false;
+
+    const responsePromise = app.inject(signedRequest(body, '0'.repeat(64))).finally(() => {
+      responseSettled = true;
+    });
+    await vi.waitFor(() => expect(securityRecorder.recordRejected).toHaveBeenCalledOnce());
+    expect(responseSettled).toBe(false);
+    expect(releaseCommit).toBeTypeOf('function');
+    releaseCommit?.();
+    const response = await responsePromise;
+    await app.close();
+
+    expect(response.statusCode).toBe(401);
+  });
+
+  it('returns a fixed 503 when the security-event commit fails', async () => {
+    const services = setup();
+    const sensitiveFailure = 'postgresql://private-security-event-error';
+    const app = await buildApp({
+      config: loadConfig({ NODE_ENV: 'test' }),
+      webhook: {
+        adapter: services.adapter,
+        ingress: services.runtime,
+        securityRecorder: {
+          recordRejected: async () => {
+            throw new Error(sensitiveFailure);
+          },
+        },
+      },
+    });
+    const body = JSON.stringify({
+      event_id: 'api-event-security-failure',
+      account_id: 'synthetic-account',
+      user_id: 'synthetic-user',
+      type: 'text',
+      text: 'security recorder failure callback',
+    });
+
+    const response = await app.inject(signedRequest(body, '0'.repeat(64)));
+    await app.close();
+
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toEqual({
+      code: 'channel_unavailable',
+      message: 'Channel is not configured',
+    });
+    expect(response.body).not.toContain(sensitiveFailure);
+  });
+
+  it('aborts a hung security-event commit at its fixed deadline and returns 503', async () => {
+    const services = setup();
+    let recorderSignal: AbortSignal | undefined;
+    const app = await buildApp({
+      config: loadConfig({ NODE_ENV: 'test' }),
+      webhook: {
+        adapter: services.adapter,
+        ingress: services.runtime,
+        securityRecorder: {
+          recordRejected: async (_input, signal) => {
+            recorderSignal = signal;
+            await new Promise<void>((resolve) => {
+              signal?.addEventListener('abort', () => resolve(), { once: true });
+            });
+          },
+        },
+      },
+    });
+    const body = JSON.stringify({
+      event_id: 'api-event-security-timeout',
+      account_id: 'synthetic-account',
+      user_id: 'synthetic-user',
+      type: 'text',
+      text: 'security recorder timeout callback',
+    });
+
+    const response = await app.inject(signedRequest(body, '0'.repeat(64)));
+    await app.close();
+
+    expect(response.statusCode).toBe(503);
+    expect(recorderSignal?.aborted).toBe(true);
+    expect(response.json()).toEqual({
+      code: 'channel_unavailable',
+      message: 'Channel is not configured',
+    });
   });
 
   it('maps malformed JSON to a stable 400 without persisting it', async () => {
@@ -464,6 +905,7 @@ describe('mock WeChat webhook', () => {
 
   it('maps a durable idempotency collision to a generic response without tenant data', async () => {
     const services = setup();
+    const securityRecorder = { recordRejected: vi.fn(async () => undefined) };
     const app = await buildApp({
       config: loadConfig({ NODE_ENV: 'test' }),
       webhook: {
@@ -475,6 +917,7 @@ describe('mock WeChat webhook', () => {
             });
           },
         },
+        securityRecorder,
       },
     });
     const body = JSON.stringify({
@@ -494,5 +937,13 @@ describe('mock WeChat webhook', () => {
       message: 'Callback rejected',
     });
     expect(response.body).not.toContain('private database detail');
+    expect(securityRecorder.recordRejected).toHaveBeenCalledWith(
+      {
+        channel: 'mock-wechat',
+        adapterId: 'mock-wechat',
+        reasonCode: 'INBOUND_EVENT_CONFLICT',
+      },
+      expect.any(AbortSignal),
+    );
   });
 });

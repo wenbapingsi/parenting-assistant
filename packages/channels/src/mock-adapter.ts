@@ -33,7 +33,14 @@ export interface MockChannelAdapterOptions {
   readonly replayWindowSeconds?: number;
   readonly maxPayloadBytes?: number;
   readonly now?: () => Date;
-  readonly transport?: InMemoryMockTransport;
+  readonly transport?: MockChannelTransport;
+}
+
+export interface MockChannelTransport {
+  send(
+    request: OutboundSendRequest,
+    options: Readonly<{ signal: AbortSignal }>,
+  ): Promise<ChannelSendResult>;
 }
 
 interface MockTextWebhookBody {
@@ -64,7 +71,7 @@ export class MockChannelAdapter implements ChannelAdapter {
   readonly #accountId: string | undefined;
   readonly #replayWindowSeconds: number;
   readonly #now: () => Date;
-  readonly #transport: InMemoryMockTransport;
+  readonly #transport: MockChannelTransport;
 
   constructor(options: MockChannelAdapterOptions) {
     if (options.secret.length < 16) {
@@ -190,7 +197,7 @@ export class MockChannelAdapter implements ChannelAdapter {
     ) {
       return { status: 'permanent_failure', errorCode: 'PAYLOAD_TOO_LARGE' };
     }
-    const result = await this.#transport.send(parsed.data);
+    const result = await this.#transport.send(parsed.data, options);
     if (options.signal.aborted) {
       throw new ChannelError('CHANNEL_SEND_ABORTED', 'Mock channel send was aborted');
     }

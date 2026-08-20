@@ -20,6 +20,20 @@ export const RuntimeConfigSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+    PA_LOCAL_DEMO: booleanString,
+    PA_PERSISTENT_SYNTHETIC: booleanString,
+    PA_SYNTHETIC_WORKER_PORT: z.coerce.number().int().min(1).max(65_535).default(3212),
+    PA_SYNTHETIC_QUEUE_NAMESPACE: z
+      .string()
+      .regex(/^[a-z][a-z0-9_.-]{0,47}$/u)
+      .default('persistent-synthetic'),
+    PA_SYNTHETIC_QUEUE_KEY_PREFIX: z
+      .string()
+      .regex(/^[a-z][a-z0-9_.-]{0,47}$/u)
+      .default('persistent-synthetic'),
+    PA_SYNTHETIC_MAINTENANCE_MODE: z.enum(['running', 'paused']).default('running'),
+    PA_SYNTHETIC_SINK_URL: z.string().url().optional(),
+    PA_SYNTHETIC_SINK_TOKEN: optionalSecret,
     LOG_LEVEL: z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .default('info'),
@@ -87,6 +101,8 @@ function present(value: string | undefined): boolean {
 
 export function evaluateStaticReadiness(config: RuntimeConfig): ReadinessReport {
   const production = config.NODE_ENV === 'production';
+  const localDemoReady = !production || !config.PA_LOCAL_DEMO;
+  const persistentSyntheticReady = !production || !config.PA_PERSISTENT_SYNTHETIC;
   const officialChannelReady =
     !production || (config.WECHAT_ADAPTER === 'official' && config.WECHAT_PRODUCTION_VERIFIED);
   const outboundReady =
@@ -127,6 +143,16 @@ export function evaluateStaticReadiness(config: RuntimeConfig): ReadinessReport 
           config.ALIYUN_OCR_RETENTION !== 'unreviewed')));
 
   const checks: ReadinessCheck[] = [
+    {
+      name: 'local_demo_disabled',
+      ready: localDemoReady,
+      ...(localDemoReady ? {} : { code: 'LOCAL_DEMO_FORBIDDEN_IN_PRODUCTION' }),
+    },
+    {
+      name: 'persistent_synthetic_disabled',
+      ready: persistentSyntheticReady,
+      ...(persistentSyntheticReady ? {} : { code: 'PERSISTENT_SYNTHETIC_FORBIDDEN_IN_PRODUCTION' }),
+    },
     {
       name: 'database_configuration',
       ready: !production || present(config.DATABASE_URL),
@@ -177,6 +203,122 @@ export function evaluateStaticReadiness(config: RuntimeConfig): ReadinessReport 
   ];
 
   return { ready: checks.every((check) => check.ready), checks };
+}
+
+export class PersistentSyntheticConfigurationError extends Error {
+  readonly code: 'PERSISTENT_SYNTHETIC_DISABLED' | 'PERSISTENT_SYNTHETIC_UNSAFE_CONFIGURATION';
+
+  constructor(code: 'PERSISTENT_SYNTHETIC_DISABLED' | 'PERSISTENT_SYNTHETIC_UNSAFE_CONFIGURATION') {
+    super(code);
+    this.name = 'PersistentSyntheticConfigurationError';
+    this.code = code;
+  }
+}
+
+/**
+ * Hard gate for the cross-process PostgreSQL/Redis synthetic acceptance runtime.
+ * It is intentionally distinct from both the process-local demo and every
+ * production composition. No external provider credential is accepted.
+ */
+export function assertPersistentSyntheticConfiguration(config: RuntimeConfig): void {
+  if (!config.PA_PERSISTENT_SYNTHETIC) {
+    throw new PersistentSyntheticConfigurationError('PERSISTENT_SYNTHETIC_DISABLED');
+  }
+  const highRiskFeatureEnabled = Object.values(publicFeatureFlags(config)).some(Boolean);
+  const externalCredentialPresent = [
+    config.OBJECT_STORAGE_ACCESS_KEY,
+    config.OBJECT_STORAGE_SECRET_KEY,
+    config.OPENAI_API_KEY,
+    config.OPENAI_MODEL,
+    config.ALIBABA_CLOUD_ACCESS_KEY_ID,
+    config.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
+    config.ALIBABA_CLOUD_SECURITY_TOKEN,
+    config.ALIYUN_NLS_APP_KEY,
+  ].some(present);
+  const isolatedQueueNamespace =
+    /^p13_[0-9a-f]{16}$/u.test(config.PA_SYNTHETIC_QUEUE_NAMESPACE) &&
+    config.PA_SYNTHETIC_QUEUE_KEY_PREFIX === config.PA_SYNTHETIC_QUEUE_NAMESPACE;
+  const isolatedSink =
+    isExactLoopbackSyntheticSinkUrl(config.PA_SYNTHETIC_SINK_URL) &&
+    config.PA_SYNTHETIC_SINK_TOKEN !== undefined &&
+    /^[A-Za-z0-9_-]{32,128}$/u.test(config.PA_SYNTHETIC_SINK_TOKEN);
+  if (
+    config.NODE_ENV !== 'development' ||
+    config.PA_LOCAL_DEMO ||
+    config.DATABASE_URL === undefined ||
+    config.REDIS_URL === undefined ||
+    !isLiteralLoopbackPostgresUrl(config.DATABASE_URL) ||
+    !isLiteralLoopbackRedisUrl(config.REDIS_URL) ||
+    config.FIELD_ENCRYPTION_KEY === undefined ||
+    !isolatedQueueNamespace ||
+    !isolatedSink ||
+    config.WECHAT_ADAPTER !== 'mock' ||
+    config.WECHAT_PRODUCTION_VERIFIED ||
+    config.GENERATION_PROVIDER !== 'mock' ||
+    config.ASR_PROVIDER !== 'mock' ||
+    config.OCR_PROVIDER !== 'mock' ||
+    config.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA ||
+    config.ALIYUN_ASR_APPROVED_FOR_FAMILY_DATA ||
+    config.ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA ||
+    highRiskFeatureEnabled ||
+    externalCredentialPresent
+  ) {
+    throw new PersistentSyntheticConfigurationError('PERSISTENT_SYNTHETIC_UNSAFE_CONFIGURATION');
+  }
+}
+
+function parseLiteralLoopbackDependencyUrl(
+  value: string | undefined,
+  protocols: readonly string[],
+): URL | undefined {
+  if (value === undefined) return undefined;
+  try {
+    const parsed = new URL(value);
+    return protocols.includes(parsed.protocol) &&
+      parsed.hostname === '127.0.0.1' &&
+      parsed.port.length > 0 &&
+      parsed.hash.length === 0
+      ? parsed
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isLiteralLoopbackPostgresUrl(value: string | undefined): boolean {
+  const parsed = parseLiteralLoopbackDependencyUrl(value, ['postgres:', 'postgresql:']);
+  if (parsed === undefined) return false;
+  const parameters = [...parsed.searchParams.entries()];
+  return (
+    parameters.length === 0 ||
+    (parameters.length === 1 &&
+      parameters[0]?.[0] === 'options' &&
+      /^-csearch_path=pa_service_[0-9a-f]{16}$/u.test(parameters[0][1]))
+  );
+}
+
+function isLiteralLoopbackRedisUrl(value: string | undefined): boolean {
+  const parsed = parseLiteralLoopbackDependencyUrl(value, ['redis:']);
+  return parsed !== undefined && parsed.search.length === 0;
+}
+
+function isExactLoopbackSyntheticSinkUrl(value: string | undefined): boolean {
+  if (value === undefined) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      parsed.protocol === 'http:' &&
+      parsed.hostname === '127.0.0.1' &&
+      parsed.port.length > 0 &&
+      parsed.pathname === '/send' &&
+      parsed.username.length === 0 &&
+      parsed.password.length === 0 &&
+      parsed.search.length === 0 &&
+      parsed.hash.length === 0
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function publicFeatureFlags(config: RuntimeConfig): Readonly<Record<string, boolean>> {

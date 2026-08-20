@@ -422,6 +422,7 @@ export * from './field-protection.js';
 export * from './channel-identity-address-lock.js';
 export * from './household-governance.js';
 export * from './channel-ingress.js';
+export * from './channel-webhook-security-events.js';
 export * from './outbound-delivery.js';
 export * from './outbox-maintenance.js';
 export * from './outbox-repair.js';

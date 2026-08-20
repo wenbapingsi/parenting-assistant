@@ -26,6 +26,10 @@
       "types": "./dist/onboarding-delivery-dispatcher.d.ts",
       "default": "./dist/onboarding-delivery-dispatcher.js"
     },
+    "./persistent-synthetic-runtime": {
+      "types": "./dist/persistent-synthetic-runtime.d.ts",
+      "default": "./dist/persistent-synthetic-runtime.js"
+    },
     "./legacy-conversation-job-worker": {
       "types": "./dist/conversation-job-worker.d.ts",
       "default": "./dist/conversation-job-worker.js"
@@ -44,7 +48,8 @@
     "@parenting-assistant/db": "0.1.0",
     "@parenting-assistant/observability": "0.1.0",
     "@parenting-assistant/queue": "0.1.0",
-    "@parenting-assistant/safety": "0.1.0"
+    "@parenting-assistant/safety": "0.1.0",
+    "@parenting-assistant/testkit": "0.1.0"
   },
   "devDependencies": {
     "bullmq": "6.1.1"

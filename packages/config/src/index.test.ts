@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
-import { evaluateStaticReadiness, loadConfig, publicFeatureFlags } from './index.js';
+import {
+  assertPersistentSyntheticConfiguration,
+  evaluateStaticReadiness,
+  loadConfig,
+  publicFeatureFlags,
+} from './index.js';
 
 describe('runtime config', () => {
   it('keeps high-risk capabilities off by default', () => {
     const config = loadConfig({ NODE_ENV: 'test' });
 
+    expect(config.PA_LOCAL_DEMO).toBe(false);
+    expect(config.PA_PERSISTENT_SYNTHETIC).toBe(false);
     expect(publicFeatureFlags(config)).toEqual({
       healthAnswers: false,
       proactiveMessages: false,
@@ -15,6 +22,126 @@ describe('runtime config', () => {
       wechatOutbound: false,
     });
     expect(evaluateStaticReadiness(config).ready).toBe(true);
+  });
+
+  it('accepts only an explicit local persistent synthetic profile', () => {
+    const fieldKey = Buffer.alloc(32, 11).toString('base64url');
+    const config = loadConfig({
+      NODE_ENV: 'development',
+      PA_PERSISTENT_SYNTHETIC: 'true',
+      DATABASE_URL: 'postgresql://synthetic:synthetic@127.0.0.1:5432/synthetic',
+      REDIS_URL: 'redis://127.0.0.1:6379',
+      FIELD_ENCRYPTION_KEY: fieldKey,
+      PA_SYNTHETIC_QUEUE_NAMESPACE: 'p13_0123456789abcdef',
+      PA_SYNTHETIC_QUEUE_KEY_PREFIX: 'p13_0123456789abcdef',
+      PA_SYNTHETIC_SINK_URL: 'http://127.0.0.1:3213/send',
+      PA_SYNTHETIC_SINK_TOKEN: 'synthetic_sink_token_0123456789abcdef',
+    });
+
+    expect(() => assertPersistentSyntheticConfiguration(config)).not.toThrow();
+    expect(() =>
+      assertPersistentSyntheticConfiguration(
+        loadConfig({
+          NODE_ENV: 'development',
+          PA_PERSISTENT_SYNTHETIC: 'true',
+          DATABASE_URL:
+            'postgresql://synthetic:synthetic@127.0.0.1:5432/synthetic' +
+            '?options=-csearch_path%3Dpa_service_0123456789abcdef',
+          REDIS_URL: 'redis://127.0.0.1:6379',
+          FIELD_ENCRYPTION_KEY: fieldKey,
+          PA_SYNTHETIC_QUEUE_NAMESPACE: 'p13_0123456789abcdef',
+          PA_SYNTHETIC_QUEUE_KEY_PREFIX: 'p13_0123456789abcdef',
+          PA_SYNTHETIC_SINK_URL: 'http://127.0.0.1:3213/send',
+          PA_SYNTHETIC_SINK_TOKEN: 'synthetic_sink_token_0123456789abcdef',
+        }),
+      ),
+    ).not.toThrow();
+    expect(config).toMatchObject({
+      PA_SYNTHETIC_WORKER_PORT: 3212,
+      PA_SYNTHETIC_MAINTENANCE_MODE: 'running',
+    });
+    expect(publicFeatureFlags(config)).not.toHaveProperty('persistentSynthetic');
+  });
+
+  it('fails closed for a missing or unsafe persistent synthetic profile', () => {
+    const fieldKey = Buffer.alloc(32, 12).toString('base64url');
+    const base = {
+      NODE_ENV: 'development',
+      PA_PERSISTENT_SYNTHETIC: 'true',
+      DATABASE_URL: 'postgresql://synthetic:synthetic@127.0.0.1:5432/synthetic',
+      REDIS_URL: 'redis://127.0.0.1:6379',
+      FIELD_ENCRYPTION_KEY: fieldKey,
+      PA_SYNTHETIC_QUEUE_NAMESPACE: 'p13_0123456789abcdef',
+      PA_SYNTHETIC_QUEUE_KEY_PREFIX: 'p13_0123456789abcdef',
+      PA_SYNTHETIC_SINK_URL: 'http://127.0.0.1:3213/send',
+      PA_SYNTHETIC_SINK_TOKEN: 'synthetic_sink_token_0123456789abcdef',
+    } as const;
+
+    expect(() => assertPersistentSyntheticConfiguration(loadConfig({ NODE_ENV: 'test' }))).toThrow(
+      'PERSISTENT_SYNTHETIC_DISABLED',
+    );
+    for (const unsafe of [
+      { NODE_ENV: 'production' },
+      { NODE_ENV: 'test' },
+      { PA_LOCAL_DEMO: 'true' },
+      { PA_SYNTHETIC_QUEUE_NAMESPACE: 'persistent-synthetic' },
+      { PA_SYNTHETIC_QUEUE_KEY_PREFIX: 'p13_ffffffffffffffff' },
+      { PA_SYNTHETIC_SINK_URL: 'http://localhost:3213/send' },
+      { PA_SYNTHETIC_SINK_URL: 'http://127.0.0.1:3213/send?target=elsewhere' },
+      { PA_SYNTHETIC_SINK_TOKEN: 'too-short' },
+      { WECHAT_OUTBOUND_ENABLED: 'true' },
+      { HEALTH_ANSWERS_ENABLED: 'true' },
+      { OPENAI_API_KEY: 'must-not-be-present' },
+      { WECHAT_ADAPTER: 'official' },
+      { ASR_PROVIDER: 'aliyun' },
+      { DATABASE_URL: 'postgresql://synthetic:synthetic@localhost:5432/synthetic' },
+      {
+        DATABASE_URL: 'postgresql://synthetic:synthetic@127.0.0.1:5432/synthetic?host=evil.example',
+      },
+      {
+        DATABASE_URL: 'postgresql://synthetic:synthetic@127.0.0.1:5432/synthetic?sslkey=/tmp/key',
+      },
+      {
+        DATABASE_URL:
+          'postgresql://synthetic:synthetic@127.0.0.1:5432/synthetic' +
+          '?options=-csearch_path%3Dpublic',
+      },
+      { REDIS_URL: 'redis://localhost:6379' },
+      { REDIS_URL: 'redis://127.0.0.1:6379?host=evil.example' },
+    ] as const) {
+      expect(() =>
+        assertPersistentSyntheticConfiguration(loadConfig({ ...base, ...unsafe })),
+      ).toThrow('PERSISTENT_SYNTHETIC_UNSAFE_CONFIGURATION');
+    }
+  });
+
+  it('fails production readiness when persistent synthetic mode is enabled', () => {
+    const report = evaluateStaticReadiness(
+      loadConfig({ NODE_ENV: 'production', PA_PERSISTENT_SYNTHETIC: 'true' }),
+    );
+
+    expect(report.checks.find(({ name }) => name === 'persistent_synthetic_disabled')).toEqual({
+      name: 'persistent_synthetic_disabled',
+      ready: false,
+      code: 'PERSISTENT_SYNTHETIC_FORBIDDEN_IN_PRODUCTION',
+    });
+  });
+
+  it('fails production readiness when the local synthetic demo is enabled', () => {
+    const config = loadConfig({
+      NODE_ENV: 'production',
+      PA_LOCAL_DEMO: 'true',
+    });
+    const report = evaluateStaticReadiness(config);
+
+    expect(report.ready).toBe(false);
+    expect(report.checks.find(({ name }) => name === 'local_demo_disabled')).toEqual({
+      name: 'local_demo_disabled',
+      ready: false,
+      code: 'LOCAL_DEMO_FORBIDDEN_IN_PRODUCTION',
+    });
+    expect(publicFeatureFlags(config)).not.toHaveProperty('localDemo');
+    expect(publicFeatureFlags(config)).not.toHaveProperty('paLocalDemo');
   });
 
   it('fails production readiness without secrets and verified official WeChat', () => {
@@ -84,6 +211,7 @@ describe('runtime config', () => {
       'ALIBABA_CLOUD_ACCESS_KEY_SECRET',
       'ALIBABA_CLOUD_SECURITY_TOKEN',
       'ALIYUN_NLS_APP_KEY',
+      'PA_SYNTHETIC_SINK_TOKEN',
     ] as const;
 
     for (const name of optionalSecretNames) {

@@ -1,13 +1,21 @@
-> P1.2 implementation checkpoint (2026-08-17): migration `0008`, bounded service-wide
+> P1.3/P1.4 implementation checkpoint (2026-08-20): migration `0008`, bounded service-wide
 > publisher/reconciliation, explicit retained-job semantics, audited three-phase queue
 > repair, cancellable PostgreSQL transactions, and bounded delivery finalization now
-> extend the P1.1 deterministic Mock path. PR #4 CI
+> extend the P1.1 deterministic Mock path. The separate development-only P1.3 composition now
+> adds signed HTTP → PostgreSQL → Redis/BullMQ → conversation/delivery workers → loopback sink,
+> API/worker `SIGKILL` and restart, duplicate suppression, accepted-without-ack
+> `send_uncertain` persistence/no-resend, and bounded child-log disclosure scanning. PR #4 CI
 > [run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811)
 > passed commit `48242e8` with PostgreSQL/Redis services: 53 test files, 541 tests, 0
 > skips. Runtime recovery 8, persistent loop 1, outbox repair 1, PG cancellation 1, and
-> queue live 1 all executed. Tasks remain unchecked when their full wording still requires
-> complete HTTP webhook/whole-service restart, production composition, provider approval,
-> official WeChat/status lookup, network-partition recovery, or expert review.
+> queue live 1 all executed, but that older run does not contain the new P1.3 full-process file.
+> P1.4 now adds migration `0009` body-free rejection aggregates, commit-before-401/409 behavior,
+> Redis-independent API webhook/readiness, and an API-only 5-warmup/25-sample nearest-rank ACK p95
+> assertion below 1000ms. The P1.3/P1.4 implementation is complete while its PostgreSQL/Redis CI
+> execution remains pending; tasks 5.2 and 5.8 stay unchecked until the full repository gate records
+> the new live scenarios at 0 skips. This ACK assertion does not complete task 15.4.
+> Tasks also remain unchecked when their full wording still requires production composition,
+> provider approval, official WeChat/status lookup, network-partition recovery, or expert review.
 
 ## 1. P0 外部能力与发布门槛确认（wechat-conversation, privacy-operations, safety-triage）
 
@@ -29,6 +37,12 @@
 - [ ] 2.6 建立 API、worker、web 基础进程以及 `/health/live`、`/health/ready`，验证可独立启动和优雅停止
 - [ ] 2.7 创建 provider mock、channel mock 和 `testkit` fixture 工厂，使本地端到端流程不依赖外网凭证
 - [ ] 2.8 配置依赖扫描、secret scanning、容器扫描和禁止提交常见家庭敏感文件的仓库检查
+- [x] 2.9 建立显式启用、仅绑定 loopback 的 M0 合成内存体验台，覆盖身份/权限、安全分流、普通记录、关键健康审核候选和幂等 Mock 投递；验证生产/未授权配置拒绝启动、重置/重启清空状态，并明确它不是管理中心、P1 持久链路或真实渠道/云服务
+
+> 2.9 evidence note: `apps/demo` 的 composition、HTTP 边界、静态资产与场景测试已通过；
+> `PA_LOCAL_DEMO` 默认关闭，production readiness 使用固定错误码失败关闭，真实 loopback
+> 启停与页面访问也已验证。该证据仅关闭 M0 本地合成体验任务，不延伸到 5.8、12.x、
+> 管理中心、P1 durability、官方渠道、云 provider 或真实家庭数据。
 
 ## 3. 核心合同、数据库与可靠异步基座（privacy-operations）
 
@@ -67,6 +81,18 @@
 
 - [x] 5.1 定义 `ChannelAdapter`、`ChannelCapabilities`、标准入站事件和发送结果合同，并为 mock adapter 建立合同测试套件
 - [ ] 5.2 实现 mock webhook：签名/重放验证、事件标准化、入站幂等、事务持久化和快速确认
+
+> 5.2 partial evidence note: P1.3/P1.4 API composition 与 live harness 已实现真实签名 HTTP
+> 边界。有效请求在 callback receipt、message、event 与 conversation outbox 的 PostgreSQL
+> transaction 提交后返回 202；同一回调重放返回原 event ID 且不增加效果。`0009` 对
+> `INVALID_SIGNATURE`、`REPLAY_WINDOW_EXCEEDED`、`INBOUND_EVENT_CONFLICT` 只按可信 route/
+> reason/minute 聚合，不接收正文、请求头或身份；API 等待其独立提交后才返回 401/409，记录失败
+> 或 1 秒超时固定返回 503，精确重复不记安全事件。API webhook/readiness 不依赖 Redis。新增
+> API-only live 场景不启动 worker，经 5 次预热后顺序测量 25 个唯一回调，以 nearest-rank
+> 断言完整 202 响应 p95 < 1000ms，并要求全部 outbox pending、sink 计数为 0。任务保持未勾选，
+> 因为本机无 live URLs、该文件仍 skip，尚缺带 PostgreSQL/Redis 的完整 CI 0-skip 证据；M0
+> 内存体验台和 unit test 不能替代该证据，本断言也不是 15.4 的完整性能报告。
+
 - [ ] 5.3 实现消息/媒体下载任务，校验类型和大小后写入私有对象存储，不在队列载荷中传正文
 - [x] 5.4 实现 outbound message ledger、发送 lease、有限重试、永久失败和重复发送防护
 - [ ] 5.5 基于 P0 ADR 实现一个经过验证的官方微信适配器，并通过与 mock 相同的合同测试
@@ -74,9 +100,16 @@
 - [ ] 5.7 实现渠道窗口/消息类型能力检查和不可投递恢复状态，禁止任何非官方绕过逻辑
 - [ ] 5.8 用合成消息完成 mock 端到端收发、重复回调、渠道超时和服务重启测试
 
-> 5.8 evidence note: 持久 Mock 收发、duplicate、timeout/`send_uncertain` 与异步恢复
-> 分支已在 PR #4/run 31995209811 实际运行；保持未勾选，因为仍缺完整 HTTP webhook
-> composition 和整个服务 restart 证据。queue repair 不构成官方渠道状态查询或未知发送重试许可。
+> 5.8 evidence note: PR #4/run 31995209811 已实际运行较早的持久 Mock 收发、duplicate、
+> timeout/`send_uncertain` 与异步恢复分支。P1.3 现已实现缺失的完整签名 HTTP composition、
+> 独立 sink、API/worker `SIGKILL`/restart、恢复后一次投递、duplicate 无新增效果、
+> fixed-safe-template 正文哈希验收、accepted-without-ack → `send_uncertain`，以及等待 retained
+> delivery job 完成后证明 worker 再重启不重发，并加入子进程日志披露扫描。
+> P1.4 还在同一文件验证拒绝安全聚合跨重启保留，并加入无 worker 的 ACK p95 场景。任务继续
+> 保持未勾选，因为新 live 文件尚未在带 PostgreSQL/Redis 的完整 CI gate 中以 0 skip 实际运行
+> 并记录证据。M0 本地体验台仍是独立内存验收；queue repair 也不构成官方渠道状态查询或未知
+> 发送重试许可。运行方法见
+> `docs/runbooks/persistent-synthetic-http-restart.md`。
 - [ ] 5.9 在禁用真实外发的测试环境完成官方回调验证和合成/批准的 smoke message，记录操作手册
 
 ## 6. 安全控制面（safety-triage）

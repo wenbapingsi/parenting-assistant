@@ -20,6 +20,22 @@ export default tseslint.config(
       },
     },
   },
+  {
+    files: ['apps/demo/public/**/*.js'],
+    languageOptions: {
+      globals: {
+        AbortController: 'readonly',
+        crypto: 'readonly',
+        document: 'readonly',
+        fetch: 'readonly',
+        FormData: 'readonly',
+        HTMLElement: 'readonly',
+        location: 'readonly',
+        setTimeout: 'readonly',
+        URL: 'readonly',
+      },
+    },
+  },
   ...tseslint.configs.recommendedTypeChecked.map((config) => ({
     ...config,
     files: ['**/*.ts'],

@@ -388,7 +388,6 @@ describe('production household governance gate', () => {
       governance: services.governance,
       runtimeDependencies: {
         database,
-        queue: async () => true,
         fieldProtection,
       },
     });
@@ -438,7 +437,6 @@ describe('production household governance gate', () => {
       governance: { ...services.governance, durability: 'postgresql' },
       runtimeDependencies: {
         database,
-        queue: async () => true,
         fieldProtection,
       },
     });
@@ -472,7 +470,6 @@ describe('production household governance gate', () => {
                   throw new Error(sensitiveMarker);
                 }
               : async () => true,
-          queue: async () => true,
           fieldProtection:
             failedDependency === 'fieldProtection'
               ? async () => {
@@ -505,9 +502,6 @@ describe('production household governance gate', () => {
       governance: { ...services.governance, durability: 'postgresql' },
       runtimeDependencies: {
         database,
-        // Governance does not require queue connectivity, but the full app
-        // readiness endpoint still evaluates this dependency independently.
-        queue: async () => false,
         fieldProtection,
       },
     });

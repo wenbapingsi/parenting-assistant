@@ -1,6 +1,6 @@
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import Fastify, { LogController, type FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type FastifyReply } from 'fastify';
 import rawBody from 'fastify-raw-body';
 
 import {
@@ -27,21 +27,29 @@ import {
 const READINESS_NAME_PATTERN = /^[a-z][a-z0-9_.-]{0,63}$/u;
 const READINESS_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
 const RUNTIME_READINESS_CACHE_MS = 1_000;
+const WEBHOOK_SECURITY_EVENT_TIMEOUT_MS = 1_000;
 
 export type RuntimeDependencyCheck = (signal: AbortSignal) => boolean | Promise<boolean>;
 
 export type BuildAppOptions = Readonly<{
   config?: RuntimeConfig;
+  /**
+   * Optional exact HTTP Host allowlist for loopback-only compositions.
+   * The ordinary API leaves this unset; callers which set it must include the
+   * port exactly as it will appear on the wire.
+   */
+  allowedHost?: string;
   webhook?: Readonly<{
     adapter: ChannelAdapter;
     ingress: TextWebhookIngressPort;
     durability?: 'memory' | 'postgresql';
+    securityRecorder?: ChannelWebhookSecurityEventRecorderPort;
+    securityEventDurability?: 'memory' | 'postgresql';
   }>;
   governance?: GovernanceApiComposition;
   readiness?: readonly RuntimeReadinessProbe[];
   runtimeDependencies?: Readonly<{
     database: RuntimeDependencyCheck;
-    queue: RuntimeDependencyCheck;
     fieldProtection: RuntimeDependencyCheck;
   }>;
 }>;
@@ -62,6 +70,23 @@ export type TextWebhookAcceptResult = Readonly<{
   inboundEventId: string;
 }>;
 
+export type ChannelWebhookSecurityReason =
+  'INVALID_SIGNATURE' | 'REPLAY_WINDOW_EXCEEDED' | 'INBOUND_EVENT_CONFLICT';
+
+export type ChannelWebhookSecurityEventInput = Readonly<{
+  channel: string;
+  adapterId: string;
+  reasonCode: ChannelWebhookSecurityReason;
+}>;
+
+/**
+ * Body-free security telemetry port. Implementations must commit independently
+ * of the failed ingress transaction before this promise resolves.
+ */
+export interface ChannelWebhookSecurityEventRecorderPort {
+  recordRejected(input: ChannelWebhookSecurityEventInput, signal?: AbortSignal): Promise<void>;
+}
+
 export type RuntimeReadinessProbe = Readonly<{
   name: string;
   failureCode: string;
@@ -71,16 +96,23 @@ export type RuntimeReadinessProbe = Readonly<{
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
   const config = options.config ?? loadConfig();
+  const allowedHost = validateAllowedHost(options.allowedHost);
   const staticReadiness = evaluateStaticReadiness(config);
   const webhookComposition = evaluateWebhookComposition(
     config,
     options.webhook?.adapter,
     options.webhook?.durability,
+    options.webhook?.securityRecorder,
+    options.webhook?.securityEventDurability,
   );
   const governanceComposition = evaluateGovernanceComposition(config, options.governance);
-  const runtimeReadiness = new RuntimeReadinessEvaluator();
+  const runtimeDependencyGateRequired =
+    config.NODE_ENV === 'production' || config.PA_PERSISTENT_SYNTHETIC;
+  const runtimeReadiness = new RuntimeReadinessEvaluator(
+    config.PA_PERSISTENT_SYNTHETIC ? 0 : RUNTIME_READINESS_CACHE_MS,
+  );
   const requiredRuntimeProbes = requiredRuntimeDependencyProbes(
-    config,
+    runtimeDependencyGateRequired,
     options.runtimeDependencies,
   );
   const app = Fastify({
@@ -101,6 +133,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     runFirst: true,
   });
   app.addHook('onClose', async () => runtimeReadiness.close());
+  app.addHook('onRequest', async (request, reply) => {
+    if (allowedHost !== undefined && request.headers.host !== allowedHost) {
+      return reply.status(403).send({
+        code: 'invalid_host',
+        message: 'Request host is not allowed',
+      });
+    }
+  });
 
   // Install the parent error boundary before creating encapsulated route
   // scopes so governance errors inherit the same disclosure-safe mapping.
@@ -128,7 +168,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   if (governance !== undefined) {
     await app.register(async (governanceScope) => {
       governanceScope.addHook('onRequest', async (_request, reply) => {
-        if (config.NODE_ENV !== 'production') return;
+        if (!runtimeDependencyGateRequired) return;
         const runtimeGateReady =
           staticReadiness.ready &&
           governanceComposition.ready &&
@@ -177,9 +217,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         });
       }
       const runtimeGateReady =
-        config.NODE_ENV !== 'production' ||
+        !runtimeDependencyGateRequired ||
         (staticReadiness.ready &&
-          (await runtimeReadiness.evaluate(requiredRuntimeProbes.all)).every(
+          (await runtimeReadiness.evaluate(requiredRuntimeProbes.webhook)).every(
             (check) => check.ready,
           ));
       if (!runtimeGateReady) {
@@ -219,10 +259,27 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           request.log.warn({ event: 'channel.webhook.rejected', errorCode: error.code });
           const authenticationFailure =
             error.code === 'INVALID_SIGNATURE' || error.code === 'REPLAY_WINDOW_EXCEEDED';
-          return reply.status(authenticationFailure ? 401 : 400).send({
+          const inboundConflict = error.code === 'INBOUND_EVENT_CONFLICT';
+          if (
+            (authenticationFailure || inboundConflict) &&
+            !(await recordWebhookSecurityRejection(
+              options.webhook.securityRecorder,
+              options.webhook.adapter,
+              error.code,
+            ))
+          ) {
+            request.log.error({
+              event: 'channel.webhook.security_event_failed',
+              errorCode: 'WEBHOOK_SECURITY_EVENT_PERSISTENCE_FAILED',
+            });
+            return channelUnavailable(reply);
+          }
+          return reply.status(authenticationFailure ? 401 : inboundConflict ? 409 : 400).send({
             code: authenticationFailure
               ? 'invalid_callback_authentication'
-              : 'invalid_inbound_payload',
+              : inboundConflict
+                ? 'inbound_event_conflict'
+                : 'invalid_inbound_payload',
             message: 'Callback rejected',
           });
         }
@@ -235,6 +292,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             event: 'channel.webhook.rejected',
             errorCode: ingressErrorCode,
           });
+          if (
+            ingressErrorCode === 'INBOUND_EVENT_CONFLICT' &&
+            !(await recordWebhookSecurityRejection(
+              options.webhook.securityRecorder,
+              options.webhook.adapter,
+              ingressErrorCode,
+            ))
+          ) {
+            request.log.error({
+              event: 'channel.webhook.security_event_failed',
+              errorCode: 'WEBHOOK_SECURITY_EVENT_PERSISTENCE_FAILED',
+            });
+            return channelUnavailable(reply);
+          }
           return reply.status(ingressErrorCode === 'INBOUND_EVENT_CONFLICT' ? 409 : 400).send({
             code:
               ingressErrorCode === 'INBOUND_EVENT_CONFLICT'
@@ -293,7 +364,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     },
     async (_request, reply) => {
       const runtimeChecks = await runtimeReadiness.evaluate([
-        ...requiredRuntimeProbes.all,
+        ...requiredRuntimeProbes.api,
         ...(options.readiness ?? []),
       ]);
       const readiness = {
@@ -338,6 +409,31 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   return app;
 }
 
+function validateAllowedHost(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (value.length < 1 || value.length > 255 || hasInvalidAllowedHostCharacter(value)) {
+    throw new TypeError('allowedHost is invalid');
+  }
+  return value;
+}
+
+function hasInvalidAllowedHostCharacter(value: string): boolean {
+  for (const character of value) {
+    const codePoint = character.codePointAt(0);
+    if (
+      codePoint === undefined ||
+      codePoint <= 0x20 ||
+      codePoint === 0x7f ||
+      character === '/' ||
+      character === '\\' ||
+      character === '@'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 type RuntimeReadinessResult = Readonly<{ name: string; ready: boolean; code?: string }>;
 
 type ProbeExecution = {
@@ -356,6 +452,8 @@ type ProbeExecution = {
  */
 class RuntimeReadinessEvaluator {
   readonly #executions = new Map<RuntimeReadinessProbe, ProbeExecution>();
+
+  constructor(private readonly cacheMs = RUNTIME_READINESS_CACHE_MS) {}
 
   evaluate(probes: readonly RuntimeReadinessProbe[]): Promise<readonly RuntimeReadinessResult[]> {
     return Promise.all(probes.map((probe) => this.#evaluateOne(probe)));
@@ -414,7 +512,7 @@ class RuntimeReadinessEvaluator {
       .then((outcome): RuntimeReadinessResult => {
         if (outcome === 'timeout') controller.abort();
         const ready = outcome === true;
-        lifecycle.cacheUntil = Date.now() + RUNTIME_READINESS_CACHE_MS;
+        lifecycle.cacheUntil = Date.now() + this.cacheMs;
         return {
           name: probe.name,
           ready,
@@ -435,33 +533,31 @@ class RuntimeReadinessEvaluator {
 }
 
 type RequiredRuntimeDependencyProbes = Readonly<{
-  all: readonly RuntimeReadinessProbe[];
+  api: readonly RuntimeReadinessProbe[];
+  webhook: readonly RuntimeReadinessProbe[];
   governance: readonly RuntimeReadinessProbe[];
 }>;
 
 function requiredRuntimeDependencyProbes(
-  config: RuntimeConfig,
+  required: boolean,
   dependencies: BuildAppOptions['runtimeDependencies'],
 ): RequiredRuntimeDependencyProbes {
-  if (config.NODE_ENV !== 'production') return { all: [], governance: [] };
+  if (!required) return { api: [], webhook: [], governance: [] };
   const database = Object.freeze({
     name: 'database_connectivity',
     failureCode: 'DATABASE_UNAVAILABLE',
     check: dependencies?.database ?? (() => false),
-  });
-  const queue = Object.freeze({
-    name: 'queue_connectivity',
-    failureCode: 'QUEUE_UNAVAILABLE',
-    check: dependencies?.queue ?? (() => false),
   });
   const fieldProtection = Object.freeze({
     name: 'field_protection',
     failureCode: 'FIELD_PROTECTION_UNAVAILABLE',
     check: dependencies?.fieldProtection ?? (() => false),
   });
+  const ingress = Object.freeze([database, fieldProtection]);
   return Object.freeze({
-    all: Object.freeze([database, queue, fieldProtection]),
-    governance: Object.freeze([database, fieldProtection]),
+    api: ingress,
+    webhook: ingress,
+    governance: ingress,
   });
 }
 
@@ -500,26 +596,86 @@ function evaluateWebhookComposition(
   config: RuntimeConfig,
   adapter: ChannelAdapter | undefined,
   durability: 'memory' | 'postgresql' | undefined,
+  securityRecorder: ChannelWebhookSecurityEventRecorderPort | undefined,
+  securityEventDurability: 'memory' | 'postgresql' | undefined,
 ): Readonly<{ ready: boolean; code?: string }> {
-  if (config.NODE_ENV !== 'production') return { ready: true };
-  if (config.WECHAT_ADAPTER !== 'official' || !config.WECHAT_PRODUCTION_VERIFIED) {
+  const production = config.NODE_ENV === 'production';
+  const durableWebhookRequired = production || config.PA_PERSISTENT_SYNTHETIC;
+  if (!durableWebhookRequired) return { ready: true };
+  if (production && (config.WECHAT_ADAPTER !== 'official' || !config.WECHAT_PRODUCTION_VERIFIED)) {
     return { ready: false, code: 'WECHAT_PRODUCTION_NOT_VERIFIED' };
   }
   if (adapter === undefined) {
     return { ready: false, code: 'WEBHOOK_COMPOSITION_MISSING' };
   }
-  if (adapter.channel !== 'wechat') {
+  if (production && adapter.channel !== 'wechat') {
     return { ready: false, code: 'WEBHOOK_ADAPTER_CHANNEL_MISMATCH' };
   }
+  if (config.PA_PERSISTENT_SYNTHETIC && adapter.deployment.kind !== 'mock') {
+    return { ready: false, code: 'PERSISTENT_SYNTHETIC_WEBHOOK_ADAPTER_NOT_MOCK' };
+  }
   try {
-    assertChannelAdapterAllowed(adapter, 'production');
+    if (production) assertChannelAdapterAllowed(adapter, 'production');
     if (durability !== 'postgresql') {
       return { ready: false, code: 'DURABLE_WEBHOOK_INGRESS_MISSING' };
+    }
+    if (
+      securityRecorder === undefined ||
+      typeof securityRecorder.recordRejected !== 'function' ||
+      securityEventDurability !== 'postgresql'
+    ) {
+      return { ready: false, code: 'DURABLE_WEBHOOK_SECURITY_RECORDER_MISSING' };
     }
     return { ready: true };
   } catch {
     return { ready: false, code: 'WEBHOOK_ADAPTER_NOT_ALLOWED' };
   }
+}
+
+async function recordWebhookSecurityRejection(
+  recorder: ChannelWebhookSecurityEventRecorderPort | undefined,
+  adapter: ChannelAdapter,
+  reasonCode: ChannelWebhookSecurityReason,
+): Promise<boolean> {
+  if (recorder === undefined) return true;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  try {
+    const commit = Promise.resolve()
+      .then(() =>
+        recorder.recordRejected(
+          {
+            channel: adapter.channel,
+            adapterId: adapter.id,
+            reasonCode,
+          },
+          controller.signal,
+        ),
+      )
+      .then(
+        () => !timedOut,
+        () => false,
+      );
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        resolve(false);
+      }, WEBHOOK_SECURITY_EVENT_TIMEOUT_MS);
+      timer.unref();
+    });
+    return await Promise.race([commit, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function channelUnavailable(reply: FastifyReply): FastifyReply {
+  return reply.status(503).send({
+    code: 'channel_unavailable',
+    message: 'Channel is not configured',
+  });
 }
 
 function evaluateGovernanceComposition(

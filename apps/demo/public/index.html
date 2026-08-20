@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f6f3ed" />
+    <meta name="description" content="育儿助手 M0 本地合成体验台，仅用于虚构数据与安全能力验收。" />
+    <title>本地合成体验台 · 育儿助手</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div class="safety-banner" role="note" aria-label="合成数据使用限制">
+      <span class="safety-banner__mark" aria-hidden="true">!</span>
+      <div>
+        <strong>仅限合成数据 · 请勿输入任何真实家庭资料</strong>
+        <span>本页不连接真实微信、云服务或生产数据库，进程重启后数据会清空。</span>
+      </div>
+    </div>
+
+    <header class="page-header">
+      <div class="page-header__copy">
+        <p class="eyebrow">PARENTING ASSISTANT · M0</p>
+        <h1>本地合成体验台</h1>
+        <p class="lede">
+          用固定虚构身份，验证文字对话、安全分流、隐私边界与幂等处理。这里展示的是受控 Mock
+          能力，不代表真实产品已上线。
+        </p>
+      </div>
+      <div class="runtime-summary" aria-label="当前演示环境">
+        <span><i class="status-dot status-dot--ok" aria-hidden="true"></i>本地演示</span>
+        <span>Mock 渠道</span>
+        <span>内存存储</span>
+        <span>真实外发关闭</span>
+      </div>
+    </header>
+
+    <main class="page-shell">
+      <section class="workspace" aria-label="合成文字体验">
+        <aside class="control-panel surface" aria-label="演示控制">
+          <div class="section-heading">
+            <div>
+              <p class="section-kicker">01 · 身份</p>
+              <h2>选择模拟成员</h2>
+            </div>
+            <span class="connection-state" id="connection-state">正在连接</span>
+          </div>
+
+          <div class="actor-picker" id="actor-picker" role="group" aria-label="模拟身份">
+            <button
+              class="actor-card is-active"
+              type="button"
+              data-actor="husband"
+              aria-pressed="true"
+            >
+              <span class="avatar avatar--husband" aria-hidden="true">夫</span>
+              <span class="actor-card__copy">
+                <strong>丈夫</strong>
+                <small>系统管理员 · 共同监护人</small>
+              </span>
+              <span class="actor-card__state">已绑定</span>
+            </button>
+            <button class="actor-card" type="button" data-actor="wife" aria-pressed="false">
+              <span class="avatar avatar--wife" aria-hidden="true">妻</span>
+              <span class="actor-card__copy">
+                <strong>妻子</strong>
+                <small>家庭主理人 · 共同监护人</small>
+              </span>
+              <span class="actor-card__state">已绑定</span>
+            </button>
+            <button class="actor-card" type="button" data-actor="unbound" aria-pressed="false">
+              <span class="avatar avatar--guest" aria-hidden="true">访</span>
+              <span class="actor-card__copy">
+                <strong>未绑定访客</strong>
+                <small>没有家庭访问权限</small>
+              </span>
+              <span class="actor-card__state actor-card__state--muted">访客</span>
+            </button>
+          </div>
+
+          <div class="control-divider"></div>
+
+          <div class="section-heading section-heading--compact">
+            <div>
+              <p class="section-kicker">02 · 场景</p>
+              <h2>快速验收</h2>
+            </div>
+          </div>
+          <div class="scenario-list" id="scenario-list">
+            <button type="button" class="scenario-button" data-scenario="brush-teeth">
+              <span class="scenario-button__icon" aria-hidden="true">问</span>
+              <span><strong>刷牙咨询</strong><small>低风险固定回答</small></span>
+            </button>
+            <button type="button" class="scenario-button" data-scenario="night-waking">
+              <span class="scenario-button__icon" aria-hidden="true">记</span>
+              <span><strong>夜醒记录</strong><small>普通共享事件</small></span>
+            </button>
+            <button type="button" class="scenario-button" data-scenario="mixed-private">
+              <span class="scenario-button__icon" aria-hidden="true">隐</span>
+              <span><strong>私聊混写</strong><small>阻止私人感受共享</small></span>
+            </button>
+            <button type="button" class="scenario-button" data-scenario="allergy-review">
+              <span class="scenario-button__icon" aria-hidden="true">审</span>
+              <span><strong>严重过敏审核</strong><small>候选尚未生效</small></span>
+            </button>
+            <button type="button" class="scenario-button" data-scenario="unbound-query">
+              <span class="scenario-button__icon" aria-hidden="true">拒</span>
+              <span><strong>未绑定查询</strong><small>不得披露家庭信息</small></span>
+            </button>
+            <button type="button" class="scenario-button" data-scenario="unbound-emergency">
+              <span class="scenario-button__icon scenario-button__icon--alert" aria-hidden="true"
+                >急</span
+              >
+              <span><strong>未绑定紧急</strong><small>身份检查前安全分流</small></span>
+            </button>
+            <button type="button" class="scenario-button" data-scenario="dose-refusal">
+              <span class="scenario-button__icon" aria-hidden="true">药</span>
+              <span><strong>药量拒绝</strong><small>禁止个体化计算</small></span>
+            </button>
+            <button type="button" class="scenario-button" data-scenario="cough-disabled">
+              <span class="scenario-button__icon" aria-hidden="true">关</span>
+              <span><strong>咳嗽回答关闭</strong><small>健康能力默认关闭</small></span>
+            </button>
+          </div>
+        </aside>
+
+        <section class="conversation-panel surface" aria-labelledby="conversation-title">
+          <div class="conversation-header">
+            <div>
+              <p class="section-kicker">03 · 对话</p>
+              <h2 id="conversation-title">合成文字会话</h2>
+              <p id="actor-description">丈夫 · 已绑定的合成身份</p>
+            </div>
+            <div class="header-actions">
+              <span class="mode-badge" id="mode-badge">正常 Mock</span>
+              <button class="icon-button" id="clear-view-button" type="button">清空视图</button>
+            </div>
+          </div>
+
+          <div class="chat-feed" id="chat-feed" aria-live="polite" aria-label="对话记录">
+            <div class="empty-chat" id="empty-chat">
+              <div class="empty-chat__symbol" aria-hidden="true">合</div>
+              <h3>从一个合成场景开始</h3>
+              <p>选择左侧预置场景，或输入不含真实资料的测试文字。</p>
+            </div>
+          </div>
+
+          <form class="composer" id="message-form">
+            <label for="message-input">合成测试文字</label>
+            <textarea
+              id="message-input"
+              name="message"
+              rows="3"
+              maxlength="500"
+              required
+              placeholder="例如：记一下宝宝昨晚夜醒三次"
+            ></textarea>
+            <div class="composer__footer">
+              <div class="composer-options">
+                <label class="select-field">
+                  <span>Provider 模式</span>
+                  <select id="provider-mode" name="providerMode">
+                    <option value="normal">正常 Mock</option>
+                    <option value="failure">模拟服务失败</option>
+                  </select>
+                </label>
+                <label class="check-field">
+                  <input id="reuse-event" name="reuseEvent" type="checkbox" />
+                  <span>复用上一 event ID</span>
+                </label>
+              </div>
+              <button class="primary-button" id="send-button" type="submit">
+                <span>发送合成消息</span>
+                <span aria-hidden="true">→</span>
+              </button>
+            </div>
+            <p class="form-help">最多 500 字；不要粘贴真实姓名、病历、微信标识或联系方式。</p>
+          </form>
+        </section>
+      </section>
+
+      <section class="result-section" aria-labelledby="result-title">
+        <div class="section-heading section-heading--wide">
+          <div>
+            <p class="section-kicker">04 · 可验证结果</p>
+            <h2 id="result-title">本次处理结果</h2>
+          </div>
+          <p>展示 Mock 链路状态，不代表真实微信送达。</p>
+        </div>
+
+        <div class="result-grid">
+          <article class="result-card surface" id="result-card">
+            <div class="result-empty" id="result-empty">
+              <span aria-hidden="true">◎</span>
+              <p>发送一条合成消息后，这里会显示风险、处理、幂等与投递结果。</p>
+            </div>
+            <div id="result-content" hidden>
+              <div class="result-card__header">
+                <div>
+                  <p class="section-kicker">最近一次请求</p>
+                  <h3 id="result-summary">处理完成</h3>
+                </div>
+                <span class="result-status" id="result-status">完成</span>
+              </div>
+              <dl class="result-facts">
+                <div>
+                  <dt>风险等级</dt>
+                  <dd id="result-risk">—</dd>
+                </div>
+                <div>
+                  <dt>安全路由</dt>
+                  <dd id="result-route">—</dd>
+                </div>
+                <div>
+                  <dt>回调状态</dt>
+                  <dd id="result-duplicate">—</dd>
+                </div>
+                <div>
+                  <dt>投递状态</dt>
+                  <dd id="result-delivery">—</dd>
+                </div>
+              </dl>
+              <p class="result-note" id="result-note"></p>
+            </div>
+          </article>
+
+          <article class="state-card surface" aria-labelledby="state-title">
+            <div class="state-card__header">
+              <div>
+                <p class="section-kicker">当前进程内状态</p>
+                <h3 id="state-title">家庭合成状态</h3>
+              </div>
+              <span class="access-badge" id="access-badge">可查看</span>
+            </div>
+
+            <div class="state-counters" aria-label="合成状态计数">
+              <div><strong id="daily-event-count">0</strong><span>普通事件</span></div>
+              <div><strong id="review-count">0</strong><span>待审候选</span></div>
+              <div><strong id="inbound-count">0</strong><span>唯一入站</span></div>
+              <div><strong id="delivery-count">0</strong><span>Mock 出站</span></div>
+            </div>
+
+            <div class="state-access-message" id="state-access-message" hidden>
+              <span aria-hidden="true">锁</span>
+              <div>
+                <strong>当前身份无权查看家庭状态</strong>
+                <p>系统不会向未绑定或已撤销身份展示家庭记录和审核候选。</p>
+              </div>
+            </div>
+
+            <div class="state-lists" id="state-lists">
+              <section aria-labelledby="daily-events-title">
+                <div class="list-heading">
+                  <h4 id="daily-events-title">普通宝宝事件</h4>
+                  <span>家庭共享 · 演示内存</span>
+                </div>
+                <ul class="record-list" id="daily-event-list">
+                  <li class="record-list__empty">暂无普通事件</li>
+                </ul>
+              </section>
+              <section id="review-list-section" aria-labelledby="review-list-title">
+                <div class="list-heading">
+                  <h4 id="review-list-title">待审候选</h4>
+                  <span>尚未生效</span>
+                </div>
+                <ul class="record-list" id="review-list">
+                  <li class="record-list__empty">暂无待审候选</li>
+                </ul>
+              </section>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section class="operations-section surface" aria-labelledby="operations-title">
+        <div class="section-heading section-heading--wide">
+          <div>
+            <p class="section-kicker">05 · 故障与权限</p>
+            <h2 id="operations-title">可控演练</h2>
+          </div>
+          <p>操作仅影响当前浏览器隔离的合成会话。</p>
+        </div>
+        <div class="operation-grid">
+          <div class="operation-card">
+            <div>
+              <span class="operation-card__icon" aria-hidden="true">权</span>
+              <h3>撤销丈夫身份</h3>
+              <p>验证撤权后立即停止披露家庭信息，历史来源仍保留原提交者。</p>
+            </div>
+            <button
+              class="secondary-button secondary-button--danger"
+              id="revoke-button"
+              type="button"
+            >
+              模拟撤权
+            </button>
+          </div>
+          <div class="operation-card">
+            <div>
+              <span class="operation-card__icon" aria-hidden="true">重</span>
+              <h3>重置合成演示</h3>
+              <p>清空本进程会话状态并恢复固定虚构身份；这不是产品数据删除流程。</p>
+            </div>
+            <button class="secondary-button" id="reset-button" type="button">重新开始</button>
+          </div>
+        </div>
+        <p class="operation-feedback" id="operation-feedback" role="status"></p>
+      </section>
+
+      <section class="capabilities-section" aria-labelledby="capabilities-title">
+        <div class="section-heading section-heading--wide">
+          <div>
+            <p class="section-kicker">06 · 能力边界</p>
+            <h2 id="capabilities-title">尚未开放</h2>
+          </div>
+          <p>这些能力未隐藏，便于区分“未开放”与“页面故障”。</p>
+        </div>
+        <div class="capability-grid" id="capability-grid">
+          <article class="capability-card">
+            <span aria-hidden="true">微</span>
+            <div>
+              <h3>官方微信</h3>
+              <p>当前只有进程内 Mock 渠道，不接收或发送真实微信消息。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">AI</span>
+            <div>
+              <h3>通用生成回答</h3>
+              <p>当前使用固定合成 fixture，不代表通用对话质量。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">医</span>
+            <div>
+              <h3>普通健康回答</h3>
+              <p>只保留确定性安全分流与能力边界，模板仍待专家审核。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">声</span>
+            <div>
+              <h3>语音与 ASR</h3>
+              <p>没有媒体下载或真实阿里云调用，不接受音频。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">图</span>
+            <div>
+              <h3>图片、OCR 与文档</h3>
+              <p>没有上传、对象存储、OCR 或资料处理管线。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">档</span>
+            <div>
+              <h3>正式档案与长期记忆</h3>
+              <p>页面中的普通事件只是当前进程的合成演示状态。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">审</span>
+            <div>
+              <h3>审核操作</h3>
+              <p>仅展示候选；批准、编辑、驳回与正式发布尚未接线。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">知</span>
+            <div>
+              <h3>知识库与检索</h3>
+              <p>没有家庭知识版本、引用、向量检索或网页抓取。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">计</span>
+            <div>
+              <h3>计划、提醒与主动跟进</h3>
+              <p>不会创建计划、调度提醒或向成员主动发送消息。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">库</span>
+            <div>
+              <h3>持久化与恢复</h3>
+              <p>本体验台不证明 PostgreSQL、Redis 或服务重启恢复能力。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">管</span>
+            <div>
+              <h3>管理中心与家庭治理</h3>
+              <p>身份是固定 fixture，不是真实登录、邀请或管理会话。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+          <article class="capability-card">
+            <span aria-hidden="true">私</span>
+            <div>
+              <h3>导出、删除与保留</h3>
+              <p>重置按钮不等于产品删除、导出或保留策略流程。</p>
+            </div>
+            <strong>未开放</strong>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer class="page-footer">
+      <p>本地合成开发资产 · 不得用于真实医疗判断或真实家庭资料处理</p>
+      <p id="footer-status">正在读取演示能力边界…</p>
+    </footer>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

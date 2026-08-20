@@ -92,7 +92,7 @@ PA_REDIS_TEST_URL='redis://…/test-db' \
 npm test --workspace @parenting-assistant/worker -- runtime-recovery.live.test.ts
 ```
 
-live harness 覆盖独立 child process `SIGKILL`、Redis add/PG ack 缺口、Redis job 丢失后的 reconciliation、retained failed、旧 4/5 failure 在当前 3-attempt 策略下的 terminalization、absent receipt-gap repair 及 add-before-finalize 重放等合成场景。PR #4 [CI run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) 已在 commit `48242e8` 的 PostgreSQL/pgvector 与 Redis services 上通过完整门禁：53 个测试文件、541 个测试、0 skip；runtime recovery 8 项、persistent loop 1 项、outbox repair 1 项、PG cancellation 1 项和 queue live 1 项均实际运行。这是 P1.2 合成 restart/repair 证据，不是完整 HTTP webhook、整个服务 restart 或 production 证据。
+live harness 覆盖独立 child process `SIGKILL`、Redis add/PG ack 缺口、Redis job 丢失后的 reconciliation、retained failed、旧 4/5 failure 在当前 3-attempt 策略下的 terminalization、absent receipt-gap repair 及 add-before-finalize 重放等合成场景。PR #4 [CI run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) 已在 commit `48242e8` 的 PostgreSQL/pgvector 与 Redis services 上通过完整门禁：53 个测试文件、541 个测试、0 skip；runtime recovery 8 项、persistent loop 1 项、outbox repair 1 项、PG cancellation 1 项和 queue live 1 项均实际运行。这是 P1.2 合成 restart/repair 证据，不是完整 HTTP webhook、整个服务 restart 或 production 证据。后来新增的 P1.3 完整 HTTP/整服务 restart harness 见[本地持久合成验收手册](persistent-synthetic-http-restart.md)；其实现已完成，但尚无 0-skip CI 证据，不能回溯扩张本次 PR #4 结论。
 
 证据包只能包含：commit/PR、CI run、固定测试名、schema/namespace 随机标识、状态/计数器和无敏感内容的机器码。不得保存连接串、Redis key 内容、消息正文、外部用户 ID 或原始异常。
 
