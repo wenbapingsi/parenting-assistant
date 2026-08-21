@@ -1,7 +1,7 @@
-# M0 security review with P1.3/P1.4 persistent-synthetic addendum
+# M0 security review with P1.3/P1.4/P1.5 synthetic addendum
 
 - Review date: 2026-08-20
-- Scope: synthetic mock-text vertical slice and loopback-only in-memory walkthrough, explicit P1.1 durable loop/P1.2 PostgreSQL-Redis recovery components, and the P1.3/P1.4 development-only full-process, webhook-rejection-audit and ACK acceptance composition
+- Scope: synthetic mock-text vertical slice and loopback-only in-memory walkthrough, explicit P1.1 durable loop/P1.2 PostgreSQL-Redis recovery components, the P1.3/P1.4 development-only full-process acceptance composition, and the P1.5 retained local-only development stack
 - Production status: blocked
 
 ## Resolved findings
@@ -57,6 +57,59 @@ These controls have code and focused unit coverage, but the full `persistent-syn
 has not yet produced a recorded PostgreSQL/Redis CI run with 0 skips. They therefore remain
 implementation-review findings, not accepted live or production evidence.
 
+## P1.5 retained-local safeguards implemented; container evidence pending
+
+- `PA_LOCAL_DURABLE` is a separate development-only gate. Host mode accepts only literal loopback
+  dependencies; Compose mode accepts only fixed internal service names. API, worker, PostgreSQL,
+  Redis and Mock channel remain exclusively on an internal network without a default gateway. A
+  credential-free, fixed-destination TCP gateway alone joins ingress and publishes every port on
+  `127.0.0.1`. It rejects production, external credentials/providers,
+  official/real outbound, high-risk flags and both other synthetic profiles before creating resources.
+- Forward migrations use a session advisory lock, contiguous filename/checksum ledger and atomic
+  migration-plus-ledger commit. The command exposes only status/up; no reset, down, volume deletion or
+  broad cleanup is provided.
+- The idempotent seed creates one fixed synthetic family only on an empty foundation. Re-entry verifies
+  the marker, context-bound canary, field key, parents, child and both bindings; unknown data, drift,
+  another household or another key fails closed.
+- API, worker and Mock channel are independently composed. Queue routes and namespace are fixed in
+  code, queue payloads remain ID-only, and the channel stores only counters and SHA-256 body digests
+  behind separate send/operator capabilities. Startup and shutdown tests cover listener-bind races.
+- The Mock-channel ledger is process-memory only. The local restart command deliberately restarts
+  API/worker but not the channel; a full down/up clears remote-Mock idempotency state. The Compose CI
+  smokes drain before worker restart, so it is not crash/pending-job recovery evidence.
+- The image pins Node 24, runs as a non-root user, and the fixed smoke accepts no arbitrary text. It
+  requires one delivery, exact callback replay deduplication and no second business effect.
+
+The current Docker host has brought the complete stack to healthy state and passed the fixed smoke,
+an API/worker restart, and a second host smoke. The new Compose CI job still has no recorded
+first-green/0-skip result. This is local synthetic execution evidence, not production, backup/restore,
+pending-job crash recovery, or real-channel evidence; task 2.10 remains open.
+
+## First-stage production-hardening foundations implemented; release remains blocked
+
+- `NodeAes256GcmKeyringFieldProtector` writes `PAF2` envelopes with an authenticated key ID, selects
+  exactly that key for decryption, and fails closed for unknown/removed IDs or context/header
+  substitution. Reading key-ID-less `PAF1` requires one explicitly selected legacy key. Fingerprints
+  use exactly one separately named stable key; there is no legacy fingerprint lookup.
+- Production static readiness requires a strictly parsed `FIELD_ENCRYPTION_KEYRING`, rejects the
+  legacy single key as sufficient production configuration, and rejects ambiguous legacy-plus-keyring
+  configuration. This is a configuration gate; the default production composition does not yet wire
+  managed key custody or prove runtime key availability.
+- `withHouseholdTransaction` validates a canonical UUIDv7 household, begins a transaction, and sets
+  transaction-local `app.household_id` before caller SQL. Focused tests cover statement order,
+  commit/rollback cleanup, cancellation, and reused-connection scope clearing.
+- `assertDatabaseRuntimeRoleBaseline` accepts only the fixed runtime duties `tenant_runtime`,
+  `ingress_runtime`, `worker_runtime`, `security_recorder`, and `operator`. It fails closed when the
+  active/reachable PostgreSQL identity is privileged, owns application schema/tables, can create in
+  the schema, or catalog/configuration results are malformed.
+
+These are prerequisites only. No RLS policy, table grant, external role bootstrap, role-separated
+runtime pool, or repository-wide migration to the household transaction exists. There is no live
+cross-household negative suite running as the actual non-owner production roles. Managed KMS/secret
+custody, auditable bulk re-encryption and old-key removal, coordinated fingerprint migration, and
+complete critical-health-field protection are also absent. Real family data therefore remains
+prohibited.
+
 ## Verification evidence
 
 - PR #4 [run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) passed the complete repository/format/type/lint/build/test/OpenSpec gate at commit `48242e8`: 53 test files, 541 tests, and 0 skips.
@@ -66,6 +119,9 @@ implementation-review findings, not accepted live or production evidence.
 - The same run used PostgreSQL/pgvector and Redis services and actually executed runtime recovery 8, persistent Mock loop 1, outbox repair 1, PostgreSQL cancellation 1, and queue live 1. The recovery scenarios include an independently `SIGKILL`ed publisher, Redis job loss, retained failure, historical 4/5 retry state under a current 3-attempt policy, and add-before-finalize repair replay.
 - Local tests cover migration/static contracts, SQL repositories, fake/injected queue/provider clients, runtime gates, retry/failure fencing, bounded shutdown, and safe-error behavior. Exact test counts are intentionally omitted because they change with the P1 branch and do not strengthen the production claim.
 - P1.3/P1.4 implementation adds the full signed-HTTP/whole API-worker restart, durable rejection aggregate and API-only ACK p95 live scenarios, but PR #4 predates them and the current local environment has no recordable live URLs. Local execution therefore skips these live scenarios. Tasks 5.2 and 5.8 remain unchecked until a full PostgreSQL/Redis gate executes the file with 0 skips. The ACK assertion is focused requirement conformance, not task 15.4's complete multi-path performance report.
+- The P1.5 Docker stack reached healthy state locally and passed its fixed delivery/dedup smoke, an
+  API/worker restart, and a second host smoke. This result is not the still-missing recorded first
+  green of the `local-durable-compose` CI job.
 
 ## Remaining production blockers
 
@@ -74,10 +130,19 @@ implementation-review findings, not accepted live or production evidence.
 - The local browser walkthrough only improves M0 synthetic usability. It is not the authenticated management center, has no database/queue/cloud/channel integration, and loses all state on restart. P1.3 is a different isolated harness and does not change those M0 properties.
 - Identity governance has PostgreSQL schema/repository and encrypted external-identity lookup, but `0003` is bootstrap-only and refuses non-empty foundations. There is no reviewed upgrade path, real WeChat proof issuer, Agent/worker resolver composition, or live cross-process revocation evidence.
 - The onboarding dispatcher exists only as an explicit service component with a fixed local template; it is not wired into the default production worker and has no official-channel evidence.
-- `NodeAes256GcmFieldProtector` is a single-key prototype without key IDs, a keyring, rotation, or historical-key decryption. Critical health-field protection is also incomplete.
-- Composite household integrity does not constitute PostgreSQL RLS or production role separation; both remain unimplemented.
+- The PAF2 keyring/config gate does not provide managed KMS custody, runtime secret-manager
+  integration, authorized re-encryption/old-key removal, or a coordinated fingerprint migration.
+  Critical health-field protection remains incomplete.
+- Composite household integrity, household-scoped transactions, and runtime-role preflight do not
+  constitute PostgreSQL RLS or production role separation. Policies, grants, role bootstrap,
+  role-separated pools, repository migration, and live negative tests under real non-owner roles are
+  all unimplemented.
 - The transactional processor, authorized delivery consumer and P1.3 development-only composition now exist, but the default production worker remains deliberately uncomposed. Query cancellation, synthetic restart code and any future 0-skip harness result do not constitute a reviewed production composition.
-- The local compose and synthetic corpus are development assets only; they do not prove that PostgreSQL, Redis, or object storage was started, migrated, restored, or secured for production.
+- The local Compose run proves only that the fixed synthetic PostgreSQL/Redis application stack was
+  started, migrated, smoked, and application-restarted on one host. It does not prove object storage,
+  backup/restore, managed services, production role security, or cloud deployment.
+- The P1.5 retained stack still awaits its first recorded Compose CI execution. Its fixed public local
+  keys/tokens are synthetic fixtures and must never be reused as cloud or production secrets.
 - No official WeChat or real Alibaba Cloud call has run. Provider code/injected tests do not prove region, retention, cost, credential, or upstream-cancellation behavior.
 - P1.3/P1.4 complete HTTP/whole API-worker restart, durable rejection aggregate and ACK p95 implementation still require a 0-skip live CI result. Official-channel idempotency/status lookup, explicit non-delivery evidence/repair, network partition, deletion, backup/restore, and signed-object authorization remain absent. The queue repair runbook forbids using receipt-gap repair for `send_uncertain` or directly editing database state.
 - P1.3's scoped child-log scan also requires live evidence and cannot close the broader gate. GitHub Actions and service-container logs still require endpoint redaction and suppression/sanitization of expected database `ERROR/DETAIL/STATEMENT` output, followed by a whole artifact/log scan. Synthetic-only input does not waive this production gate.

@@ -35,6 +35,24 @@ PostgreSQL/Redis CI run at 0 skips yet. Tasks 5.2 and 5.8 therefore remain unche
 assertion is not the complete task 15.4 performance report. See the
 [persistent synthetic acceptance runbook](../../../docs/runbooks/persistent-synthetic-http-restart.md).
 
+P1.5 adds a third, retained local-development profile for repeated synthetic testing: a checksummed
+forward-migration ledger, versioned idempotent family seed, long-running API/worker, digest-only Mock
+channel, fixed smoke/replay command, non-root Node 24 image, and loopback-only Compose overlay with
+retained PostgreSQL/Redis volumes. The current Docker host reached healthy state and passed the fixed
+smoke, an API/worker restart, and a second smoke. The new Compose CI job still has no recorded
+first-green/0-skip result, so task 2.10 remains unchecked. This profile is not the M0 browser
+walkthrough, the disposable P1.3/P1.4 acceptance harness, or a production deployment. See the
+[retained local development runbook](../../../docs/runbooks/local-durable-development.md).
+
+The current first-stage hardening checkpoint also implements a strict PAF2 keyring and production
+static configuration gate, a transaction boundary that establishes household scope before caller
+SQL, and a fail-closed runtime-role baseline preflight. These are foundations, not completion of the
+privacy or deployment tasks. PostgreSQL RLS/grants, external role bootstrap, role-separated pools,
+repository migration, managed KMS/secret custody, re-encryption/old-key removal, fingerprint
+migration, critical-health-field coverage, and live cross-household negative tests under real
+non-owner production roles are still absent. No 14.x or 15.x task is completed by this checkpoint,
+and real family data remains prohibited.
+
 An explicitly enabled M0 browser walkthrough may compose the existing synthetic in-memory path for
 local product acceptance. It binds only to loopback and has no official WeChat, cloud-provider,
 database, Redis, object-storage, or production-worker capability. Restarting it clears all state. This

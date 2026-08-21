@@ -34,7 +34,15 @@
     "dev:worker": "npm run build && tsx watch apps/worker/src/index.ts",
     "start:demo": "node apps/demo/dist/index.js",
     "start:api": "node apps/api/dist/index.js",
-    "start:worker": "node apps/worker/dist/index.js"
+    "start:worker": "node apps/worker/dist/index.js",
+    "local:up": "node scripts/local-durable.mjs up",
+    "local:down": "node scripts/local-durable.mjs down",
+    "local:status": "node scripts/local-durable.mjs status",
+    "local:logs": "node scripts/local-durable.mjs logs",
+    "local:restart": "node scripts/local-durable.mjs restart",
+    "local:migrations": "node scripts/local-durable.mjs migrate-status",
+    "local:smoke": "npm run build && node scripts/local-durable.mjs smoke",
+    "local:smoke:container": "node scripts/local-durable.mjs compose-smoke"
   },
   "dependencies": {
     "@fastify/helmet": "^13.0.0",

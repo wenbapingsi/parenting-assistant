@@ -34,6 +34,10 @@ P1.3 新增一个与默认 production 入口分离、仅限 development/loopback
 
 P1.4 在该验收边界内新增 `0009` service-only webhook 安全事件分钟聚合，只记录可信 `channel`/`adapter_id`、固定原因 `INVALID_SIGNATURE`/`REPLAY_WINDOW_EXCEEDED`/`INBOUND_EVENT_CONFLICT`、计数与数据库时间，不保存正文、外部身份、请求头或自由文本。API 只有在独立短事务提交该聚合后才返回原定的 401/409；记录失败或 1 秒超时统一返回固定 503，精确重复回调仍返回 202 且不产生安全事件。API webhook/readiness 现在只依赖 PostgreSQL 与字段保护，不连接或等待 Redis；Redis 仍由 worker 异步链路负责。live harness 还新增只启动 API、不启动 worker 的 5 次预热 + 25 次顺序采样，用 nearest-rank 断言完整 202 响应 p95 小于 1000ms，并验证所有 outbox 保持 `pending`、sink 为 0。实现和定向测试已完成，但本机未提供 PostgreSQL/Redis live URLs，新 live 场景仍会 skip；在完整 CI 获得该文件 **0 skip** 结果前，任务 5.2 与 5.8 都继续保持未完成。运行边界见[本地持久合成 HTTP 与整服务重启验收手册](docs/runbooks/persistent-synthetic-http-restart.md)。
 
+P1.5 新增一个可保留卷的本地合成开发栈：受 checksum 与 session lock 管理的 migration ledger、幂等且会验证完整父母/宝宝/绑定/canary 的合成 seed、长驻 API/worker、摘要型 Mock channel、固定 ID-only queue namespace，以及非 root Node 24 应用镜像与 Compose overlay。`npm run local:up` 会按 migrate → seed → API/worker/channel 顺序启动，`npm run local:smoke` 以固定合成消息验证首次投递与 callback 重放去重，`local:restart` 保留 PostgreSQL/Redis 状态。本机 Docker 栈已达到 healthy，并通过 smoke、API/worker restart 与再次 smoke；新增 Compose CI job 仍没有 recorded first-green/0-skip 结果。这不是管理中心、production composition 或真实渠道。详见[本地持久合成开发栈手册](docs/runbooks/local-durable-development.md)。
+
+第一阶段生产加固基础新增 `PAF2` 版本化字段 keyring、production-only keyring 配置门槛、transaction-local household scope 和数据库运行角色 baseline preflight。旧 `PAF1` 只能由一个显式 legacy key 读取，新密文按已认证 key ID 精确选 key；fingerprint key 不会随加密 key 自动切换。这些只是后续生产加固的前置条件：RLS/grants/外部 role bootstrap、role-separated pools、repository 全量迁移、managed KMS、旧密文重加密、fingerprint migration 与真实 non-owner 角色负向测试都还没有完成，真实数据仍禁止。
+
 M0 另提供一个显式启用的本地合成体验台，方便在浏览器中走查已经实现的身份边界、安全分流、普通记录、关键健康审核候选与 Mock 投递。它只绑定 `127.0.0.1`，全部状态在内存中，重置或重启即清空；它不连接真实微信、云服务、PostgreSQL、Redis 或对象存储，也不是管理中心、P1 持久链路或任务 5.8 的验收证据。操作与场景见[本地合成 MVP 体验台手册](docs/runbooks/local-synthetic-mvp-demo.md)。
 
 P1 当前已有以下可独立测试、尚未完成生产接线的基础切片：
@@ -52,7 +56,7 @@ P1 当前已有以下可独立测试、尚未完成生产接线的基础切片�
 - `SpeechProvider`、`OcrProvider` 及阿里云 NLS/OCR 候选适配器已经实现 fail-closed、超时、严格输出解析和净化错误测试；测试全部使用 injected transport/client，没有真实凭证、live 云调用或真实家庭数据审批，API/worker 也尚未组合这些适配器。
 - 本地 compose 声明 PostgreSQL/pgvector、Redis 和私有 S3-compatible object storage，`packages/testkit` 提供语音关键数字、合成报告、知识冲突和多成员私聊语料；这些仅是合成本地开发资产，不是基础设施联通或恢复演练证据。
 
-[PR #4 CI run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) 已在 commit `48242e8` 上使用 PostgreSQL/pgvector 与 Redis services 通过完整 `npm run check`：53 个测试文件、541 个测试、0 skip。P1.2 runtime recovery 8 项、持久文字闭环 1 项、outbox repair 1 项、PG cancellation 1 项及 queue live 1 项均实际运行。这证明当时的合成故障切片的 service-CI 行为，不证明 production，也不包含后来新增的 P1.3/P1.4 完整 HTTP、整服务 restart、安全事件和 ACK p95 live 场景。当前仍没有这些新增 live 场景的 0-skip CI 证据、官方微信验证、真实阿里云调用、RLS/生产数据库角色、密钥轮换、production composition、network partition/备份恢复演练或儿科专家签署。上述任一缺口都不能由旧 CI 或当前实现推断完成。
+[PR #4 CI run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) 已在 commit `48242e8` 上使用 PostgreSQL/pgvector 与 Redis services 通过完整 `npm run check`：53 个测试文件、541 个测试、0 skip。P1.2 runtime recovery 8 项、持久文字闭环 1 项、outbox repair 1 项、PG cancellation 1 项及 queue live 1 项均实际运行。这证明当时的合成故障切片的 service-CI 行为，不证明 production，也不包含后来新增的 P1.3/P1.4 完整 HTTP、整服务 restart、安全事件和 ACK p95 live 场景。当前仍没有这些新增 live 场景的 0-skip CI 证据、官方微信验证、真实阿里云调用、RLS/grants/生产数据库角色、完整托管密钥生命周期、production composition、network partition/备份恢复演练或儿科专家签署。上述任一缺口都不能由旧 CI 或当前实现推断完成。
 
 当前已覆盖的基础能力包括：
 
@@ -72,6 +76,8 @@ P1 当前已有以下可独立测试、尚未完成生产接线的基础切片�
 apps/
   api/              Fastify mock webhook、liveness/readiness、显式 P1.3/P1.4 合成持久入口
   demo/             仅 loopback 的 M0 合成内存产品体验台；不是管理中心
+  local-ops/        本地持久 migration/status/seed 与固定合成 smoke CLI
+  mock-channel/     loopback 摘要型 Mock 发送 ledger；不保存或返回正文
   worker/           默认安全事务 consumer、显式 P1.3 合成持久入口、fail-closed production readiness
   web/              管理中心占位目录；尚无可运行 Web package
 
@@ -125,7 +131,19 @@ npm run dev:worker
 docker compose -f infra/compose/docker-compose.yml up -d
 ```
 
-该 compose 使用本地开发凭证，只绑定 loopback；不得加载真实家庭数据。仓库当前只证明 compose 配置和初始化脚本存在并通过仓库检查，不据此宣称容器已启动、服务已连通或迁移已在真实 PostgreSQL 上执行。
+该 compose 使用公开的本地开发凭证，只绑定 loopback；不得加载真实家庭数据。本机已验证容器 healthy、固定 smoke 和 API/worker restart，但这只是合成开发证据，不代表 Compose CI 已首绿，也不代表云部署、备份恢复、真实渠道或 production 安全配置完成。
+
+若要启动可跨重启保留消息与队列状态的合成 API/worker/Mock channel 栈：
+
+```bash
+npm run local:up
+npm run local:status
+npm run local:smoke
+```
+
+重启应用进程使用 `npm run local:restart`；停止并保留卷使用 `npm run local:down`。这个入口没有
+持久 Web UI，也不接受自由 smoke 文本；不要把它与上面的内存体验台或 production 部署混为一谈。
+完整操作、安全边界和故障处置见[本地持久合成开发栈手册](docs/runbooks/local-durable-development.md)。
 
 P1.3/P1.4 持久合成验收不是浏览器体验入口。它要求先构建，再由 live test 自动创建隔离 schema/queue namespace、运行 API-only ACK 场景或启动 API/worker/sink、执行 `SIGKILL`/重启、检查安全聚合、p95、`send_uncertain` 和清理；不要手工把 persistent synthetic 入口接到现有数据。完整命令与证据口径见[验收手册](docs/runbooks/persistent-synthetic-http-restart.md)。
 
@@ -176,7 +194,7 @@ npm run golden:report --workspace @parenting-assistant/safety
 2. **外部供应商**：阿里云 NLS/OCR 候选代码已通过 injected transport 测试，但仍须为生成、Embedding、ASR、OCR 和网络检索批准部署区域、数据保留、超时与失败行为，并完成无真实家庭数据的 live smoke 后才能组合。
 3. **家庭保留策略**：家庭确认各类数据的保留时间、删除期限、备份轮转和导出范围。
 4. **儿科安全审核**：指定合格审核人，建立黄金用例和发布阈值，所有紧急与禁止药量场景通过。
-5. **生产数据与异步链路**：完成 RLS/生产角色、密钥轮换和默认生产 composition，并通过 PostgreSQL/Redis 重启、网络分区、发送结果不确定与 operator repair 演练。
+5. **生产数据与异步链路**：完成 RLS/grants/外部角色 bootstrap 与 role-separated pools，把 repositories 迁移到 scoped transaction，接入 managed KMS 并完成重加密/fingerprint migration，建立默认 production composition，并通过 PostgreSQL/Redis 重启、网络分区、发送结果不确定与 operator repair 演练。
 
 当前状态分别记录在：
 

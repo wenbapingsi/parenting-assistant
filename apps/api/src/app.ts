@@ -107,9 +107,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   );
   const governanceComposition = evaluateGovernanceComposition(config, options.governance);
   const runtimeDependencyGateRequired =
-    config.NODE_ENV === 'production' || config.PA_PERSISTENT_SYNTHETIC;
+    config.NODE_ENV === 'production' || config.PA_PERSISTENT_SYNTHETIC || config.PA_LOCAL_DURABLE;
   const runtimeReadiness = new RuntimeReadinessEvaluator(
-    config.PA_PERSISTENT_SYNTHETIC ? 0 : RUNTIME_READINESS_CACHE_MS,
+    config.PA_PERSISTENT_SYNTHETIC || config.PA_LOCAL_DURABLE ? 0 : RUNTIME_READINESS_CACHE_MS,
   );
   const requiredRuntimeProbes = requiredRuntimeDependencyProbes(
     runtimeDependencyGateRequired,
@@ -600,7 +600,8 @@ function evaluateWebhookComposition(
   securityEventDurability: 'memory' | 'postgresql' | undefined,
 ): Readonly<{ ready: boolean; code?: string }> {
   const production = config.NODE_ENV === 'production';
-  const durableWebhookRequired = production || config.PA_PERSISTENT_SYNTHETIC;
+  const durableWebhookRequired =
+    production || config.PA_PERSISTENT_SYNTHETIC || config.PA_LOCAL_DURABLE;
   if (!durableWebhookRequired) return { ready: true };
   if (production && (config.WECHAT_ADAPTER !== 'official' || !config.WECHAT_PRODUCTION_VERIFIED)) {
     return { ready: false, code: 'WECHAT_PRODUCTION_NOT_VERIFIED' };
@@ -611,8 +612,16 @@ function evaluateWebhookComposition(
   if (production && adapter.channel !== 'wechat') {
     return { ready: false, code: 'WEBHOOK_ADAPTER_CHANNEL_MISMATCH' };
   }
-  if (config.PA_PERSISTENT_SYNTHETIC && adapter.deployment.kind !== 'mock') {
-    return { ready: false, code: 'PERSISTENT_SYNTHETIC_WEBHOOK_ADAPTER_NOT_MOCK' };
+  if (
+    (config.PA_PERSISTENT_SYNTHETIC || config.PA_LOCAL_DURABLE) &&
+    adapter.deployment.kind !== 'mock'
+  ) {
+    return {
+      ready: false,
+      code: config.PA_LOCAL_DURABLE
+        ? 'LOCAL_DURABLE_WEBHOOK_ADAPTER_NOT_MOCK'
+        : 'PERSISTENT_SYNTHETIC_WEBHOOK_ADAPTER_NOT_MOCK',
+    };
   }
   try {
     if (production) assertChannelAdapterAllowed(adapter, 'production');

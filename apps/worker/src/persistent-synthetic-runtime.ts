@@ -1,6 +1,9 @@
 import { MockChannelAdapter } from '@parenting-assistant/channels';
 import {
+  assertLocalDurableConfiguration,
   assertPersistentSyntheticConfiguration,
+  LOCAL_DURABLE_MAINTENANCE_MODE,
+  LOCAL_DURABLE_QUEUE_NAMESPACE,
   type RuntimeConfig,
 } from '@parenting-assistant/config';
 import {
@@ -25,6 +28,8 @@ import {
   type QueuePolicy,
 } from '@parenting-assistant/queue';
 import {
+  LOCAL_DURABLE_SYNTHETIC_MARKER,
+  LOCAL_DURABLE_SYNTHETIC_PROFILE,
   PERSISTENT_SYNTHETIC_MARKER,
   PERSISTENT_SYNTHETIC_PROFILE,
 } from '@parenting-assistant/testkit';
@@ -45,6 +50,37 @@ import {
 const MAINTENANCE_INTERVAL_MS = 100;
 const MAINTENANCE_STALE_MS = 5_000;
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+
+type SyntheticWorkerProfile = Readonly<{
+  runtimeName: 'persistent-synthetic' | 'local-durable';
+  householdId: string;
+  channel: 'mock';
+  adapterId: string;
+  adapterVersion: string;
+  accountId: string;
+  marker: Readonly<{
+    id: string;
+    profileVersion: string;
+    canary: string;
+    canaryPurpose: string;
+    canaryFieldName: string;
+  }>;
+  markerTable: 'persistent_synthetic_runtime_marker' | 'local_durable_synthetic_marker';
+  sinkUrl: string;
+  sinkToken: string;
+  sinkHostname: '127.0.0.1' | 'mock-channel';
+  sinkReadinessPath: '/health' | '/ready';
+  queueNamespace: string;
+  queueKeyPrefix: string;
+  maintenanceMode: 'running' | 'paused';
+  databaseRejectedCode:
+    'PERSISTENT_SYNTHETIC_DATABASE_REJECTED' | 'LOCAL_DURABLE_DATABASE_REJECTED';
+}>;
+
+type SyntheticDatabaseProfile = Pick<
+  SyntheticWorkerProfile,
+  'householdId' | 'marker' | 'markerTable' | 'databaseRejectedCode'
+>;
 
 export const PERSISTENT_SYNTHETIC_CONVERSATION_POLICY: QueuePolicy = Object.freeze({
   concurrency: 1,
@@ -80,6 +116,12 @@ export const PERSISTENT_SYNTHETIC_DELIVERY_TIMING: DeliveryExecutionTiming = Obj
   leaseMs: 3_000,
 });
 
+// The manual local loop intentionally exercises the exact same queue/lease
+// timing chain as the cross-process acceptance runtime.
+export const LOCAL_DURABLE_CONVERSATION_POLICY = PERSISTENT_SYNTHETIC_CONVERSATION_POLICY;
+export const LOCAL_DURABLE_DELIVERY_POLICY = PERSISTENT_SYNTHETIC_DELIVERY_POLICY;
+export const LOCAL_DURABLE_DELIVERY_TIMING = PERSISTENT_SYNTHETIC_DELIVERY_TIMING;
+
 export type PersistentSyntheticWorkerReadiness = Readonly<{
   ready: boolean;
   code: 'READY' | 'SYNTHETIC_MAINTENANCE_PAUSED' | 'SYNTHETIC_WORKER_NOT_READY';
@@ -96,7 +138,8 @@ export class PersistentSyntheticWorkerRuntime {
   readonly #transport: LoopbackSyntheticChannelTransport;
   readonly #protector: FieldProtector;
   readonly #workerId: string;
-  readonly #maintenanceMode: RuntimeConfig['PA_SYNTHETIC_MAINTENANCE_MODE'];
+  readonly #maintenanceMode: 'running' | 'paused';
+  readonly #profile: SyntheticWorkerProfile;
   readonly #controller = new AbortController();
   #lastMaintenanceAt: number | undefined;
   #maintenanceLoop: Promise<void> | undefined;
@@ -114,7 +157,8 @@ export class PersistentSyntheticWorkerRuntime {
     transport: LoopbackSyntheticChannelTransport;
     protector: FieldProtector;
     workerId: string;
-    maintenanceMode: RuntimeConfig['PA_SYNTHETIC_MAINTENANCE_MODE'];
+    maintenanceMode: 'running' | 'paused';
+    profile: SyntheticWorkerProfile;
   }) {
     this.#database = input.database;
     this.#registry = input.registry;
@@ -127,16 +171,31 @@ export class PersistentSyntheticWorkerRuntime {
     this.#protector = input.protector;
     this.#workerId = input.workerId;
     this.#maintenanceMode = input.maintenanceMode;
+    this.#profile = input.profile;
   }
 
   static async create(config: RuntimeConfig): Promise<PersistentSyntheticWorkerRuntime> {
     assertPersistentSyntheticConfiguration(config);
-    if (
-      config.PA_SYNTHETIC_SINK_URL === undefined ||
-      config.PA_SYNTHETIC_SINK_TOKEN === undefined
-    ) {
-      throw new TypeError('Persistent synthetic sink configuration is missing');
-    }
+    return await PersistentSyntheticWorkerRuntime.#createWithProfile(
+      config,
+      persistentSyntheticWorkerProfile(config),
+    );
+  }
+
+  static async createLocalDurable(
+    config: RuntimeConfig,
+  ): Promise<PersistentSyntheticWorkerRuntime> {
+    assertLocalDurableConfiguration(config);
+    return await PersistentSyntheticWorkerRuntime.#createWithProfile(
+      config,
+      localDurableWorkerProfile(config),
+    );
+  }
+
+  static async #createWithProfile(
+    config: RuntimeConfig,
+    profile: SyntheticWorkerProfile,
+  ): Promise<PersistentSyntheticWorkerRuntime> {
     const databaseUrl = config.DATABASE_URL;
     const redisUrl = config.REDIS_URL;
     const fieldKey = config.FIELD_ENCRYPTION_KEY;
@@ -150,23 +209,25 @@ export class PersistentSyntheticWorkerRuntime {
     let deliveryWorker: BullMqOutboxWorker | undefined;
     try {
       const protector = fieldProtectorFromBase64Url(fieldKey);
-      await assertPersistentSyntheticDatabase(database, protector);
+      await assertSyntheticWorkerDatabase(database, protector, profile);
       const transport = new LoopbackSyntheticChannelTransport({
-        endpoint: config.PA_SYNTHETIC_SINK_URL,
-        token: config.PA_SYNTHETIC_SINK_TOKEN,
+        endpoint: profile.sinkUrl,
+        token: profile.sinkToken,
+        allowedHostname: profile.sinkHostname,
+        readinessPath: profile.sinkReadinessPath,
       });
       const adapter = new MockChannelAdapter({
         secret: config.MOCK_CHANNEL_SECRET,
-        accountId: PERSISTENT_SYNTHETIC_PROFILE.accountId,
-        adapterId: PERSISTENT_SYNTHETIC_PROFILE.adapterId,
-        channel: PERSISTENT_SYNTHETIC_PROFILE.channel,
+        accountId: profile.accountId,
+        adapterId: profile.adapterId,
+        channel: profile.channel,
         transport,
       });
       registry = new QueueRegistry({
         connection: redisConnectionFromUrl(redisUrl),
         config: {
-          namespace: config.PA_SYNTHETIC_QUEUE_NAMESPACE,
-          keyPrefix: config.PA_SYNTHETIC_QUEUE_KEY_PREFIX,
+          namespace: profile.queueNamespace,
+          keyPrefix: profile.queueKeyPrefix,
           policies: {
             conversation: PERSISTENT_SYNTHETIC_CONVERSATION_POLICY,
             delivery: PERSISTENT_SYNTHETIC_DELIVERY_POLICY,
@@ -182,7 +243,7 @@ export class PersistentSyntheticWorkerRuntime {
         transactionPort: transactions,
         fieldProtector: protector,
       });
-      const workerId = persistentWorkerId();
+      const workerId = syntheticWorkerId(profile.runtimeName);
 
       const conversationHandler = createTransactionalConversationQueueHandler({
         consumer,
@@ -209,10 +270,10 @@ export class PersistentSyntheticWorkerRuntime {
         repository: deliveryRepository,
         resolveAdapter(route) {
           if (
-            route.adapterId !== PERSISTENT_SYNTHETIC_PROFILE.adapterId ||
-            route.adapterVersion !== PERSISTENT_SYNTHETIC_PROFILE.adapterVersion ||
-            route.channel !== PERSISTENT_SYNTHETIC_PROFILE.channel ||
-            route.accountId !== PERSISTENT_SYNTHETIC_PROFILE.accountId
+            route.adapterId !== profile.adapterId ||
+            route.adapterVersion !== profile.adapterVersion ||
+            route.channel !== profile.channel ||
+            route.accountId !== profile.accountId
           ) {
             return undefined;
           }
@@ -220,9 +281,9 @@ export class PersistentSyntheticWorkerRuntime {
         },
         windowPolicy: {
           evaluate(input) {
-            return input.adapterId === PERSISTENT_SYNTHETIC_PROFILE.adapterId &&
-              input.adapterVersion === PERSISTENT_SYNTHETIC_PROFILE.adapterVersion &&
-              input.channel === PERSISTENT_SYNTHETIC_PROFILE.channel &&
+            return input.adapterId === profile.adapterId &&
+              input.adapterVersion === profile.adapterVersion &&
+              input.channel === profile.channel &&
               input.activeWindowPolicy === 'mock-always-open' &&
               input.deliveryKind === 'conversation_reply' &&
               input.sourceAuthority === 'inbound_received_at'
@@ -256,9 +317,10 @@ export class PersistentSyntheticWorkerRuntime {
         transport,
         protector,
         workerId,
-        maintenanceMode: config.PA_SYNTHETIC_MAINTENANCE_MODE,
+        maintenanceMode: profile.maintenanceMode,
+        profile,
       });
-      if (config.PA_SYNTHETIC_MAINTENANCE_MODE === 'running') {
+      if (profile.maintenanceMode === 'running') {
         await runtime.#runMaintenanceOnce();
         runtime.#maintenanceLoop = runtime.#runMaintenanceLoop();
       }
@@ -291,7 +353,9 @@ export class PersistentSyntheticWorkerRuntime {
     }
     try {
       const [database, queue, conversation, delivery, sink] = await Promise.all([
-        assertPersistentSyntheticDatabase(this.#database, this.#protector).then(() => true),
+        assertSyntheticWorkerDatabase(this.#database, this.#protector, this.#profile).then(
+          () => true,
+        ),
         this.#registry.readiness(),
         this.#conversationWorker.readiness(),
         this.#deliveryWorker.readiness(),
@@ -335,11 +399,8 @@ export class PersistentSyntheticWorkerRuntime {
 
   async #runMaintenanceOnce(): Promise<void> {
     if (this.#controller.signal.aborted) return;
-    await assertPersistentSyntheticDatabase(this.#database, this.#protector);
-    await this.#deliveryRepository.recoverExpiredLeases(
-      PERSISTENT_SYNTHETIC_PROFILE.householdId,
-      25,
-    );
+    await assertSyntheticWorkerDatabase(this.#database, this.#protector, this.#profile);
+    await this.#deliveryRepository.recoverExpiredLeases(this.#profile.householdId, 25);
     await this.#publishAndReconcile('conversation', TRANSACTIONAL_CONVERSATION_CONSUMER);
     await this.#publishAndReconcile(OUTBOUND_DELIVERY_QUEUE, AUTHORIZED_DELIVERY_CONSUMER);
     this.#lastMaintenanceAt = Date.now();
@@ -349,7 +410,7 @@ export class PersistentSyntheticWorkerRuntime {
     await publishAvailable({
       repository: this.#outbox,
       queue: this.#queue,
-      householdId: PERSISTENT_SYNTHETIC_PROFILE.householdId,
+      householdId: this.#profile.householdId,
       queueName,
       consumerName,
       workerId: `${this.#workerId}.publisher.${queueName}`,
@@ -359,7 +420,7 @@ export class PersistentSyntheticWorkerRuntime {
     await reconcilePublishedButUnconsumed({
       repository: this.#outbox,
       queue: this.#queue,
-      householdId: PERSISTENT_SYNTHETIC_PROFILE.householdId,
+      householdId: this.#profile.householdId,
       queueName,
       consumerName,
       workerId: `${this.#workerId}.reconcile.${queueName}`,
@@ -395,8 +456,39 @@ export class PersistentSyntheticWorkerRuntime {
       }
     }
     if (failures.length > 0) {
-      throw new AggregateError(failures, 'Persistent synthetic worker shutdown failed');
+      throw new AggregateError(failures, 'Synthetic worker shutdown failed');
     }
+  }
+}
+
+export type LocalDurableWorkerReadiness = Readonly<{
+  ready: boolean;
+  code: 'READY' | 'LOCAL_DURABLE_WORKER_NOT_READY';
+}>;
+
+/** Public local profile facade; the underlying queue/lease runtime is shared. */
+export class LocalDurableWorkerRuntime {
+  readonly #runtime: PersistentSyntheticWorkerRuntime;
+
+  private constructor(runtime: PersistentSyntheticWorkerRuntime) {
+    this.#runtime = runtime;
+  }
+
+  static async create(config: RuntimeConfig): Promise<LocalDurableWorkerRuntime> {
+    return new LocalDurableWorkerRuntime(
+      await PersistentSyntheticWorkerRuntime.createLocalDurable(config),
+    );
+  }
+
+  async readiness(): Promise<LocalDurableWorkerReadiness> {
+    const readiness = await this.#runtime.readiness();
+    return readiness.ready
+      ? { ready: true, code: 'READY' }
+      : { ready: false, code: 'LOCAL_DURABLE_WORKER_NOT_READY' };
+  }
+
+  async close(): Promise<void> {
+    await this.#runtime.close();
   }
 }
 
@@ -417,6 +509,21 @@ export async function assertPersistentSyntheticDatabase(
   database: Queryable,
   protector: FieldProtector,
 ): Promise<void> {
+  await assertSyntheticWorkerDatabase(database, protector, persistentSyntheticDatabaseProfile());
+}
+
+export async function assertLocalDurableDatabase(
+  database: Queryable,
+  protector: FieldProtector,
+): Promise<void> {
+  await assertSyntheticWorkerDatabase(database, protector, localDurableDatabaseProfile());
+}
+
+async function assertSyntheticWorkerDatabase(
+  database: Queryable,
+  protector: FieldProtector,
+  profile: SyntheticDatabaseProfile,
+): Promise<void> {
   try {
     const marker = await database.query<{
       profile_version: string;
@@ -424,40 +531,102 @@ export async function assertPersistentSyntheticDatabase(
       canary_ciphertext: Uint8Array;
     }>(
       `SELECT profile_version, household_id, canary_ciphertext
-       FROM persistent_synthetic_runtime_marker
+       FROM ${profile.markerTable}
        WHERE id = $1`,
-      [PERSISTENT_SYNTHETIC_MARKER.id],
+      [profile.marker.id],
     );
     const households = await database.query<{ total: string; foreign_total: string }>(
       `SELECT count(*)::text AS total,
               count(*) FILTER (WHERE id <> $1)::text AS foreign_total
        FROM households`,
-      [PERSISTENT_SYNTHETIC_PROFILE.householdId],
+      [profile.householdId],
     );
     const markerRow = marker.rows[0];
     if (
       marker.rows.length !== 1 ||
-      markerRow?.profile_version !== PERSISTENT_SYNTHETIC_MARKER.profileVersion ||
-      markerRow.household_id !== PERSISTENT_SYNTHETIC_PROFILE.householdId ||
+      markerRow?.profile_version !== profile.marker.profileVersion ||
+      markerRow.household_id !== profile.householdId ||
       households.rows[0]?.total !== '1' ||
       households.rows[0]?.foreign_total !== '0'
     ) {
       throw new Error('marker mismatch');
     }
     const canary = await protector.revealString(markerRow.canary_ciphertext, {
-      purpose: PERSISTENT_SYNTHETIC_MARKER.canaryPurpose,
-      householdId: PERSISTENT_SYNTHETIC_PROFILE.householdId,
-      recordId: PERSISTENT_SYNTHETIC_PROFILE.householdId,
-      fieldName: PERSISTENT_SYNTHETIC_MARKER.canaryFieldName,
+      purpose: profile.marker.canaryPurpose,
+      householdId: profile.householdId,
+      recordId: profile.householdId,
+      fieldName: profile.marker.canaryFieldName,
     });
-    if (canary !== PERSISTENT_SYNTHETIC_MARKER.canary) throw new Error('canary mismatch');
+    if (canary !== profile.marker.canary) throw new Error('canary mismatch');
   } catch {
-    throw new Error('PERSISTENT_SYNTHETIC_DATABASE_REJECTED');
+    throw new Error(profile.databaseRejectedCode);
   }
 }
 
-function persistentWorkerId(): string {
-  return `synthetic-${process.pid}-${Date.now().toString(36)}`;
+function persistentSyntheticDatabaseProfile(): SyntheticDatabaseProfile {
+  return {
+    householdId: PERSISTENT_SYNTHETIC_PROFILE.householdId,
+    marker: PERSISTENT_SYNTHETIC_MARKER,
+    markerTable: 'persistent_synthetic_runtime_marker',
+    databaseRejectedCode: 'PERSISTENT_SYNTHETIC_DATABASE_REJECTED',
+  };
+}
+
+function localDurableDatabaseProfile(): SyntheticDatabaseProfile {
+  return {
+    householdId: LOCAL_DURABLE_SYNTHETIC_PROFILE.householdId,
+    marker: LOCAL_DURABLE_SYNTHETIC_MARKER,
+    markerTable: 'local_durable_synthetic_marker',
+    databaseRejectedCode: 'LOCAL_DURABLE_DATABASE_REJECTED',
+  };
+}
+
+function persistentSyntheticWorkerProfile(config: RuntimeConfig): SyntheticWorkerProfile {
+  return {
+    ...persistentSyntheticDatabaseProfile(),
+    runtimeName: 'persistent-synthetic',
+    channel: PERSISTENT_SYNTHETIC_PROFILE.channel,
+    adapterId: PERSISTENT_SYNTHETIC_PROFILE.adapterId,
+    adapterVersion: PERSISTENT_SYNTHETIC_PROFILE.adapterVersion,
+    accountId: PERSISTENT_SYNTHETIC_PROFILE.accountId,
+    sinkUrl: requiredProfileValue(config.PA_SYNTHETIC_SINK_URL),
+    sinkToken: requiredProfileValue(config.PA_SYNTHETIC_SINK_TOKEN),
+    sinkHostname: '127.0.0.1',
+    sinkReadinessPath: '/health',
+    queueNamespace: config.PA_SYNTHETIC_QUEUE_NAMESPACE,
+    queueKeyPrefix: config.PA_SYNTHETIC_QUEUE_KEY_PREFIX,
+    maintenanceMode: config.PA_SYNTHETIC_MAINTENANCE_MODE,
+  };
+}
+
+function localDurableWorkerProfile(config: RuntimeConfig): SyntheticWorkerProfile {
+  // Never read PA_SYNTHETIC_* controls here. Those knobs belong exclusively to
+  // the random-namespace P1.3 acceptance profile and cannot pause or redirect
+  // this stable local queue across process restarts.
+  return {
+    ...localDurableDatabaseProfile(),
+    runtimeName: 'local-durable',
+    channel: LOCAL_DURABLE_SYNTHETIC_PROFILE.channel,
+    adapterId: 'mock-wechat',
+    adapterVersion: '1',
+    accountId: LOCAL_DURABLE_SYNTHETIC_PROFILE.members[0].accountId,
+    sinkUrl: requiredProfileValue(config.PA_LOCAL_DURABLE_SINK_URL),
+    sinkToken: requiredProfileValue(config.PA_LOCAL_DURABLE_SINK_TOKEN),
+    sinkHostname: config.PA_LOCAL_DURABLE_DEPLOYMENT === 'compose' ? 'mock-channel' : '127.0.0.1',
+    sinkReadinessPath: '/ready',
+    queueNamespace: LOCAL_DURABLE_QUEUE_NAMESPACE,
+    queueKeyPrefix: LOCAL_DURABLE_QUEUE_NAMESPACE,
+    maintenanceMode: LOCAL_DURABLE_MAINTENANCE_MODE,
+  };
+}
+
+function requiredProfileValue(value: string | undefined): string {
+  if (value === undefined) throw new Error('SYNTHETIC_WORKER_CONFIGURATION_INVARIANT_FAILED');
+  return value;
+}
+
+function syntheticWorkerId(runtimeName: SyntheticWorkerProfile['runtimeName']): string {
+  return `${runtimeName}-${process.pid}-${Date.now().toString(36)}`;
 }
 
 function waitForNextTick(signal: AbortSignal, delayMs: number): Promise<void> {

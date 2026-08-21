@@ -1,0 +1,17 @@
+{
+  "name": "@parenting-assistant/mock-channel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty false",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@parenting-assistant/contracts": "0.1.0"
+  },
+  "devDependencies": {
+    "vitest": "^3.0.0"
+  }
+}

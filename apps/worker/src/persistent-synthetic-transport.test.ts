@@ -32,6 +32,42 @@ describe('loopback persistent synthetic channel transport', () => {
     }
   });
 
+  it('accepts the one exact compose service only when explicitly selected', async () => {
+    expect(validatedSinkEndpoint('http://mock-channel:3213/send', 'mock-channel')).toBe(
+      'http://mock-channel:3213/send',
+    );
+    expect(() => validatedSinkEndpoint('http://mock-channel:3213/send')).toThrow();
+    expect(() => validatedSinkEndpoint('http://other:3213/send', 'mock-channel')).toThrow();
+
+    const fetchImplementation = vi.fn<typeof fetch>(async (input) => {
+      expect(input).toBe('http://mock-channel:3213/ready');
+      return new Response(null, { status: 204 });
+    });
+    const transport = new LoopbackSyntheticChannelTransport({
+      endpoint: 'http://mock-channel:3213/send',
+      token: TOKEN,
+      allowedHostname: 'mock-channel',
+      readinessPath: '/ready',
+      fetchImplementation,
+    });
+
+    await expect(transport.readiness(new AbortController().signal)).resolves.toBe(true);
+  });
+
+  it('runtime-validates the hostname and readiness path instead of trusting TypeScript literals', () => {
+    expect(() =>
+      validatedSinkEndpoint('http://evil.example:3213/send', 'evil.example' as '127.0.0.1'),
+    ).toThrow('Persistent synthetic sink endpoint is invalid');
+    expect(
+      () =>
+        new LoopbackSyntheticChannelTransport({
+          endpoint: 'http://127.0.0.1:3213/send',
+          token: TOKEN,
+          readinessPath: '//evil.example/ready' as '/ready',
+        }),
+    ).toThrow('Persistent synthetic sink endpoint is invalid');
+  });
+
   it('sends the canonical request with the private synthetic capability', async () => {
     const fetchImplementation = vi.fn<typeof fetch>(async (_input, init) => {
       expect(init?.redirect).toBe('error');

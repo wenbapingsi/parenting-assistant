@@ -24,3 +24,30 @@ normal setup instructions.
 
 Never reuse the local credentials in production and never load real family data
 into this stack before the privacy release gates are approved.
+
+## Retained synthetic application stack
+
+The base file above remains useful when only infrastructure is needed. A separate
+overlay adds the development-only API, worker, managed migration/seed jobs, and a
+digest-only Mock channel:
+
+```bash
+npm run local:up
+npm run local:smoke
+npm run local:restart
+npm run local:down
+```
+
+The overlay is [`docker-compose.local-durable.yml`](docker-compose.local-durable.yml).
+It uses a dedicated Compose project and named volumes. API, worker, PostgreSQL,
+Redis, and the Mock channel remain exclusively on an internal network without a
+host interface or default gateway. A credential-free, fixed-destination TCP gateway
+is the only service joined to a normal ingress bridge and the only service that
+publishes ports, all on loopback. Application containers run on non-root Node 24.
+Migration and seed jobs are idempotent and fail closed on checksum, field-key,
+marker, or unknown-foundation drift. `local:down` preserves volumes; no normal
+command deletes volumes or clears PostgreSQL/Redis.
+
+This retained profile still accepts synthetic data only and has no persistent Web
+UI. See [the local durable runbook](../../docs/runbooks/local-durable-development.md)
+for the exact boundaries and verification flow.

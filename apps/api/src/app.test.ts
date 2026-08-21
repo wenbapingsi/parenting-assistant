@@ -82,7 +82,7 @@ describe('service health', () => {
       NODE_ENV: 'production',
       DATABASE_URL: 'postgresql://synthetic:synthetic@localhost:5432/synthetic',
       REDIS_URL: 'redis://localhost:6379',
-      FIELD_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64url'),
+      FIELD_ENCRYPTION_KEYRING: fieldEncryptionKeyring(5),
       OBJECT_STORAGE_ENDPOINT: 'http://localhost:9000',
       OBJECT_STORAGE_BUCKET: 'synthetic-private',
       OBJECT_STORAGE_ACCESS_KEY: 'synthetic-access',
@@ -464,7 +464,7 @@ function productionConfig(overrides: Record<string, string> = {}) {
     NODE_ENV: 'production',
     DATABASE_URL: 'postgresql://synthetic:synthetic@localhost:5432/synthetic',
     REDIS_URL: 'redis://localhost:6379',
-    FIELD_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64url'),
+    FIELD_ENCRYPTION_KEYRING: fieldEncryptionKeyring(5),
     OBJECT_STORAGE_ENDPOINT: 'http://localhost:9000',
     OBJECT_STORAGE_BUCKET: 'synthetic-private',
     OBJECT_STORAGE_ACCESS_KEY: 'synthetic-access',
@@ -534,6 +534,15 @@ function alwaysReadyRuntimeDependencies() {
 
 function noopSecurityRecorder() {
   return { recordRejected: async () => undefined };
+}
+
+function fieldEncryptionKeyring(seed: number): string {
+  return JSON.stringify({
+    activeKeyId: 'enc-test',
+    fingerprintKeyId: 'enc-test',
+    paf1DecryptionKeyId: 'enc-test',
+    keys: [{ keyId: 'enc-test', masterKey: Buffer.alloc(32, seed).toString('base64url') }],
+  });
 }
 
 describe('mock WeChat webhook', () => {

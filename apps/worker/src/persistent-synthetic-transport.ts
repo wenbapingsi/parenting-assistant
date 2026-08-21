@@ -13,6 +13,8 @@ export type LoopbackSyntheticChannelTransportOptions = Readonly<{
   endpoint: string;
   token: string;
   fetchImplementation?: typeof fetch;
+  allowedHostname?: '127.0.0.1' | 'mock-channel';
+  readinessPath?: '/health' | '/ready';
 }>;
 
 /**
@@ -27,8 +29,10 @@ export class LoopbackSyntheticChannelTransport implements MockChannelTransport {
   readonly #fetch: typeof fetch;
 
   constructor(options: LoopbackSyntheticChannelTransportOptions) {
-    this.#endpoint = validatedSinkEndpoint(options.endpoint);
-    this.#healthEndpoint = new URL('/health', this.#endpoint).toString();
+    const allowedHostname = validatedAllowedHostname(options.allowedHostname);
+    const readinessPath = validatedReadinessPath(options.readinessPath);
+    this.#endpoint = validatedSinkEndpoint(options.endpoint, allowedHostname);
+    this.#healthEndpoint = new URL(readinessPath, this.#endpoint).toString();
     if (!SYNTHETIC_TOKEN_PATTERN.test(options.token)) {
       throw new TypeError('Persistent synthetic sink token is invalid');
     }
@@ -124,7 +128,11 @@ async function readBoundedResponseBody(response: Response): Promise<string> {
   return Buffer.concat(chunks, total).toString('utf8');
 }
 
-export function validatedSinkEndpoint(value: string): string {
+export function validatedSinkEndpoint(
+  value: string,
+  allowedHostname: '127.0.0.1' | 'mock-channel' = '127.0.0.1',
+): string {
+  const validatedHostname = validatedAllowedHostname(allowedHostname);
   let endpoint: URL;
   try {
     endpoint = new URL(value);
@@ -133,7 +141,7 @@ export function validatedSinkEndpoint(value: string): string {
   }
   if (
     endpoint.protocol !== 'http:' ||
-    endpoint.hostname !== '127.0.0.1' ||
+    endpoint.hostname !== validatedHostname ||
     endpoint.port.length === 0 ||
     endpoint.pathname !== '/send' ||
     endpoint.username.length !== 0 ||
@@ -148,6 +156,24 @@ export function validatedSinkEndpoint(value: string): string {
     throw new TypeError('Persistent synthetic sink endpoint is invalid');
   }
   return endpoint.toString();
+}
+
+function validatedAllowedHostname(
+  value: '127.0.0.1' | 'mock-channel' | undefined,
+): '127.0.0.1' | 'mock-channel' {
+  const hostname = value ?? '127.0.0.1';
+  if (hostname !== '127.0.0.1' && hostname !== 'mock-channel') {
+    throw new TypeError('Persistent synthetic sink endpoint is invalid');
+  }
+  return hostname;
+}
+
+function validatedReadinessPath(value: '/health' | '/ready' | undefined): '/health' | '/ready' {
+  const path = value ?? '/health';
+  if (path !== '/health' && path !== '/ready') {
+    throw new TypeError('Persistent synthetic sink endpoint is invalid');
+  }
+  return path;
 }
 
 function syntheticSinkFailure(): Error {

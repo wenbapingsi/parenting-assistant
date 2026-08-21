@@ -523,7 +523,7 @@ function productionConfig(overrides: Record<string, string> = {}) {
     NODE_ENV: 'production',
     DATABASE_URL: 'postgresql://synthetic:synthetic@localhost:5432/synthetic',
     REDIS_URL: 'redis://localhost:6379',
-    FIELD_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64url'),
+    FIELD_ENCRYPTION_KEYRING: fieldEncryptionKeyring(7),
     OBJECT_STORAGE_ENDPOINT: 'http://localhost:9000',
     OBJECT_STORAGE_BUCKET: 'synthetic-private',
     OBJECT_STORAGE_ACCESS_KEY: 'synthetic-access',
@@ -537,5 +537,14 @@ function productionConfig(overrides: Record<string, string> = {}) {
     GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'true',
     GENERATION_PROVIDER_RETENTION: 'contractual',
     ...overrides,
+  });
+}
+
+function fieldEncryptionKeyring(seed: number): string {
+  return JSON.stringify({
+    activeKeyId: 'enc-test',
+    fingerprintKeyId: 'enc-test',
+    paf1DecryptionKeyId: 'enc-test',
+    keys: [{ keyId: 'enc-test', masterKey: Buffer.alloc(32, seed).toString('base64url') }],
   });
 }

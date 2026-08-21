@@ -44,6 +44,16 @@
 > 启停与页面访问也已验证。该证据仅关闭 M0 本地合成体验任务，不延伸到 5.8、12.x、
 > 管理中心、P1 durability、官方渠道、云 provider 或真实家庭数据。
 
+- [ ] 2.10 建立显式启用、只允许合成数据的本地持久开发栈：受 checksum/锁管理的 migration ledger、幂等 seed、独立 API/worker/Mock channel、非 root Node 镜像、loopback Compose、固定 smoke 与保留卷重启；完整容器 CI 实跑前不得视为完成或外推到 production
+
+> 2.10 implementation note: `PA_LOCAL_DURABLE` 的 host/compose 精确配置门禁、managed
+> migration、versioned synthetic seed、长驻 API/worker、摘要型 Mock channel、Dockerfile、
+> Compose overlay 与固定 callback/delivery/dedup smoke 已实现。当前本机 Docker 栈已达到
+> healthy，并通过固定 smoke、API/worker restart 和再次 smoke；但新增
+> `local-durable-compose` CI job 尚无 recorded first-green/0-skip 结果，所以任务保持未勾选。
+> 该入口没有持久 Web UI、真实渠道/provider 或 production composition，也不能关闭 2.6、
+> 2.7、5.2、5.8 或任何真实家庭发布门槛。
+
 ## 3. 核心合同、数据库与可靠异步基座（privacy-operations）
 
 - [x] 3.1 在 `packages/contracts` 定义统一 ID、UTC 时间、可见范围、确认状态、错误码、分页和关联 ID schema，并添加边界解析测试
@@ -64,6 +74,16 @@
 - [ ] 3.11 实现私有对象存储封装、内容哈希、短期签名 URL 和授权检查，并测试过期和跨家庭访问拒绝
 - [ ] 3.12 实现字段级加密端口与本地测试密钥提供者，为外部身份和关键健康字段添加加解密往返测试
 - [ ] 3.13 在空数据库与前一迁移状态上运行全部迁移和回滚兼容测试，生成 schema 文档
+
+> 第一阶段生产加固基础 checkpoint（2026-08-20）：已实现 authenticated-key-ID `PAF2`
+> keyring、显式单一 PAF1 legacy key、独立稳定 fingerprint key 与 production-only keyring
+> static config gate；也已实现先设置 transaction-local `app.household_id` 的 household-scoped
+> transaction，以及拒绝 privileged/owner-equivalent/schema-creating identity 的 runtime-role
+> baseline preflight。该 checkpoint 不含 RLS policies、grants、外部 role bootstrap、
+> role-separated pools、repository 全量迁移、managed KMS/secret custody、stored-envelope
+> re-encryption/old-key removal、fingerprint migration、关键健康字段完整保护或真实 non-owner
+> production-role 跨家庭负向测试。因此 3.12 仍未完成，本 checkpoint 不改变任何 14.x/15.x
+> checkbox，真实家庭数据仍禁止。
 
 ## 4. 家庭身份、角色与审核治理（household-governance）
 
