@@ -26,7 +26,7 @@ export class BullMqOutboxQueuePort implements OutboxQueuePort {
       const existing = await registered.client.getJob(id);
       if (existing !== undefined) {
         assertSameQueueReference(existing, id, type, payload);
-        return Object.freeze({ outcome: 'duplicate' });
+        return retainedOutcome(existing);
       }
 
       const options: JobsOptions = {
@@ -56,7 +56,7 @@ export class BullMqOutboxQueuePort implements OutboxQueuePort {
       const retained = await registered.client.getJob(id);
       if (retained === undefined) throw new QueuePublishError();
       assertSameQueueReference(retained, id, type, payload);
-      return Object.freeze({ outcome: 'published' });
+      return retainedOutcome(retained, 'published');
     } catch (error) {
       if (error instanceof QueueJobContractError || error instanceof QueueJobIdConflictError) {
         throw error;
@@ -66,6 +66,58 @@ export class BullMqOutboxQueuePort implements OutboxQueuePort {
       throw new QueuePublishError();
     }
   }
+}
+
+function retainedOutcome(
+  retained: RetainedQueueJob,
+  acceptedOutcome: 'published' | 'duplicate' = 'duplicate',
+): OutboxQueuePublishResult {
+  const observation = validatedRetainedQueueObservation(retained);
+  if (observation === undefined) throw new QueuePublishError();
+  const outcome =
+    observation.retainedState === 'failed'
+      ? 'terminal'
+      : observation.retainedState === 'completed'
+        ? 'duplicate'
+        : acceptedOutcome;
+  return Object.freeze({
+    outcome,
+    ...observation,
+  });
+}
+
+export interface RetainedQueueObservation {
+  readonly retainedState: Exclude<RetainedQueueJob['state'], 'unknown'>;
+  readonly attemptsMade: number;
+  readonly maxAttempts: number;
+}
+
+/**
+ * Validates values read from Redis before they cross the queue boundary. Both
+ * counters are required and bounded together: accepting only one would allow a
+ * corrupted retained job to reset or enlarge its durable retry budget.
+ */
+export function validatedRetainedQueueObservation(
+  retained: RetainedQueueJob,
+): RetainedQueueObservation | undefined {
+  if (retained.state === 'unknown') return undefined;
+  if (
+    typeof retained.attemptsMade !== 'number' ||
+    !Number.isSafeInteger(retained.attemptsMade) ||
+    retained.attemptsMade < 0 ||
+    typeof retained.maxAttempts !== 'number' ||
+    !Number.isSafeInteger(retained.maxAttempts) ||
+    retained.maxAttempts < 1 ||
+    retained.maxAttempts > 25 ||
+    retained.attemptsMade > retained.maxAttempts
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    retainedState: retained.state,
+    attemptsMade: retained.attemptsMade,
+    maxAttempts: retained.maxAttempts,
+  });
 }
 
 function assertSameQueueReference(

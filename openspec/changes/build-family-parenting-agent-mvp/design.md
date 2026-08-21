@@ -2,7 +2,7 @@
 
 See `proposal.md` for product motivation and scope. At the time this change was authored, the repository contained only the agreed product visualization and the OpenSpec artifacts; there was no conforming application code or production data to migrate.
 
-Implementation status (2026-08-14): development now follows the TypeScript modular-monorepo design below. The executable end-to-end slice remains intentionally limited to synthetic data and a mock text channel. P1.1 now includes PostgreSQL governance/field protection, durable bound/unbound ingress, transactional outbox/reconciliation, BullMQ ID-only queues, a deterministic transaction-only processor, durable outbound/delivery fencing, an independent authorized sender, a service-only onboarding dispatcher, production API gates, and Aliyun ASR/OCR candidate adapters. GitHub PR #3 passed the PostgreSQL/Redis live Mock loop, including migration `0007`. This is still not a production composition: official WeChat, real cloud calls, durable model-generation runs, RLS, key rotation, restart/repair evidence, and pediatric sign-off remain absent. The earlier Python prototype is an unsupported historical artifact: it is not an architecture, contract, product-behavior, or test-oracle input; it is not connected to this slice and must not process real family data. Current requirement-level evidence and remaining gaps are tracked in `../../../docs/implementation-traceability.md`.
+Implementation status (2026-08-20): development now follows the TypeScript modular-monorepo design below. The executable end-to-end slice remains intentionally limited to synthetic data and a mock text channel. P1.2 extends the P1.1 durable path with migration `0008`, bounded service-wide publisher/reconciliation, explicit retained-job states, audited three-phase queue repair, cancellable PostgreSQL transactions, and bounded delivery finalization. PR #4 [CI run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) passed commit `48242e8` against PostgreSQL/pgvector and Redis services with 53 test files, 541 tests, and 0 skips; the eight recovery scenarios, persistent loop, outbox repair, PostgreSQL cancellation, and queue live tests all executed. P1.3 now implements the separate development-only persistent-synthetic composition described in §18.2, including real HTTP, API/worker `SIGKILL` and restart, an independently surviving loopback sink, duplicate suppression, `send_uncertain` no-resend behavior, and child-log disclosure scanning. P1.4 adds migration `0009` service-only webhook rejection aggregates, commit-before-401/409 behavior with fixed 503 on recorder failure/one-second timeout, Redis-independent API webhook/readiness, and a no-worker 5-warmup/25-sample nearest-rank ACK p95 assertion below 1000ms. P1.5 implements the retained local-only profile in §18.3 with checksum-locked migrations, exact synthetic seed verification, long-running API/worker/Mock channel, digest-only smoke evidence and loopback Compose; the local Docker stack reached healthy state and passed smoke/restart/smoke, while its first recorded Compose CI green is still pending. The new P1.3/P1.4 live scenarios have not yet produced a recorded PostgreSQL/Redis CI result with 0 skips, so they are implementation evidence rather than accepted task 5.2/5.8 evidence. The ACK assertion is not task 15.4's complete performance report. The first production-hardening foundation now includes a PAF2 keyring/config gate, household-scoped transaction, and runtime-role baseline preflight. This is still not a production composition: official WeChat/status lookup, real cloud calls, durable model-generation runs, RLS/grants/role bootstrap, repository-wide scoped-transaction migration, managed KMS/re-encryption/fingerprint migration, live production-role negative tests, network-partition/backup recovery, and pediatric sign-off remain absent. The earlier Python prototype is an unsupported historical artifact: it is not an architecture, contract, product-behavior, or test-oracle input; it is not connected to this slice and must not process real family data. Current requirement-level evidence and remaining gaps are tracked in `../../../docs/implementation-traceability.md`.
 
 The implementation has four unusual constraints:
 
@@ -60,7 +60,7 @@ infra/
   deploy/              # Vendor-neutral deployment templates/runbooks
 ```
 
-`api` and `worker` share domain packages but are separate processes so webhook latency is not coupled to inference, OCR, document parsing, or retries. The management center is a separate web build but uses the same generated contracts.
+`api` and `worker` share domain packages but are separate processes so webhook latency is not coupled to inference, OCR, document parsing, queue publication, Redis availability, or retries. The API webhook/readiness path depends on PostgreSQL and field protection; Redis/BullMQ belongs to worker coordination. The management center is a separate web build but uses the same generated contracts.
 
 **Choice:** Fastify for the HTTP API, Next.js for the management center, Zod for boundary schemas, and Drizzle (or an equivalently explicit typed SQL mapper) for PostgreSQL migrations and queries.
 
@@ -76,6 +76,10 @@ infra/
 - S3-compatible object storage keeps original documents, normalized derivatives, and export bundles using private access and immutable object versions.
 
 All write flows that must trigger background work use a transactional outbox: the domain write and outbox row commit in the same PostgreSQL transaction; an outbox publisher creates the queue job using the outbox ID as the idempotency key.
+
+Service recovery discovers bounded work through queue-scoped PostgreSQL indexes, server-clock leases, and `FOR UPDATE SKIP LOCKED`; it does not enumerate households in application memory. A publish lease and a published-receipt reconciliation lease retain distinct crash semantics. Database transactions accept cancellation: an abort before COMMIT rolls back and an active-query connection is removed from the pool, while COMMIT remains the linearization point.
+
+Redis retained jobs have five trusted states: `waiting`, `delayed`, `active`, `completed`, and `failed`. The first three are runnable, `completed` is an already-accepted duplicate, and `failed` is terminal rather than a successful duplicate. `unknown` is not a trusted sixth state and fails closed. The retained ID, event name, ID-only payload, attempts made, and immutable maximum attempts must all match before the observation can affect PostgreSQL.
 
 **Alternative considered:** A separate vector database and OpenSearch. The initial private corpus does not justify two more stateful systems. PostgreSQL metadata filters plus vector retrieval and optional reranking are sufficient for MVP; search quality metrics will determine later changes.
 
@@ -107,7 +111,7 @@ type InboundChannelEvent = {
 };
 ```
 
-The API verifies the callback, persists `inbound_event` and `message`, emits an outbox job, and acknowledges immediately. Model inference never occurs in the webhook transaction. The worker loads adapter capabilities before scheduling the reply. A `mock` adapter is mandatory; one official WeChat adapter is implemented only after P0 account verification. Personal-WeChat client automation is not an adapter option.
+The API verifies the callback, persists `inbound_event` and `message`, emits an outbox job, and acknowledges immediately after the PostgreSQL transaction commits. It does not wait for Redis or a worker. Invalid authentication/replay-window callbacks and inbound conflicts commit a separate, body-free service security aggregate before their fixed rejection response; if that record cannot commit within one second, the API fails closed with a fixed 503. Model inference never occurs in the webhook transaction. The worker loads adapter capabilities before scheduling the reply. A `mock` adapter is mandatory; one official WeChat adapter is implemented only after P0 account verification. Personal-WeChat client automation is not an adapter option.
 
 ### 4. Use a bounded agent state machine, not an autonomous tool loop
 
@@ -248,6 +252,10 @@ Sending uses `pending/retry_wait → leased → sending → delivered|failed_per
 
 Exactly-once network delivery is not assumed. A stable provider idempotency key is mandatory for automatic retry. An explicit retryable channel result may create the next delivery outbox in the same transaction as the current receipt; a throw, abort, invalid result, expired `sending` lease, or post-send acknowledgement gap becomes `send_uncertain` and is not blindly retried. Production remains blocked until the official channel's idempotency/status-query behavior and an operator reconciliation runbook are verified.
 
+Queue receipt-gap repair is separate from channel delivery reconciliation and uses three committed phases: (1) PostgreSQL prepares a minimal, exact-route, token-fenced repair intent; (2) Redis is inspected or the canonical absent job is re-added outside the database transaction; (3) PostgreSQL finalizes the exact observation under the same fence. A durable consumer failure always selects terminalization and preserves its historical attempt/max-attempt budget even if Redis lost the job or the current deployment policy changed. Only an unfailed `CONSUMER_RECEIPT_MISSING` row may be requeued when the exact job is absent. Unknown/conflicting observations become manual review, and repair audit rows contain no payload, message body, external identity, exception, or free text.
+
+Delivery timing must prove that the transport deadline plus a bounded database-finalization reserve fits inside both the handler deadline and the PostgreSQL `sending` lease, and that the handler fits inside the Bull lock, which in turn fits inside the lease. A late adapter result after timeout is observed only to avoid unhandled rejection; it cannot change the persisted uncertain result or trigger retry. The queue repair saga SHALL NOT repair `send_uncertain`: without trusted official status or explicit non-delivery proof followed by fresh authorization, it remains unknown and production outbound remains disabled.
+
 Proactive categories are separate consents. They are off by default. Safety detection in an active conversation is not treated as a proactive subscription, but broadcasting safety content to other members still follows authorization rules.
 
 ### 12. Define the initial relational data model
@@ -358,6 +366,23 @@ ASR and OCR are explicitly buy/integrate rather than build capabilities for this
 
 The implementation must maintain a data inventory mapping each field to classification, purpose, retention, visibility, encryption, provider exposure, and deletion behavior.
 
+Implementation checkpoint (2026-08-20): the field-protection port now has a versioned PAF2 keyring.
+Each new envelope authenticates its serialized key ID and resolves exactly that ID; a PAF1 envelope
+can use only one explicitly configured legacy key. Deterministic fingerprints use one separately
+named stable key and do not search prior keys. Production static readiness requires the strict
+keyring configuration and rejects a legacy-only or ambiguous dual configuration. The database port
+also provides a household-scoped transaction that sets transaction-local `app.household_id` before
+caller SQL, plus a fail-closed preflight that rejects privileged, owner-equivalent, or schema-creating
+runtime identities.
+
+This checkpoint does not enable or force PostgreSQL RLS, create roles, grant table privileges,
+separate runtime pools, or move repositories onto the scoped transaction. It does not integrate a
+managed KMS/secret manager, re-encrypt stored envelopes, authorize old-key removal, migrate
+fingerprints, or complete critical-health-field coverage. The policy/grant matrix, external role
+bootstrap, repository migration, and live cross-household negative suite under actual non-owner
+production roles must be reviewed and implemented separately. Therefore this checkpoint does not
+complete any 14.x/15.x release task and does not permit real family data.
+
 ### 16. Observability, SLOs, and privacy-safe debugging
 
 Use OpenTelemetry-compatible traces and metrics across API, worker, database, queues, provider calls, and outbound delivery. Required metrics include:
@@ -408,13 +433,154 @@ These standards are normative for implementation of this change:
 - No real family data, credentials, or unredacted documents are committed to the repository or CI artifacts.
 - Pull requests or coding-agent handoffs report changed specs/tasks, migrations, tests run, and unresolved risks.
 
+### 18.1 Keep the local synthetic product walkthrough separate from deployable applications
+
+The M0 trusted-text path MAY be exposed through a small browser walkthrough for local product
+acceptance. This walkthrough is a development harness, not the management center and not a fourth
+production process. It SHALL use only fixed synthetic identities, the in-memory trusted-text runtime,
+the deterministic mock generation provider, and the Mock channel. It SHALL NOT connect to official
+WeChat, an external provider, PostgreSQL, Redis, object storage, or any production worker composition.
+
+The walkthrough SHALL require both `NODE_ENV=development` and an explicit `PA_LOCAL_DEMO=true`,
+listen only on `127.0.0.1`, reject production startup, keep ordinary health answers and every
+high-risk feature disabled, and display that real family information must not be entered. Its state is
+process-local: reset or restart clears messages, synthetic records, reviews, revocation state, and
+delivery observations.
+
+- **WHEN** the explicit local-demo flag is absent, a high-risk/provider configuration is enabled, or
+  `NODE_ENV=production`, **THEN** the walkthrough refuses to start before composing a runtime or
+  opening a listener.
+- **WHEN** a tester opens the explicitly enabled walkthrough, **THEN** it is available only over the
+  loopback origin and identifies every scenario and result as synthetic/in-memory.
+- **WHEN** the walkthrough is restarted or reset, **THEN** it begins from the fixed synthetic seed and
+  does not claim persistence or P1 recovery evidence.
+
+### 18.2 Use an isolated persistent-synthetic composition for full-process acceptance
+
+The P1 durable Mock path MAY be composed only through a separate acceptance entrypoint that is not
+imported by the default production API or worker. This composition SHALL require
+`NODE_ENV=development`, explicit `PA_PERSISTENT_SYNTHETIC=true`, literal loopback PostgreSQL and Redis
+URLs with explicit ports, Mock channel/generation/ASR/OCR providers, and every public/high-risk flag
+disabled. It SHALL reject production, the M0 `PA_LOCAL_DEMO` flag, external provider credentials,
+approval flags, real outbound, a non-loopback listener/dependency, or an incomplete configuration
+by failing closed. The common configuration gate SHALL run before creating a pool, queue, runtime,
+or listener and SHALL validate the PostgreSQL/Redis dependency URLs. The API SHALL create and probe
+only PostgreSQL and field-protection resources; it SHALL NOT connect to or wait for Redis for webhook
+acceptance/readiness. The worker SHALL own the Redis/BullMQ dependency and additionally validate its
+sink route before creating its queue/listener or attempting a send.
+
+An acceptance harness, not API/worker startup, SHALL create a random isolated PostgreSQL schema, run
+migrations once, seed exactly one versioned synthetic household/profile, and write a protected canary
+under the configured field key. Both services SHALL fail closed unless the marker/profile version,
+only-household constraint, and context-bound canary decryption all match. Redis queues SHALL use a
+random namespace/key prefix and carry only shared ID-only payloads. API, worker and the independent
+Mock sink SHALL listen only on random `127.0.0.1` ports; the sink capability token and endpoint SHALL
+never enter PostgreSQL, queue jobs, or logs.
+
+The acceptance flow SHALL use the real signed Mock HTTP boundary and production-shaped persistence/
+queue components:
+
+1. Invalid or expired signatures create no callback receipt, message, inbound event, or outbox. A
+   separate short PostgreSQL transaction SHALL first minute-aggregate only trusted channel/adapter,
+   the allowlisted reason, database timestamps and count, then return the fixed 401. The schema and
+   recorder port SHALL have no body, header, signature, nonce, IP, external identity/ID, fingerprint,
+   or free-text field. Recorder failure or a one-second deadline SHALL fail closed with a fixed 503.
+2. A valid callback returns the asynchronous acknowledgement only after its PostgreSQL transaction
+   commits. With maintenance paused, its conversation outbox remains pending and proves the
+   acknowledgement did not depend on a running worker or Redis.
+3. A dedicated API-only acceptance scenario SHALL start no worker, run 5 sequential warmups followed
+   by 25 sequential unique callbacks, and measure with a monotonic clock through the fully parsed 202
+   response. Nearest-rank p95 SHALL be below 1000ms; every callback receipt/message/event/outbox SHALL
+   be committed, every conversation outbox SHALL remain pending, and sink attempts/effects SHALL stay
+   at zero. This is focused acknowledgement conformance, not the multi-path performance report in
+   task 15.4.
+4. Reusing an external event ID with different content commits an `INBOUND_EVENT_CONFLICT` aggregate
+   before returning 409 without changing the committed event. Replaying the same callback returns the
+   original event ID and creates neither a security event, a second durable effect, nor a second sink
+   delivery.
+5. After the API and paused worker are independently `SIGKILL`ed, a restarted API and running worker
+   recover the committed outbox through PostgreSQL-authoritative maintenance and deliver exactly one
+   fixed deterministic reply to the sink. The sink SHALL retain only a SHA-256 body digest per
+   idempotency key, and the harness SHALL compare it with the locally computed digest of the fixed
+   template without persisting or logging plaintext.
+6. The sink can record an accepted business effect while withholding its HTTP acknowledgement. The
+   sender SHALL time out, use its reserved finalization window to persist `send_uncertain`, and a
+   subsequently restarted worker SHALL NOT invoke the sink again. The harness SHALL wait for the
+   retained delivery job to reach its terminal completed state before asserting that attempts did not
+   increase; a short sleep that can precede BullMQ stalled-job recovery is insufficient evidence.
+
+The harness SHALL bound and scan child-process stdout/stderr. At minimum, database/Redis URLs and
+hosts, passwords, field/channel/sink secrets, sink/API/worker URLs, synthetic account/external-user
+IDs, and every scenario body are forbidden. It SHALL stop only its child processes, obliterate only
+its exact random BullMQ queues, and drop only its exact random schema; broad Redis/database cleanup is
+forbidden.
+
+This composition is an acceptance fixture, not a developer-facing product mode, a migration runner,
+an official-channel adapter, or a production deployment template. Body-free rejection recording and
+quantitative ACK assertion are implemented, but implementation alone does not complete task 5.2 or
+5.8: the live file must execute against PostgreSQL/Redis with 0 skips in the full repository gate and
+the evidence must be recorded. Even after that evidence exists, it does not prove task 15.4, official
+WeChat, network partition recovery, production roles/RLS/grants, managed key custody/re-encryption,
+fingerprint migration, backup/restore, provider approval, pediatric sign-off, or the P1 stage exit.
+
+### 18.3 Keep the retained local development stack synthetic and independently gated
+
+A developer MAY run a retained PostgreSQL/Redis-backed Mock text loop through a third, explicit
+`PA_LOCAL_DURABLE=true` profile. This profile is neither the process-local walkthrough in §18.1 nor
+the random disposable acceptance harness in §18.2. It SHALL remain development-only and SHALL reject
+production, external provider credentials, official WeChat, real outbound, high-risk features,
+`PA_LOCAL_DEMO`, and `PA_PERSISTENT_SYNTHETIC` before opening any dependency or listener.
+
+Host mode SHALL accept only literal `127.0.0.1` dependency URLs and bind every listener to loopback.
+Compose mode MAY accept only the fixed internal names `postgres`, `redis`, and `mock-channel`; the
+application network SHALL be internal and every published port SHALL still bind to `127.0.0.1`.
+Queue namespace, ports, account, adapter route, household and synthetic identities SHALL be fixed in
+code rather than selected by a message, job, provider, or arbitrary environment value.
+
+The retained database SHALL be initialized only by a managed forward-migration command that:
+
+- records each reviewed migration filename and SHA-256 checksum in a migration ledger;
+- serializes migration sessions with a PostgreSQL advisory lock;
+- requires applied migrations to be an exact repository prefix and rejects checksum drift;
+- commits each migration body and its ledger row atomically; and
+- exposes status/up only, with no automatic down, drop, reset, volume deletion or broad cleanup.
+
+A separate versioned seed command SHALL require the complete migration ledger and an empty foundation
+on first use. It SHALL create only the fixed synthetic household, spouses, child and Mock bindings,
+plus a context-bound field-key canary. Re-entry SHALL authenticate the marker/key and verify the exact
+foundation instead of inserting, adopting, deleting or repairing rows. Unknown foundation data,
+marker drift, field-key mismatch or additional households SHALL fail closed.
+
+The API SHALL own signed webhook verification, PostgreSQL ingress and body-free rejection recording;
+the worker SHALL own Redis/BullMQ, publisher/reconciliation, deterministic safe reply and authorized
+Mock delivery. The Mock channel SHALL retain only bounded counters, stable idempotency observations
+and SHA-256 body digests, with separate send and operator capabilities. A fixed smoke command SHALL
+accept no free-form text, wait for one asynchronous delivery, replay the same callback and require no
+second effect. Application restarts and normal shutdown SHALL preserve named volumes; shutdown SHALL
+linearize with any pending listener bind.
+
+- **WHEN** the profile is first started on an empty dedicated local volume, **THEN** migration and seed
+  complete before API/worker readiness and a fixed signed smoke callback produces one Mock delivery.
+- **WHEN** migration/seed are run again or API/worker are restarted, **THEN** existing state remains,
+  the exact seed is verified, and a callback replay remains deduplicated.
+- **WHEN** production, a non-allowlisted dependency, a real credential/provider, unknown database
+  content, checksum drift or a different field key is supplied, **THEN** startup fails before business
+  processing and no cleanup fallback is attempted.
+
+Implementation, unit/static evidence, and one local Docker healthy/smoke/restart run do not complete
+the local-stack task. The full Compose image, migration/seed re-entry, smoke, application restart and
+second smoke SHALL execute in CI before it can be marked done. Passing that job still does not prove a
+persistent Web UI, official WeChat, production roles/RLS/grants, managed key custody/re-encryption,
+fingerprint migration, backup/restore, network partitions, real providers, pediatric approval or
+real-family readiness.
+
 ### 19. Deployment topology
 
 Local development uses Docker Compose (or compatible containers) for PostgreSQL with pgvector, Redis, and S3-compatible object storage; app processes run locally or in containers. Provider mocks make the full core flow available offline.
 
 Production uses separate stateless `api`, `worker`, and `web` containers behind TLS ingress, managed PostgreSQL, managed Redis or equivalent, private object storage, secret management, and centralized observability. Worker concurrency is configured separately by job class so document OCR cannot starve conversations or delivery.
 
-Readiness checks include database migrations, queue connectivity, object-store access, required provider configuration, safety-policy load, and active adapter verification. Liveness does not depend on optional external providers.
+Readiness checks are process-specific: API webhook readiness includes database migrations, field protection, required configuration and active adapter verification, but not Redis; worker readiness includes its queue connectivity and job dependencies. Future document/provider processes add object-store/provider and safety-policy checks where they are actually used. Liveness does not depend on optional external providers.
 
 No production credential is enabled during automated deployment by default. A post-deploy operator step verifies the exact WeChat callback and sends a synthetic/approved smoke message before enabling family traffic.
 

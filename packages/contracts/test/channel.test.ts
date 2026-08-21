@@ -139,10 +139,24 @@ describe('channel contracts', () => {
     expect(
       ChannelSendResultSchema.safeParse({
         status: 'retryable_failure',
+        effect: 'not_accepted',
         errorCode: 'TIMEOUT',
         retryAfterMs: 500,
       }).success,
     ).toBe(true);
+    expect(
+      ChannelSendResultSchema.safeParse({
+        status: 'retryable_failure',
+        errorCode: 'TIMEOUT',
+      }).success,
+    ).toBe(false);
+    expect(
+      ChannelSendResultSchema.safeParse({
+        status: 'retryable_failure',
+        effect: 'unknown',
+        errorCode: 'TIMEOUT',
+      }).success,
+    ).toBe(false);
     expect(
       ChannelSendResultSchema.safeParse({ status: 'sent', externalMessageId: '' }).success,
     ).toBe(false);

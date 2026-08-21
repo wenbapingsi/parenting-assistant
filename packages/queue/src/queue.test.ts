@@ -26,6 +26,7 @@ import {
   type QueueClient,
   type QueueClientFactoryInput,
   type QueueProcessor,
+  type RetainedQueueJobState,
   type QueueWorkerClient,
   type QueueWorkerFactoryInput,
   type SafeQueueEvent,
@@ -46,13 +47,29 @@ function referenceJob(id = outboxEventId) {
 class FakeQueue implements QueueClient {
   readonly jobs = new Map<
     string,
-    { id: string; name: string; data: OutboxQueuePayload; options: JobsOptions }
+    {
+      id: string;
+      name: string;
+      data: OutboxQueuePayload;
+      options: JobsOptions;
+      state: RetainedQueueJobState;
+      attemptsMade: unknown;
+      maxAttempts: unknown;
+    }
   >();
   readonly add = vi.fn(async (name: string, data: OutboxQueuePayload, options: JobsOptions) => {
     const id = String(options.jobId);
     const existing = this.jobs.get(id);
     if (existing !== undefined) return existing;
-    const job = { id, name, data, options };
+    const job = {
+      id,
+      name,
+      data,
+      options,
+      state: 'waiting' as const,
+      attemptsMade: 0,
+      maxAttempts: options.attempts,
+    };
     this.jobs.set(id, job);
     return job;
   });
@@ -310,6 +327,7 @@ describe('queue registry and configuration', () => {
       attempts: 2,
     });
     expect(context.registry.get('document').policy.concurrency).toBe(2);
+    expect(context.registry.get('delivery').policy.backoffDelayMs).toBe(75_000);
     expect(context.queueFactoryInputs[0]?.connection).toMatchObject({
       maxRetriesPerRequest: 1,
       enableOfflineQueue: false,
@@ -398,6 +416,9 @@ describe('BullMQ outbox publisher port', () => {
 
     await expect(publisher.publish('conversation', referenceJob())).resolves.toEqual({
       outcome: 'published',
+      retainedState: 'waiting',
+      attemptsMade: 0,
+      maxAttempts: 5,
     });
     const queue = context.queues.get('test.conversation');
     expect(queue?.add).toHaveBeenCalledWith(
@@ -424,6 +445,9 @@ describe('BullMQ outbox publisher port', () => {
     await publisher.publish('conversation', referenceJob());
     await expect(publisher.publish('conversation', referenceJob())).resolves.toEqual({
       outcome: 'duplicate',
+      retainedState: 'waiting',
+      attemptsMade: 0,
+      maxAttempts: 5,
     });
     expect(context.queues.get('test.conversation')?.add).toHaveBeenCalledOnce();
   });
@@ -437,6 +461,9 @@ describe('BullMQ outbox publisher port', () => {
       name: 'channel.message.received.v1',
       data: { householdId, outboxEventId: secondEventId },
       options: {},
+      state: 'waiting',
+      attemptsMade: 0,
+      maxAttempts: 5,
     });
 
     await expect(publisher.publish('conversation', referenceJob())).rejects.toMatchObject({
@@ -450,13 +477,36 @@ describe('BullMQ outbox publisher port', () => {
         name,
         data: { ...data, householdId: '00000000-0000-7000-8000-000000000009' },
         options,
+        state: 'waiting' as const,
+        attemptsMade: 0,
+        maxAttempts: options.attempts,
       };
       queue.jobs.set(String(options.jobId), job);
-      return { id: String(options.jobId), name, data, options };
+      return job;
     });
     await expect(publisher.publish('conversation', referenceJob())).rejects.toMatchObject({
       code: 'QUEUE_JOB_ID_CONFLICT',
     });
+  });
+
+  it('reports an exact retained failed job as terminal instead of a successful duplicate', async () => {
+    const context = harness();
+    const publisher = new BullMqOutboxQueuePort(context.registry);
+    const queue = context.queues.get('test.conversation');
+
+    await publisher.publish('conversation', referenceJob());
+    const retained = queue?.jobs.get(outboxEventId);
+    if (retained === undefined) throw new Error('expected retained test job');
+    retained.state = 'failed';
+    retained.attemptsMade = 5;
+
+    await expect(publisher.publish('conversation', referenceJob())).resolves.toEqual({
+      outcome: 'terminal',
+      retainedState: 'failed',
+      attemptsMade: 5,
+      maxAttempts: 5,
+    });
+    expect(queue?.add).toHaveBeenCalledOnce();
   });
 
   it('allows the same stable reference to be recreated after queue retention cleanup', async () => {
@@ -468,10 +518,37 @@ describe('BullMQ outbox publisher port', () => {
     queue?.jobs.clear();
     await expect(publisher.publish('conversation', referenceJob())).resolves.toEqual({
       outcome: 'published',
+      retainedState: 'waiting',
+      attemptsMade: 0,
+      maxAttempts: 5,
     });
     expect(queue?.add).toHaveBeenCalledTimes(2);
     // A consumer seeing this recreation must return `duplicate` from the
     // PostgreSQL receipt; BullMQ retention is deliberately not authoritative.
+  });
+
+  it('reports a newly accepted job that completed before acknowledgement as a completed duplicate', async () => {
+    const context = harness();
+    const queue = context.queues.get('test.conversation');
+    queue?.getJob.mockResolvedValueOnce(undefined).mockResolvedValueOnce({
+      id: outboxEventId,
+      name: 'channel.message.received.v1',
+      data: { householdId, outboxEventId },
+      options: { attempts: 5 },
+      state: 'completed',
+      attemptsMade: 1,
+      maxAttempts: 5,
+    });
+
+    await expect(
+      new BullMqOutboxQueuePort(context.registry).publish('conversation', referenceJob()),
+    ).resolves.toEqual({
+      outcome: 'duplicate',
+      retainedState: 'completed',
+      attemptsMade: 1,
+      maxAttempts: 5,
+    });
+    expect(queue?.add).toHaveBeenCalledOnce();
   });
 
   it('strictly rejects payload text, external identity, arbitrary fields, and mismatched IDs', async () => {
@@ -504,6 +581,76 @@ describe('BullMQ outbox publisher port', () => {
       code: 'QUEUE_PUBLISH_FAILED',
       message: 'Queue publication failed',
     });
+  });
+
+  it.each([
+    ['waiting', 'duplicate', 0],
+    ['delayed', 'duplicate', 1],
+    ['active', 'duplicate', 2],
+    ['completed', 'duplicate', 3],
+    ['failed', 'terminal', 5],
+  ] as const)(
+    'preserves validated %s retained state and its immutable attempt budget',
+    async (state, outcome, attemptsMade) => {
+      const context = harness();
+      const publisher = new BullMqOutboxQueuePort(context.registry);
+      const queue = context.queues.get('test.conversation');
+      await publisher.publish('conversation', referenceJob());
+      const retained = queue?.jobs.get(outboxEventId);
+      if (retained === undefined) throw new Error('expected retained test job');
+      retained.state = state;
+      retained.attemptsMade = attemptsMade;
+
+      await expect(publisher.publish('conversation', referenceJob())).resolves.toEqual({
+        outcome,
+        retainedState: state,
+        attemptsMade,
+        maxAttempts: 5,
+      });
+      expect(queue?.add).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ['unknown state', { state: 'unknown' }],
+    ['missing attemptsMade', { attemptsMade: undefined }],
+    ['string attemptsMade', { attemptsMade: '4' }],
+    ['negative attemptsMade', { attemptsMade: -1 }],
+    ['fractional attemptsMade', { attemptsMade: 1.5 }],
+    ['missing maxAttempts', { maxAttempts: undefined }],
+    ['zero maxAttempts', { maxAttempts: 0 }],
+    ['oversized maxAttempts', { maxAttempts: 26 }],
+    ['attempts beyond budget', { attemptsMade: 6 }],
+  ] as const)('fails closed on a retained job with %s', async (_label, pollution) => {
+    const context = harness();
+    const publisher = new BullMqOutboxQueuePort(context.registry);
+    const queue = context.queues.get('test.conversation');
+    await publisher.publish('conversation', referenceJob());
+    const retained = queue?.jobs.get(outboxEventId);
+    if (retained === undefined) throw new Error('expected retained test job');
+    Object.assign(retained, pollution);
+
+    await expect(publisher.publish('conversation', referenceJob())).rejects.toMatchObject({
+      code: 'QUEUE_PUBLISH_FAILED',
+      message: 'Queue publication failed',
+    });
+    expect(queue?.add).toHaveBeenCalledOnce();
+  });
+
+  it('replaces retained lookup exception details with a fixed publication error', async () => {
+    const context = harness();
+    const queue = context.queues.get('test.conversation');
+    queue?.getJob.mockRejectedValueOnce(
+      new Error('redis://operator:password@example.test/private-retained-lookup'),
+    );
+
+    await expect(
+      new BullMqOutboxQueuePort(context.registry).publish('conversation', referenceJob()),
+    ).rejects.toMatchObject({
+      code: 'QUEUE_PUBLISH_FAILED',
+      message: 'Queue publication failed',
+    });
+    expect(queue?.add).not.toHaveBeenCalled();
   });
 });
 

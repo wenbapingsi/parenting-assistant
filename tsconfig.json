@@ -12,6 +12,9 @@
     { "path": "packages/queue" },
     { "path": "packages/agent" },
     { "path": "packages/testkit" },
+    { "path": "apps/demo" },
+    { "path": "apps/local-ops" },
+    { "path": "apps/mock-channel" },
     { "path": "apps/api" },
     { "path": "apps/worker" }
   ]

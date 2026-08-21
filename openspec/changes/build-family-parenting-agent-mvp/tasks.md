@@ -1,15 +1,21 @@
-> P1.1 implementation checkpoint (2026-08-14): PostgreSQL governance/field protection,
-> durable bound/unbound ingress, transactional outbox/reconciliation/consumer-failure,
-> `0007` durable reply/delivery fencing, BullMQ ID-only queues, a deterministic
-> transaction-only processor, an independent authorized sender, a service-only
-> onboarding dispatcher, production API gates, and Aliyun ASR/OCR candidate adapters
-> now have local code/contract tests. `npm run check` is green locally; live suites
-> skip because this workstation has no explicit PostgreSQL/Redis URLs. The preceding
-> GitHub PR #3 passed its configured pgvector/PostgreSQL and Redis live CI, including
-> `0007` and the full PostgreSQL→Redis→Mock delivery loop. Related tasks remain
-> unchecked when their full wording also requires restart recovery, production
-> composition, provider approval, official WeChat, or a complete product flow.
-> `apps/web` is an initialized placeholder directory, sufficient for 2.1 but not 2.6.
+> P1.3/P1.4 implementation checkpoint (2026-08-20): migration `0008`, bounded service-wide
+> publisher/reconciliation, explicit retained-job semantics, audited three-phase queue
+> repair, cancellable PostgreSQL transactions, and bounded delivery finalization now
+> extend the P1.1 deterministic Mock path. The separate development-only P1.3 composition now
+> adds signed HTTP → PostgreSQL → Redis/BullMQ → conversation/delivery workers → loopback sink,
+> API/worker `SIGKILL` and restart, duplicate suppression, accepted-without-ack
+> `send_uncertain` persistence/no-resend, and bounded child-log disclosure scanning. PR #4 CI
+> [run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811)
+> passed commit `48242e8` with PostgreSQL/Redis services: 53 test files, 541 tests, 0
+> skips. Runtime recovery 8, persistent loop 1, outbox repair 1, PG cancellation 1, and
+> queue live 1 all executed, but that older run does not contain the new P1.3 full-process file.
+> P1.4 now adds migration `0009` body-free rejection aggregates, commit-before-401/409 behavior,
+> Redis-independent API webhook/readiness, and an API-only 5-warmup/25-sample nearest-rank ACK p95
+> assertion below 1000ms. The P1.3/P1.4 implementation is complete while its PostgreSQL/Redis CI
+> execution remains pending; tasks 5.2 and 5.8 stay unchecked until the full repository gate records
+> the new live scenarios at 0 skips. This ACK assertion does not complete task 15.4.
+> Tasks also remain unchecked when their full wording still requires production composition,
+> provider approval, official WeChat/status lookup, network-partition recovery, or expert review.
 
 ## 1. P0 外部能力与发布门槛确认（wechat-conversation, privacy-operations, safety-triage）
 
@@ -31,6 +37,22 @@
 - [ ] 2.6 建立 API、worker、web 基础进程以及 `/health/live`、`/health/ready`，验证可独立启动和优雅停止
 - [ ] 2.7 创建 provider mock、channel mock 和 `testkit` fixture 工厂，使本地端到端流程不依赖外网凭证
 - [ ] 2.8 配置依赖扫描、secret scanning、容器扫描和禁止提交常见家庭敏感文件的仓库检查
+- [x] 2.9 建立显式启用、仅绑定 loopback 的 M0 合成内存体验台，覆盖身份/权限、安全分流、普通记录、关键健康审核候选和幂等 Mock 投递；验证生产/未授权配置拒绝启动、重置/重启清空状态，并明确它不是管理中心、P1 持久链路或真实渠道/云服务
+
+> 2.9 evidence note: `apps/demo` 的 composition、HTTP 边界、静态资产与场景测试已通过；
+> `PA_LOCAL_DEMO` 默认关闭，production readiness 使用固定错误码失败关闭，真实 loopback
+> 启停与页面访问也已验证。该证据仅关闭 M0 本地合成体验任务，不延伸到 5.8、12.x、
+> 管理中心、P1 durability、官方渠道、云 provider 或真实家庭数据。
+
+- [ ] 2.10 建立显式启用、只允许合成数据的本地持久开发栈：受 checksum/锁管理的 migration ledger、幂等 seed、独立 API/worker/Mock channel、非 root Node 镜像、loopback Compose、固定 smoke 与保留卷重启；完整容器 CI 实跑前不得视为完成或外推到 production
+
+> 2.10 implementation note: `PA_LOCAL_DURABLE` 的 host/compose 精确配置门禁、managed
+> migration、versioned synthetic seed、长驻 API/worker、摘要型 Mock channel、Dockerfile、
+> Compose overlay 与固定 callback/delivery/dedup smoke 已实现。当前本机 Docker 栈已达到
+> healthy，并通过固定 smoke、API/worker restart 和再次 smoke；但新增
+> `local-durable-compose` CI job 尚无 recorded first-green/0-skip 结果，所以任务保持未勾选。
+> 该入口没有持久 Web UI、真实渠道/provider 或 production composition，也不能关闭 2.6、
+> 2.7、5.2、5.8 或任何真实家庭发布门槛。
 
 ## 3. 核心合同、数据库与可靠异步基座（privacy-operations）
 
@@ -42,11 +64,26 @@
 - [ ] 3.6 创建 knowledge_item、knowledge_version、knowledge_source、knowledge_conflict、practice_feedback 和 pgvector 索引迁移
 - [ ] 3.7 创建 review_item、plan、plan_step、reminder、consent、safety_event、audit_event 和 outbox_event 迁移
 - [ ] 3.8 为所有关键状态机添加数据库约束和仓储层乐观版本检查，并测试非法转换被拒绝
-- [ ] 3.9 实现事务 outbox 写入、发布和幂等消费基座，测试事务回滚、重复投递和 worker 崩溃恢复
+- [x] 3.9 实现事务 outbox 写入、发布和幂等消费基座，测试事务回滚、重复投递和 worker 崩溃恢复
+
+> 3.9 evidence: transaction rollback and idempotent-consumption tests plus PR #4
+> run 31995209811 at `48242e8`; its PostgreSQL/Redis service job ran 8 recovery scenarios
+> (including an independently `SIGKILL`ed publisher), the persistent loop, exact-route
+> outbox repair, PG cancellation, and queue live tests with 541/541 tests and 0 skips.
 - [ ] 3.10 实现按任务类型隔离的队列、重试分类、死信状态和 operator-visible 错误摘要
 - [ ] 3.11 实现私有对象存储封装、内容哈希、短期签名 URL 和授权检查，并测试过期和跨家庭访问拒绝
 - [ ] 3.12 实现字段级加密端口与本地测试密钥提供者，为外部身份和关键健康字段添加加解密往返测试
 - [ ] 3.13 在空数据库与前一迁移状态上运行全部迁移和回滚兼容测试，生成 schema 文档
+
+> 第一阶段生产加固基础 checkpoint（2026-08-20）：已实现 authenticated-key-ID `PAF2`
+> keyring、显式单一 PAF1 legacy key、独立稳定 fingerprint key 与 production-only keyring
+> static config gate；也已实现先设置 transaction-local `app.household_id` 的 household-scoped
+> transaction，以及拒绝 privileged/owner-equivalent/schema-creating identity 的 runtime-role
+> baseline preflight。该 checkpoint 不含 RLS policies、grants、外部 role bootstrap、
+> role-separated pools、repository 全量迁移、managed KMS/secret custody、stored-envelope
+> re-encryption/old-key removal、fingerprint migration、关键健康字段完整保护或真实 non-owner
+> production-role 跨家庭负向测试。因此 3.12 仍未完成，本 checkpoint 不改变任何 14.x/15.x
+> checkbox，真实家庭数据仍禁止。
 
 ## 4. 家庭身份、角色与审核治理（household-governance）
 
@@ -64,12 +101,35 @@
 
 - [x] 5.1 定义 `ChannelAdapter`、`ChannelCapabilities`、标准入站事件和发送结果合同，并为 mock adapter 建立合同测试套件
 - [ ] 5.2 实现 mock webhook：签名/重放验证、事件标准化、入站幂等、事务持久化和快速确认
+
+> 5.2 partial evidence note: P1.3/P1.4 API composition 与 live harness 已实现真实签名 HTTP
+> 边界。有效请求在 callback receipt、message、event 与 conversation outbox 的 PostgreSQL
+> transaction 提交后返回 202；同一回调重放返回原 event ID 且不增加效果。`0009` 对
+> `INVALID_SIGNATURE`、`REPLAY_WINDOW_EXCEEDED`、`INBOUND_EVENT_CONFLICT` 只按可信 route/
+> reason/minute 聚合，不接收正文、请求头或身份；API 等待其独立提交后才返回 401/409，记录失败
+> 或 1 秒超时固定返回 503，精确重复不记安全事件。API webhook/readiness 不依赖 Redis。新增
+> API-only live 场景不启动 worker，经 5 次预热后顺序测量 25 个唯一回调，以 nearest-rank
+> 断言完整 202 响应 p95 < 1000ms，并要求全部 outbox pending、sink 计数为 0。任务保持未勾选，
+> 因为本机无 live URLs、该文件仍 skip，尚缺带 PostgreSQL/Redis 的完整 CI 0-skip 证据；M0
+> 内存体验台和 unit test 不能替代该证据，本断言也不是 15.4 的完整性能报告。
+
 - [ ] 5.3 实现消息/媒体下载任务，校验类型和大小后写入私有对象存储，不在队列载荷中传正文
 - [x] 5.4 实现 outbound message ledger、发送 lease、有限重试、永久失败和重复发送防护
 - [ ] 5.5 基于 P0 ADR 实现一个经过验证的官方微信适配器，并通过与 mock 相同的合同测试
 - [ ] 5.6 实现微信身份到家庭成员的绑定与未绑定加入流程，验证未绑定用户无法读取宝宝信息
 - [ ] 5.7 实现渠道窗口/消息类型能力检查和不可投递恢复状态，禁止任何非官方绕过逻辑
 - [ ] 5.8 用合成消息完成 mock 端到端收发、重复回调、渠道超时和服务重启测试
+
+> 5.8 evidence note: PR #4/run 31995209811 已实际运行较早的持久 Mock 收发、duplicate、
+> timeout/`send_uncertain` 与异步恢复分支。P1.3 现已实现缺失的完整签名 HTTP composition、
+> 独立 sink、API/worker `SIGKILL`/restart、恢复后一次投递、duplicate 无新增效果、
+> fixed-safe-template 正文哈希验收、accepted-without-ack → `send_uncertain`，以及等待 retained
+> delivery job 完成后证明 worker 再重启不重发，并加入子进程日志披露扫描。
+> P1.4 还在同一文件验证拒绝安全聚合跨重启保留，并加入无 worker 的 ACK p95 场景。任务继续
+> 保持未勾选，因为新 live 文件尚未在带 PostgreSQL/Redis 的完整 CI gate 中以 0 skip 实际运行
+> 并记录证据。M0 本地体验台仍是独立内存验收；queue repair 也不构成官方渠道状态查询或未知
+> 发送重试许可。运行方法见
+> `docs/runbooks/persistent-synthetic-http-restart.md`。
 - [ ] 5.9 在禁用真实外发的测试环境完成官方回调验证和合成/批准的 smoke message，记录操作手册
 
 ## 6. 安全控制面（safety-triage）

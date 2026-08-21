@@ -33,8 +33,10 @@ function transactionHarness() {
   let receiptCommitted = false;
   let domainWrites = 0;
   const queries: string[] = [];
+  const signals: Array<AbortSignal | undefined> = [];
   const transactionPort: TransactionPort = {
-    async withTransaction(operation) {
+    async withTransaction(operation, signal) {
+      signals.push(signal);
       let stagedReceipt = receiptCommitted;
       let stagedWrites = domainWrites;
       const query = vi.fn(async (sql: string) => {
@@ -83,6 +85,7 @@ function transactionHarness() {
     queries,
     receiptCommitted: () => receiptCommitted,
     domainWrites: () => domainWrites,
+    signals,
   };
 }
 
@@ -107,6 +110,7 @@ describe('transactional outbox queue handler', () => {
 
     expect(harness.receiptCommitted()).toBe(true);
     expect(harness.domainWrites()).toBe(1);
+    expect(harness.signals).toEqual([signal, signal]);
     expect(
       harness.queries.some(
         (sql) =>

@@ -10,6 +10,7 @@ import {
   type ChannelSendResult,
 } from '@parenting-assistant/contracts';
 import {
+  DEFAULT_OUTBOUND_DELIVERY_LEASE_MS,
   OutboxEventLoader,
   OutboxValidationError,
   type ConsumableOutboxEvent,
@@ -18,7 +19,9 @@ import {
   type TransactionPort,
 } from '@parenting-assistant/db';
 import {
+  DEFAULT_QUEUE_POLICIES,
   PermanentQueueHandlerError,
+  QueueHandlerError,
   RetryableQueueHandlerError,
   defineIdempotentOutboxJobHandler,
   type IdempotentOutboxJobHandler,
@@ -75,6 +78,7 @@ export type AuthorizedOutboundSend = Readonly<{
   leaseToken: string;
   attemptNumber: number;
   maxAttempts: number;
+  leaseExpiresAt: string;
   adapterId: string;
   adapterVersion: string;
   channel: string;
@@ -109,28 +113,40 @@ type DeliveryFence = Readonly<{
 }>;
 
 export interface OutboundDeliveryRepositoryPort {
-  findLocator(input: {
-    householdId: string;
-    outboxEventId: string;
-    consumerName: string;
-  }): Promise<OutboundLocatorResult>;
-  acquireLease(input: {
-    locator: OutboundDeliveryLocator;
-    workerId: string;
-    leaseMs?: number;
-  }): Promise<OutboundDeliveryLease | undefined>;
-  authorizeAndStartSend(lease: OutboundDeliveryLease): Promise<OutboundAuthorizationResult>;
+  findLocator(
+    input: {
+      householdId: string;
+      outboxEventId: string;
+      consumerName: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<OutboundLocatorResult>;
+  acquireLease(
+    input: {
+      locator: OutboundDeliveryLocator;
+      workerId: string;
+      leaseMs?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<OutboundDeliveryLease | undefined>;
+  authorizeAndStartSend(
+    lease: OutboundDeliveryLease,
+    signal?: AbortSignal,
+  ): Promise<OutboundAuthorizationResult>;
   findTerminalState(
     locator: OutboundDeliveryLocator,
+    signal?: AbortSignal,
   ): Promise<OutboundDeliveryTerminalState | undefined>;
   findTerminalStateInTransaction(
     transaction: Queryable,
     locator: OutboundDeliveryLocator,
+    signal?: AbortSignal,
   ): Promise<OutboundDeliveryTerminalState | undefined>;
   recordDeliveredInTransaction(
     transaction: Queryable,
     input: DeliveryFence &
       Readonly<{ channelMessageId: string; delivered?: boolean; durationMs?: number }>,
+    signal?: AbortSignal,
   ): Promise<unknown>;
   recordRetryableFailureInTransaction(
     transaction: Queryable,
@@ -141,16 +157,19 @@ export interface OutboundDeliveryRepositoryPort {
         retryAt: Date;
         durationMs?: number;
       }>,
+    signal?: AbortSignal,
   ): Promise<unknown>;
   recordPermanentFailureInTransaction(
     transaction: Queryable,
     input: DeliveryFence &
       Readonly<{ errorCode: string; operatorSafeSummary: string; durationMs?: number }>,
+    signal?: AbortSignal,
   ): Promise<unknown>;
   recordSendUncertainInTransaction(
     transaction: Queryable,
     input: DeliveryFence &
       Readonly<{ errorCode: string; operatorSafeSummary: string; durationMs?: number }>,
+    signal?: AbortSignal,
   ): Promise<unknown>;
 }
 
@@ -196,6 +215,29 @@ export type DeliveryRetryPolicyInput = Readonly<{
 
 export type DeliveryRetryPolicy = (input: DeliveryRetryPolicyInput) => Date;
 
+export type DeliveryExecutionTiming = Readonly<{
+  /** Maximum time granted to the channel transport itself. */
+  transportTimeoutMs: number;
+  /** Time kept after transport for the durable outcome/receipt transaction. */
+  finalizationReserveMs: number;
+  /** BullMQ processor timeout for the delivery route. */
+  handlerTimeoutMs: number;
+  /** BullMQ lock duration for the delivery route. */
+  bullLockDurationMs: number;
+  /** PostgreSQL delivery lease duration requested by the worker. */
+  leaseMs: number;
+}>;
+
+export type DeliveryExecutionTimingInput = Partial<DeliveryExecutionTiming>;
+
+export const DEFAULT_DELIVERY_EXECUTION_TIMING: DeliveryExecutionTiming = Object.freeze({
+  transportTimeoutMs: 10_000,
+  finalizationReserveMs: 5_000,
+  handlerTimeoutMs: DEFAULT_QUEUE_POLICIES.delivery.timeoutMs,
+  bullLockDurationMs: DEFAULT_QUEUE_POLICIES.delivery.lockDurationMs,
+  leaseMs: DEFAULT_OUTBOUND_DELIVERY_LEASE_MS,
+});
+
 export type AuthorizedDeliveryHandlerOptions = Readonly<{
   transactions: TransactionPort;
   consumer: IdempotentOutboxConsumer;
@@ -205,7 +247,9 @@ export type AuthorizedDeliveryHandlerOptions = Readonly<{
   environment: ChannelRuntimeEnvironment;
   outboundEnabled: boolean;
   workerId: string;
+  /** @deprecated Prefer `timing.leaseMs`; retained for composition compatibility. */
   leaseMs?: number;
+  timing?: DeliveryExecutionTimingInput;
   retryPolicy?: DeliveryRetryPolicy;
   now?: () => Date;
 }>;
@@ -223,55 +267,97 @@ export function createAuthorizedDeliveryQueueHandler(
   validateOptions(options);
   const retryPolicy = options.retryPolicy ?? defaultRetryPolicy;
   const clock = options.now ?? (() => new Date());
+  const timing = resolveDeliveryExecutionTiming(options.timing, options.leaseMs);
 
   return defineIdempotentOutboxJobHandler(AUTHORIZED_DELIVERY_CONSUMER, async (delivery) => {
+    const handlerStartedAt = clock();
     assertQueueRoute(delivery);
+    assertParentActive(delivery.signal);
 
     const event = await loadDeliveryEvent(options.transactions, delivery);
     const outboundMessageId = parseDeliveryEvent(event);
-    const located = await options.repository.findLocator({
-      householdId: delivery.householdId,
-      outboxEventId: delivery.outboxEventId,
-      consumerName: AUTHORIZED_DELIVERY_CONSUMER,
-    });
+    const located = await runParentCancellable(delivery.signal, () =>
+      options.repository.findLocator(
+        {
+          householdId: delivery.householdId,
+          outboxEventId: delivery.outboxEventId,
+          consumerName: AUTHORIZED_DELIVERY_CONSUMER,
+        },
+        delivery.signal,
+      ),
+    );
     if (located.kind === 'consumed') return 'duplicate';
     if (located.kind === 'unavailable' || located.locator.outboundMessageId !== outboundMessageId) {
       throw new PermanentQueueHandlerError('QUEUE_EVENT_NOT_AUTHORIZED');
     }
     const locator = located.locator;
 
-    const terminal = await options.repository.findTerminalState(locator);
+    const terminal = await runParentCancellable(delivery.signal, () =>
+      options.repository.findTerminalState(locator, delivery.signal),
+    );
     if (terminal !== undefined) {
-      return await consumeTerminal(options, delivery, locator);
+      return await consumeTerminal(options, delivery, locator, timing.finalizationReserveMs);
     }
 
-    const lease = await options.repository.acquireLease({
-      locator,
-      workerId: options.workerId,
-      ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
-    });
+    const lease = await runParentCancellable(delivery.signal, () =>
+      options.repository.acquireLease(
+        {
+          locator,
+          workerId: options.workerId,
+          leaseMs: timing.leaseMs,
+        },
+        delivery.signal,
+      ),
+    );
     if (lease === undefined) {
-      const racedTerminal = await options.repository.findTerminalState(locator);
+      const racedTerminal = await runParentCancellable(delivery.signal, () =>
+        options.repository.findTerminalState(locator, delivery.signal),
+      );
       if (racedTerminal !== undefined) {
-        return await consumeTerminal(options, delivery, locator);
+        return await consumeTerminal(options, delivery, locator, timing.finalizationReserveMs);
       }
       throw new RetryableQueueHandlerError('QUEUE_HANDLER_RETRYABLE_FAILURE');
     }
 
-    const authorization = await options.repository.authorizeAndStartSend(lease);
+    const authorization = await runParentCancellable(
+      delivery.signal,
+      () => options.repository.authorizeAndStartSend(lease, delivery.signal),
+      false,
+    );
     if (authorization.kind === 'blocked') {
-      return await consumeTerminal(options, delivery, locator);
+      return await consumeTerminal(options, delivery, locator, timing.finalizationReserveMs);
     }
     const authorized = authorization.delivery;
     assertAuthorizedFence(authorized, lease, locator);
+    if (delivery.signal.aborted) {
+      const abortedAt = clock();
+      return await completeUncertain(
+        options,
+        delivery,
+        locator,
+        authorized,
+        abortedAt,
+        abortedAt,
+        timing.finalizationReserveMs,
+      );
+    }
 
     const gate = evaluateLocalDeliveryGates(options, authorized, clock());
     if (!gate.allowed) {
-      return await completeEffect(options, delivery, locator, async (transaction) =>
-        options.repository.recordPermanentFailureInTransaction(transaction, {
-          ...fence(authorized),
-          ...SAFE_FAILURES.configuration,
-        }),
+      return await completeEffect(
+        options,
+        delivery,
+        locator,
+        timing.finalizationReserveMs,
+        async (transaction, finalizationSignal) =>
+          options.repository.recordPermanentFailureInTransaction(
+            transaction,
+            {
+              ...fence(authorized),
+              ...SAFE_FAILURES.configuration,
+            },
+            finalizationSignal,
+          ),
       );
     }
 
@@ -284,30 +370,76 @@ export function createAuthorizedDeliveryQueueHandler(
       text: authorized.body,
     });
     if (!request.success) {
-      return await completeEffect(options, delivery, locator, async (transaction) =>
-        options.repository.recordPermanentFailureInTransaction(transaction, {
-          ...fence(authorized),
-          ...SAFE_FAILURES.configuration,
-        }),
+      return await completeEffect(
+        options,
+        delivery,
+        locator,
+        timing.finalizationReserveMs,
+        async (transaction, finalizationSignal) =>
+          options.repository.recordPermanentFailureInTransaction(
+            transaction,
+            {
+              ...fence(authorized),
+              ...SAFE_FAILURES.configuration,
+            },
+            finalizationSignal,
+          ),
       );
     }
 
     const startedAt = clock();
-    if (delivery.signal.aborted) {
-      return await completeUncertain(options, delivery, locator, authorized, startedAt, startedAt);
+    const transport = beginBoundedTransport({
+      parentSignal: delivery.signal,
+      leaseExpiresAt: authorized.leaseExpiresAt,
+      handlerStartedAt,
+      now: startedAt,
+      timing,
+    });
+    if (transport === undefined) {
+      return await completeUncertain(
+        options,
+        delivery,
+        locator,
+        authorized,
+        startedAt,
+        startedAt,
+        timing.finalizationReserveMs,
+      );
     }
-    let candidate: unknown;
+    let transportResult: BoundedTransportResult;
     try {
-      candidate = await gate.adapter.send(request.data, { signal: delivery.signal });
-    } catch {
-      return await completeUncertain(options, delivery, locator, authorized, startedAt, clock());
+      transportResult = await invokeBoundedTransport(transport, (signal) =>
+        gate.adapter.send(request.data, { signal }),
+      );
+    } finally {
+      transport.dispose();
     }
-    if (delivery.signal.aborted) {
-      return await completeUncertain(options, delivery, locator, authorized, startedAt, clock());
+    if (
+      transportResult.kind !== 'completed' ||
+      delivery.signal.aborted ||
+      transport.signal.aborted
+    ) {
+      return await completeUncertain(
+        options,
+        delivery,
+        locator,
+        authorized,
+        startedAt,
+        clock(),
+        timing.finalizationReserveMs,
+      );
     }
-    const parsed = ChannelSendResultSchema.safeParse(candidate);
+    const parsed = ChannelSendResultSchema.safeParse(transportResult.value);
     if (!parsed.success) {
-      return await completeUncertain(options, delivery, locator, authorized, startedAt, clock());
+      return await completeUncertain(
+        options,
+        delivery,
+        locator,
+        authorized,
+        startedAt,
+        clock(),
+        timing.finalizationReserveMs,
+      );
     }
     const durationMs = elapsedMilliseconds(startedAt, clock());
     return await completeChannelResult(
@@ -319,6 +451,7 @@ export function createAuthorizedDeliveryQueueHandler(
       durationMs,
       retryPolicy,
       clock,
+      timing.finalizationReserveMs,
     );
   });
 }
@@ -418,6 +551,164 @@ export function resolveAuthorizedTextAdapter(
   }
 }
 
+export type BoundedTransport = Readonly<{
+  signal: AbortSignal;
+  dispose(): void;
+}>;
+
+export type BoundedTransportResult =
+  | Readonly<{ kind: 'completed'; value: unknown }>
+  | Readonly<{ kind: 'aborted' }>
+  | Readonly<{ kind: 'threw' }>;
+
+type BeginBoundedTransportInput = Readonly<{
+  parentSignal: AbortSignal;
+  leaseExpiresAt: string;
+  handlerStartedAt: Date;
+  now: Date;
+  timing: DeliveryExecutionTiming;
+}>;
+
+/**
+ * Creates a transport-only signal after proving that both the Bull handler and
+ * the PostgreSQL lease still have room for the full transport budget plus the
+ * durable finalization reserve. Once `sending` has committed, an unavailable
+ * budget is outcome-unknown and the caller must not invoke the adapter.
+ */
+export function beginBoundedTransport(
+  input: BeginBoundedTransportInput,
+): BoundedTransport | undefined {
+  if (
+    input.parentSignal.aborted ||
+    !validDate(input.handlerStartedAt) ||
+    !validDate(input.now) ||
+    input.now.valueOf() < input.handlerStartedAt.valueOf()
+  ) {
+    return undefined;
+  }
+  const leaseExpiresAt = strictIsoInstant(input.leaseExpiresAt);
+  if (leaseExpiresAt === undefined) return undefined;
+  const requiredRemainingMs = input.timing.transportTimeoutMs + input.timing.finalizationReserveMs;
+  const handlerRemainingMs =
+    input.handlerStartedAt.valueOf() + input.timing.handlerTimeoutMs - input.now.valueOf();
+  const leaseRemainingMs = leaseExpiresAt.valueOf() - input.now.valueOf();
+  if (handlerRemainingMs <= requiredRemainingMs || leaseRemainingMs <= requiredRemainingMs) {
+    return undefined;
+  }
+
+  const controller = new AbortController();
+  const abortFromParent = (): void => controller.abort();
+  input.parentSignal.addEventListener('abort', abortFromParent, { once: true });
+  if (input.parentSignal.aborted) controller.abort();
+  const timer = setTimeout(() => controller.abort(), input.timing.transportTimeoutMs);
+  timer.unref();
+  let disposed = false;
+  return Object.freeze({
+    signal: controller.signal,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      clearTimeout(timer);
+      input.parentSignal.removeEventListener('abort', abortFromParent);
+    },
+  });
+}
+
+/**
+ * Stops awaiting an adapter at the transport deadline even when the adapter
+ * ignores AbortSignal. The detached promise remains observed, while the caller
+ * gets the reserved time to persist `send_uncertain` and must never retry from
+ * a result that arrives after the signal aborts.
+ */
+export async function invokeBoundedTransport(
+  transport: BoundedTransport,
+  send: (signal: AbortSignal) => Promise<unknown>,
+): Promise<BoundedTransportResult> {
+  let removeAbortListener = (): void => undefined;
+  const aborted = new Promise<BoundedTransportResult>((resolve) => {
+    const onAbort = (): void => resolve(Object.freeze({ kind: 'aborted' as const }));
+    removeAbortListener = () => transport.signal.removeEventListener('abort', onAbort);
+    if (transport.signal.aborted) onAbort();
+    else transport.signal.addEventListener('abort', onAbort, { once: true });
+  });
+  if (transport.signal.aborted) {
+    removeAbortListener();
+    return Object.freeze({ kind: 'aborted' });
+  }
+
+  let completed: Promise<BoundedTransportResult>;
+  try {
+    completed = Promise.resolve(send(transport.signal)).then(
+      (value) => Object.freeze({ kind: 'completed' as const, value }),
+      () => Object.freeze({ kind: 'threw' as const }),
+    );
+  } catch {
+    removeAbortListener();
+    return Object.freeze({ kind: 'threw' });
+  }
+  try {
+    return await Promise.race([completed, aborted]);
+  } finally {
+    removeAbortListener();
+  }
+}
+
+export function resolveDeliveryExecutionTiming(
+  input: DeliveryExecutionTimingInput | undefined,
+  legacyLeaseMs?: number,
+): DeliveryExecutionTiming {
+  if (
+    input !== undefined &&
+    (typeof input !== 'object' || input === null || Array.isArray(input))
+  ) {
+    throw new TypeError('Delivery timing policy is invalid');
+  }
+  const timing = Object.freeze({
+    transportTimeoutMs: timingInteger(
+      input?.transportTimeoutMs ?? DEFAULT_DELIVERY_EXECUTION_TIMING.transportTimeoutMs,
+      1,
+      900_000,
+    ),
+    finalizationReserveMs: timingInteger(
+      input?.finalizationReserveMs ?? DEFAULT_DELIVERY_EXECUTION_TIMING.finalizationReserveMs,
+      1,
+      900_000,
+    ),
+    handlerTimeoutMs: timingInteger(
+      input?.handlerTimeoutMs ?? DEFAULT_DELIVERY_EXECUTION_TIMING.handlerTimeoutMs,
+      100,
+      900_000,
+    ),
+    bullLockDurationMs: timingInteger(
+      input?.bullLockDurationMs ?? DEFAULT_DELIVERY_EXECUTION_TIMING.bullLockDurationMs,
+      1_000,
+      3_600_000,
+    ),
+    leaseMs: timingInteger(
+      legacyLeaseMs ?? input?.leaseMs ?? DEFAULT_DELIVERY_EXECUTION_TIMING.leaseMs,
+      1_000,
+      900_000,
+    ),
+  });
+  if (
+    legacyLeaseMs !== undefined &&
+    input?.leaseMs !== undefined &&
+    legacyLeaseMs !== input.leaseMs
+  ) {
+    throw new TypeError('Delivery lease timing is configured inconsistently');
+  }
+  if (
+    timing.transportTimeoutMs + timing.finalizationReserveMs >= timing.handlerTimeoutMs ||
+    timing.handlerTimeoutMs >= timing.bullLockDurationMs ||
+    timing.bullLockDurationMs >= timing.leaseMs
+  ) {
+    throw new TypeError(
+      'Delivery timing must satisfy transport plus reserve < handler < Bull lock < lease',
+    );
+  }
+  return timing;
+}
+
 async function completeChannelResult(
   options: AuthorizedDeliveryHandlerOptions,
   delivery: OutboxQueueDelivery,
@@ -427,24 +718,43 @@ async function completeChannelResult(
   durationMs: number,
   retryPolicy: DeliveryRetryPolicy,
   clock: () => Date,
+  finalizationTimeoutMs: number,
 ): Promise<'processed' | 'duplicate'> {
   if (result.status === 'sent') {
-    return await completeEffect(options, delivery, locator, async (transaction) =>
-      options.repository.recordDeliveredInTransaction(transaction, {
-        ...fence(authorized),
-        channelMessageId: result.externalMessageId,
-        ...(result.delivered === undefined ? {} : { delivered: result.delivered }),
-        durationMs,
-      }),
+    return await completeEffect(
+      options,
+      delivery,
+      locator,
+      finalizationTimeoutMs,
+      async (transaction, finalizationSignal) =>
+        options.repository.recordDeliveredInTransaction(
+          transaction,
+          {
+            ...fence(authorized),
+            channelMessageId: result.externalMessageId,
+            ...(result.delivered === undefined ? {} : { delivered: result.delivered }),
+            durationMs,
+          },
+          finalizationSignal,
+        ),
     );
   }
   if (result.status === 'permanent_failure') {
-    return await completeEffect(options, delivery, locator, async (transaction) =>
-      options.repository.recordPermanentFailureInTransaction(transaction, {
-        ...fence(authorized),
-        ...SAFE_FAILURES.permanent,
-        durationMs,
-      }),
+    return await completeEffect(
+      options,
+      delivery,
+      locator,
+      finalizationTimeoutMs,
+      async (transaction, finalizationSignal) =>
+        options.repository.recordPermanentFailureInTransaction(
+          transaction,
+          {
+            ...fence(authorized),
+            ...SAFE_FAILURES.permanent,
+            durationMs,
+          },
+          finalizationSignal,
+        ),
     );
   }
   const now = clock();
@@ -457,15 +767,32 @@ async function completeChannelResult(
     });
     if (!validDate(retryAt) || retryAt.valueOf() < now.valueOf()) throw new Error('invalid retry');
   } catch {
-    return await completeUncertain(options, delivery, locator, authorized, now, now);
+    return await completeUncertain(
+      options,
+      delivery,
+      locator,
+      authorized,
+      now,
+      now,
+      finalizationTimeoutMs,
+    );
   }
-  return await completeEffect(options, delivery, locator, async (transaction) =>
-    options.repository.recordRetryableFailureInTransaction(transaction, {
-      ...fence(authorized),
-      ...SAFE_FAILURES.retryable,
-      retryAt,
-      durationMs,
-    }),
+  return await completeEffect(
+    options,
+    delivery,
+    locator,
+    finalizationTimeoutMs,
+    async (transaction, finalizationSignal) =>
+      options.repository.recordRetryableFailureInTransaction(
+        transaction,
+        {
+          ...fence(authorized),
+          ...SAFE_FAILURES.retryable,
+          retryAt,
+          durationMs,
+        },
+        finalizationSignal,
+      ),
   );
 }
 
@@ -476,13 +803,23 @@ async function completeUncertain(
   authorized: AuthorizedOutboundSend,
   startedAt: Date,
   completedAt: Date,
+  finalizationTimeoutMs: number,
 ): Promise<'processed' | 'duplicate'> {
-  return await completeEffect(options, delivery, locator, async (transaction) =>
-    options.repository.recordSendUncertainInTransaction(transaction, {
-      ...fence(authorized),
-      ...SAFE_FAILURES.uncertain,
-      durationMs: elapsedMilliseconds(startedAt, completedAt),
-    }),
+  return await completeEffect(
+    options,
+    delivery,
+    locator,
+    finalizationTimeoutMs,
+    async (transaction, finalizationSignal) =>
+      options.repository.recordSendUncertainInTransaction(
+        transaction,
+        {
+          ...fence(authorized),
+          ...SAFE_FAILURES.uncertain,
+          durationMs: elapsedMilliseconds(startedAt, completedAt),
+        },
+        finalizationSignal,
+      ),
   );
 }
 
@@ -490,58 +827,138 @@ async function completeEffect(
   options: AuthorizedDeliveryHandlerOptions,
   delivery: OutboxQueueDelivery,
   locator: OutboundDeliveryLocator,
-  record: (transaction: Queryable) => Promise<unknown>,
+  finalizationTimeoutMs: number,
+  record: (transaction: Queryable, signal: AbortSignal) => Promise<unknown>,
 ): Promise<'processed' | 'duplicate'> {
-  return await options.consumer.consumeOnce(
-    consumptionInput(delivery),
-    async (event, transaction) => {
-      assertSameDeliveryEvent(event, delivery, locator.outboundMessageId);
-      const recorded = await record(transaction);
-      if (recorded === undefined) {
-        throw new RetryableQueueHandlerError('QUEUE_HANDLER_RETRYABLE_FAILURE');
-      }
-    },
-  );
+  try {
+    return await withIndependentFinalizationSignal(
+      finalizationTimeoutMs,
+      async (finalizationSignal) =>
+        await options.consumer.consumeOnce(
+          consumptionInput(delivery),
+          async (event, transaction) => {
+            assertSameDeliveryEvent(event, delivery, locator.outboundMessageId);
+            const recorded = await record(transaction, finalizationSignal);
+            if (recorded === undefined) {
+              throw new RetryableQueueHandlerError('QUEUE_HANDLER_RETRYABLE_FAILURE');
+            }
+          },
+          finalizationSignal,
+        ),
+    );
+  } catch (error) {
+    if (error instanceof QueueHandlerError) throw error;
+    throw new RetryableQueueHandlerError('QUEUE_HANDLER_RETRYABLE_FAILURE');
+  }
 }
 
 async function consumeTerminal(
   options: AuthorizedDeliveryHandlerOptions,
   delivery: OutboxQueueDelivery,
   locator: OutboundDeliveryLocator,
+  finalizationTimeoutMs: number,
 ): Promise<'processed' | 'duplicate'> {
-  return await options.consumer.consumeOnce(
-    consumptionInput(delivery),
-    async (event, transaction) => {
-      assertSameDeliveryEvent(event, delivery, locator.outboundMessageId);
-      const terminal = await options.repository.findTerminalStateInTransaction(
-        transaction,
-        locator,
-      );
-      if (terminal === undefined) {
-        throw new RetryableQueueHandlerError('QUEUE_HANDLER_RETRYABLE_FAILURE');
-      }
-    },
-  );
+  try {
+    return await withIndependentFinalizationSignal(
+      finalizationTimeoutMs,
+      async (finalizationSignal) =>
+        await options.consumer.consumeOnce(
+          consumptionInput(delivery),
+          async (event, transaction) => {
+            assertSameDeliveryEvent(event, delivery, locator.outboundMessageId);
+            const terminal = await options.repository.findTerminalStateInTransaction(
+              transaction,
+              locator,
+              finalizationSignal,
+            );
+            if (terminal === undefined) {
+              throw new RetryableQueueHandlerError('QUEUE_HANDLER_RETRYABLE_FAILURE');
+            }
+          },
+          finalizationSignal,
+        ),
+    );
+  } catch (error) {
+    if (error instanceof QueueHandlerError) throw error;
+    throw new RetryableQueueHandlerError('QUEUE_HANDLER_RETRYABLE_FAILURE');
+  }
+}
+
+/**
+ * Delivery outcome finalization must not inherit an already-aborted BullMQ
+ * signal after the channel may have accepted a send. It receives a fresh,
+ * strictly bounded signal so PostgreSQL either commits the fenced outcome and
+ * receipt or cancels/rolls back; an uncommitted `sending` lease is later
+ * recovered as `send_uncertain` and is never blindly retried.
+ */
+export async function withIndependentFinalizationSignal<Value>(
+  timeoutMs: number,
+  operation: (signal: AbortSignal) => Promise<Value>,
+): Promise<Value> {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 900_000) {
+    throw new TypeError('Finalization timeout is invalid');
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref();
+  try {
+    return await operation(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function loadDeliveryEvent(
   transactions: TransactionPort,
   delivery: OutboxQueueDelivery,
 ): Promise<ConsumableOutboxEvent> {
+  assertParentActive(delivery.signal);
   try {
-    return await transactions.withTransaction(async (transaction) =>
-      new OutboxEventLoader(transaction).load({
-        householdId: delivery.householdId,
-        outboxEventId: delivery.outboxEventId,
-        queueName: delivery.queueClass,
-        eventName: delivery.eventName,
-      }),
+    const event = await transactions.withTransaction(
+      async (transaction) =>
+        new OutboxEventLoader(transaction).load({
+          householdId: delivery.householdId,
+          outboxEventId: delivery.outboxEventId,
+          queueName: delivery.queueClass,
+          eventName: delivery.eventName,
+        }),
+      delivery.signal,
     );
+    assertParentActive(delivery.signal);
+    return event;
   } catch (error) {
+    if (delivery.signal.aborted) {
+      throw new RetryableQueueHandlerError('QUEUE_WORKER_ABORTED');
+    }
     if (error instanceof OutboxValidationError) {
       throw new PermanentQueueHandlerError('QUEUE_EVENT_NOT_FOUND');
     }
     throw error;
+  }
+}
+
+async function runParentCancellable<Value>(
+  signal: AbortSignal,
+  operation: () => Promise<Value>,
+  assertActiveAfter = true,
+): Promise<Value> {
+  assertParentActive(signal);
+  try {
+    const result = await operation();
+    if (assertActiveAfter) assertParentActive(signal);
+    return result;
+  } catch (error) {
+    if (signal.aborted) {
+      throw new RetryableQueueHandlerError('QUEUE_WORKER_ABORTED');
+    }
+    if (error instanceof QueueHandlerError) throw error;
+    throw new RetryableQueueHandlerError('QUEUE_HANDLER_RETRYABLE_FAILURE');
+  }
+}
+
+function assertParentActive(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw new RetryableQueueHandlerError('QUEUE_WORKER_ABORTED');
   }
 }
 
@@ -608,7 +1025,9 @@ function assertAuthorizedFence(
     lease.triggerOutboxEventId !== locator.triggerOutboxEventId ||
     authorized.leaseOwner !== lease.leaseOwner ||
     authorized.leaseToken !== lease.leaseToken ||
-    authorized.attemptNumber !== lease.attemptNumber
+    authorized.attemptNumber !== lease.attemptNumber ||
+    authorized.maxAttempts !== lease.maxAttempts ||
+    authorized.leaseExpiresAt !== lease.leasedUntil
   ) {
     throw new PermanentQueueHandlerError('QUEUE_EVENT_NOT_AUTHORIZED');
   }
@@ -651,6 +1070,19 @@ function validDate(value: Date): boolean {
   return value instanceof Date && Number.isFinite(value.valueOf());
 }
 
+function strictIsoInstant(value: string): Date | undefined {
+  if (typeof value !== 'string') return undefined;
+  const parsed = new Date(value);
+  return validDate(parsed) && parsed.toISOString() === value ? parsed : undefined;
+}
+
+function timingInteger(value: number, minimum: number, maximum: number): number {
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
+    throw new TypeError('Delivery timing policy is invalid');
+  }
+  return value;
+}
+
 function validateOptions(options: AuthorizedDeliveryHandlerOptions): void {
   if (
     typeof options.transactions?.withTransaction !== 'function' ||
@@ -666,12 +1098,7 @@ function validateOptions(options: AuthorizedDeliveryHandlerOptions): void {
   ) {
     throw new TypeError('Authorized delivery composition is incomplete');
   }
-  if (
-    options.leaseMs !== undefined &&
-    (!Number.isSafeInteger(options.leaseMs) || options.leaseMs < 1_000 || options.leaseMs > 900_000)
-  ) {
-    throw new TypeError('leaseMs must be an integer from 1000 to 900000');
-  }
+  resolveDeliveryExecutionTiming(options.timing, options.leaseMs);
 }
 
 function isRuntimeEnvironment(value: unknown): value is ChannelRuntimeEnvironment {

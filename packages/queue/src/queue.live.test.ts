@@ -24,17 +24,41 @@ describe.skipIf(liveRedisUrl === undefined)('BullMQ outbox adapter on explicit R
     const registry = new QueueRegistry({ connection, config: { namespace } });
     const publisher = new BullMqOutboxQueuePort(registry);
     let worker: BullMqOutboxWorker | undefined;
+    let releaseHandler: (() => void) | undefined;
+    const handlerBlocked = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
 
     try {
-      let resolveConsumed: (() => void) | undefined;
-      const consumed = new Promise<void>((resolve) => {
+      let resolveConsumed: ((delivery: unknown) => void) | undefined;
+      const consumed = new Promise<unknown>((resolve) => {
         resolveConsumed = resolve;
       });
+      let resolveCompleted: ((event: unknown) => void) | undefined;
+      const completed = new Promise<unknown>((resolve) => {
+        resolveCompleted = resolve;
+      });
+      await expect(
+        publisher.publish('conversation', {
+          id: outboxEventId,
+          type: 'channel.message.received.v1',
+          payload: { householdId, outboxEventId },
+        }),
+      ).resolves.toEqual({
+        outcome: 'published',
+        retainedState: 'waiting',
+        attemptsMade: 0,
+        maxAttempts: 5,
+      });
+
       worker = new BullMqOutboxWorker({
         registry,
         queueClass: 'conversation',
         workerName: 'conversation.live-test',
         consumerName: 'conversation.consumer.v1',
+        onEvent(event) {
+          if (event.event === 'queue.job.completed') resolveCompleted?.(event);
+        },
         failureRecorder: {
           async recordFailure(input) {
             const timestamp = new Date().toISOString();
@@ -56,28 +80,41 @@ describe.skipIf(liveRedisUrl === undefined)('BullMQ outbox adapter on explicit R
           },
         },
         handler: defineIdempotentOutboxJobHandler('conversation.consumer.v1', async (delivery) => {
-          expect(delivery).toMatchObject({ householdId, outboxEventId });
-          resolveConsumed?.();
+          resolveConsumed?.(delivery);
+          await handlerBlocked;
           return 'processed';
         }),
       });
       await expect(worker.readiness()).resolves.toEqual({ ready: true, code: 'READY' });
+      await expect(consumed).resolves.toMatchObject({
+        queueClass: 'conversation',
+        eventName: 'channel.message.received.v1',
+        householdId,
+        outboxEventId,
+        attempt: 1,
+      });
       await expect(
         publisher.publish('conversation', {
           id: outboxEventId,
           type: 'channel.message.received.v1',
           payload: { householdId, outboxEventId },
         }),
-      ).resolves.toEqual({ outcome: 'published' });
-      await consumed;
-      await expect(
-        publisher.publish('conversation', {
-          id: outboxEventId,
-          type: 'channel.message.received.v1',
-          payload: { householdId, outboxEventId },
-        }),
-      ).resolves.toEqual({ outcome: 'duplicate' });
+      ).resolves.toEqual({
+        outcome: 'duplicate',
+        retainedState: 'active',
+        attemptsMade: 0,
+        maxAttempts: 5,
+      });
+      releaseHandler?.();
+      await expect(completed).resolves.toEqual({
+        event: 'queue.job.completed',
+        queueClass: 'conversation',
+        jobType: 'channel.message.received.v1',
+        jobId: outboxEventId,
+        attempt: 1,
+      });
     } finally {
+      releaseHandler?.();
       await worker?.close();
       await registry.close();
       const cleanup = new Queue(physicalName, { connection, prefix: 'parenting' });

@@ -3,7 +3,10 @@ import type { ChannelAdapter, ChannelCapabilities } from '@parenting-assistant/c
 import type { PgOnboardingDeliveryRepository } from '@parenting-assistant/db';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { RegisteredAuthorizedAdapter } from './authorized-delivery-handler.js';
+import type {
+  DeliveryExecutionTimingInput,
+  RegisteredAuthorizedAdapter,
+} from './authorized-delivery-handler.js';
 import {
   ONBOARDING_TEMPLATE,
   dispatchOnboardingBatch,
@@ -40,6 +43,7 @@ const AUTHORIZED: AuthorizedOnboardingSend = Object.freeze({
   maxAttempts: LEASE.maxAttempts,
   leaseOwner: LEASE.leaseOwner,
   leaseToken: LEASE.leaseToken,
+  leaseExpiresAt: LEASE.leasedUntil,
   idempotencyKey: 'onboarding.delivery.business-key.v1',
   targetAccountId: 'official-account-1',
   targetExternalUserId: 'unbound-external-user-1',
@@ -77,8 +81,13 @@ function capabilities(overrides: Partial<ChannelCapabilities> = {}): ChannelCapa
   return Object.freeze(result);
 }
 
+type TestAdapterSend = (
+  request: Parameters<ChannelAdapter['send']>[0],
+  options: Parameters<ChannelAdapter['send']>[1],
+) => Promise<unknown>;
+
 function adapter(
-  send: ChannelAdapter['send'] = vi.fn(async () => ({
+  send: TestAdapterSend = vi.fn(async () => ({
     status: 'sent' as const,
     externalMessageId: 'onboarding-channel-message-1',
   })),
@@ -92,7 +101,7 @@ function adapter(
     verifyAndNormalizeInbound: vi.fn(async () => {
       throw new Error('not available to the onboarding dispatcher');
     }),
-    send,
+    send: send as ChannelAdapter['send'],
   };
 }
 
@@ -112,6 +121,8 @@ function composition(
     adapter?: ChannelAdapter;
     outboundEnabled?: boolean;
     windowAllowed?: boolean;
+    timing?: DeliveryExecutionTimingInput;
+    signal?: AbortSignal;
   } = {},
 ) {
   const deliveryRepository = overrides.repository ?? repository();
@@ -132,7 +143,8 @@ function composition(
     adapterId: LEASE.locator.adapterId,
     adapterVersion: LEASE.locator.adapterVersion,
     workerId: LEASE.leaseOwner,
-    signal: new AbortController().signal,
+    signal: overrides.signal ?? new AbortController().signal,
+    ...(overrides.timing === undefined ? {} : { timing: overrides.timing }),
     now: () => new Date('2026-08-14T01:00:10.000Z'),
   };
   return { repository: deliveryRepository, adapter: channelAdapter, windowPolicy, options };
@@ -156,22 +168,35 @@ describe('onboarding delivery dispatcher', () => {
       leaseLost: 0,
     });
 
-    expect(setup.repository.claimReady).toHaveBeenCalledWith({
-      adapterId: LEASE.locator.adapterId,
-      adapterVersion: LEASE.locator.adapterVersion,
-      workerId: LEASE.leaseOwner,
+    expect(vi.mocked(setup.adapter.send).mock.calls[0]?.[0]).toEqual({
+      outboundMessageId: ONBOARDING_ID,
+      idempotencyKey: AUTHORIZED.idempotencyKey,
+      accountId: AUTHORIZED.targetAccountId,
+      externalUserId: AUTHORIZED.targetExternalUserId,
+      kind: 'text',
+      text: ONBOARDING_TEMPLATE.text,
     });
-    expect(setup.adapter.send).toHaveBeenCalledWith(
+    const transportSignal = vi.mocked(setup.adapter.send).mock.calls[0]?.[1].signal;
+    expect(transportSignal).toBeDefined();
+    expect(transportSignal).not.toBe(setup.options.signal);
+    expect(transportSignal?.aborted).toBe(false);
+    expect(setup.repository.claimReady).toHaveBeenCalledWith(
       {
-        outboundMessageId: ONBOARDING_ID,
-        idempotencyKey: AUTHORIZED.idempotencyKey,
-        accountId: AUTHORIZED.targetAccountId,
-        externalUserId: AUTHORIZED.targetExternalUserId,
-        kind: 'text',
-        text: ONBOARDING_TEMPLATE.text,
+        adapterId: LEASE.locator.adapterId,
+        adapterVersion: LEASE.locator.adapterVersion,
+        workerId: LEASE.leaseOwner,
+        leaseMs: 60_000,
       },
-      { signal: setup.options.signal },
+      setup.options.signal,
     );
+    expect(setup.repository.authorizeAndStartSend).toHaveBeenCalledWith(
+      LEASE,
+      setup.options.signal,
+    );
+    const finalizationSignal = vi.mocked(setup.repository.recordDelivered).mock.calls[0]?.[1];
+    expect(finalizationSignal).toBeDefined();
+    expect(finalizationSignal).not.toBe(setup.options.signal);
+    expect(finalizationSignal?.aborted).toBe(false);
     expect(setup.windowPolicy.evaluate).toHaveBeenCalledWith(
       expect.objectContaining({
         deliveryKind: 'onboarding',
@@ -213,6 +238,7 @@ describe('onboarding delivery dispatcher', () => {
     expect(setup.adapter.send).not.toHaveBeenCalled();
     expect(deliveryRepository.recordPermanentFailure).toHaveBeenCalledWith(
       expect.objectContaining({ errorCode: 'ONBOARDING_CONFIGURATION_BLOCKED' }),
+      expect.anything(),
     );
   });
 
@@ -229,6 +255,7 @@ describe('onboarding delivery dispatcher', () => {
         errorCode: 'ONBOARDING_SEND_UNCERTAIN',
         operatorSafeSummary: 'The onboarding send outcome could not be proven',
       }),
+      expect.anything(),
     );
     expect(setup.repository.recordRetryableFailure).not.toHaveBeenCalled();
     expect(
@@ -236,11 +263,28 @@ describe('onboarding delivery dispatcher', () => {
     ).not.toContain(privateMarker);
   });
 
+  it('treats a retryable result without non-acceptance proof as uncertain', async () => {
+    const setup = composition({
+      adapter: adapter(
+        vi.fn(async () => ({
+          status: 'retryable_failure',
+          errorCode: 'UNPROVEN_RETRY',
+        })),
+      ),
+    });
+
+    await expect(dispatchOnboardingBatch(setup.options)).resolves.toMatchObject({ uncertain: 1 });
+
+    expect(setup.repository.recordSendUncertain).toHaveBeenCalledTimes(1);
+    expect(setup.repository.recordRetryableFailure).not.toHaveBeenCalled();
+  });
+
   it('records the fixed retry category and delegates durable rescheduling to the repository', async () => {
     const setup = composition({
       adapter: adapter(
         vi.fn(async () => ({
           status: 'retryable_failure' as const,
+          effect: 'not_accepted' as const,
           errorCode: 'RAW_PROVIDER_CODE',
           retryAfterMs: 3_000,
         })),
@@ -256,10 +300,220 @@ describe('onboarding delivery dispatcher', () => {
         errorCode: 'ONBOARDING_RETRYABLE_FAILURE',
         retryAt: new Date('2026-08-14T01:00:13.000Z'),
       }),
+      expect.anything(),
     );
     expect(
       JSON.stringify(vi.mocked(setup.repository.recordRetryableFailure).mock.calls),
     ).not.toContain('RAW_PROVIDER_CODE');
+  });
+
+  it('does not call the adapter when the lease lacks the full transport and reserve budget', async () => {
+    const leaseExpiresAt = '2026-08-14T01:00:25.000Z';
+    const deliveryRepository = repository();
+    vi.mocked(deliveryRepository.claimReady).mockResolvedValue([
+      { ...LEASE, leasedUntil: leaseExpiresAt },
+    ]);
+    vi.mocked(deliveryRepository.authorizeAndStartSend).mockResolvedValue({
+      kind: 'authorized',
+      delivery: { ...AUTHORIZED, leaseExpiresAt },
+    });
+    const setup = composition({ repository: deliveryRepository });
+
+    await expect(dispatchOnboardingBatch(setup.options)).resolves.toMatchObject({ uncertain: 1 });
+
+    expect(setup.adapter.send).not.toHaveBeenCalled();
+    expect(deliveryRepository.recordSendUncertain).toHaveBeenCalledTimes(1);
+    expect(deliveryRepository.recordRetryableFailure).not.toHaveBeenCalled();
+  });
+
+  it('keeps a late retryable result uncertain after the bounded transport signal aborts', async () => {
+    vi.useFakeTimers();
+    try {
+      let transportSignal: AbortSignal | undefined;
+      let finishSend: (() => void) | undefined;
+      const lateResult = new Promise<{
+        status: 'retryable_failure';
+        effect: 'not_accepted';
+        errorCode: string;
+      }>((resolve) => {
+        finishSend = () =>
+          resolve({
+            status: 'retryable_failure',
+            effect: 'not_accepted',
+            errorCode: 'LATE_NOT_ACCEPTED',
+          });
+      });
+      const setup = composition({
+        adapter: adapter(
+          vi.fn(
+            async (
+              _request: Parameters<ChannelAdapter['send']>[0],
+              sendOptions: Parameters<ChannelAdapter['send']>[1],
+            ) => {
+              transportSignal = sendOptions.signal;
+              return await lateResult;
+            },
+          ),
+        ),
+        timing: {
+          transportTimeoutMs: 100,
+          finalizationReserveMs: 100,
+          handlerTimeoutMs: 1_000,
+          bullLockDurationMs: 2_000,
+          leaseMs: 3_000,
+        },
+      });
+
+      const dispatch = dispatchOnboardingBatch(setup.options);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(transportSignal?.aborted).toBe(true);
+      await expect(dispatch).resolves.toMatchObject({ uncertain: 1, retryScheduled: 0 });
+      finishSend?.();
+      await Promise.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not call the adapter when the parent aborts as onboarding authorization commits', async () => {
+    const controller = new AbortController();
+    const deliveryRepository = repository();
+    vi.mocked(deliveryRepository.authorizeAndStartSend).mockImplementationOnce(
+      async (_lease, signal) => {
+        expect(signal).toBe(controller.signal);
+        controller.abort();
+        return { kind: 'authorized', delivery: AUTHORIZED };
+      },
+    );
+    const setup = composition({ repository: deliveryRepository, signal: controller.signal });
+
+    await expect(dispatchOnboardingBatch(setup.options)).resolves.toMatchObject({
+      uncertain: 1,
+      delivered: 0,
+      leaseLost: 0,
+    });
+
+    expect(setup.adapter.send).not.toHaveBeenCalled();
+    expect(deliveryRepository.recordSendUncertain).toHaveBeenCalledTimes(1);
+    const finalizationSignal = vi.mocked(deliveryRepository.recordSendUncertain).mock.calls[0]?.[1];
+    expect(finalizationSignal).toBeDefined();
+    expect(finalizationSignal).not.toBe(controller.signal);
+    expect(finalizationSignal?.aborted).toBe(false);
+  });
+
+  it('records a parent abort after the adapter starts as uncertain with no late delivery write', async () => {
+    const controller = new AbortController();
+    let markSendStarted: (() => void) | undefined;
+    const sendStarted = new Promise<void>((resolve) => {
+      markSendStarted = resolve;
+    });
+    let finishSend: (() => void) | undefined;
+    const lateSent = new Promise<{ status: 'sent'; externalMessageId: string }>((resolve) => {
+      finishSend = () => resolve({ status: 'sent', externalMessageId: 'late-onboarding-message' });
+    });
+    const setup = composition({
+      signal: controller.signal,
+      adapter: adapter(
+        vi.fn(async () => {
+          markSendStarted?.();
+          return await lateSent;
+        }),
+      ),
+    });
+
+    const dispatch = dispatchOnboardingBatch(setup.options);
+    await sendStarted;
+    controller.abort();
+
+    await expect(dispatch).resolves.toMatchObject({ uncertain: 1, delivered: 0 });
+    expect(setup.repository.recordDelivered).not.toHaveBeenCalled();
+    expect(setup.repository.recordSendUncertain).toHaveBeenCalledTimes(1);
+    const finalizationSignal = vi.mocked(setup.repository.recordSendUncertain).mock.calls[0]?.[1];
+    expect(finalizationSignal).toBeDefined();
+    expect(finalizationSignal).not.toBe(controller.signal);
+    expect(finalizationSignal?.aborted).toBe(false);
+    finishSend?.();
+    await Promise.resolve();
+  });
+
+  it('bounds onboarding outcome finalization and hides repository target details', async () => {
+    vi.useFakeTimers();
+    try {
+      const privateMarker = `${AUTHORIZED.targetExternalUserId}:private-finalization`;
+      let markRecordStarted: (() => void) | undefined;
+      const recordStarted = new Promise<void>((resolve) => {
+        markRecordStarted = resolve;
+      });
+      let observedSignal: AbortSignal | undefined;
+      const deliveryRepository = repository();
+      vi.mocked(deliveryRepository.recordDelivered).mockImplementationOnce(
+        async (_input, signal) => {
+          observedSignal = signal;
+          markRecordStarted?.();
+          await new Promise<never>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new Error(privateMarker)), {
+              once: true,
+            });
+          });
+        },
+      );
+      const setup = composition({
+        repository: deliveryRepository,
+        timing: {
+          transportTimeoutMs: 25,
+          finalizationReserveMs: 100,
+          handlerTimeoutMs: 1_000,
+          bullLockDurationMs: 2_000,
+          leaseMs: 3_000,
+        },
+      });
+
+      const dispatch = dispatchOnboardingBatch(setup.options);
+      await recordStarted;
+      await vi.advanceTimersByTimeAsync(100);
+      const result = await dispatch;
+
+      expect(result).toMatchObject({ delivered: 0, leaseLost: 1 });
+      expect(JSON.stringify(result)).not.toContain(privateMarker);
+      expect(JSON.stringify(result)).not.toContain(AUTHORIZED.targetExternalUserId);
+      expect(observedSignal?.aborted).toBe(true);
+      expect(setup.options.signal.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops after a claim returns to an aborted parent without authorizing any lease', async () => {
+    const controller = new AbortController();
+    const deliveryRepository = repository();
+    vi.mocked(deliveryRepository.claimReady).mockImplementationOnce(async (_input, signal) => {
+      expect(signal).toBe(controller.signal);
+      controller.abort();
+      return [LEASE];
+    });
+    const setup = composition({ repository: deliveryRepository, signal: controller.signal });
+
+    await expect(dispatchOnboardingBatch(setup.options)).rejects.toThrow('aborted');
+
+    expect(deliveryRepository.authorizeAndStartSend).not.toHaveBeenCalled();
+    expect(setup.adapter.send).not.toHaveBeenCalled();
+  });
+
+  it('rejects timing that does not preserve transport, handler, lock, and lease ordering', async () => {
+    const setup = composition({
+      timing: {
+        transportTimeoutMs: 10_000,
+        finalizationReserveMs: 5_000,
+        handlerTimeoutMs: 30_000,
+        bullLockDurationMs: 30_000,
+        leaseMs: 60_000,
+      },
+    });
+
+    await expect(dispatchOnboardingBatch(setup.options)).rejects.toThrow(
+      'transport plus reserve < handler < Bull lock < lease',
+    );
+    expect(setup.repository.claimReady).not.toHaveBeenCalled();
   });
 
   it.each([

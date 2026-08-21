@@ -21,7 +21,15 @@ export interface RetainedQueueJob {
   readonly id?: string;
   readonly name?: string;
   readonly data?: unknown;
+  readonly state: RetainedQueueJobState;
+  /** BullMQ's persisted number of failed attempts. Never trusted without validation. */
+  readonly attemptsMade: unknown;
+  /** BullMQ's immutable, job-scoped retry budget (`job.opts.attempts`). */
+  readonly maxAttempts: unknown;
 }
+
+export type RetainedQueueJobState =
+  'waiting' | 'delayed' | 'active' | 'completed' | 'failed' | 'unknown';
 
 export interface IncomingQueueJob {
   readonly id?: string;
@@ -117,11 +125,48 @@ function productionQueueFactory(input: QueueClientFactoryInput): QueueClient {
     queue.on('error', listener);
   });
   return {
-    add: async (name, data, options) => await queue.add(name, data, options),
-    getJob: async (jobId) => (await queue.getJob(jobId)) ?? undefined,
+    add: async (name, data, options) =>
+      await retainedQueueJob(await queue.add(name, data, options)),
+    getJob: async (jobId) => {
+      const job = await queue.getJob(jobId);
+      return job === undefined ? undefined : await retainedQueueJob(job);
+    },
     waitUntilReady: async () => await fixedDependencyReadiness(() => queue.waitUntilReady()),
     close: async () => await queue.close(),
   };
+}
+
+async function retainedQueueJob(
+  job: Pick<
+    Job<unknown, unknown, string>,
+    'id' | 'name' | 'data' | 'getState' | 'attemptsMade' | 'opts'
+  >,
+): Promise<RetainedQueueJob> {
+  let state: RetainedQueueJobState = 'unknown';
+  try {
+    state = normalizeRetainedJobState(await job.getState());
+  } catch {
+    // A state lookup is part of publication acknowledgement. Preserve an
+    // explicit unknown result so callers never mistake it for a runnable job.
+  }
+  return Object.freeze({
+    ...(job.id === undefined ? {} : { id: job.id }),
+    name: job.name,
+    data: job.data,
+    state,
+    attemptsMade: job.attemptsMade,
+    maxAttempts: job.opts.attempts,
+  });
+}
+
+function normalizeRetainedJobState(value: string): RetainedQueueJobState {
+  if (value === 'waiting' || value === 'waiting-children' || value === 'prioritized') {
+    return 'waiting';
+  }
+  if (value === 'delayed' || value === 'active' || value === 'completed' || value === 'failed') {
+    return value;
+  }
+  return 'unknown';
 }
 
 function productionWorkerFactory(input: QueueWorkerFactoryInput): QueueWorkerClient {

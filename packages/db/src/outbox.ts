@@ -161,6 +161,10 @@ interface StatusRow {
   readonly status: OutboxStatus;
 }
 
+interface ReconciliationFinalizationRow {
+  readonly outcome: PublishedReconciliationFinalization;
+}
+
 interface OperatorFailureRow {
   readonly id: string;
   readonly household_id: string;
@@ -248,13 +252,28 @@ export class OutboxRepository {
     assertPattern(queueName, QUEUE_NAME_PATTERN, 'queueName');
     const recovered = await this.db.query<StatusRow>(
       `UPDATE outbox_events
-       SET status = 'publish_uncertain',
+       SET status = CASE
+             WHEN publisher_lease_kind = 'reconcile' THEN 'published'
+             ELSE 'publish_uncertain'
+           END,
            available_at = clock_timestamp(),
            lease_owner = NULL,
            lease_token = NULL,
            leased_until = NULL,
-           last_error_code = 'PUBLISH_ACK_UNCERTAIN',
-           last_error_summary = 'Publisher lease expired before durable acknowledgement',
+           publisher_lease_kind = NULL,
+           published_at = CASE
+             WHEN publisher_lease_kind = 'reconcile' THEN clock_timestamp()
+             ELSE NULL
+           END,
+           last_error_code = CASE
+             WHEN publisher_lease_kind = 'reconcile' THEN 'QUEUE_RECONCILIATION_FAILED'
+             ELSE 'PUBLISH_ACK_UNCERTAIN'
+           END,
+           last_error_summary = CASE
+             WHEN publisher_lease_kind = 'reconcile'
+               THEN 'Queue reconciliation lease expired before observation'
+             ELSE 'Publisher lease expired before durable acknowledgement'
+           END,
            last_failed_at = clock_timestamp(),
            updated_at = clock_timestamp()
        WHERE household_id = $1
@@ -264,7 +283,9 @@ export class OutboxRepository {
        RETURNING status`,
       [scope, queueName],
     );
-    return Object.freeze({ publishUncertain: recovered.rowCount ?? recovered.rows.length });
+    return Object.freeze({
+      publishUncertain: recovered.rows.filter((row) => row.status === 'publish_uncertain').length,
+    });
   }
 
   async claimBatch(options: ClaimOutboxOptions): Promise<readonly OutboxLease[]> {
@@ -272,14 +293,20 @@ export class OutboxRepository {
     const leaseToken = randomBytes(32).toString('hex');
     const claimed = await this.db.query<LeaseRow>(
       `WITH candidates AS (
-         SELECT id
-         FROM outbox_events
-         WHERE household_id = $1
-           AND queue_name = $2
-           AND status IN ('pending', 'publish_uncertain', 'retry_wait')
-           AND available_at <= clock_timestamp()
-           AND attempt_count < max_attempts
-         ORDER BY available_at, created_at, id
+         SELECT event.id
+         FROM outbox_events AS event
+         WHERE event.household_id = $1
+           AND event.queue_name = $2
+           AND event.status IN ('pending', 'publish_uncertain', 'retry_wait')
+           AND event.available_at <= clock_timestamp()
+           AND event.attempt_count < event.max_attempts
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumer_failures AS failure
+             WHERE failure.household_id = event.household_id
+               AND failure.outbox_event_id = event.id
+           )
+         ORDER BY event.available_at, event.created_at, event.id
          FOR UPDATE SKIP LOCKED
          LIMIT $3
        )
@@ -289,6 +316,7 @@ export class OutboxRepository {
            lease_owner = $4,
            lease_token = $5,
            leased_until = clock_timestamp() + ($6::integer * interval '1 millisecond'),
+           publisher_lease_kind = 'publish',
            updated_at = clock_timestamp()
        FROM candidates
        WHERE event.id = candidates.id
@@ -340,7 +368,6 @@ export class OutboxRepository {
              WHERE failure.household_id = event.household_id
                AND failure.outbox_event_id = event.id
                AND failure.consumer_name = $5
-               AND failure.status = 'dead'
            )
          ORDER BY event.published_at, event.id
          FOR UPDATE OF event SKIP LOCKED
@@ -352,8 +379,7 @@ export class OutboxRepository {
            lease_owner = $7,
            lease_token = $8,
            leased_until = clock_timestamp() + ($9::integer * interval '1 millisecond'),
-           reconciliation_attempt_count = event.reconciliation_attempt_count + 1,
-           last_reconciled_at = clock_timestamp(),
+           publisher_lease_kind = 'reconcile',
            updated_at = clock_timestamp()
        FROM candidates
        WHERE event.id = candidates.id
@@ -373,6 +399,170 @@ export class OutboxRepository {
       ],
     );
     return Object.freeze(claimed.rows.map(mapLease));
+  }
+
+  /**
+   * Finalizes one exact reconciliation lease from a trusted queue observation.
+   * Claiming does not consume reconciliation budget: only a newly re-added
+   * absent job (`published`) or an observed completed job increments it.
+   */
+  async finalizePublishedReconciliation(
+    lease: OutboxLease,
+    consumerName: string,
+    queueResult: OutboxQueuePublishResult | undefined,
+  ): Promise<PublishedReconciliationFinalization | undefined> {
+    validateLease(lease);
+    assertPattern(consumerName, CONSUMER_NAME_PATTERN, 'consumerName');
+    const observation = reconciliationObservation(queueResult);
+    const terminalAttempt =
+      queueResult?.retainedState === 'failed' ? Math.max(1, queueResult.attemptsMade) : 1;
+    const terminalMaxAttempts =
+      queueResult?.retainedState === 'failed' ? queueResult.maxAttempts : 1;
+    const result = await this.db.query<ReconciliationFinalizationRow>(
+      `WITH locked AS MATERIALIZED (
+         SELECT event.household_id, event.id
+         FROM outbox_events AS event
+         WHERE event.household_id = $1
+           AND event.id = $2
+           AND event.queue_name = $3
+           AND event.event_name = $4
+           AND event.status = 'publishing'
+           AND event.attempt_count = $5
+           AND event.max_attempts = $6
+           AND event.lease_owner = $7
+           AND event.lease_token = $8
+           AND event.leased_until > clock_timestamp()
+           AND (event.publisher_lease_kind = 'reconcile' OR $10 = 'failed')
+         FOR UPDATE
+       ), receipt AS MATERIALIZED (
+         SELECT 1
+         FROM outbox_consumptions AS consumption
+         JOIN locked
+           ON locked.household_id = consumption.household_id
+          AND locked.id = consumption.outbox_event_id
+         WHERE consumption.consumer_name = $9
+         LIMIT 1
+       ), existing_failure AS MATERIALIZED (
+         SELECT 1
+         FROM outbox_consumer_failures AS failure
+         JOIN locked
+           ON locked.household_id = failure.household_id
+          AND locked.id = failure.outbox_event_id
+         WHERE failure.consumer_name = $9
+         LIMIT 1
+       ), deleted_failure AS (
+         DELETE FROM outbox_consumer_failures AS failure
+         USING locked
+         WHERE failure.household_id = locked.household_id
+           AND failure.outbox_event_id = locked.id
+           AND failure.consumer_name = $9
+           AND EXISTS (SELECT 1 FROM receipt)
+         RETURNING 1
+       ), written_failure AS (
+         INSERT INTO outbox_consumer_failures
+           (household_id, outbox_event_id, consumer_name, status,
+            attempt_count, max_attempts, error_code,
+            first_failed_at, last_failed_at, updated_at)
+         SELECT locked.household_id, locked.id, $9, 'dead', $11, $12,
+                'QUEUE_REPAIR_TERMINAL', statement_timestamp(),
+                statement_timestamp(), statement_timestamp()
+         FROM locked
+         WHERE $10 = 'failed'
+           AND NOT EXISTS (SELECT 1 FROM receipt)
+         ON CONFLICT (household_id, outbox_event_id, consumer_name) DO UPDATE
+         SET status = 'dead',
+             attempt_count = GREATEST(
+               outbox_consumer_failures.attempt_count,
+               EXCLUDED.attempt_count
+             ),
+             max_attempts = GREATEST(
+               outbox_consumer_failures.max_attempts,
+               EXCLUDED.max_attempts
+             ),
+             error_code = 'QUEUE_REPAIR_TERMINAL',
+             last_failed_at = statement_timestamp(),
+             updated_at = statement_timestamp()
+         RETURNING 1
+       ), updated AS (
+         UPDATE outbox_events AS event
+         SET status = 'published',
+             published_at = clock_timestamp(),
+             lease_owner = NULL,
+             lease_token = NULL,
+             leased_until = NULL,
+             publisher_lease_kind = NULL,
+             reconciliation_attempt_count = CASE
+               WHEN EXISTS (SELECT 1 FROM receipt) THEN 0
+               WHEN $10 = 'counted'
+                AND NOT EXISTS (SELECT 1 FROM existing_failure)
+                AND NOT EXISTS (SELECT 1 FROM written_failure)
+                 THEN event.reconciliation_attempt_count + 1
+               ELSE event.reconciliation_attempt_count
+             END,
+             last_reconciled_at = CASE
+               WHEN EXISTS (SELECT 1 FROM receipt) THEN NULL
+               WHEN $10 = 'counted'
+                AND NOT EXISTS (SELECT 1 FROM existing_failure)
+                AND NOT EXISTS (SELECT 1 FROM written_failure)
+                 THEN clock_timestamp()
+               ELSE event.last_reconciled_at
+             END,
+             last_error_code = CASE
+               WHEN EXISTS (SELECT 1 FROM receipt) THEN NULL
+               WHEN (
+                 EXISTS (SELECT 1 FROM existing_failure)
+                 OR EXISTS (SELECT 1 FROM written_failure)
+               ) AND event.last_error_code = 'CONSUMER_RECEIPT_MISSING' THEN NULL
+               WHEN $10 = 'unconfirmed' THEN 'QUEUE_RECONCILIATION_FAILED'
+               ELSE event.last_error_code
+             END,
+             last_error_summary = CASE
+               WHEN EXISTS (SELECT 1 FROM receipt) THEN NULL
+               WHEN (
+                 EXISTS (SELECT 1 FROM existing_failure)
+                 OR EXISTS (SELECT 1 FROM written_failure)
+               ) AND event.last_error_code = 'CONSUMER_RECEIPT_MISSING' THEN NULL
+               WHEN $10 = 'unconfirmed'
+                 THEN 'Queue reconciliation outcome could not be confirmed'
+               ELSE event.last_error_summary
+             END,
+             last_failed_at = CASE
+               WHEN EXISTS (SELECT 1 FROM receipt) THEN NULL
+               WHEN $10 = 'unconfirmed' THEN clock_timestamp()
+               ELSE event.last_failed_at
+             END,
+             updated_at = clock_timestamp()
+         FROM locked
+         WHERE event.household_id = locked.household_id
+           AND event.id = locked.id
+         RETURNING 1
+       )
+       SELECT CASE
+         WHEN EXISTS (SELECT 1 FROM receipt) THEN 'consumed'
+         WHEN EXISTS (SELECT 1 FROM existing_failure)
+           OR EXISTS (SELECT 1 FROM written_failure) THEN 'terminal'
+         WHEN $10 = 'runnable' THEN 'observed_runnable'
+         WHEN $10 = 'counted' THEN 'reconciled'
+         ELSE 'unconfirmed'
+       END AS outcome
+       FROM updated`,
+      [
+        lease.householdId,
+        lease.eventId,
+        lease.queueName,
+        lease.eventName,
+        lease.attemptCount,
+        lease.maxAttempts,
+        lease.leaseOwner,
+        lease.leaseToken,
+        consumerName,
+        observation,
+        terminalAttempt,
+        terminalMaxAttempts,
+      ],
+    );
+    const outcome = result.rows[0]?.outcome;
+    return outcome === undefined ? undefined : validatedReconciliationFinalization(outcome);
   }
 
   async flagPublishedReconciliationExhausted(
@@ -434,6 +624,7 @@ export class OutboxRepository {
            lease_owner = NULL,
            lease_token = NULL,
            leased_until = NULL,
+           publisher_lease_kind = NULL,
            last_error_code = NULL,
            last_error_summary = NULL,
            last_failed_at = NULL,
@@ -442,6 +633,7 @@ export class OutboxRepository {
        WHERE household_id = $1
          AND id = $2
          AND status = 'publishing'
+         AND publisher_lease_kind = 'publish'
          AND lease_owner = $3
          AND lease_token = $4
          AND leased_until > clock_timestamp()`,
@@ -475,6 +667,7 @@ export class OutboxRepository {
            lease_owner = NULL,
            lease_token = NULL,
            leased_until = NULL,
+           publisher_lease_kind = NULL,
            last_error_code = $6,
            last_error_summary = $7,
            last_failed_at = clock_timestamp(),
@@ -482,6 +675,7 @@ export class OutboxRepository {
        WHERE household_id = $1
          AND id = $2
          AND status = 'publishing'
+         AND publisher_lease_kind = 'publish'
          AND lease_owner = $3
          AND lease_token = $4
          AND leased_until > clock_timestamp()
@@ -535,8 +729,38 @@ export interface MinimalOutboxQueueJob {
   };
 }
 
+export type OutboxQueueRetainedState = 'waiting' | 'delayed' | 'active' | 'completed' | 'failed';
+
 export interface OutboxQueuePublishResult {
-  readonly outcome: 'published' | 'duplicate';
+  /** `terminal` means Redis retained the exact canonical job in failed state. */
+  readonly outcome: 'published' | 'duplicate' | 'terminal';
+  readonly retainedState: OutboxQueueRetainedState;
+  readonly attemptsMade: number;
+  readonly maxAttempts: number;
+}
+
+export type PublishedReconciliationFinalization =
+  'consumed' | 'observed_runnable' | 'reconciled' | 'terminal' | 'unconfirmed';
+
+/** Persists queue acceptance, including an exact durable dead record for a retained failed job. */
+export async function finalizeOutboxQueuePublication(
+  repository: OutboxRepository,
+  lease: OutboxLease,
+  consumerName: string,
+  result: OutboxQueuePublishResult,
+): Promise<'published' | 'duplicate' | 'terminal' | undefined> {
+  const validated = validateOutboxQueuePublishResult(result);
+  if (validated.retainedState !== 'failed') {
+    return (await repository.markPublished(lease)) ? validated.outcome : undefined;
+  }
+  const finalized = await repository.finalizePublishedReconciliation(
+    lease,
+    consumerName,
+    validated,
+  );
+  if (finalized === 'terminal') return 'terminal';
+  if (finalized === 'consumed') return 'duplicate';
+  return undefined;
 }
 
 export interface OutboxQueuePort {
@@ -550,6 +774,7 @@ export interface PublishAvailableOptions {
   readonly queue: OutboxQueuePort;
   readonly householdId: string;
   readonly queueName: string;
+  readonly consumerName: string;
   readonly workerId: string;
   readonly limit?: number;
   readonly leaseMs?: number;
@@ -563,6 +788,7 @@ export interface PublishAvailableResult {
   readonly claimed: number;
   readonly published: number;
   readonly duplicate: number;
+  readonly terminal: number;
   readonly publishUncertain: number;
   readonly retryWait: number;
   readonly dead: number;
@@ -588,6 +814,7 @@ export interface ReconcilePublishedResult {
   readonly claimed: number;
   readonly republished: number;
   readonly duplicate: number;
+  readonly terminal: number;
   readonly leaseLost: number;
   readonly publishFailed: number;
   readonly exhausted: number;
@@ -601,6 +828,7 @@ export interface ReconcilePublishedResult {
 export async function publishAvailable(
   options: PublishAvailableOptions,
 ): Promise<PublishAvailableResult> {
+  assertPattern(options.consumerName, CONSUMER_NAME_PATTERN, 'consumerName');
   const baseRetryDelayMs = boundedInteger(
     options.baseRetryDelayMs ?? 1_000,
     1,
@@ -629,6 +857,7 @@ export async function publishAvailable(
   const counters = {
     published: 0,
     duplicate: 0,
+    terminal: 0,
     publishUncertain: 0,
     retryWait: 0,
     dead: 0,
@@ -641,10 +870,9 @@ export async function publishAvailable(
       const job = outboxQueueJob(lease);
       let published: OutboxQueuePublishResult;
       try {
-        published = await options.queue.publish(lease.queueName, job);
-        if (published.outcome !== 'published' && published.outcome !== 'duplicate') {
-          throw new OutboxValidationError('queue publisher returned an invalid outcome');
-        }
+        published = validateOutboxQueuePublishResult(
+          await options.queue.publish(lease.queueName, job),
+        );
       } catch (error) {
         const failure = classifyFailure(error);
         validateFailure(failure);
@@ -675,11 +903,18 @@ export async function publishAvailable(
       // publish failure. An acknowledgement error is recovered by lease expiry
       // and replay with the same queue job ID.
       try {
-        const acknowledged = await options.repository.markPublished(lease);
-        if (!acknowledged) {
+        const finalized = await finalizeOutboxQueuePublication(
+          options.repository,
+          lease,
+          options.consumerName,
+          published,
+        );
+        if (finalized === undefined) {
           counters.leaseLost += 1;
-        } else if (published.outcome === 'duplicate') {
+        } else if (finalized === 'duplicate') {
           counters.duplicate += 1;
+        } else if (finalized === 'terminal') {
+          counters.terminal += 1;
         } else {
           counters.published += 1;
         }
@@ -714,40 +949,59 @@ export async function reconcilePublishedButUnconsumed(
   };
   const exhausted = await options.repository.flagPublishedReconciliationExhausted(claimOptions);
   const claimed = await options.repository.claimPublishedWithoutConsumption(claimOptions);
-  const counters = { republished: 0, duplicate: 0, leaseLost: 0, publishFailed: 0 };
+  const counters = {
+    republished: 0,
+    duplicate: 0,
+    terminal: 0,
+    leaseLost: 0,
+    publishFailed: 0,
+  };
 
   await Promise.all(
     claimed.map(async (lease) => {
       const job = outboxQueueJob(lease);
       let published: OutboxQueuePublishResult;
       try {
-        published = await options.queue.publish(lease.queueName, job);
-        if (published.outcome !== 'published' && published.outcome !== 'duplicate') {
-          throw new OutboxValidationError('queue publisher returned an invalid outcome');
-        }
-      } catch {
-        counters.publishFailed += 1;
-        const status = await options.repository.recordFailure(
-          lease,
-          {
-            kind: 'uncertain',
-            errorCode: 'QUEUE_RECONCILIATION_FAILED',
-            operatorSafeSummary: 'Queue reconciliation could not publish the stable job ID',
-          },
-          new Date(),
+        published = validateOutboxQueuePublishResult(
+          await options.queue.publish(lease.queueName, job),
         );
-        if (status === undefined) counters.leaseLost += 1;
+      } catch {
+        try {
+          const finalized = await options.repository.finalizePublishedReconciliation(
+            lease,
+            options.consumerName,
+            undefined,
+          );
+          if (finalized === undefined) counters.leaseLost += 1;
+          else if (finalized === 'terminal') counters.terminal += 1;
+          else if (finalized === 'consumed') counters.duplicate += 1;
+          else counters.publishFailed += 1;
+        } catch {
+          counters.leaseLost += 1;
+        }
         return;
       }
 
       try {
-        const acknowledged = await options.repository.markPublished(lease);
-        if (!acknowledged) {
+        const finalized = await options.repository.finalizePublishedReconciliation(
+          lease,
+          options.consumerName,
+          published,
+        );
+        if (finalized === undefined) {
           counters.leaseLost += 1;
-        } else if (published.outcome === 'duplicate') {
+        } else if (finalized === 'terminal') {
+          counters.terminal += 1;
+        } else if (
+          finalized === 'consumed' ||
+          finalized === 'observed_runnable' ||
+          published.outcome === 'duplicate'
+        ) {
           counters.duplicate += 1;
-        } else {
+        } else if (finalized === 'reconciled') {
           counters.republished += 1;
+        } else {
+          counters.publishFailed += 1;
         }
       } catch {
         counters.leaseLost += 1;
@@ -839,6 +1093,7 @@ export class IdempotentOutboxConsumer {
   async consumeOnce(
     input: ConsumeOutboxOnceInput,
     handler: (event: ConsumableOutboxEvent, transaction: Queryable) => Promise<void>,
+    signal?: AbortSignal,
   ): Promise<ConsumeOutboxOnceResult> {
     const householdId = requireHouseholdScope(input.householdId);
     assertUuidV7(householdId, 'householdId');
@@ -877,7 +1132,7 @@ export class IdempotentOutboxConsumer {
       await clearConsumerFailure(transaction, householdId, input.outboxEventId, input.consumerName);
       await normalizeConsumedOutboxStatus(transaction, householdId, input.outboxEventId);
       return 'processed';
-    });
+    }, signal);
   }
 }
 
@@ -911,6 +1166,7 @@ async function normalizeConsumedOutboxStatus(
          lease_owner = NULL,
          lease_token = NULL,
          leased_until = NULL,
+         publisher_lease_kind = NULL,
          last_error_code = NULL,
          last_error_summary = NULL,
          last_failed_at = NULL,
@@ -1045,6 +1301,76 @@ function validateFailure(failure: OutboxFailure): void {
   if (failure.retryAfterMs !== undefined) {
     boundedInteger(failure.retryAfterMs, 0, 86_400_000, 'retryAfterMs');
   }
+}
+
+export function validateOutboxQueuePublishResult(result: unknown): OutboxQueuePublishResult {
+  if (typeof result !== 'object' || result === null || Array.isArray(result)) {
+    throw new OutboxValidationError('queue publisher returned an invalid outcome');
+  }
+  const candidate = result as Partial<Record<keyof OutboxQueuePublishResult, unknown>>;
+  if (
+    candidate.outcome !== 'published' &&
+    candidate.outcome !== 'duplicate' &&
+    candidate.outcome !== 'terminal'
+  ) {
+    throw new OutboxValidationError('queue publisher returned an invalid outcome');
+  }
+  if (
+    candidate.retainedState !== 'waiting' &&
+    candidate.retainedState !== 'delayed' &&
+    candidate.retainedState !== 'active' &&
+    candidate.retainedState !== 'completed' &&
+    candidate.retainedState !== 'failed'
+  ) {
+    throw new OutboxValidationError('queue publisher returned an invalid retained state');
+  }
+  if (typeof candidate.maxAttempts !== 'number' || typeof candidate.attemptsMade !== 'number') {
+    throw new OutboxValidationError('queue publisher returned an invalid attempt budget');
+  }
+  const maxAttempts = boundedInteger(candidate.maxAttempts, 1, 25, 'queue maxAttempts');
+  const attemptsMade = boundedInteger(candidate.attemptsMade, 0, maxAttempts, 'queue attemptsMade');
+  if (candidate.outcome === 'terminal' && candidate.retainedState !== 'failed') {
+    throw new OutboxValidationError('terminal queue outcome is not retained as failed');
+  }
+  if (
+    candidate.outcome === 'published' &&
+    candidate.retainedState !== 'waiting' &&
+    candidate.retainedState !== 'delayed' &&
+    candidate.retainedState !== 'active'
+  ) {
+    throw new OutboxValidationError('published queue outcome is not runnable');
+  }
+  return Object.freeze({
+    outcome: candidate.outcome,
+    retainedState: candidate.retainedState,
+    attemptsMade,
+    maxAttempts,
+  });
+}
+
+function reconciliationObservation(
+  result: OutboxQueuePublishResult | undefined,
+): 'runnable' | 'counted' | 'failed' | 'unconfirmed' {
+  if (result === undefined) return 'unconfirmed';
+  const validated = validateOutboxQueuePublishResult(result);
+  if (validated.retainedState === 'failed') return 'failed';
+  if (validated.outcome === 'published' || validated.retainedState === 'completed') {
+    return 'counted';
+  }
+  return 'runnable';
+}
+
+function validatedReconciliationFinalization(value: string): PublishedReconciliationFinalization {
+  if (
+    value !== 'consumed' &&
+    value !== 'observed_runnable' &&
+    value !== 'reconciled' &&
+    value !== 'terminal' &&
+    value !== 'unconfirmed'
+  ) {
+    throw new OutboxValidationError('reconciliation finalization returned an invalid outcome');
+  }
+  return value;
 }
 
 function sameLogicalEvent(row: StoredEventRow, input: NormalizedEnqueueInput): boolean {

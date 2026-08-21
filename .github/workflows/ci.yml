@@ -48,3 +48,58 @@ jobs:
       - run: docker compose -f infra/compose/docker-compose.yml config --quiet
       - run: npm run check
       - run: npm audit --audit-level=high
+
+  local-durable-compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate the synthetic local application stack
+        run: >-
+          docker compose
+          -f infra/compose/docker-compose.yml
+          -f infra/compose/docker-compose.local-durable.yml
+          config --quiet
+      - name: Build and start the retained synthetic stack
+        run: >-
+          docker compose
+          -f infra/compose/docker-compose.yml
+          -f infra/compose/docker-compose.local-durable.yml
+          up --build -d --wait api worker mock-channel gateway
+      - name: Verify the host reaches services only through the loopback gateway
+        run: |
+          curl --fail --silent --output /dev/null http://127.0.0.1:3000/health/ready
+          curl --fail --silent --output /dev/null http://127.0.0.1:3212/health/ready
+          curl --fail --silent --output /dev/null -H 'Authorization: Bearer cGFyZW50aW5nLWxvY2FsLXNpbmstdG9rZW4tdjEAAAA' http://127.0.0.1:3213/ready
+          for port in 5432 6379; do
+            timeout 5 bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}"
+          done
+      - name: Verify migration and seed re-entry
+        run: |
+          docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.local-durable.yml run --rm migrate node apps/local-ops/dist/index.js migrate status
+          docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.local-durable.yml run --rm seed
+      - name: Exercise signed ingress, asynchronous reply, and callback idempotency
+        run: >-
+          docker compose
+          -f infra/compose/docker-compose.yml
+          -f infra/compose/docker-compose.local-durable.yml
+          --profile smoke run --rm smoke
+      - name: Restart application processes and exercise the retained state again
+        run: |
+          docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.local-durable.yml restart api worker
+          docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.local-durable.yml up -d --wait api worker mock-channel gateway
+          docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.local-durable.yml --profile smoke run --rm smoke
+      - name: Report disclosure-safe service logs on failure
+        if: failure()
+        run: >-
+          docker compose
+          -f infra/compose/docker-compose.yml
+          -f infra/compose/docker-compose.local-durable.yml
+          logs --tail=200 api worker mock-channel gateway migrate seed
+      - name: Stop containers without deleting retained volumes
+        if: always()
+        run: >-
+          docker compose
+          -f infra/compose/docker-compose.yml
+          -f infra/compose/docker-compose.local-durable.yml
+          down --remove-orphans
