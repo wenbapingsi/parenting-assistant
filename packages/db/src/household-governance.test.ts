@@ -23,6 +23,7 @@ import {
 } from './index.js';
 
 const HOUSEHOLD_ID = opaqueId<HouseholdRecord['id']>('00000000-0000-7000-8000-000000000001');
+const OTHER_HOUSEHOLD_ID = opaqueId<HouseholdRecord['id']>('00000000-0000-7000-8000-000000000011');
 const MEMBER_ID = opaqueId<ChannelIdentityBinding['memberId']>(
   '00000000-0000-7000-8000-000000000002',
 );
@@ -295,6 +296,20 @@ describe('PostgreSQL household governance repository', () => {
     expect(
       db.calls.flatMap((call) => call.values).filter((value) => typeof value === 'string'),
     ).not.toContain(initialization.payloadFingerprint);
+    expect(
+      db.calls.find(
+        (call) =>
+          call.text.includes('FROM household_initializations AS initialization') &&
+          call.text.includes('JOIN households AS household'),
+      )?.text,
+    ).toContain("household.status = 'active'");
+    expect(
+      db.calls.find(
+        (call) =>
+          call.text.includes('FROM household_initializations AS initialization') &&
+          call.text.includes('JOIN households AS household'),
+      )?.text,
+    ).toContain('FOR UPDATE OF initialization, household');
 
     if (stored === undefined) throw new Error('Initialization test row was not stored');
     for (const [column, substitutedId] of [
@@ -311,6 +326,37 @@ describe('PostgreSQL household governance repository', () => {
       ).rejects.toBeInstanceOf(FieldProtectionIntegrityError);
       stored[column] = originalId;
     }
+  });
+
+  it('does not replay initialization coordinates after household stop-use', async () => {
+    const db = new HandlerQueryable((text) => {
+      if (text.includes('SELECT household_id') && text.includes('household_initializations')) {
+        return queryResult([{ household_id: HOUSEHOLD_ID }], 1);
+      }
+      if (text.includes("set_config('app.household_id'")) {
+        return queryResult([{ household_id: HOUSEHOLD_ID }], 1);
+      }
+      if (text.includes('FROM household_initializations AS initialization')) {
+        expect(text).toContain("household.status = 'active'");
+        expect(text).toContain('FOR UPDATE OF initialization, household');
+        return queryResult([], 0);
+      }
+      throw new Error(`Unexpected SQL in inactive initialization test: ${text}`);
+    });
+    const repository = new PgHouseholdGovernanceRepository({
+      transactionPort: new DirectTransactionPort(db),
+      fieldProtector: new TestFieldProtector(),
+    });
+
+    await expect(
+      repository.transaction((transaction) =>
+        transaction.findInitialization('test-primary-household'),
+      ),
+    ).rejects.toEqual(
+      new HouseholdGovernanceRepositoryConflictError(
+        'Household initialization is no longer active',
+      ),
+    );
   });
 
   it('maps PostgreSQL constraint conflicts to the domain repository conflict', async () => {
@@ -350,13 +396,87 @@ describe('PostgreSQL household governance repository', () => {
         revokedAt: new Date('2026-08-14T05:05:00.000Z'),
       }),
     );
-    expect(db.calls).toHaveLength(1);
-    expect(db.calls[0]?.text).toContain('household_id = $1');
-    expect(db.calls[0]?.text).toContain('user_id = $2');
-    expect(db.calls[0]?.text).toContain('version = $8');
-    expect(db.calls[0]?.values[0]).toBe(HOUSEHOLD_ID);
-    expect(db.calls[0]?.values[1]).toBe(MEMBER_ID);
-    expect(db.calls[0]?.values[7]).toBe(1);
+    const scope = db.calls.find((call) => call.text.includes("set_config('app.household_id'"));
+    const write = db.calls.find((call) => call.text.includes('UPDATE household_memberships'));
+    expect(scope?.values).toEqual([HOUSEHOLD_ID]);
+    expect(write?.text).toContain('household_id = $1');
+    expect(write?.text).toContain('user_id = $2');
+    expect(write?.text).toContain('version = $8');
+    expect(write?.values[0]).toBe(HOUSEHOLD_ID);
+    expect(write?.values[1]).toBe(MEMBER_ID);
+    expect(write?.values[7]).toBe(1);
+  });
+
+  it('rejects an attempt to cross household scope inside one governance transaction', async () => {
+    const db = new HandlerQueryable(() => queryResult([], 1));
+    const repository = new PgHouseholdGovernanceRepository({
+      transactionPort: new DirectTransactionPort(db),
+      fieldProtector: new TestFieldProtector(),
+    });
+
+    await expect(
+      repository.transaction(async (transaction) => {
+        await transaction.saveMembership({
+          householdId: HOUSEHOLD_ID,
+          memberId: MEMBER_ID,
+          roles: ['caregiver'],
+          status: 'active',
+          relationship: 'other_caregiver',
+          version: 2,
+          createdAt: CREATED_AT,
+        });
+        await transaction.listAudits(OTHER_HOUSEHOLD_ID);
+      }),
+    ).rejects.toEqual(
+      new HouseholdGovernanceRepositoryConflictError(
+        'Governance transaction cannot cross household scope',
+      ),
+    );
+
+    expect(
+      db.calls.filter((call) => call.text.includes("set_config('app.household_id'")),
+    ).toHaveLength(1);
+    expect(db.calls.some((call) => call.text.includes('FROM audit_events'))).toBe(false);
+  });
+
+  it('reserves the first household scope before concurrent governance operations can race it', async () => {
+    const db = new HandlerQueryable(() => queryResult([], 1));
+    const repository = new PgHouseholdGovernanceRepository({
+      transactionPort: new DirectTransactionPort(db),
+      fieldProtector: new TestFieldProtector(),
+    });
+    const membership = (householdId: HouseholdRecord['id']) => ({
+      householdId,
+      memberId: MEMBER_ID,
+      roles: ['caregiver'] as const,
+      status: 'active' as const,
+      relationship: 'other_caregiver' as const,
+      version: 2,
+      createdAt: CREATED_AT,
+    });
+
+    const results = await repository.transaction((transaction) =>
+      Promise.allSettled([
+        transaction.saveMembership(membership(HOUSEHOLD_ID)),
+        transaction.saveMembership(membership(OTHER_HOUSEHOLD_ID)),
+      ]),
+    );
+
+    expect(results[0]).toMatchObject({ status: 'fulfilled' });
+    expect(results[1]).toEqual({
+      status: 'rejected',
+      reason: new HouseholdGovernanceRepositoryConflictError(
+        'Governance transaction cannot cross household scope',
+      ),
+    });
+    const scopeCalls = db.calls.filter((call) =>
+      call.text.includes("set_config('app.household_id'"),
+    );
+    const writes = db.calls.filter((call) => call.text.includes('UPDATE household_memberships'));
+    expect(scopeCalls).toHaveLength(1);
+    expect(scopeCalls[0]?.values).toEqual([HOUSEHOLD_ID]);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.values[0]).toBe(HOUSEHOLD_ID);
   });
 
   it('locks invitations and authorization coordinates before consuming credentials', async () => {
@@ -364,6 +484,16 @@ describe('PostgreSQL household governance repository', () => {
     const sessionId = '00000000-0000-7000-8000-000000000021';
     const invitationId = '00000000-0000-7000-8000-000000000022';
     const db = new HandlerQueryable((text) => {
+      if (
+        text.includes('SELECT id, household_id') &&
+        text.includes('FROM household_invitations') &&
+        !text.includes('AS invitation')
+      ) {
+        return queryResult([{ id: invitationId, household_id: HOUSEHOLD_ID }], 1);
+      }
+      if (text.includes('SELECT household.id') && text.includes('FROM households AS household')) {
+        return queryResult([{ id: HOUSEHOLD_ID }], 1);
+      }
       if (text.includes('FROM household_invitations AS invitation')) {
         return queryResult(
           [
@@ -453,9 +583,12 @@ describe('PostgreSQL household governance repository', () => {
     });
 
     const sql = db.calls.map((call) => call.text);
-    expect(sql.find((statement) => statement.includes('FROM household_invitations'))).toContain(
-      'FOR UPDATE OF invitation',
-    );
+    expect(
+      sql.find((statement) => statement.includes('FROM household_invitations AS invitation')),
+    ).toContain('FOR UPDATE OF invitation');
+    expect(
+      sql.find((statement) => statement.includes('FROM household_invitations AS invitation')),
+    ).toContain("household.status = 'active'");
     expect(sql.find((statement) => statement.includes('FROM login_handoffs AS handoff'))).toContain(
       'FOR UPDATE OF handoff',
     );
@@ -465,6 +598,21 @@ describe('PostgreSQL household governance repository', () => {
     const handoffLocator = sql.findIndex((statement) =>
       statement.includes('FROM login_handoffs\n'),
     );
+    const invitationLocator = sql.findIndex(
+      (statement) =>
+        statement.includes('FROM household_invitations') && !statement.includes('AS invitation'),
+    );
+    const householdScope = sql.findIndex((statement) =>
+      statement.includes("set_config('app.household_id'"),
+    );
+    const invitationLock = sql.findIndex((statement) =>
+      statement.includes('FROM household_invitations AS invitation'),
+    );
+    const householdLock = sql.findIndex((statement) => statement.includes('SELECT household.id'));
+    expect(invitationLocator).toBeGreaterThanOrEqual(0);
+    expect(householdScope).toBeGreaterThan(invitationLocator);
+    expect(householdLock).toBeGreaterThan(householdScope);
+    expect(invitationLock).toBeGreaterThan(householdLock);
     const membershipLock = sql.findIndex(
       (statement, index) =>
         index > handoffLocator && statement.includes('FROM household_memberships'),
@@ -478,6 +626,9 @@ describe('PostgreSQL household governance repository', () => {
     );
     expect(handoffLocator).toBeGreaterThanOrEqual(0);
     expect(membershipLock).toBeGreaterThan(handoffLocator);
+    expect(sql[membershipLock]).toContain("household.status = 'active'");
+    expect(sql[membershipLock]).toContain("membership.status = 'active'");
+    expect(sql[membershipLock]).toContain('FOR UPDATE OF household, membership');
     expect(bindingLock).toBeGreaterThan(membershipLock);
     expect(handoffLock).toBeGreaterThan(bindingLock);
   });
@@ -767,6 +918,9 @@ class HandlerQueryable implements Queryable {
     values: readonly unknown[] = [],
   ): Promise<QueryResult<Row>> {
     this.calls.push({ text, values });
+    if (text.includes("set_config('app.household_id'")) {
+      return queryResult([{ set_config: values[0] }], 1) as QueryResult<Row>;
+    }
     return this.handler(text, values) as QueryResult<Row>;
   }
 }

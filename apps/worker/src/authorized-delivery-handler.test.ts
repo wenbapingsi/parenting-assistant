@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import type { ChannelAdapter, ChannelCapabilities } from '@parenting-assistant/channels';
 import {
   IdempotentOutboxConsumer,
+  type HouseholdTransactionPort,
   type JsonObject,
   type PgOutboundDeliveryRepository,
   type Queryable,
@@ -91,43 +92,50 @@ function transactionHarness() {
   const payload = Object.freeze({ outboundMessageId: OUTBOUND_MESSAGE_ID });
   let receiptCommitted = false;
   const signals: Array<AbortSignal | undefined> = [];
-  const transactions: TransactionPort = {
-    async withTransaction(operation, signal) {
-      signals.push(signal);
-      let stagedReceipt = receiptCommitted;
-      const transaction = {
-        query: vi.fn(async (sql: string) => {
-          if (sql.includes('FROM outbox_events')) {
-            return {
-              rows: [
-                {
-                  id: OUTBOX_EVENT_ID,
-                  household_id: HOUSEHOLD_ID,
-                  queue_name: OUTBOUND_DELIVERY_QUEUE,
-                  event_name: OUTBOUND_MESSAGE_REQUESTED_EVENT,
-                  aggregate_type: 'outbound_message',
-                  aggregate_id: OUTBOUND_MESSAGE_ID,
-                  payload,
-                  payload_fingerprint: createHash('sha256')
-                    .update(canonicalJson(payload))
-                    .digest('hex'),
-                  status: 'published',
-                },
-              ],
-              rowCount: 1,
-            };
-          }
-          if (sql.includes('INSERT INTO outbox_consumptions')) {
-            if (stagedReceipt) return { rows: [], rowCount: 0 };
-            stagedReceipt = true;
-            return { rows: [], rowCount: 1 };
-          }
+  const execute = async <T>(
+    operation: (transaction: Queryable) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    signals.push(signal);
+    let stagedReceipt = receiptCommitted;
+    const transaction = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('FROM outbox_events')) {
+          return {
+            rows: [
+              {
+                id: OUTBOX_EVENT_ID,
+                household_id: HOUSEHOLD_ID,
+                queue_name: OUTBOUND_DELIVERY_QUEUE,
+                event_name: OUTBOUND_MESSAGE_REQUESTED_EVENT,
+                aggregate_type: 'outbound_message',
+                aggregate_id: OUTBOUND_MESSAGE_ID,
+                payload,
+                payload_fingerprint: createHash('sha256')
+                  .update(canonicalJson(payload))
+                  .digest('hex'),
+                status: 'published',
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes('INSERT INTO outbox_consumptions')) {
+          if (stagedReceipt) return { rows: [], rowCount: 0 };
+          stagedReceipt = true;
           return { rows: [], rowCount: 1 };
-        }),
-      } as unknown as Queryable;
-      const result = await operation(transaction);
-      receiptCommitted = stagedReceipt;
-      return result;
+        }
+        return { rows: [], rowCount: 1 };
+      }),
+    } as unknown as Queryable;
+    const result = await operation(transaction);
+    receiptCommitted = stagedReceipt;
+    return result;
+  };
+  const transactions: HouseholdTransactionPort & TransactionPort = {
+    withTransaction: execute,
+    async withHouseholdTransaction(_householdId, operation, options = {}) {
+      return execute(operation, options.signal);
     },
   };
   return {

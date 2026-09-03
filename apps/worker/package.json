@@ -18,6 +18,18 @@
       "types": "./dist/persistent-conversation-processor.d.ts",
       "default": "./dist/persistent-conversation-processor.js"
     },
+    "./persistent-synthetic-generation-processor": {
+      "types": "./dist/persistent-synthetic-generation-processor.d.ts",
+      "default": "./dist/persistent-synthetic-generation-processor.js"
+    },
+    "./durable-synthetic-generation-handler": {
+      "types": "./dist/durable-synthetic-generation-handler.d.ts",
+      "default": "./dist/durable-synthetic-generation-handler.js"
+    },
+    "./openai-synthetic-smoke": {
+      "types": "./dist/openai-synthetic-smoke.d.ts",
+      "default": "./dist/openai-synthetic-smoke.js"
+    },
     "./authorized-delivery-handler": {
       "types": "./dist/authorized-delivery-handler.d.ts",
       "default": "./dist/authorized-delivery-handler.js"
@@ -47,6 +59,7 @@
     "@parenting-assistant/contracts": "0.1.0",
     "@parenting-assistant/db": "0.1.0",
     "@parenting-assistant/observability": "0.1.0",
+    "@parenting-assistant/providers": "0.1.0",
     "@parenting-assistant/queue": "0.1.0",
     "@parenting-assistant/safety": "0.1.0",
     "@parenting-assistant/testkit": "0.1.0"

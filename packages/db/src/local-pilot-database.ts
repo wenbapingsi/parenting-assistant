@@ -1,0 +1,3907 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+import type { QueryResult, QueryResultRow } from 'pg';
+
+import { OPAQUE_ID_PATTERN } from '@parenting-assistant/contracts';
+
+import type {
+  IsolatedPrincipalTransactionPort,
+  PrincipalTransactionOptions,
+  PrincipalTransactionPort,
+  PrincipalTransactionScope,
+  Queryable,
+} from './index.js';
+import {
+  applySqlMigrations,
+  type MigrationClient,
+  type MigrationConnectionProvider,
+} from './sql-migrations.js';
+
+const COORDINATE_KEYS = ['issuerRole', 'maintenanceRole', 'runtimeRole', 'schemaName'] as const;
+const PROVISIONING_DESCRIPTOR_KEYS = ['householdId', 'husbandMemberId', 'wifeMemberId'] as const;
+const DATABASE_IDENTIFIER = /^[a-z][a-z0-9_]{0,62}$/u;
+const PILOT_MIGRATION_DIRECTORY = fileURLToPath(new URL('../pilot-migrations/', import.meta.url));
+const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
+  '0001_local_pilot_rls_contract.up.sql',
+  '0002_local_pilot_deletion_stop_use.up.sql',
+  '0003_local_pilot_purge_restore.up.sql',
+] as const);
+const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
+const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
+const ONE_SHOT_PROVISIONING_CONNECTION = new Error(
+  'Local pilot provisioning connection is one-shot',
+);
+
+const EXPECTED_COLUMNS = Object.freeze([
+  ['local_pilot_deletion_requests', '1', 'request_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_deletion_requests', '2', 'household_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_deletion_requests', '3', 'requested_by_member_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_deletion_requests', '4', 'status', 'text', 'true', null, '', ''],
+  ['local_pilot_deletion_requests', '5', 'stop_use_epoch', 'bigint', 'true', null, '', ''],
+  [
+    'local_pilot_deletion_requests',
+    '6',
+    'stopped_at',
+    'timestamp with time zone',
+    'true',
+    null,
+    '',
+    '',
+  ],
+  ['local_pilot_households', '1', 'id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_households', '2', 'status', 'text', 'true', "'active'::text", '', ''],
+  ['local_pilot_households', '3', 'stop_use_epoch', 'bigint', 'true', '0', '', ''],
+  [
+    'local_pilot_households',
+    '4',
+    'created_at',
+    'timestamp with time zone',
+    'true',
+    'statement_timestamp()',
+    '',
+    '',
+  ],
+  [
+    'local_pilot_households',
+    '5',
+    'updated_at',
+    'timestamp with time zone',
+    'true',
+    'statement_timestamp()',
+    '',
+    '',
+  ],
+  ['local_pilot_login_proofs', '1', 'jti_fingerprint', 'text', 'true', null, '', ''],
+  ['local_pilot_login_proofs', '2', 'household_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_login_proofs', '3', 'member_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_login_proofs', '4', 'member_version', 'integer', 'true', null, '', ''],
+  ['local_pilot_login_proofs', '5', 'purpose', 'text', 'true', null, '', ''],
+  ['local_pilot_login_proofs', '6', 'audience', 'text', 'true', null, '', ''],
+  ['local_pilot_login_proofs', '7', 'issued_at', 'timestamp with time zone', 'true', null, '', ''],
+  ['local_pilot_login_proofs', '8', 'not_before', 'timestamp with time zone', 'true', null, '', ''],
+  ['local_pilot_login_proofs', '9', 'expires_at', 'timestamp with time zone', 'true', null, '', ''],
+  [
+    'local_pilot_login_proofs',
+    '10',
+    'consumed_at',
+    'timestamp with time zone',
+    'false',
+    null,
+    '',
+    '',
+  ],
+  [
+    'local_pilot_login_proofs',
+    '11',
+    'persisted_at',
+    'timestamp with time zone',
+    'true',
+    'statement_timestamp()',
+    '',
+    '',
+  ],
+  ['local_pilot_members', '1', 'id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_members', '2', 'household_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_members', '3', 'relationship', 'text', 'true', null, '', ''],
+  ['local_pilot_members', '4', 'status', 'text', 'true', "'active'::text", '', ''],
+  ['local_pilot_members', '5', 'version', 'integer', 'true', '1', '', ''],
+  ['local_pilot_members', '6', 'revoked_at', 'timestamp with time zone', 'false', null, '', ''],
+  [
+    'local_pilot_members',
+    '7',
+    'created_at',
+    'timestamp with time zone',
+    'true',
+    'statement_timestamp()',
+    '',
+    '',
+  ],
+  [
+    'local_pilot_members',
+    '8',
+    'updated_at',
+    'timestamp with time zone',
+    'true',
+    'statement_timestamp()',
+    '',
+    '',
+  ],
+  ['local_pilot_purge_receipts', '1', 'purge_request_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_purge_receipts', '2', 'household_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_purge_receipts', '3', 'deletion_request_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_purge_receipts', '4', 'requested_by_member_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_purge_receipts', '5', 'stop_use_epoch', 'bigint', 'true', null, '', ''],
+  ['local_pilot_purge_receipts', '6', 'purge_epoch', 'bigint', 'true', null, '', ''],
+  ['local_pilot_purge_receipts', '7', 'watermark_sequence', 'bigint', 'true', null, '', ''],
+  ['local_pilot_purge_receipts', '8', 'status', 'text', 'true', null, '', ''],
+  [
+    'local_pilot_purge_receipts',
+    '9',
+    'stopped_at',
+    'timestamp with time zone',
+    'true',
+    null,
+    '',
+    '',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    '10',
+    'purged_at',
+    'timestamp with time zone',
+    'true',
+    null,
+    '',
+    '',
+  ],
+  ['local_pilot_turns', '1', 'id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_turns', '2', 'household_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_turns', '3', 'member_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_turns', '4', 'visibility', 'text', 'true', "'member_private'::text", '', ''],
+  ['local_pilot_turns', '5', 'request_fingerprint', 'text', 'true', null, '', ''],
+  ['local_pilot_turns', '6', 'request_ciphertext', 'bytea', 'true', null, '', ''],
+  ['local_pilot_turns', '7', 'reply_ciphertext', 'bytea', 'true', null, '', ''],
+  [
+    'local_pilot_turns',
+    '8',
+    'created_at',
+    'timestamp with time zone',
+    'true',
+    'statement_timestamp()',
+    '',
+    '',
+  ],
+  ['schema_migrations', '1', 'name', 'text', 'true', null, '', ''],
+  ['schema_migrations', '2', 'checksum', 'text', 'true', null, '', ''],
+  [
+    'schema_migrations',
+    '3',
+    'applied_at',
+    'timestamp with time zone',
+    'true',
+    'clock_timestamp()',
+    '',
+    '',
+  ],
+] as const);
+
+const EXPECTED_CONSTRAINTS = Object.freeze([
+  [
+    'local_pilot_deletion_requests',
+    'local_pilot_deletion_requests_actor_fk',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id, requested_by_member_id) REFERENCES local_pilot_members(household_id, id)',
+  ],
+  [
+    'local_pilot_deletion_requests',
+    'local_pilot_deletion_requests_epoch_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (stop_use_epoch >= 1 AND stop_use_epoch <= '9223372036854775807'::bigint)",
+  ],
+  [
+    'local_pilot_deletion_requests',
+    'local_pilot_deletion_requests_household_unique',
+    'u',
+    'false',
+    'false',
+    'true',
+    'UNIQUE (household_id)',
+  ],
+  [
+    'local_pilot_deletion_requests',
+    'local_pilot_deletion_requests_id_uuidv7',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (SUBSTRING(request_id::text FROM 15 FOR 1) = '7'::text AND (SUBSTRING(request_id::text FROM 20 FOR 1) = ANY (ARRAY['8'::text, '9'::text, 'a'::text, 'b'::text])))",
+  ],
+  [
+    'local_pilot_deletion_requests',
+    'local_pilot_deletion_requests_pkey',
+    'p',
+    'false',
+    'false',
+    'true',
+    'PRIMARY KEY (request_id)',
+  ],
+  [
+    'local_pilot_deletion_requests',
+    'local_pilot_deletion_requests_status_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (status = 'stop_use_committed'::text)",
+  ],
+  [
+    'local_pilot_households',
+    'local_pilot_households_id_uuidv7',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (SUBSTRING(id::text FROM 15 FOR 1) = '7'::text AND (SUBSTRING(id::text FROM 20 FOR 1) = ANY (ARRAY['8'::text, '9'::text, 'a'::text, 'b'::text])))",
+  ],
+  [
+    'local_pilot_households',
+    'local_pilot_households_pkey',
+    'p',
+    'false',
+    'false',
+    'true',
+    'PRIMARY KEY (id)',
+  ],
+  [
+    'local_pilot_households',
+    'local_pilot_households_status_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (status = ANY (ARRAY['active'::text, 'deleting'::text, 'deleted'::text]))",
+  ],
+  [
+    'local_pilot_households',
+    'local_pilot_households_stop_use_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (status = 'active'::text AND stop_use_epoch = 0 OR (status = ANY (ARRAY['deleting'::text, 'deleted'::text])) AND stop_use_epoch >= 1 AND stop_use_epoch <= '9223372036854775807'::bigint)",
+  ],
+  [
+    'local_pilot_households',
+    'local_pilot_households_time_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (created_at <= updated_at)',
+  ],
+  [
+    'local_pilot_login_proofs',
+    'local_pilot_login_proofs_audience_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (audience ~ '^https://127[.]0[.]0[.]1:[1-9][0-9]{0,4}$'::text AND \"substring\"(audience, '[0-9]+$'::text)::integer >= 1 AND \"substring\"(audience, '[0-9]+$'::text)::integer <= 65535)",
+  ],
+  [
+    'local_pilot_login_proofs',
+    'local_pilot_login_proofs_jti_fingerprint_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (jti_fingerprint ~ '^[a-f0-9]{64}$'::text)",
+  ],
+  [
+    'local_pilot_login_proofs',
+    'local_pilot_login_proofs_member_fk',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id, member_id) REFERENCES local_pilot_members(household_id, id)',
+  ],
+  [
+    'local_pilot_login_proofs',
+    'local_pilot_login_proofs_member_version_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (member_version > 0)',
+  ],
+  [
+    'local_pilot_login_proofs',
+    'local_pilot_login_proofs_pkey',
+    'p',
+    'false',
+    'false',
+    'true',
+    'PRIMARY KEY (jti_fingerprint)',
+  ],
+  [
+    'local_pilot_login_proofs',
+    'local_pilot_login_proofs_purpose_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (purpose = 'local_pilot_login'::text)",
+  ],
+  [
+    'local_pilot_login_proofs',
+    'local_pilot_login_proofs_time_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (issued_at <= not_before AND not_before < expires_at AND expires_at <= (issued_at + '00:15:00'::interval) AND (consumed_at IS NULL OR not_before <= consumed_at AND consumed_at < expires_at))",
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_household_id_fkey',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id) REFERENCES local_pilot_households(id)',
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_household_id_unique',
+    'u',
+    'false',
+    'false',
+    'true',
+    'UNIQUE (household_id, id)',
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_household_relationship_unique',
+    'u',
+    'false',
+    'false',
+    'true',
+    'UNIQUE (household_id, relationship)',
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_id_uuidv7',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (SUBSTRING(id::text FROM 15 FOR 1) = '7'::text AND (SUBSTRING(id::text FROM 20 FOR 1) = ANY (ARRAY['8'::text, '9'::text, 'a'::text, 'b'::text])))",
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_pkey',
+    'p',
+    'false',
+    'false',
+    'true',
+    'PRIMARY KEY (id)',
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_relationship_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (relationship = ANY (ARRAY['husband'::text, 'wife'::text]))",
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_revocation_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (status = 'active'::text AND revoked_at IS NULL OR status = 'revoked'::text AND revoked_at IS NOT NULL)",
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_status_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (status = ANY (ARRAY['active'::text, 'revoked'::text]))",
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_time_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (created_at <= updated_at AND (revoked_at IS NULL OR created_at <= revoked_at))',
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_version_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (version > 0)',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_actor_fk',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id, requested_by_member_id) REFERENCES local_pilot_members(household_id, id)',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_deletion_request_fk',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (deletion_request_id) REFERENCES local_pilot_deletion_requests(request_id)',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_household_unique',
+    'u',
+    'false',
+    'false',
+    'true',
+    'UNIQUE (household_id)',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_pkey',
+    'p',
+    'false',
+    'false',
+    'true',
+    'PRIMARY KEY (purge_request_id)',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_purge_epoch_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (purge_epoch = 1)',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_purge_request_id_uuidv7',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (SUBSTRING(purge_request_id::text FROM 15 FOR 1) = '7'::text AND (SUBSTRING(purge_request_id::text FROM 20 FOR 1) = ANY (ARRAY['8'::text, '9'::text, 'a'::text, 'b'::text])))",
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_status_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (status = 'active_payload_purged'::text)",
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_stop_use_epoch_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (stop_use_epoch = 1)',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_time_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (stopped_at <= purged_at)',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_watermark_sequence_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (watermark_sequence = 2)',
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_id_uuidv7',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (SUBSTRING(id::text FROM 15 FOR 1) = '7'::text AND (SUBSTRING(id::text FROM 20 FOR 1) = ANY (ARRAY['8'::text, '9'::text, 'a'::text, 'b'::text])))",
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_member_fk',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id, member_id) REFERENCES local_pilot_members(household_id, id)',
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_pkey',
+    'p',
+    'false',
+    'false',
+    'true',
+    'PRIMARY KEY (id)',
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_reply_ciphertext_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (octet_length(reply_ciphertext) >= 1 AND octet_length(reply_ciphertext) <= 16384)',
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_request_ciphertext_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (octet_length(request_ciphertext) >= 1 AND octet_length(request_ciphertext) <= 16384)',
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_request_fingerprint_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (request_fingerprint ~ '^[a-f0-9]{64}$'::text)",
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_request_unique',
+    'u',
+    'false',
+    'false',
+    'true',
+    'UNIQUE (household_id, member_id, request_fingerprint)',
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_visibility_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (visibility = 'member_private'::text)",
+  ],
+  [
+    'schema_migrations',
+    'schema_migrations_checksum_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (checksum ~ '^[0-9a-f]{64}$'::text)",
+  ],
+  [
+    'schema_migrations',
+    'schema_migrations_name_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (name ~ '^[0-9]{4}_[a-z0-9]+(_[a-z0-9]+)*\\.up\\.sql$'::text)",
+  ],
+  [
+    'schema_migrations',
+    'schema_migrations_pkey',
+    'p',
+    'false',
+    'false',
+    'true',
+    'PRIMARY KEY (name)',
+  ],
+] as const);
+
+const EXPECTED_INDEXES = Object.freeze([
+  [
+    'local_pilot_deletion_requests',
+    'local_pilot_deletion_requests_household_unique',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_deletion_requests_household_unique ON <schema>.local_pilot_deletion_requests USING btree (household_id)',
+  ],
+  [
+    'local_pilot_deletion_requests',
+    'local_pilot_deletion_requests_pkey',
+    'p',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_deletion_requests_pkey ON <schema>.local_pilot_deletion_requests USING btree (request_id)',
+  ],
+  [
+    'local_pilot_households',
+    'local_pilot_households_pkey',
+    'p',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_households_pkey ON <schema>.local_pilot_households USING btree (id)',
+  ],
+  [
+    'local_pilot_login_proofs',
+    'local_pilot_login_proofs_pkey',
+    'p',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_login_proofs_pkey ON <schema>.local_pilot_login_proofs USING btree (jti_fingerprint)',
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_household_id_unique',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_members_household_id_unique ON <schema>.local_pilot_members USING btree (household_id, id)',
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_household_relationship_unique',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_members_household_relationship_unique ON <schema>.local_pilot_members USING btree (household_id, relationship)',
+  ],
+  [
+    'local_pilot_members',
+    'local_pilot_members_pkey',
+    'p',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_members_pkey ON <schema>.local_pilot_members USING btree (id)',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_household_unique',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_purge_receipts_household_unique ON <schema>.local_pilot_purge_receipts USING btree (household_id)',
+  ],
+  [
+    'local_pilot_purge_receipts',
+    'local_pilot_purge_receipts_pkey',
+    'p',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_purge_receipts_pkey ON <schema>.local_pilot_purge_receipts USING btree (purge_request_id)',
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_member_created_idx',
+    'p',
+    'false',
+    'false',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE INDEX local_pilot_turns_member_created_idx ON <schema>.local_pilot_turns USING btree (household_id, member_id, created_at DESC, id)',
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_pkey',
+    'p',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_turns_pkey ON <schema>.local_pilot_turns USING btree (id)',
+  ],
+  [
+    'local_pilot_turns',
+    'local_pilot_turns_request_unique',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_turns_request_unique ON <schema>.local_pilot_turns USING btree (household_id, member_id, request_fingerprint)',
+  ],
+  [
+    'schema_migrations',
+    'schema_migrations_pkey',
+    'p',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX schema_migrations_pkey ON <schema>.schema_migrations USING btree (name)',
+  ],
+] as const);
+
+const isDeletionCatalogEntry = (entry: readonly unknown[]): boolean =>
+  entry[0] === 'local_pilot_deletion_requests';
+const isPurgeCatalogEntry = (entry: readonly unknown[]): boolean =>
+  entry[0] === 'local_pilot_purge_receipts';
+const STOP_USE_EXPECTED_COLUMNS = Object.freeze(EXPECTED_COLUMNS.filter(notPurgeCatalogEntry));
+const STOP_USE_EXPECTED_CONSTRAINTS = Object.freeze(
+  EXPECTED_CONSTRAINTS.filter(notPurgeCatalogEntry),
+);
+const STOP_USE_EXPECTED_INDEXES = Object.freeze(EXPECTED_INDEXES.filter(notPurgeCatalogEntry));
+const LEGACY_EXPECTED_COLUMNS = Object.freeze(
+  STOP_USE_EXPECTED_COLUMNS.filter(notDeletionCatalogEntry),
+);
+const LEGACY_EXPECTED_CONSTRAINTS = Object.freeze(
+  STOP_USE_EXPECTED_CONSTRAINTS.filter(notDeletionCatalogEntry),
+);
+const LEGACY_EXPECTED_INDEXES = Object.freeze(
+  STOP_USE_EXPECTED_INDEXES.filter(notDeletionCatalogEntry),
+);
+
+function notDeletionCatalogEntry(entry: readonly unknown[]): boolean {
+  return !isDeletionCatalogEntry(entry);
+}
+
+function notPurgeCatalogEntry(entry: readonly unknown[]): boolean {
+  return !isPurgeCatalogEntry(entry);
+}
+
+export type LocalPilotDatabaseCoordinates = Readonly<{
+  issuerRole: string;
+  maintenanceRole: string;
+  runtimeRole: string;
+  schemaName: string;
+}>;
+
+export type LocalPilotProvisioningDescriptor = Readonly<{
+  householdId: string;
+  husbandMemberId: string;
+  wifeMemberId: string;
+}>;
+
+export type LocalPilotProvisioningResult = Readonly<{
+  state: 'created';
+  householdId: string;
+  husbandMemberId: string;
+  wifeMemberId: string;
+}>;
+
+export class LocalPilotMigrationError extends Error {
+  readonly code = 'LOCAL_PILOT_MIGRATION_FAILED';
+
+  constructor() {
+    super('Local pilot database migration failed');
+    this.name = 'LocalPilotMigrationError';
+  }
+}
+
+export class LocalPilotRuntimeAttestationError extends Error {
+  readonly code = 'LOCAL_PILOT_RUNTIME_ATTESTATION_FAILED';
+
+  constructor() {
+    super('Local pilot runtime database attestation failed');
+    this.name = 'LocalPilotRuntimeAttestationError';
+  }
+}
+
+export class LocalPilotIssuerAttestationError extends Error {
+  readonly code = 'LOCAL_PILOT_ISSUER_ATTESTATION_FAILED';
+
+  constructor() {
+    super('Local pilot issuer database attestation failed');
+    this.name = 'LocalPilotIssuerAttestationError';
+  }
+}
+
+export class LocalPilotMaintenanceCatalogAttestationError extends Error {
+  readonly code = 'LOCAL_PILOT_MAINTENANCE_CATALOG_ATTESTATION_FAILED';
+
+  constructor() {
+    super('Local pilot maintenance catalog attestation failed');
+    this.name = 'LocalPilotMaintenanceCatalogAttestationError';
+  }
+}
+
+export class LocalPilotProvisioningError extends Error {
+  readonly code = 'LOCAL_PILOT_PROVISIONING_FAILED';
+
+  constructor() {
+    super('Local pilot household provisioning failed');
+    this.name = 'LocalPilotProvisioningError';
+  }
+}
+
+/**
+ * Applies only the standalone pilot migration set. The first SQL on the one
+ * acquired client binds the dedicated schema and both externally provisioned
+ * service roles; ledger and advisory-lock SQL cannot run before that binding.
+ */
+export async function applyLocalPilotSqlMigrations(
+  provider: MigrationConnectionProvider,
+  coordinates: LocalPilotDatabaseCoordinates,
+): Promise<readonly string[]> {
+  try {
+    const normalized = normalizeCoordinates(coordinates);
+    const boundProvider = new BoundLocalPilotMigrationProvider(provider, normalized);
+    return Object.freeze(await applySqlMigrations(boundProvider, PILOT_MIGRATION_DIRECTORY));
+  } catch {
+    throw new LocalPilotMigrationError();
+  }
+}
+
+/**
+ * Creates the complete authority root for the future standalone local pilot.
+ *
+ * This is an offline migrator-only primitive, not an application entrypoint or
+ * authenticator. It accepts no names, proofs, credentials, text, third member,
+ * channel, provider, or session state. The exact installed contract must live
+ * in an otherwise empty dedicated database. Any pre-existing pilot row is a
+ * fixed failure and is never adopted, overwritten, deleted, or replayed.
+ */
+export async function provisionLocalPilotHousehold(
+  provider: MigrationConnectionProvider,
+  coordinates: LocalPilotDatabaseCoordinates,
+  descriptor: LocalPilotProvisioningDescriptor,
+): Promise<LocalPilotProvisioningResult> {
+  let client: MigrationClient | undefined;
+  let transactionOpen = false;
+  let commitStarted = false;
+  let failure = false;
+  let result: LocalPilotProvisioningResult | undefined;
+
+  try {
+    const normalizedCoordinates = normalizeCoordinates(coordinates);
+    const normalizedDescriptor = normalizeProvisioningDescriptor(descriptor);
+    client = await provider.connect();
+    await bindMigrationSession(client, normalizedCoordinates);
+    await assertInstalledSchemaContract(client, normalizedCoordinates);
+    await assertExactPilotMigrationLedger(client);
+
+    await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+    transactionOpen = true;
+    await client.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1))`, [
+      PROVISIONING_LOCK,
+    ]);
+    await client.query(
+      `LOCK TABLE
+         local_pilot_households,
+         local_pilot_members,
+         local_pilot_login_proofs,
+         local_pilot_turns,
+         local_pilot_deletion_requests,
+         local_pilot_purge_receipts
+       IN ACCESS EXCLUSIVE MODE`,
+    );
+    await assertInstalledSchemaContract(client, normalizedCoordinates);
+    await assertExactPilotMigrationLedger(client);
+    await assertIndependentPilotDatabase(client, normalizedCoordinates.schemaName);
+
+    // FORCE RLS correctly applies to the owner. Exclusive table locks make the
+    // temporary owner-visibility window unobservable; rollback restores every
+    // flag atomically if any emptiness or integrity check fails.
+    await setPilotForceRls(client, false);
+    await assertEmptyPilotAuthority(client);
+    await setPilotForceRls(client, true);
+
+    const householdInsert = await client.query(
+      `INSERT INTO local_pilot_households (id)
+       VALUES ($1)`,
+      [normalizedDescriptor.householdId],
+    );
+    if (householdInsert.command !== 'INSERT' || householdInsert.rowCount !== 1) {
+      throw UNSAFE_CONNECTION;
+    }
+    const memberInsert = await client.query(
+      `INSERT INTO local_pilot_members (id, household_id, relationship)
+       VALUES
+         ($1, $2, 'husband'),
+         ($3, $2, 'wife')`,
+      [
+        normalizedDescriptor.husbandMemberId,
+        normalizedDescriptor.householdId,
+        normalizedDescriptor.wifeMemberId,
+      ],
+    );
+    if (memberInsert.command !== 'INSERT' || memberInsert.rowCount !== 2) {
+      throw UNSAFE_CONNECTION;
+    }
+
+    await setPilotForceRls(client, false);
+    await assertExactProvisionedAuthority(client, normalizedDescriptor);
+    await setPilotForceRls(client, true);
+    await assertInstalledSchemaContract(client, normalizedCoordinates);
+    await assertExactPilotMigrationLedger(client);
+    await assertIndependentPilotDatabase(client, normalizedCoordinates.schemaName);
+
+    commitStarted = true;
+    transactionOpen = false;
+    const committed = await client.query('COMMIT');
+    if (committed.command !== 'COMMIT') throw UNSAFE_CONNECTION;
+    result = Object.freeze({ state: 'created' as const, ...normalizedDescriptor });
+  } catch {
+    failure = true;
+    if (client !== undefined && transactionOpen && !commitStarted) {
+      try {
+        const rolledBack = await client.query('ROLLBACK');
+        if (rolledBack.command !== 'ROLLBACK') failure = true;
+      } catch {
+        failure = true;
+      }
+    }
+  }
+
+  if (client !== undefined) {
+    try {
+      await client.release(ONE_SHOT_PROVISIONING_CONNECTION);
+    } catch {
+      failure = true;
+    }
+  }
+  if (failure || result === undefined) throw new LocalPilotProvisioningError();
+  return result;
+}
+
+/**
+ * Read-only startup proof for a connection authenticated directly as the
+ * candidate runtime role. It never SET ROLEs, changes search_path, or supplies
+ * principal scope. A successful result is an environment contract, not user
+ * authentication or release approval.
+ */
+export async function assertLocalPilotRuntimeContract(
+  database: Queryable,
+  coordinates: LocalPilotDatabaseCoordinates,
+): Promise<void> {
+  try {
+    const normalized = normalizeCoordinates(coordinates);
+    const result = await database.query<{ contract_ok: boolean }>(
+      runtimeAttestationSql(),
+      runtimeAttestationValues(normalized, true),
+    );
+    if (result.rows.length !== 1 || result.rows[0]?.contract_ok !== true) failRuntime();
+  } catch {
+    throw new LocalPilotRuntimeAttestationError();
+  }
+}
+
+/** Read-only exact-catalog proof for the separately credentialed offline issuer. */
+export async function assertLocalPilotIssuerContract(
+  database: Queryable,
+  coordinates: LocalPilotDatabaseCoordinates,
+): Promise<void> {
+  try {
+    const normalized = normalizeCoordinates(coordinates);
+    const catalog = await database.query<{ contract_ok: boolean }>(
+      runtimeAttestationSql(),
+      runtimeAttestationValues(normalized, false),
+    );
+    if (catalog.rows.length !== 1 || catalog.rows[0]?.contract_ok !== true) {
+      throw UNSAFE_CONNECTION;
+    }
+    const identity = await database.query<{ identity_ok: boolean }>(
+      `SELECT current_user = session_user
+              AND current_user = $1
+              AND pg_catalog.current_setting('role') = 'none'
+              AND pg_catalog.current_setting('search_path') = pg_catalog.quote_ident($2)
+              AND pg_catalog.current_schemas(false)::text[] = ARRAY[$2]::text[]
+              AND NULLIF(pg_catalog.current_setting('app.household_id', true), '') IS NULL
+              AND NULLIF(pg_catalog.current_setting('app.member_id', true), '') IS NULL
+              AS identity_ok`,
+      [normalized.issuerRole, normalized.schemaName],
+    );
+    if (identity.rows.length !== 1 || identity.rows[0]?.identity_ok !== true) {
+      throw UNSAFE_CONNECTION;
+    }
+  } catch {
+    throw new LocalPilotIssuerAttestationError();
+  }
+}
+
+/**
+ * Read-only full-catalog proof for the direct recovery-only maintenance login.
+ * The destructive routine caller performs its separate exact session-user
+ * check in the same transaction immediately after this proof.
+ */
+export async function assertLocalPilotMaintenanceCatalogContract(
+  database: Queryable,
+  coordinates: LocalPilotDatabaseCoordinates,
+): Promise<void> {
+  try {
+    const normalized = normalizeCoordinates(coordinates);
+    const catalog = await database.query<{ contract_ok: boolean }>(
+      runtimeAttestationSql(),
+      runtimeAttestationValues(normalized, false),
+    );
+    if (catalog.rows.length !== 1 || catalog.rows[0]?.contract_ok !== true) {
+      throw UNSAFE_CONNECTION;
+    }
+  } catch {
+    throw new LocalPilotMaintenanceCatalogAttestationError();
+  }
+}
+
+/**
+ * Adds a same-transaction runtime-session check to an existing principal
+ * transaction port. The wrapped port establishes transaction-local principal
+ * settings first; this wrapper then verifies the same connection before the
+ * caller's operation. Neither layer authenticates the supplied principal.
+ */
+export class LocalPilotPrincipalTransactionPort implements PrincipalTransactionPort {
+  readonly #coordinates: LocalPilotDatabaseCoordinates;
+  readonly #transactions: IsolatedPrincipalTransactionPort;
+
+  constructor(
+    transactions: IsolatedPrincipalTransactionPort,
+    coordinates: LocalPilotDatabaseCoordinates,
+  ) {
+    try {
+      if (
+        typeof transactions !== 'object' ||
+        transactions === null ||
+        transactions.connectionDisposition !== 'destroy' ||
+        typeof transactions.withPrincipalTransaction !== 'function'
+      ) {
+        failRuntime();
+      }
+      this.#transactions = transactions;
+      this.#coordinates = normalizeCoordinates(coordinates);
+    } catch {
+      throw new LocalPilotRuntimeAttestationError();
+    }
+  }
+
+  async withPrincipalTransaction<T>(
+    scope: PrincipalTransactionScope,
+    operation: (client: Queryable) => Promise<T>,
+    options: PrincipalTransactionOptions = {},
+  ): Promise<T> {
+    let operationStarted = false;
+    try {
+      return await this.#transactions.withPrincipalTransaction(
+        scope,
+        async (transaction) => {
+          await assertBoundRuntimeSession(transaction, this.#coordinates, scope);
+          options.signal?.throwIfAborted();
+          operationStarted = true;
+          return await operation(transaction);
+        },
+        options,
+      );
+    } catch (error) {
+      if (!operationStarted) throw new LocalPilotRuntimeAttestationError();
+      throw error;
+    }
+  }
+}
+
+class BoundLocalPilotMigrationProvider implements MigrationConnectionProvider {
+  constructor(
+    private readonly provider: MigrationConnectionProvider,
+    private readonly coordinates: LocalPilotDatabaseCoordinates,
+  ) {}
+
+  async connect(): Promise<MigrationClient> {
+    let client: MigrationClient | undefined;
+    try {
+      client = await this.provider.connect();
+      await bindMigrationSession(client, this.coordinates);
+      return new BoundLocalPilotMigrationClient(client, this.coordinates);
+    } catch (error) {
+      if (client !== undefined) {
+        try {
+          await client.release(connectionFailure(error));
+        } catch {
+          // The public caller receives one fixed migration error. A failed
+          // release cannot make this connection reusable.
+        }
+      }
+      throw error;
+    }
+  }
+}
+
+class BoundLocalPilotMigrationClient implements MigrationClient {
+  #released = false;
+
+  constructor(
+    private readonly client: MigrationClient,
+    private readonly coordinates: LocalPilotDatabaseCoordinates,
+  ) {}
+
+  query<R extends QueryResultRow = QueryResultRow>(
+    text: string,
+    values?: readonly unknown[],
+  ): Promise<QueryResult<R>> {
+    return this.client.query<R>(text, values);
+  }
+
+  async release(error?: Error | boolean): Promise<void> {
+    if (this.#released) throw UNSAFE_CONNECTION;
+    this.#released = true;
+    if (error !== undefined) {
+      await this.client.release(error);
+      return;
+    }
+
+    try {
+      await assertInstalledSchemaContract(this.client, this.coordinates);
+      await this.client.query(`RESET app.local_pilot_issuer_role`);
+      await this.client.query(`RESET app.local_pilot_maintenance_role`);
+      await this.client.query(`RESET app.local_pilot_runtime_role`);
+      await this.client.query(`RESET app.local_pilot_schema`);
+      await this.client.query(`SELECT pg_catalog.set_config('search_path', 'pg_catalog', false)`);
+      const verified = await this.client.query<{
+        coordinates_cleared: boolean;
+        neutral_search_path: boolean;
+      }>(
+        `SELECT
+           NULLIF(pg_catalog.current_setting('app.local_pilot_runtime_role', true), '') IS NULL
+             AND NULLIF(pg_catalog.current_setting('app.local_pilot_issuer_role', true), '') IS NULL
+             AND NULLIF(
+               pg_catalog.current_setting('app.local_pilot_maintenance_role', true), ''
+             ) IS NULL
+             AND NULLIF(pg_catalog.current_setting('app.local_pilot_schema', true), '') IS NULL
+             AS coordinates_cleared,
+           pg_catalog.current_schemas(false)::text[] = ARRAY['pg_catalog']::text[]
+             AS neutral_search_path`,
+      );
+      if (
+        verified.rows.length !== 1 ||
+        verified.rows[0]?.coordinates_cleared !== true ||
+        verified.rows[0]?.neutral_search_path !== true
+      ) {
+        throw UNSAFE_CONNECTION;
+      }
+    } catch (cleanupError) {
+      try {
+        await this.client.release(connectionFailure(cleanupError));
+      } catch {
+        // Preserve the cleanup failure; the connection was never released as
+        // reusable by this wrapper.
+      }
+      throw cleanupError;
+    }
+
+    // Migrator connections are intentionally one-shot even after successful
+    // neutralization. This removes any dependence on undocumented session
+    // state or an indeterminate driver cleanup outcome.
+    await this.client.release(UNSAFE_CONNECTION);
+  }
+}
+
+async function assertExactPilotMigrationLedger(client: MigrationClient): Promise<void> {
+  await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS);
+}
+
+async function assertExactStopUsePilotMigrationLedger(client: MigrationClient): Promise<void> {
+  await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 2));
+}
+
+async function assertExactLegacyPilotMigrationLedger(client: MigrationClient): Promise<void> {
+  await assertExactPilotMigrationLedgerNames(client, [PILOT_CONTRACT_MIGRATIONS[0]]);
+}
+
+async function assertExactPilotMigrationLedgerNames(
+  client: MigrationClient,
+  names: readonly string[],
+): Promise<void> {
+  const expected: Array<readonly [string, string]> = [];
+  for (const name of names) {
+    const migration = await readFile(`${PILOT_MIGRATION_DIRECTORY}${name}`, 'utf8');
+    expected.push([name, createHash('sha256').update(migration, 'utf8').digest('hex')]);
+  }
+  const ledger = await client.query<{ ledger_ok: boolean }>(
+    `SELECT COALESCE(
+              pg_catalog.jsonb_agg(
+                pg_catalog.jsonb_build_array(ledger.name, ledger.checksum)
+                ORDER BY ledger.name
+              ),
+              '[]'::jsonb
+            ) = $1::jsonb
+            AND COALESCE(bool_and(ledger.applied_at <= clock_timestamp()), false)
+            AS ledger_ok
+     FROM schema_migrations AS ledger`,
+    [JSON.stringify(expected)],
+  );
+  if (ledger.rows.length !== 1 || ledger.rows[0]?.ledger_ok !== true) {
+    throw UNSAFE_CONNECTION;
+  }
+}
+
+async function assertIndependentPilotDatabase(
+  client: MigrationClient,
+  schemaName: string,
+): Promise<void> {
+  const boundary = await client.query<{ boundary_ok: boolean }>(
+    `WITH target_schema AS (
+       SELECT namespace.oid
+       FROM pg_catalog.pg_namespace AS namespace
+       WHERE namespace.nspname = $1
+     ),
+     public_schema AS (
+       SELECT namespace.oid
+       FROM pg_catalog.pg_namespace AS namespace
+       WHERE namespace.nspname = 'public'
+     )
+     SELECT (
+       current_user = session_user
+       AND pg_catalog.pg_get_userbyid(
+             (SELECT database.datdba
+              FROM pg_catalog.pg_database AS database
+              WHERE database.datname = pg_catalog.current_database())
+           ) = current_user
+       AND (SELECT count(*) FROM target_schema) = 1
+       AND (SELECT count(*) FROM public_schema) = 1
+       AND NOT EXISTS (
+         SELECT 1
+         FROM pg_catalog.pg_namespace AS namespace
+         WHERE namespace.oid <> (SELECT oid FROM target_schema)
+           AND namespace.nspname <> 'public'
+           AND namespace.nspname <> 'information_schema'
+           AND namespace.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM pg_catalog.pg_class AS relation
+         WHERE relation.relnamespace = (SELECT oid FROM public_schema)
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM pg_catalog.pg_proc AS routine
+         WHERE routine.pronamespace = (SELECT oid FROM public_schema)
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM pg_catalog.pg_type AS type_row
+         WHERE type_row.typnamespace = (SELECT oid FROM public_schema)
+       )
+       AND ${noAuxiliarySchemaObjectsSql('(SELECT oid FROM public_schema)')}
+     ) AS boundary_ok`,
+    [schemaName],
+  );
+  if (boundary.rows.length !== 1 || boundary.rows[0]?.boundary_ok !== true) {
+    throw UNSAFE_CONNECTION;
+  }
+}
+
+async function setPilotForceRls(client: MigrationClient, force: boolean): Promise<void> {
+  const action = force ? 'FORCE' : 'NO FORCE';
+  for (const relation of [
+    'local_pilot_households',
+    'local_pilot_members',
+    'local_pilot_login_proofs',
+    'local_pilot_turns',
+    'local_pilot_deletion_requests',
+    'local_pilot_purge_receipts',
+  ] as const) {
+    const altered = await client.query(`ALTER TABLE ${relation} ${action} ROW LEVEL SECURITY`);
+    if (altered.command !== 'ALTER') throw UNSAFE_CONNECTION;
+  }
+}
+
+async function assertEmptyPilotAuthority(client: MigrationClient): Promise<void> {
+  const empty = await client.query<{ empty_boundary: boolean }>(
+    `SELECT
+       NOT EXISTS (SELECT 1 FROM local_pilot_households LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_members LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_login_proofs LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_turns LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_deletion_requests LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_purge_receipts LIMIT 1)
+       AS empty_boundary`,
+  );
+  if (empty.rows.length !== 1 || empty.rows[0]?.empty_boundary !== true) {
+    throw UNSAFE_CONNECTION;
+  }
+}
+
+async function assertExactProvisionedAuthority(
+  client: MigrationClient,
+  descriptor: LocalPilotProvisioningDescriptor,
+): Promise<void> {
+  const exact = await client.query<{ exact_authority: boolean }>(
+    `SELECT
+       (
+         SELECT count(*) = 1
+                AND bool_and(household.id = $1)
+                AND bool_and(household.status = 'active')
+                AND bool_and(household.stop_use_epoch = 0)
+                AND bool_and(household.created_at <= household.updated_at)
+         FROM local_pilot_households AS household
+       )
+       AND (
+         SELECT count(*) = 2
+                AND count(*) FILTER (
+                      WHERE member.id = $2
+                        AND member.household_id = $1
+                        AND member.relationship = 'husband'
+                    ) = 1
+                AND count(*) FILTER (
+                      WHERE member.id = $3
+                        AND member.household_id = $1
+                        AND member.relationship = 'wife'
+                    ) = 1
+                AND bool_and(member.status = 'active')
+                AND bool_and(member.version = 1)
+                AND bool_and(member.revoked_at IS NULL)
+                AND bool_and(member.created_at <= member.updated_at)
+         FROM local_pilot_members AS member
+       )
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_login_proofs LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_turns LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_deletion_requests LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_purge_receipts LIMIT 1)
+       AS exact_authority`,
+    [descriptor.householdId, descriptor.husbandMemberId, descriptor.wifeMemberId],
+  );
+  if (exact.rows.length !== 1 || exact.rows[0]?.exact_authority !== true) {
+    throw UNSAFE_CONNECTION;
+  }
+}
+
+function normalizeProvisioningDescriptor(
+  descriptor: LocalPilotProvisioningDescriptor,
+): LocalPilotProvisioningDescriptor {
+  if (!isExactRecord(descriptor, PROVISIONING_DESCRIPTOR_KEYS)) throw UNSAFE_CONNECTION;
+  const { householdId, husbandMemberId, wifeMemberId } = descriptor;
+  if (
+    typeof householdId !== 'string' ||
+    typeof husbandMemberId !== 'string' ||
+    typeof wifeMemberId !== 'string' ||
+    !OPAQUE_ID_PATTERN.test(householdId) ||
+    !OPAQUE_ID_PATTERN.test(husbandMemberId) ||
+    !OPAQUE_ID_PATTERN.test(wifeMemberId) ||
+    new Set([householdId, husbandMemberId, wifeMemberId]).size !== 3
+  ) {
+    throw UNSAFE_CONNECTION;
+  }
+  return Object.freeze({ householdId, husbandMemberId, wifeMemberId });
+}
+
+async function assertInstalledSchemaContract(
+  client: MigrationClient,
+  coordinates: LocalPilotDatabaseCoordinates,
+): Promise<void> {
+  const result = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false),
+  );
+  if (result.rows.length !== 1 || result.rows[0]?.contract_ok !== true) {
+    throw UNSAFE_CONNECTION;
+  }
+}
+
+async function bindMigrationSession(
+  client: MigrationClient,
+  coordinates: LocalPilotDatabaseCoordinates,
+): Promise<void> {
+  await client.query(
+    `SELECT
+       pg_catalog.set_config('search_path', pg_catalog.quote_ident($1), false),
+       pg_catalog.set_config('app.local_pilot_schema', $1, false),
+       pg_catalog.set_config('app.local_pilot_runtime_role', $2, false),
+       pg_catalog.set_config('app.local_pilot_issuer_role', $3, false),
+       pg_catalog.set_config('app.local_pilot_maintenance_role', $4, false)`,
+    [
+      coordinates.schemaName,
+      coordinates.runtimeRole,
+      coordinates.issuerRole,
+      coordinates.maintenanceRole,
+    ],
+  );
+  const verified = await client.query<{
+    empty_schema_ok: boolean;
+    exact_path: boolean;
+    exact_role: boolean;
+    exact_schema: boolean;
+    ledger_only_schema_ok: boolean;
+    migration_role_ok: boolean;
+    runtime_role_ok: boolean;
+    issuer_role_ok: boolean;
+    maintenance_role_ok: boolean;
+  }>(migrationBootstrapAttestationSql(), [
+    coordinates.schemaName,
+    coordinates.runtimeRole,
+    coordinates.issuerRole,
+    coordinates.maintenanceRole,
+    JSON.stringify(
+      EXPECTED_COLUMNS.filter(([relationName]) => relationName === 'schema_migrations'),
+    ),
+    JSON.stringify(
+      EXPECTED_CONSTRAINTS.filter(([relationName]) => relationName === 'schema_migrations'),
+    ),
+    JSON.stringify(
+      EXPECTED_INDEXES.filter(([relationName]) => relationName === 'schema_migrations'),
+    ),
+  ]);
+  const state = verified.rows[0];
+  if (
+    verified.rows.length !== 1 ||
+    state?.exact_path !== true ||
+    state.exact_schema !== true ||
+    state.exact_role !== true ||
+    state.migration_role_ok !== true ||
+    state.runtime_role_ok !== true ||
+    state.issuer_role_ok !== true ||
+    state.maintenance_role_ok !== true
+  ) {
+    throw UNSAFE_CONNECTION;
+  }
+  if (state.empty_schema_ok || state.ledger_only_schema_ok) return;
+
+  const installed = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'purge'),
+  );
+  if (installed.rows.length === 1 && installed.rows[0]?.contract_ok === true) return;
+
+  const stopUse = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'stop-use'),
+  );
+  if (stopUse.rows.length === 1 && stopUse.rows[0]?.contract_ok === true) {
+    await assertExactStopUsePilotMigrationLedger(client);
+    return;
+  }
+
+  const legacy = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'legacy'),
+  );
+  if (legacy.rows.length !== 1 || legacy.rows[0]?.contract_ok !== true) throw UNSAFE_CONNECTION;
+  await assertExactLegacyPilotMigrationLedger(client);
+}
+
+async function assertBoundRuntimeSession(
+  transaction: Queryable,
+  coordinates: LocalPilotDatabaseCoordinates,
+  scope: PrincipalTransactionScope,
+): Promise<void> {
+  const result = await transaction.query<{ contract_ok: boolean }>(
+    `SELECT
+       current_user = session_user
+       AND current_user = $1
+       AND pg_catalog.current_setting('role') = 'none'
+       AND pg_catalog.current_setting('search_path') = pg_catalog.quote_ident($2)
+       AND pg_catalog.current_schemas(false)::text[] = ARRAY[$2]::text[]
+       AND NULLIF(pg_catalog.current_setting('app.household_id', true), '') = $3
+       AND NULLIF(pg_catalog.current_setting('app.member_id', true), '') = $4
+       AS contract_ok`,
+    [coordinates.runtimeRole, coordinates.schemaName, scope.householdId, scope.memberId],
+  );
+  if (result.rows.length !== 1 || result.rows[0]?.contract_ok !== true) failRuntime();
+}
+
+function migrationBootstrapAttestationSql(): string {
+  return `WITH migration_role AS (
+            SELECT role.*
+            FROM pg_catalog.pg_roles AS role
+            WHERE role.oid = current_user::pg_catalog.regrole
+          ),
+          runtime_role AS (
+            SELECT role.*
+            FROM pg_catalog.pg_roles AS role
+            WHERE role.rolname = $2
+          ),
+          issuer_role AS (
+            SELECT role.*
+            FROM pg_catalog.pg_roles AS role
+            WHERE role.rolname = $3
+          ),
+          maintenance_role AS (
+            SELECT role.*
+            FROM pg_catalog.pg_roles AS role
+            WHERE role.rolname = $4
+          ),
+          target_schema AS (
+            SELECT namespace.*
+            FROM pg_catalog.pg_namespace AS namespace
+            WHERE namespace.nspname = $1
+          ),
+          target_database AS (
+            SELECT database.*
+            FROM pg_catalog.pg_database AS database
+            WHERE database.datname = pg_catalog.current_database()
+          )
+          SELECT
+            pg_catalog.current_setting('search_path') = pg_catalog.quote_ident($1)
+              AND pg_catalog.current_schemas(false)::text[] = ARRAY[$1]::text[]
+              AS exact_path,
+            pg_catalog.current_setting('app.local_pilot_schema', true) = $1
+              AS exact_schema,
+            pg_catalog.current_setting('app.local_pilot_runtime_role', true) = $2
+              AND pg_catalog.current_setting('app.local_pilot_issuer_role', true) = $3
+              AND pg_catalog.current_setting('app.local_pilot_maintenance_role', true) = $4
+              AS exact_role,
+            current_user = session_user
+              AND pg_catalog.current_setting('role') = 'none'
+              AND migration.rolcanlogin
+              AND NOT migration.rolsuper
+              AND NOT migration.rolbypassrls
+              AND NOT migration.rolcreatedb
+              AND NOT migration.rolcreaterole
+              AND NOT migration.rolinherit
+              AND NOT migration.rolreplication
+              AND schema.nspowner = migration.oid
+              AND database.datdba = migration.oid
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_auth_members AS membership
+                WHERE membership.member IN (
+                        migration.oid,
+                        schema.nspowner,
+                        database.datdba,
+                        runtime.oid,
+                        issuer.oid,
+                        maintenance.oid
+                      )
+                   OR membership.roleid IN (
+                        migration.oid,
+                        schema.nspowner,
+                        database.datdba,
+                        runtime.oid,
+                        issuer.oid,
+                        maintenance.oid
+                      )
+              )
+              AS migration_role_ok,
+            runtime.rolcanlogin
+              AND runtime.oid <> migration.oid
+              AND runtime.oid <> issuer.oid
+              AND runtime.oid <> schema.nspowner
+              AND runtime.oid <> database.datdba
+              AND NOT runtime.rolsuper
+              AND NOT runtime.rolbypassrls
+              AND NOT runtime.rolcreatedb
+              AND NOT runtime.rolcreaterole
+              AND NOT runtime.rolinherit
+              AND NOT runtime.rolreplication
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_auth_members AS membership
+                WHERE membership.member = runtime.oid OR membership.roleid = runtime.oid
+              )
+              AND NOT pg_catalog.pg_has_role(runtime.oid, schema.nspowner, 'MEMBER')
+              AND NOT pg_catalog.pg_has_role(runtime.oid, database.datdba, 'MEMBER')
+              AND pg_catalog.has_database_privilege(runtime.oid, database.oid, 'CONNECT')
+              AND NOT pg_catalog.has_database_privilege(runtime.oid, database.oid, 'CREATE')
+              AND NOT pg_catalog.has_database_privilege(runtime.oid, database.oid, 'TEMP')
+              AND NOT pg_catalog.has_schema_privilege(runtime.oid, schema.oid, 'CREATE')
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_parameter_acl AS parameter_acl
+                WHERE pg_catalog.has_parameter_privilege(
+                        runtime.oid,
+                        parameter_acl.parname,
+                        'SET'
+                      )
+                   OR pg_catalog.has_parameter_privilege(
+                        runtime.oid,
+                        parameter_acl.parname,
+                        'ALTER SYSTEM'
+                      )
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_db_role_setting AS role_setting
+                WHERE role_setting.setrole = runtime.oid
+              )
+              AND (
+                SELECT count(*) = 1
+                       AND bool_and(privilege.privilege_type = 'CONNECT')
+                       AND bool_and(NOT privilege.is_grantable)
+                FROM pg_catalog.aclexplode(database.datacl) AS privilege
+                WHERE privilege.grantee = runtime.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.aclexplode(database.datacl) AS privilege
+                WHERE privilege.grantee = 0
+                   OR privilege.grantee NOT IN (
+                        runtime.oid,
+                        issuer.oid,
+                        maintenance.oid,
+                        schema.nspowner,
+                        database.datdba
+                      )
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_namespace AS other_schema
+                WHERE other_schema.oid <> schema.oid
+                  AND other_schema.nspname <> 'pg_catalog'
+                  AND other_schema.nspname <> 'information_schema'
+                  AND other_schema.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+                  AND (
+                    pg_catalog.has_schema_privilege(runtime.oid, other_schema.oid, 'USAGE')
+                    OR pg_catalog.has_schema_privilege(runtime.oid, other_schema.oid, 'CREATE')
+                  )
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class AS relation
+                CROSS JOIN LATERAL pg_catalog.aclexplode(relation.relacl) AS privilege
+                WHERE privilege.grantee = runtime.oid
+                  AND relation.relnamespace <> schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class AS relation
+                JOIN pg_catalog.pg_attribute AS attribute ON attribute.attrelid = relation.oid
+                CROSS JOIN LATERAL pg_catalog.aclexplode(attribute.attacl) AS privilege
+                WHERE privilege.grantee = runtime.oid
+                  AND relation.relnamespace <> schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_proc AS routine
+                CROSS JOIN LATERAL pg_catalog.aclexplode(routine.proacl) AS privilege
+                WHERE privilege.grantee = runtime.oid
+                  AND routine.pronamespace <> schema.oid
+              )
+              AS runtime_role_ok,
+            issuer.rolcanlogin
+              AND issuer.oid <> migration.oid
+              AND issuer.oid <> runtime.oid
+              AND issuer.oid <> schema.nspowner
+              AND issuer.oid <> database.datdba
+              AND NOT issuer.rolsuper
+              AND NOT issuer.rolbypassrls
+              AND NOT issuer.rolcreatedb
+              AND NOT issuer.rolcreaterole
+              AND NOT issuer.rolinherit
+              AND NOT issuer.rolreplication
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_auth_members AS membership
+                WHERE membership.member IN (runtime.oid, issuer.oid)
+                   OR membership.roleid IN (runtime.oid, issuer.oid)
+              )
+              AND NOT pg_catalog.pg_has_role(issuer.oid, schema.nspowner, 'MEMBER')
+              AND NOT pg_catalog.pg_has_role(issuer.oid, database.datdba, 'MEMBER')
+              AND pg_catalog.has_database_privilege(issuer.oid, database.oid, 'CONNECT')
+              AND NOT pg_catalog.has_database_privilege(issuer.oid, database.oid, 'CREATE')
+              AND NOT pg_catalog.has_database_privilege(issuer.oid, database.oid, 'TEMP')
+              AND NOT pg_catalog.has_schema_privilege(issuer.oid, schema.oid, 'CREATE')
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_parameter_acl AS parameter_acl
+                WHERE pg_catalog.has_parameter_privilege(
+                        issuer.oid,
+                        parameter_acl.parname,
+                        'SET'
+                      )
+                   OR pg_catalog.has_parameter_privilege(
+                        issuer.oid,
+                        parameter_acl.parname,
+                        'ALTER SYSTEM'
+                      )
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_db_role_setting AS role_setting
+                WHERE role_setting.setrole = issuer.oid
+              )
+              AND (
+                SELECT count(*) = 1
+                       AND bool_and(privilege.privilege_type = 'CONNECT')
+                       AND bool_and(NOT privilege.is_grantable)
+                FROM pg_catalog.aclexplode(database.datacl) AS privilege
+                WHERE privilege.grantee = issuer.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_namespace AS other_schema
+                WHERE other_schema.oid <> schema.oid
+                  AND other_schema.nspname <> 'pg_catalog'
+                  AND other_schema.nspname <> 'information_schema'
+                  AND other_schema.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+                  AND (
+                    pg_catalog.has_schema_privilege(issuer.oid, other_schema.oid, 'USAGE')
+                    OR pg_catalog.has_schema_privilege(issuer.oid, other_schema.oid, 'CREATE')
+                  )
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class AS relation
+                CROSS JOIN LATERAL pg_catalog.aclexplode(relation.relacl) AS privilege
+                WHERE privilege.grantee = issuer.oid
+                  AND relation.relnamespace <> schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class AS relation
+                JOIN pg_catalog.pg_attribute AS attribute ON attribute.attrelid = relation.oid
+                CROSS JOIN LATERAL pg_catalog.aclexplode(attribute.attacl) AS privilege
+                WHERE privilege.grantee = issuer.oid
+                  AND relation.relnamespace <> schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_proc AS routine
+                CROSS JOIN LATERAL pg_catalog.aclexplode(routine.proacl) AS privilege
+                WHERE privilege.grantee = issuer.oid
+                  AND routine.pronamespace <> schema.oid
+              )
+              AS issuer_role_ok,
+            maintenance.rolcanlogin
+              AND maintenance.oid <> migration.oid
+              AND maintenance.oid <> runtime.oid
+              AND maintenance.oid <> issuer.oid
+              AND maintenance.oid <> schema.nspowner
+              AND maintenance.oid <> database.datdba
+              AND NOT maintenance.rolsuper
+              AND NOT maintenance.rolbypassrls
+              AND NOT maintenance.rolcreatedb
+              AND NOT maintenance.rolcreaterole
+              AND NOT maintenance.rolinherit
+              AND NOT maintenance.rolreplication
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_auth_members AS membership
+                WHERE membership.member = maintenance.oid
+                   OR membership.roleid = maintenance.oid
+              )
+              AND NOT pg_catalog.pg_has_role(maintenance.oid, schema.nspowner, 'MEMBER')
+              AND NOT pg_catalog.pg_has_role(maintenance.oid, database.datdba, 'MEMBER')
+              AND pg_catalog.has_database_privilege(maintenance.oid, database.oid, 'CONNECT')
+              AND NOT pg_catalog.has_database_privilege(maintenance.oid, database.oid, 'CREATE')
+              AND NOT pg_catalog.has_database_privilege(maintenance.oid, database.oid, 'TEMP')
+              AND NOT pg_catalog.has_schema_privilege(maintenance.oid, schema.oid, 'CREATE')
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_parameter_acl AS parameter_acl
+                WHERE pg_catalog.has_parameter_privilege(
+                        maintenance.oid,
+                        parameter_acl.parname,
+                        'SET'
+                      )
+                   OR pg_catalog.has_parameter_privilege(
+                        maintenance.oid,
+                        parameter_acl.parname,
+                        'ALTER SYSTEM'
+                      )
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_db_role_setting AS role_setting
+                WHERE role_setting.setrole = maintenance.oid
+              )
+              AND (
+                SELECT count(*) = 1
+                       AND bool_and(privilege.privilege_type = 'CONNECT')
+                       AND bool_and(NOT privilege.is_grantable)
+                FROM pg_catalog.aclexplode(database.datacl) AS privilege
+                WHERE privilege.grantee = maintenance.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_namespace AS other_schema
+                WHERE other_schema.oid <> schema.oid
+                  AND other_schema.nspname <> 'pg_catalog'
+                  AND other_schema.nspname <> 'information_schema'
+                  AND other_schema.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+                  AND (
+                    pg_catalog.has_schema_privilege(maintenance.oid, other_schema.oid, 'USAGE')
+                    OR pg_catalog.has_schema_privilege(maintenance.oid, other_schema.oid, 'CREATE')
+                  )
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class AS relation
+                CROSS JOIN LATERAL pg_catalog.aclexplode(relation.relacl) AS privilege
+                WHERE privilege.grantee = maintenance.oid
+                  AND relation.relnamespace <> schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class AS relation
+                JOIN pg_catalog.pg_attribute AS attribute ON attribute.attrelid = relation.oid
+                CROSS JOIN LATERAL pg_catalog.aclexplode(attribute.attacl) AS privilege
+                WHERE privilege.grantee = maintenance.oid
+                  AND relation.relnamespace <> schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_proc AS routine
+                CROSS JOIN LATERAL pg_catalog.aclexplode(routine.proacl) AS privilege
+                WHERE privilege.grantee = maintenance.oid
+                  AND routine.pronamespace <> schema.oid
+              )
+              AS maintenance_role_ok,
+            NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_class AS relation
+              WHERE relation.relnamespace = schema.oid
+            )
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_proc AS routine
+                WHERE routine.pronamespace = schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_type AS type_row
+                WHERE type_row.typnamespace = schema.oid
+              )
+              AND ${noAuxiliarySchemaObjectsSql('schema.oid')}
+              AND ${ownerOnlySchemaAclSql('schema.oid', 'schema.nspowner')}
+              AS empty_schema_ok,
+            (
+              SELECT count(*) = 2
+                     AND bool_and(relation.relowner = migration.oid)
+                     AND bool_and(relation.relpersistence = 'p')
+                     AND count(*) FILTER (
+                       WHERE relation.relname = 'schema_migrations'
+                         AND relation.relkind = 'r'
+                         AND NOT relation.relrowsecurity
+                         AND NOT relation.relforcerowsecurity
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE relation.relname = 'schema_migrations_pkey'
+                         AND relation.relkind = 'i'
+                     ) = 1
+              FROM pg_catalog.pg_class AS relation
+              WHERE relation.relnamespace = schema.oid
+            )
+              AND (
+                SELECT count(*) = 2
+                       AND bool_and(type_row.typowner = migration.oid)
+                       AND bool_and(type_row.typname IN (
+                         'schema_migrations', '_schema_migrations'
+                       ))
+                FROM pg_catalog.pg_type AS type_row
+                WHERE type_row.typnamespace = schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_proc AS routine
+                WHERE routine.pronamespace = schema.oid
+              )
+              AND (
+                SELECT COALESCE(
+                         pg_catalog.jsonb_agg(
+                           pg_catalog.jsonb_build_array(
+                             relation.relname,
+                             attribute.attnum::text,
+                             attribute.attname,
+                             pg_catalog.format_type(attribute.atttypid, attribute.atttypmod),
+                             attribute.attnotnull::text,
+                             pg_catalog.pg_get_expr(default_value.adbin, default_value.adrelid),
+                             attribute.attidentity::text,
+                             attribute.attgenerated::text
+                           )
+                           ORDER BY relation.relname, attribute.attnum
+                         ),
+                         '[]'::jsonb
+                       ) = $5::jsonb
+                FROM pg_catalog.pg_class AS relation
+                JOIN pg_catalog.pg_attribute AS attribute ON attribute.attrelid = relation.oid
+                LEFT JOIN pg_catalog.pg_attrdef AS default_value
+                  ON default_value.adrelid = relation.oid
+                 AND default_value.adnum = attribute.attnum
+                WHERE relation.relnamespace = schema.oid
+                  AND relation.relkind = 'r'
+                  AND attribute.attnum > 0
+                  AND NOT attribute.attisdropped
+              )
+              AND (
+                SELECT COALESCE(
+                         pg_catalog.jsonb_agg(
+                           pg_catalog.jsonb_build_array(
+                             relation.relname,
+                             constraint_row.conname,
+                             constraint_row.contype::text,
+                             constraint_row.condeferrable::text,
+                             constraint_row.condeferred::text,
+                             constraint_row.convalidated::text,
+                             pg_catalog.pg_get_constraintdef(constraint_row.oid, true)
+                           )
+                           ORDER BY relation.relname, constraint_row.conname
+                         ),
+                         '[]'::jsonb
+                       ) = $6::jsonb
+                FROM pg_catalog.pg_constraint AS constraint_row
+                JOIN pg_catalog.pg_class AS relation ON relation.oid = constraint_row.conrelid
+                WHERE relation.relnamespace = schema.oid
+              )
+              AND (
+                SELECT COALESCE(
+                         pg_catalog.jsonb_agg(
+                           pg_catalog.jsonb_build_array(
+                             table_relation.relname,
+                             index_relation.relname,
+                             index_relation.relpersistence::text,
+                             index_row.indisprimary::text,
+                             index_row.indisunique::text,
+                             index_row.indisvalid::text,
+                             index_row.indisready::text,
+                             index_row.indislive::text,
+                             index_row.indisexclusion::text,
+                             index_row.indimmediate::text,
+                             index_row.indisclustered::text,
+                             index_row.indisreplident::text,
+                             index_row.indnullsnotdistinct::text,
+                             pg_catalog.replace(
+                               pg_catalog.pg_get_indexdef(index_row.indexrelid),
+                               ' ON ' || pg_catalog.quote_ident($1) || '.',
+                               ' ON <schema>.'
+                             )
+                           )
+                           ORDER BY table_relation.relname, index_relation.relname
+                         ),
+                         '[]'::jsonb
+                       ) = $7::jsonb
+                FROM pg_catalog.pg_index AS index_row
+                JOIN pg_catalog.pg_class AS index_relation
+                  ON index_relation.oid = index_row.indexrelid
+                JOIN pg_catalog.pg_class AS table_relation
+                  ON table_relation.oid = index_row.indrelid
+                WHERE table_relation.relnamespace = schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_trigger AS trigger
+                JOIN pg_catalog.pg_class AS relation ON relation.oid = trigger.tgrelid
+                WHERE relation.relnamespace = schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_rewrite AS rewrite_rule
+                JOIN pg_catalog.pg_class AS relation ON relation.oid = rewrite_rule.ev_class
+                WHERE relation.relnamespace = schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_inherits AS inheritance
+                JOIN pg_catalog.pg_class AS child_relation
+                  ON child_relation.oid = inheritance.inhrelid
+                JOIN pg_catalog.pg_class AS parent_relation
+                  ON parent_relation.oid = inheritance.inhparent
+                WHERE child_relation.relnamespace = schema.oid
+                   OR parent_relation.relnamespace = schema.oid
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_policy AS policy
+                JOIN pg_catalog.pg_class AS relation ON relation.oid = policy.polrelid
+                WHERE relation.relnamespace = schema.oid
+              )
+              AND ${noAuxiliarySchemaObjectsSql('schema.oid')}
+              AND ${ownerOnlySchemaAclSql('schema.oid', 'schema.nspowner')}
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class AS relation
+                CROSS JOIN LATERAL pg_catalog.aclexplode(relation.relacl) AS privilege
+                WHERE relation.relnamespace = schema.oid
+                  AND privilege.grantee <> relation.relowner
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class AS relation
+                JOIN pg_catalog.pg_attribute AS attribute ON attribute.attrelid = relation.oid
+                CROSS JOIN LATERAL pg_catalog.aclexplode(attribute.attacl) AS privilege
+                WHERE relation.relnamespace = schema.oid
+                  AND privilege.grantee <> relation.relowner
+              )
+              AS ledger_only_schema_ok
+          FROM migration_role AS migration
+          CROSS JOIN runtime_role AS runtime
+          CROSS JOIN issuer_role AS issuer
+          CROSS JOIN maintenance_role AS maintenance
+          CROSS JOIN target_schema AS schema
+          CROSS JOIN target_database AS database`;
+}
+
+function noAuxiliarySchemaObjectsSql(schemaOid: string): string {
+  return `NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_collation AS object_row
+            WHERE object_row.collnamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_conversion AS object_row
+            WHERE object_row.connamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_operator AS object_row
+            WHERE object_row.oprnamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_opclass AS object_row
+            WHERE object_row.opcnamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_opfamily AS object_row
+            WHERE object_row.opfnamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_ts_parser AS object_row
+            WHERE object_row.prsnamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_ts_dict AS object_row
+            WHERE object_row.dictnamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_ts_template AS object_row
+            WHERE object_row.tmplnamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_ts_config AS object_row
+            WHERE object_row.cfgnamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_statistic_ext AS object_row
+            WHERE object_row.stxnamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_extension AS object_row
+            WHERE object_row.extnamespace = ${schemaOid}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_default_acl AS object_row
+            WHERE object_row.defaclnamespace = ${schemaOid}
+          )`;
+}
+
+function ownerOnlySchemaAclSql(schemaOid: string, ownerOid: string): string {
+  return `NOT EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_namespace AS namespace
+            CROSS JOIN LATERAL pg_catalog.aclexplode(namespace.nspacl) AS privilege
+            WHERE namespace.oid = ${schemaOid}
+              AND privilege.grantee <> ${ownerOid}
+          )`;
+}
+
+function runtimeAttestationValues(
+  coordinates: LocalPilotDatabaseCoordinates,
+  requireRuntimeIdentity: boolean,
+  contractVersion: 'legacy' | 'stop-use' | 'purge' = 'purge',
+): readonly unknown[] {
+  const hasStopUse = contractVersion !== 'legacy';
+  const hasPurge = contractVersion === 'purge';
+  const expectedColumns = hasPurge
+    ? EXPECTED_COLUMNS
+    : hasStopUse
+      ? STOP_USE_EXPECTED_COLUMNS
+      : LEGACY_EXPECTED_COLUMNS;
+  const expectedConstraints = hasPurge
+    ? EXPECTED_CONSTRAINTS
+    : hasStopUse
+      ? STOP_USE_EXPECTED_CONSTRAINTS
+      : LEGACY_EXPECTED_CONSTRAINTS;
+  const expectedIndexes = hasPurge
+    ? EXPECTED_INDEXES
+    : hasStopUse
+      ? STOP_USE_EXPECTED_INDEXES
+      : LEGACY_EXPECTED_INDEXES;
+  return [
+    coordinates.runtimeRole,
+    coordinates.schemaName,
+    expectedHouseholdPolicyExpression(coordinates.runtimeRole),
+    expectedMemberPolicyExpression(coordinates.runtimeRole),
+    expectedTurnPolicyExpression(coordinates.runtimeRole),
+    expectedPrincipalHelperBody('app.household_id'),
+    expectedPrincipalHelperBody('app.member_id'),
+    JSON.stringify(expectedColumns),
+    JSON.stringify(expectedConstraints),
+    JSON.stringify(expectedIndexes),
+    expectedMigratorHouseholdProvisionExpression(),
+    expectedMigratorMemberProvisionExpression(),
+    requireRuntimeIdentity,
+    coordinates.issuerRole,
+    expectedIssueProofFunctionBody(coordinates.schemaName, coordinates.issuerRole),
+    expectedConsumeProofFunctionBody(coordinates.schemaName, coordinates.runtimeRole),
+    hasStopUse,
+    expectedRequestDeletionFunctionBody(coordinates.schemaName, coordinates.runtimeRole),
+    expectedRejectDeletionReceiptMutationBody(),
+    expectedValidateStopUseTransitionBody(),
+    coordinates.maintenanceRole,
+    hasPurge,
+    expectedApplyPurgeWatermarkFunctionBodySha256(),
+    expectedRejectPurgeReceiptMutationBody(),
+  ];
+}
+
+function expectedIssueProofFunctionBody(schemaName: string, issuerRole: string): string {
+  return compactExpectedSql(`
+    DECLARE inserted_rows integer;
+    issuance_time_value timestamptz := statement_timestamp();
+    BEGIN
+      IF current_user <> pg_catalog.pg_get_userbyid(
+           (SELECT routine.proowner FROM pg_catalog.pg_proc AS routine
+            WHERE routine.oid = '${schemaName}.pa_local_pilot_issue_login_proof(text,uuid,uuid,integer,text,text,timestamp with time zone,timestamp with time zone,timestamp with time zone)'::pg_catalog.regprocedure)
+         ) OR session_user <> '${issuerRole}' THEN RETURN false; END IF;
+      IF p_issued_at < issuance_time_value - interval '30 seconds'
+        OR p_issued_at > issuance_time_value + interval '30 seconds'
+        OR p_not_before > issuance_time_value + interval '30 seconds'
+        OR p_expires_at <= issuance_time_value THEN RETURN false; END IF;
+      PERFORM 1 FROM ${schemaName}.local_pilot_households AS household
+      WHERE household.id = p_household_id AND household.status = 'active' FOR UPDATE;
+      IF NOT FOUND THEN RETURN false; END IF;
+      PERFORM 1 FROM ${schemaName}.local_pilot_members AS member
+      WHERE member.household_id = p_household_id AND member.id = p_member_id
+        AND member.status = 'active' AND member.version = p_member_version FOR UPDATE;
+      IF NOT FOUND THEN RETURN false; END IF;
+      INSERT INTO ${schemaName}.local_pilot_login_proofs
+        (jti_fingerprint, household_id, member_id, member_version, purpose, audience,
+         issued_at, not_before, expires_at)
+      VALUES (p_jti_fingerprint, p_household_id, p_member_id, p_member_version, p_purpose,
+              p_audience, p_issued_at, p_not_before, p_expires_at)
+      ON CONFLICT DO NOTHING;
+      GET DIAGNOSTICS inserted_rows = ROW_COUNT;
+      RETURN inserted_rows = 1;
+    END;
+  `);
+}
+
+function expectedConsumeProofFunctionBody(schemaName: string, runtimeRole: string): string {
+  return compactExpectedSql(`
+    DECLARE consumed_at_value timestamptz := statement_timestamp();
+    BEGIN
+      IF current_user <> pg_catalog.pg_get_userbyid(
+           (SELECT routine.proowner FROM pg_catalog.pg_proc AS routine
+            WHERE routine.oid = '${schemaName}.pa_local_pilot_consume_login_proof(text,uuid,uuid,integer,text,text,timestamp with time zone,timestamp with time zone,timestamp with time zone)'::pg_catalog.regprocedure)
+         ) OR session_user <> '${runtimeRole}' THEN RETURN; END IF;
+      PERFORM 1 FROM ${schemaName}.local_pilot_households AS household
+      WHERE household.id = p_household_id AND household.status = 'active' FOR UPDATE;
+      IF NOT FOUND THEN RETURN; END IF;
+      PERFORM 1 FROM ${schemaName}.local_pilot_members AS member
+      WHERE member.household_id = p_household_id AND member.id = p_member_id
+        AND member.status = 'active' AND member.version = p_member_version FOR UPDATE;
+      IF NOT FOUND THEN RETURN; END IF;
+      RETURN QUERY UPDATE ${schemaName}.local_pilot_login_proofs AS proof
+      SET consumed_at = consumed_at_value
+      WHERE proof.jti_fingerprint = p_jti_fingerprint
+        AND proof.household_id = p_household_id AND proof.member_id = p_member_id
+        AND proof.member_version = p_member_version AND proof.purpose = p_purpose
+        AND proof.audience = p_audience AND proof.issued_at = p_issued_at
+        AND proof.not_before = p_not_before AND proof.expires_at = p_expires_at
+        AND proof.consumed_at IS NULL AND proof.issued_at <= consumed_at_value
+        AND proof.not_before <= consumed_at_value AND consumed_at_value < proof.expires_at
+      RETURNING proof.household_id, proof.member_id, proof.member_version;
+    END;
+  `);
+}
+
+function expectedRequestDeletionFunctionBody(schemaName: string, runtimeRole: string): string {
+  return compactExpectedSql(`
+    DECLARE
+      household_scope uuid := ${schemaName}.pa_local_pilot_current_household_id();
+      member_scope uuid := ${schemaName}.pa_local_pilot_current_member_id();
+      existing_request ${schemaName}.local_pilot_deletion_requests%ROWTYPE;
+      locked_member_count integer;
+      locked_husband_count integer;
+      locked_wife_count integer;
+      actor_husband_count integer;
+      transitioned_epoch bigint;
+      stopped_at_value timestamptz;
+      affected_rows integer;
+    BEGIN
+      IF current_user <> pg_catalog.pg_get_userbyid(
+           (SELECT routine.proowner FROM pg_catalog.pg_proc AS routine
+            WHERE routine.oid = '${schemaName}.pa_local_pilot_request_household_deletion(uuid)'::pg_catalog.regprocedure)
+         ) OR session_user <> '${runtimeRole}'
+           OR pg_catalog.current_setting('role') <> 'none'
+           OR household_scope IS NULL OR member_scope IS NULL
+      THEN RETURN; END IF;
+      SELECT request.* INTO existing_request
+      FROM ${schemaName}.local_pilot_deletion_requests AS request
+      WHERE request.request_id = p_request_id;
+      IF FOUND THEN
+        IF existing_request.household_id <> household_scope THEN
+          RAISE EXCEPTION USING ERRCODE = '23505',
+            MESSAGE = 'local pilot deletion request conflicts with committed stop-use';
+        END IF;
+        IF existing_request.requested_by_member_id <> member_scope THEN RETURN; END IF;
+        RETURN QUERY SELECT existing_request.request_id, existing_request.household_id,
+          existing_request.requested_by_member_id, existing_request.status,
+          existing_request.stop_use_epoch, existing_request.stopped_at, true;
+        RETURN;
+      END IF;
+      SELECT request.* INTO existing_request
+      FROM ${schemaName}.local_pilot_deletion_requests AS request
+      WHERE request.household_id = household_scope;
+      IF FOUND THEN
+        IF existing_request.requested_by_member_id <> member_scope THEN RETURN; END IF;
+        RAISE EXCEPTION USING ERRCODE = '23505',
+          MESSAGE = 'local pilot deletion request conflicts with committed stop-use';
+      END IF;
+      PERFORM 1 FROM ${schemaName}.local_pilot_households AS household
+      WHERE household.id = household_scope AND household.status = 'active'
+        AND household.stop_use_epoch = 0 FOR UPDATE;
+      IF NOT FOUND THEN
+        SELECT request.* INTO existing_request
+        FROM ${schemaName}.local_pilot_deletion_requests AS request
+        WHERE request.request_id = p_request_id;
+        IF FOUND AND existing_request.household_id <> household_scope THEN
+          RAISE EXCEPTION USING ERRCODE = '23505',
+            MESSAGE = 'local pilot deletion request conflicts with committed stop-use';
+        ELSIF FOUND AND existing_request.requested_by_member_id <> member_scope THEN
+          RETURN;
+        ELSIF FOUND THEN
+          RETURN QUERY SELECT existing_request.request_id, existing_request.household_id,
+            existing_request.requested_by_member_id, existing_request.status,
+            existing_request.stop_use_epoch, existing_request.stopped_at, true;
+          RETURN;
+        END IF;
+        SELECT request.* INTO existing_request
+        FROM ${schemaName}.local_pilot_deletion_requests AS request
+        WHERE request.household_id = household_scope;
+        IF FOUND THEN
+          IF existing_request.requested_by_member_id <> member_scope THEN RETURN; END IF;
+          RAISE EXCEPTION USING ERRCODE = '23505',
+            MESSAGE = 'local pilot deletion request conflicts with committed stop-use';
+        END IF;
+        RETURN;
+      END IF;
+      SELECT count(*)::integer,
+        count(*) FILTER (WHERE locked.relationship = 'husband')::integer,
+        count(*) FILTER (WHERE locked.relationship = 'wife')::integer,
+        count(*) FILTER (
+          WHERE locked.id = member_scope AND locked.relationship = 'husband'
+        )::integer
+      INTO locked_member_count, locked_husband_count, locked_wife_count, actor_husband_count
+      FROM (
+        SELECT member.id, member.relationship
+        FROM ${schemaName}.local_pilot_members AS member
+        WHERE member.household_id = household_scope AND member.status = 'active'
+        ORDER BY member.id FOR UPDATE
+      ) AS locked;
+      IF locked_member_count <> 2 OR locked_husband_count <> 1
+        OR locked_wife_count <> 1 OR actor_husband_count <> 1 THEN RETURN; END IF;
+      stopped_at_value := clock_timestamp();
+      UPDATE ${schemaName}.local_pilot_households AS household
+      SET status = 'deleting', stop_use_epoch = household.stop_use_epoch + 1,
+          updated_at = stopped_at_value
+      WHERE household.id = household_scope AND household.status = 'active'
+        AND household.stop_use_epoch = 0;
+      GET DIAGNOSTICS affected_rows = ROW_COUNT;
+      IF affected_rows <> 1 THEN
+        RAISE EXCEPTION USING ERRCODE = '55000',
+          MESSAGE = 'local pilot stop-use transition failed';
+      END IF;
+      transitioned_epoch := 1;
+      INSERT INTO ${schemaName}.local_pilot_deletion_requests
+        (request_id, household_id, requested_by_member_id, status, stop_use_epoch, stopped_at)
+      VALUES (p_request_id, household_scope, member_scope, 'stop_use_committed',
+              transitioned_epoch, stopped_at_value);
+      UPDATE ${schemaName}.local_pilot_members AS member
+      SET status = 'revoked', version = member.version + 1,
+          revoked_at = stopped_at_value, updated_at = stopped_at_value
+      WHERE member.household_id = household_scope AND member.status = 'active';
+      GET DIAGNOSTICS affected_rows = ROW_COUNT;
+      IF affected_rows <> 2 THEN
+        RAISE EXCEPTION USING ERRCODE = '55000',
+          MESSAGE = 'local pilot member revocation failed';
+      END IF;
+      RETURN QUERY SELECT p_request_id, household_scope, member_scope,
+        'stop_use_committed'::text, transitioned_epoch, stopped_at_value, false;
+    END;
+  `);
+}
+
+function expectedRejectDeletionReceiptMutationBody(): string {
+  return compactExpectedSql(`
+    BEGIN
+      RAISE EXCEPTION USING ERRCODE = '55000',
+        MESSAGE = 'local pilot deletion receipt is immutable';
+    END;
+  `);
+}
+
+function expectedApplyPurgeWatermarkFunctionBodySha256(): string {
+  return '6ce4e4b80531568cdfe15d86d720a7bee40eacd27320870931b4fa58a9937485';
+}
+
+function expectedRejectPurgeReceiptMutationBody(): string {
+  return compactExpectedSql(`
+    BEGIN
+      RAISE EXCEPTION USING ERRCODE = '55000',
+        MESSAGE = 'local pilot purge receipt is immutable';
+    END;
+  `);
+}
+
+function expectedValidateStopUseTransitionBody(): string {
+  return compactExpectedSql(`
+    BEGIN
+      IF OLD.status = 'active' THEN
+        IF NEW.status = 'active' AND NEW.stop_use_epoch = 0 THEN RETURN NEW; END IF;
+        IF NEW.status = 'deleting' AND OLD.stop_use_epoch = 0
+          AND NEW.stop_use_epoch = 1 THEN RETURN NEW; END IF;
+      ELSIF OLD.status = 'deleting' AND NEW.status IN ('deleting', 'deleted')
+        AND NEW.stop_use_epoch = OLD.stop_use_epoch THEN RETURN NEW;
+      ELSIF OLD.status = 'deleted' AND NEW.status = 'deleted'
+        AND NEW.stop_use_epoch = OLD.stop_use_epoch THEN RETURN NEW;
+      END IF;
+      RAISE EXCEPTION USING ERRCODE = '55000',
+        MESSAGE = 'local pilot stop-use transition is invalid';
+    END;
+  `);
+}
+
+function compactExpectedSql(sql: string): string {
+  return sql.replaceAll(/\s+/gu, ' ').trim();
+}
+
+function expectedHouseholdPolicyExpression(runtimeRole: string): string {
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (id = pa_local_pilot_current_household_id()) AND (status = 'active'::text) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_households.id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.status = 'active'::text)))))`;
+}
+
+function expectedMemberPolicyExpression(runtimeRole: string): string {
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (id = pa_local_pilot_current_member_id()) AND (status = 'active'::text))`;
+}
+
+function expectedTurnPolicyExpression(runtimeRole: string): string {
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (member_id = pa_local_pilot_current_member_id()) AND (visibility = 'member_private'::text) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_turns.household_id) AND (household.status = 'active'::text)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_turns.household_id) AND (member.id = local_pilot_turns.member_id) AND (member.status = 'active'::text)))))`;
+}
+
+function expectedMigratorHouseholdProvisionExpression(): string {
+  return `((CURRENT_USER = SESSION_USER) AND (status = 'active'::text) AND (stop_use_epoch = 0))`;
+}
+
+function expectedMigratorMemberProvisionExpression(): string {
+  return `((CURRENT_USER = SESSION_USER) AND (relationship = ANY (ARRAY['husband'::text, 'wife'::text])) AND (status = 'active'::text) AND (version = 1) AND (revoked_at IS NULL))`;
+}
+
+function expectedPrincipalHelperBody(setting: 'app.household_id' | 'app.member_id'): string {
+  return `SELECT CASE WHEN configured.scope ~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' THEN configured.scope::uuid ELSE NULL END FROM ( SELECT pg_catalog.current_setting('${setting}', true) AS scope ) AS configured`;
+}
+
+function runtimeAttestationSql(): string {
+  return `WITH runtime_role AS (
+            SELECT role.*
+            FROM pg_catalog.pg_roles AS role
+            WHERE role.rolname = $1
+              AND (
+                NOT $13::boolean
+                OR (
+                  role.oid = current_user::pg_catalog.regrole
+                  AND current_user = session_user
+                )
+              )
+          ),
+          issuer_role AS (
+            SELECT issuer.*
+            FROM pg_catalog.pg_roles AS issuer
+            WHERE issuer.rolname = $14
+          ),
+          maintenance_role AS (
+            SELECT maintenance.*
+            FROM pg_catalog.pg_roles AS maintenance
+            WHERE maintenance.rolname = $21
+          ),
+          target_schema AS (
+            SELECT namespace.*
+            FROM pg_catalog.pg_namespace AS namespace
+            WHERE namespace.nspname = $2
+          ),
+          target_database AS (
+            SELECT database.*
+            FROM pg_catalog.pg_database AS database
+            WHERE database.datname = pg_catalog.current_database()
+          ),
+          owner_role AS (
+            SELECT owner.*
+            FROM pg_catalog.pg_roles AS owner
+            WHERE owner.oid = (SELECT schema.nspowner FROM target_schema AS schema)
+          )
+          SELECT (
+            role.rolcanlogin
+            AND issuer.rolcanlogin
+            AND maintenance.rolcanlogin
+            AND owner.rolcanlogin
+            AND issuer.oid <> role.oid
+            AND maintenance.oid <> role.oid
+            AND maintenance.oid <> issuer.oid
+            AND maintenance.oid <> schema.nspowner
+            AND maintenance.oid <> database.datdba
+            AND issuer.oid <> schema.nspowner
+            AND issuer.oid <> database.datdba
+            AND NOT issuer.rolsuper
+            AND NOT issuer.rolbypassrls
+            AND NOT issuer.rolcreatedb
+            AND NOT issuer.rolcreaterole
+            AND NOT issuer.rolinherit
+            AND NOT issuer.rolreplication
+            AND NOT maintenance.rolsuper
+            AND NOT maintenance.rolbypassrls
+            AND NOT maintenance.rolcreatedb
+            AND NOT maintenance.rolcreaterole
+            AND NOT maintenance.rolinherit
+            AND NOT maintenance.rolreplication
+            AND NOT owner.rolsuper
+            AND NOT owner.rolbypassrls
+            AND NOT owner.rolcreatedb
+            AND NOT owner.rolcreaterole
+            AND NOT owner.rolinherit
+            AND NOT owner.rolreplication
+            AND owner.oid = schema.nspowner
+            AND owner.oid = database.datdba
+            AND NOT role.rolsuper
+            AND NOT role.rolbypassrls
+            AND NOT role.rolcreatedb
+            AND NOT role.rolcreaterole
+            AND NOT role.rolinherit
+            AND NOT role.rolreplication
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_db_role_setting AS role_setting
+              WHERE role_setting.setrole IN (role.oid, issuer.oid, maintenance.oid)
+            )
+            AND pg_catalog.current_setting('role') = 'none'
+            AND pg_catalog.current_setting('search_path') = pg_catalog.quote_ident($2)
+            AND pg_catalog.current_schemas(false)::text[] = ARRAY[$2]::text[]
+            AND NULLIF(pg_catalog.current_setting('app.household_id', true), '') IS NULL
+            AND NULLIF(pg_catalog.current_setting('app.member_id', true), '') IS NULL
+            AND NOT pg_catalog.pg_has_role(role.oid, schema.nspowner, 'MEMBER')
+            AND NOT pg_catalog.pg_has_role(role.oid, database.datdba, 'MEMBER')
+            AND NOT pg_catalog.pg_has_role(issuer.oid, schema.nspowner, 'MEMBER')
+            AND NOT pg_catalog.pg_has_role(issuer.oid, database.datdba, 'MEMBER')
+            AND NOT pg_catalog.pg_has_role(maintenance.oid, schema.nspowner, 'MEMBER')
+            AND NOT pg_catalog.pg_has_role(maintenance.oid, database.datdba, 'MEMBER')
+            AND pg_catalog.has_database_privilege(role.oid, database.oid, 'CONNECT')
+            AND NOT pg_catalog.has_database_privilege(role.oid, database.oid, 'CREATE')
+            AND NOT pg_catalog.has_database_privilege(role.oid, database.oid, 'TEMP')
+            AND NOT pg_catalog.has_schema_privilege(role.oid, schema.oid, 'CREATE')
+            AND pg_catalog.has_database_privilege(issuer.oid, database.oid, 'CONNECT')
+            AND NOT pg_catalog.has_database_privilege(issuer.oid, database.oid, 'CREATE')
+            AND NOT pg_catalog.has_database_privilege(issuer.oid, database.oid, 'TEMP')
+            AND pg_catalog.has_schema_privilege(issuer.oid, schema.oid, 'USAGE')
+            AND NOT pg_catalog.has_schema_privilege(issuer.oid, schema.oid, 'CREATE')
+            AND pg_catalog.has_database_privilege(maintenance.oid, database.oid, 'CONNECT')
+            AND NOT pg_catalog.has_database_privilege(maintenance.oid, database.oid, 'CREATE')
+            AND NOT pg_catalog.has_database_privilege(maintenance.oid, database.oid, 'TEMP')
+            AND pg_catalog.has_schema_privilege(maintenance.oid, schema.oid, 'USAGE') = $22::boolean
+            AND NOT pg_catalog.has_schema_privilege(maintenance.oid, schema.oid, 'CREATE')
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_auth_members AS membership
+              WHERE membership.member IN (
+                      role.oid,
+                      issuer.oid,
+                      maintenance.oid,
+                      owner.oid,
+                      schema.nspowner,
+                      database.datdba
+                    )
+                 OR membership.roleid IN (
+                      role.oid,
+                      issuer.oid,
+                      maintenance.oid,
+                      owner.oid,
+                      schema.nspowner,
+                      database.datdba
+                    )
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_parameter_acl AS parameter_acl
+              WHERE pg_catalog.has_parameter_privilege(role.oid, parameter_acl.parname, 'SET')
+                 OR pg_catalog.has_parameter_privilege(
+                      role.oid,
+                      parameter_acl.parname,
+                      'ALTER SYSTEM'
+                    )
+                 OR pg_catalog.has_parameter_privilege(issuer.oid, parameter_acl.parname, 'SET')
+                 OR pg_catalog.has_parameter_privilege(
+                      issuer.oid,
+                      parameter_acl.parname,
+                      'ALTER SYSTEM'
+                    )
+                 OR pg_catalog.has_parameter_privilege(
+                      maintenance.oid,
+                      parameter_acl.parname,
+                      'SET'
+                    )
+                 OR pg_catalog.has_parameter_privilege(
+                      maintenance.oid,
+                      parameter_acl.parname,
+                      'ALTER SYSTEM'
+                    )
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_namespace AS namespace
+              WHERE namespace.nspowner = maintenance.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_class AS relation
+              WHERE relation.relowner = maintenance.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_proc AS routine
+              WHERE routine.proowner = maintenance.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_type AS type_row
+              WHERE type_row.typowner = maintenance.oid
+            )
+            AND (
+              SELECT count(*) = CASE WHEN $22::boolean THEN 20 WHEN $17::boolean THEN 17 ELSE 14 END
+                     AND bool_and(relation.relowner = schema.nspowner)
+                     AND bool_and(relation.relpersistence = 'p')
+                     AND count(*) FILTER (
+                       WHERE relation.relkind IN ('r', 'p')
+                         AND relation.relname = ANY(ARRAY[
+                           'schema_migrations',
+                           'local_pilot_deletion_requests',
+                           'local_pilot_households',
+                           'local_pilot_login_proofs',
+                           'local_pilot_members',
+                           'local_pilot_purge_receipts',
+                           'local_pilot_turns'
+                         ]::text[])
+                         AND ($17::boolean OR relation.relname <> 'local_pilot_deletion_requests')
+                         AND ($22::boolean OR relation.relname <> 'local_pilot_purge_receipts')
+                     ) = CASE WHEN $22::boolean THEN 7 WHEN $17::boolean THEN 6 ELSE 5 END
+                     AND count(*) FILTER (
+                       WHERE relation.relkind = 'i'
+                         AND relation.relname = ANY(ARRAY[
+                           'schema_migrations_pkey',
+                           'local_pilot_deletion_requests_pkey',
+                           'local_pilot_deletion_requests_household_unique',
+                           'local_pilot_households_pkey',
+                           'local_pilot_login_proofs_pkey',
+                           'local_pilot_members_pkey',
+                           'local_pilot_members_household_id_unique',
+                           'local_pilot_members_household_relationship_unique',
+                           'local_pilot_purge_receipts_pkey',
+                           'local_pilot_purge_receipts_household_unique',
+                           'local_pilot_turns_pkey',
+                           'local_pilot_turns_request_unique',
+                           'local_pilot_turns_member_created_idx'
+                         ]::text[])
+                         AND (
+                           $17::boolean
+                           OR relation.relname NOT IN (
+                             'local_pilot_deletion_requests_pkey',
+                             'local_pilot_deletion_requests_household_unique'
+                           )
+                         )
+                         AND (
+                           $22::boolean
+                           OR relation.relname NOT IN (
+                             'local_pilot_purge_receipts_pkey',
+                             'local_pilot_purge_receipts_household_unique'
+                           )
+                         )
+                     ) = CASE WHEN $22::boolean THEN 13 WHEN $17::boolean THEN 11 ELSE 9 END
+              FROM pg_catalog.pg_class AS relation
+              WHERE relation.relnamespace = schema.oid
+            )
+            AND (
+              SELECT count(*) = CASE WHEN $22::boolean THEN 14 WHEN $17::boolean THEN 12 ELSE 10 END
+                     AND bool_and(type_row.typowner = schema.nspowner)
+                     AND bool_and(type_row.typname = ANY(ARRAY[
+                       'schema_migrations', '_schema_migrations',
+                       'local_pilot_deletion_requests', '_local_pilot_deletion_requests',
+                       'local_pilot_households', '_local_pilot_households',
+                       'local_pilot_login_proofs', '_local_pilot_login_proofs',
+                       'local_pilot_members', '_local_pilot_members',
+                       'local_pilot_purge_receipts', '_local_pilot_purge_receipts',
+                       'local_pilot_turns', '_local_pilot_turns'
+                     ]::text[]))
+                     AND bool_and(
+                       $17::boolean
+                       OR type_row.typname NOT IN (
+                         'local_pilot_deletion_requests', '_local_pilot_deletion_requests'
+                       )
+                     )
+                     AND bool_and(
+                       $22::boolean
+                       OR type_row.typname NOT IN (
+                         'local_pilot_purge_receipts', '_local_pilot_purge_receipts'
+                       )
+                     )
+              FROM pg_catalog.pg_type AS type_row
+              WHERE type_row.typnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_collation AS object_row
+              WHERE object_row.collnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_conversion AS object_row
+              WHERE object_row.connamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_operator AS object_row
+              WHERE object_row.oprnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_opclass AS object_row
+              WHERE object_row.opcnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_opfamily AS object_row
+              WHERE object_row.opfnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_ts_parser AS object_row
+              WHERE object_row.prsnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_ts_dict AS object_row
+              WHERE object_row.dictnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_ts_template AS object_row
+              WHERE object_row.tmplnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_ts_config AS object_row
+              WHERE object_row.cfgnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_statistic_ext AS object_row
+              WHERE object_row.stxnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_extension AS object_row
+              WHERE object_row.extnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_default_acl AS object_row
+              WHERE object_row.defaclnamespace = schema.oid
+            )
+            AND (
+              SELECT COALESCE(
+                       pg_catalog.jsonb_agg(
+                         pg_catalog.jsonb_build_array(
+                           relation.relname,
+                           attribute.attnum::text,
+                           attribute.attname,
+                           pg_catalog.format_type(attribute.atttypid, attribute.atttypmod),
+                           attribute.attnotnull::text,
+                           pg_catalog.pg_get_expr(default_value.adbin, default_value.adrelid),
+                           attribute.attidentity::text,
+                           attribute.attgenerated::text
+                         )
+                         ORDER BY relation.relname, attribute.attnum
+                       ),
+                       '[]'::jsonb
+                     ) = $8::jsonb
+              FROM pg_catalog.pg_class AS relation
+              JOIN pg_catalog.pg_attribute AS attribute ON attribute.attrelid = relation.oid
+              LEFT JOIN pg_catalog.pg_attrdef AS default_value
+                ON default_value.adrelid = relation.oid
+               AND default_value.adnum = attribute.attnum
+              WHERE relation.relnamespace = schema.oid
+                AND relation.relkind = 'r'
+                AND attribute.attnum > 0
+                AND NOT attribute.attisdropped
+            )
+            AND (
+              SELECT COALESCE(
+                       pg_catalog.jsonb_agg(
+                         pg_catalog.jsonb_build_array(
+                           relation.relname,
+                           constraint_row.conname,
+                           constraint_row.contype::text,
+                           constraint_row.condeferrable::text,
+                           constraint_row.condeferred::text,
+                           constraint_row.convalidated::text,
+                           pg_catalog.pg_get_constraintdef(constraint_row.oid, true)
+                         )
+                         ORDER BY relation.relname, constraint_row.conname
+                       ),
+                       '[]'::jsonb
+                     ) = $9::jsonb
+              FROM pg_catalog.pg_constraint AS constraint_row
+              JOIN pg_catalog.pg_class AS relation ON relation.oid = constraint_row.conrelid
+              WHERE relation.relnamespace = schema.oid
+            )
+            AND (
+              SELECT COALESCE(
+                       pg_catalog.jsonb_agg(
+                         pg_catalog.jsonb_build_array(
+                           table_relation.relname,
+                           index_relation.relname,
+                           index_relation.relpersistence::text,
+                           index_row.indisprimary::text,
+                           index_row.indisunique::text,
+                           index_row.indisvalid::text,
+                           index_row.indisready::text,
+                           index_row.indislive::text,
+                           index_row.indisexclusion::text,
+                           index_row.indimmediate::text,
+                           index_row.indisclustered::text,
+                           index_row.indisreplident::text,
+                           index_row.indnullsnotdistinct::text,
+                           pg_catalog.replace(
+                             pg_catalog.pg_get_indexdef(index_row.indexrelid),
+                             ' ON ' || pg_catalog.quote_ident($2) || '.',
+                             ' ON <schema>.'
+                           )
+                         )
+                         ORDER BY table_relation.relname, index_relation.relname
+                       ),
+                       '[]'::jsonb
+                     ) = $10::jsonb
+              FROM pg_catalog.pg_index AS index_row
+              JOIN pg_catalog.pg_class AS index_relation
+                ON index_relation.oid = index_row.indexrelid
+              JOIN pg_catalog.pg_class AS table_relation
+                ON table_relation.oid = index_row.indrelid
+              WHERE table_relation.relnamespace = schema.oid
+            )
+            AND (
+              SELECT count(*) = CASE WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
+                     AND bool_and(relation.relrowsecurity)
+                     AND bool_and(relation.relforcerowsecurity)
+                     AND bool_and(relation.relowner = schema.nspowner)
+              FROM pg_catalog.pg_class AS relation
+              WHERE relation.relnamespace = schema.oid
+                AND relation.relname IN (
+                  'local_pilot_households',
+                  'local_pilot_deletion_requests',
+                  'local_pilot_login_proofs',
+                  'local_pilot_members',
+                  'local_pilot_purge_receipts',
+                  'local_pilot_turns'
+                )
+                AND ($17::boolean OR relation.relname <> 'local_pilot_deletion_requests')
+                AND ($22::boolean OR relation.relname <> 'local_pilot_purge_receipts')
+            )
+            AND (
+              SELECT count(*) = CASE WHEN $22::boolean THEN 9 WHEN $17::boolean THEN 7 ELSE 4 END
+                     AND bool_and(routine.proowner = schema.nspowner)
+                     AND bool_and(routine.prokind = 'f')
+                     AND bool_and(NOT routine.proleakproof)
+                     AND bool_and(routine.proconfig = ARRAY['search_path=pg_catalog']::text[])
+                     AND count(*) FILTER (
+                       WHERE routine.proname = 'pa_local_pilot_current_household_id'
+                         AND NOT routine.prosecdef
+                         AND NOT routine.proisstrict
+                         AND NOT routine.proretset
+                         AND routine.pronargs = 0
+                         AND routine.prorettype = 'uuid'::pg_catalog.regtype
+                         AND pg_catalog.pg_get_function_identity_arguments(routine.oid) = ''
+                         AND pg_catalog.pg_get_function_result(routine.oid) = 'uuid'
+                         AND language.lanname = 'sql'
+                         AND routine.provolatile = 's'
+                         AND routine.proparallel = 's'
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           routine.prosrc, '[[:space:]]+', ' ', 'g'
+                         )) = $6
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE routine.proname = 'pa_local_pilot_current_member_id'
+                         AND NOT routine.prosecdef
+                         AND NOT routine.proisstrict
+                         AND NOT routine.proretset
+                         AND routine.pronargs = 0
+                         AND routine.prorettype = 'uuid'::pg_catalog.regtype
+                         AND pg_catalog.pg_get_function_identity_arguments(routine.oid) = ''
+                         AND pg_catalog.pg_get_function_result(routine.oid) = 'uuid'
+                         AND language.lanname = 'sql'
+                         AND routine.provolatile = 's'
+                         AND routine.proparallel = 's'
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           routine.prosrc, '[[:space:]]+', ' ', 'g'
+                         )) = $7
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE routine.proname = 'pa_local_pilot_issue_login_proof'
+                         AND routine.prosecdef
+                         AND routine.proisstrict
+                         AND NOT routine.proretset
+                         AND routine.pronargs = 9
+                         AND routine.prorettype = 'boolean'::pg_catalog.regtype
+                         AND pg_catalog.pg_get_function_identity_arguments(routine.oid) =
+                           'p_jti_fingerprint text, p_household_id uuid, p_member_id uuid, p_member_version integer, p_purpose text, p_audience text, p_issued_at timestamp with time zone, p_not_before timestamp with time zone, p_expires_at timestamp with time zone'
+                         AND pg_catalog.pg_get_function_result(routine.oid) = 'boolean'
+                         AND language.lanname = 'plpgsql'
+                         AND routine.provolatile = 'v'
+                         AND routine.proparallel = 'u'
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           routine.prosrc, '[[:space:]]+', ' ', 'g'
+                         )) = $15
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE routine.proname = 'pa_local_pilot_consume_login_proof'
+                         AND routine.prosecdef
+                         AND routine.proisstrict
+                         AND routine.proretset
+                         AND routine.pronargs = 9
+                         AND routine.prorettype = 'record'::pg_catalog.regtype
+                         AND pg_catalog.pg_get_function_identity_arguments(routine.oid) =
+                           'p_jti_fingerprint text, p_household_id uuid, p_member_id uuid, p_member_version integer, p_purpose text, p_audience text, p_issued_at timestamp with time zone, p_not_before timestamp with time zone, p_expires_at timestamp with time zone'
+                         AND pg_catalog.pg_get_function_result(routine.oid) =
+                           'TABLE(principal_household_id uuid, principal_member_id uuid, principal_member_version integer)'
+                         AND language.lanname = 'plpgsql'
+                         AND routine.provolatile = 'v'
+                         AND routine.proparallel = 'u'
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           routine.prosrc, '[[:space:]]+', ' ', 'g'
+                         )) = $16
+                     ) = 1
+                     AND (
+                       NOT $17::boolean
+                       OR count(*) FILTER (
+                         WHERE routine.proname = 'pa_local_pilot_request_household_deletion'
+                           AND routine.prosecdef
+                           AND routine.proisstrict
+                           AND routine.proretset
+                           AND routine.pronargs = 1
+                           AND routine.prorettype = 'record'::pg_catalog.regtype
+                           AND pg_catalog.pg_get_function_identity_arguments(routine.oid) =
+                             'p_request_id uuid'
+                           AND pg_catalog.pg_get_function_result(routine.oid) =
+                             'TABLE(result_request_id uuid, result_household_id uuid, result_requested_by_member_id uuid, result_status text, result_stop_use_epoch bigint, result_stopped_at timestamp with time zone, result_replayed boolean)'
+                           AND language.lanname = 'plpgsql'
+                           AND routine.provolatile = 'v'
+                           AND routine.proparallel = 'u'
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             routine.prosrc, '[[:space:]]+', ' ', 'g'
+                           )) = $18
+                       ) = 1
+                     )
+                     AND (
+                       NOT $17::boolean
+                       OR count(*) FILTER (
+                         WHERE routine.proname =
+                                 'pa_local_pilot_reject_deletion_receipt_mutation'
+                           AND NOT routine.prosecdef
+                           AND NOT routine.proisstrict
+                           AND NOT routine.proretset
+                           AND routine.pronargs = 0
+                           AND routine.prorettype = 'trigger'::pg_catalog.regtype
+                           AND pg_catalog.pg_get_function_identity_arguments(routine.oid) = ''
+                           AND pg_catalog.pg_get_function_result(routine.oid) = 'trigger'
+                           AND language.lanname = 'plpgsql'
+                           AND routine.provolatile = 'v'
+                           AND routine.proparallel = 'u'
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             routine.prosrc, '[[:space:]]+', ' ', 'g'
+                           )) = $19
+                       ) = 1
+                     )
+                     AND (
+                       NOT $17::boolean
+                       OR count(*) FILTER (
+                         WHERE routine.proname = 'pa_local_pilot_validate_stop_use_transition'
+                           AND NOT routine.prosecdef
+                           AND NOT routine.proisstrict
+                           AND NOT routine.proretset
+                           AND routine.pronargs = 0
+                           AND routine.prorettype = 'trigger'::pg_catalog.regtype
+                           AND pg_catalog.pg_get_function_identity_arguments(routine.oid) = ''
+                           AND pg_catalog.pg_get_function_result(routine.oid) = 'trigger'
+                           AND language.lanname = 'plpgsql'
+                           AND routine.provolatile = 'v'
+                           AND routine.proparallel = 'u'
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             routine.prosrc, '[[:space:]]+', ' ', 'g'
+                           )) = $20
+                       ) = 1
+                     )
+                     AND (
+                       NOT $22::boolean
+                       OR count(*) FILTER (
+                         WHERE routine.proname = 'pa_local_pilot_apply_purge_watermark'
+                           AND routine.prosecdef
+                           AND routine.proisstrict
+                           AND routine.proretset
+                           AND routine.pronargs = 9
+                           AND routine.prorettype = 'record'::pg_catalog.regtype
+                           AND pg_catalog.pg_get_function_identity_arguments(routine.oid) =
+                             'p_purge_request_id uuid, p_household_id uuid, p_deletion_request_id uuid, p_requested_by_member_id uuid, p_stop_use_epoch bigint, p_purge_epoch bigint, p_watermark_sequence bigint, p_stopped_at timestamp with time zone, p_purged_at timestamp with time zone'
+                           AND pg_catalog.pg_get_function_result(routine.oid) =
+                             'TABLE(result_purge_request_id uuid, result_household_id uuid, result_deletion_request_id uuid, result_requested_by_member_id uuid, result_stop_use_epoch bigint, result_purge_epoch bigint, result_watermark_sequence bigint, result_status text, result_stopped_at timestamp with time zone, result_purged_at timestamp with time zone)'
+                           AND language.lanname = 'plpgsql'
+                           AND routine.provolatile = 'v'
+                           AND routine.proparallel = 'u'
+                           AND pg_catalog.encode(
+                             pg_catalog.sha256(
+                               pg_catalog.convert_to(
+                                 pg_catalog.replace(
+                                   pg_catalog.replace(
+                                     pg_catalog.replace(
+                                       pg_catalog.btrim(pg_catalog.regexp_replace(
+                                         routine.prosrc, '[[:space:]]+', ' ', 'g'
+                                       )),
+                                       $2 || '.',
+                                       '<schema>.'
+                                     ),
+                                     pg_catalog.quote_literal($21),
+                                     '<maintenance>'
+                                   ),
+                                   pg_catalog.quote_literal(
+                                     pg_catalog.pg_get_userbyid(schema.nspowner)
+                                   ),
+                                   '<owner>'
+                                 ),
+                                 'UTF8'
+                               )
+                             ),
+                             'hex'
+                           ) = $23
+                       ) = 1
+                     )
+                     AND (
+                       NOT $22::boolean
+                       OR count(*) FILTER (
+                         WHERE routine.proname =
+                                 'pa_local_pilot_reject_purge_receipt_mutation'
+                           AND NOT routine.prosecdef
+                           AND NOT routine.proisstrict
+                           AND NOT routine.proretset
+                           AND routine.pronargs = 0
+                           AND routine.prorettype = 'trigger'::pg_catalog.regtype
+                           AND pg_catalog.pg_get_function_identity_arguments(routine.oid) = ''
+                           AND pg_catalog.pg_get_function_result(routine.oid) = 'trigger'
+                           AND language.lanname = 'plpgsql'
+                           AND routine.provolatile = 'v'
+                           AND routine.proparallel = 'u'
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             routine.prosrc, '[[:space:]]+', ' ', 'g'
+                           )) = $24
+                       ) = 1
+                     )
+              FROM pg_catalog.pg_proc AS routine
+              JOIN pg_catalog.pg_language AS language ON language.oid = routine.prolang
+              WHERE routine.pronamespace = schema.oid
+            )
+            AND (
+              (
+                NOT $17::boolean
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM pg_catalog.pg_trigger AS trigger
+                  JOIN pg_catalog.pg_class AS relation ON relation.oid = trigger.tgrelid
+                  WHERE relation.relnamespace = schema.oid AND NOT trigger.tgisinternal
+                )
+              )
+              OR (
+                $17::boolean
+                AND (
+                  SELECT count(*) = CASE WHEN $22::boolean THEN 5 ELSE 2 END
+                         AND bool_and(NOT trigger.tgisinternal)
+                         AND bool_and(trigger.tgenabled = 'O')
+                         AND count(*) FILTER (
+                           WHERE trigger.tgname = 'local_pilot_deletion_requests_immutable'
+                             AND relation.relname = 'local_pilot_deletion_requests'
+                             AND routine.proname =
+                                   'pa_local_pilot_reject_deletion_receipt_mutation'
+                             AND trigger.tgtype = 27
+                             AND trigger.tgnargs = 0
+                         ) = 1
+                         AND count(*) FILTER (
+                           WHERE trigger.tgname = 'local_pilot_households_stop_use_transition'
+                             AND relation.relname = 'local_pilot_households'
+                             AND routine.proname = 'pa_local_pilot_validate_stop_use_transition'
+                             AND trigger.tgtype = 19
+                             AND trigger.tgnargs = 0
+                             AND trigger.tgattr::text = '2 3'
+                         ) = 1
+                         AND (
+                           NOT $22::boolean
+                           OR count(*) FILTER (
+                             WHERE trigger.tgname = 'local_pilot_purge_receipts_immutable'
+                               AND relation.relname = 'local_pilot_purge_receipts'
+                               AND routine.proname =
+                                     'pa_local_pilot_reject_purge_receipt_mutation'
+                               AND trigger.tgtype = 27
+                               AND trigger.tgnargs = 0
+                           ) = 1
+                         )
+                         AND (
+                           NOT $22::boolean
+                           OR count(*) FILTER (
+                             WHERE trigger.tgname =
+                                     'local_pilot_deletion_requests_immutable_truncate'
+                               AND relation.relname = 'local_pilot_deletion_requests'
+                               AND routine.proname =
+                                     'pa_local_pilot_reject_deletion_receipt_mutation'
+                               AND trigger.tgtype = 34
+                               AND trigger.tgnargs = 0
+                           ) = 1
+                         )
+                         AND (
+                           NOT $22::boolean
+                           OR count(*) FILTER (
+                             WHERE trigger.tgname =
+                                     'local_pilot_purge_receipts_immutable_truncate'
+                               AND relation.relname = 'local_pilot_purge_receipts'
+                               AND routine.proname =
+                                     'pa_local_pilot_reject_purge_receipt_mutation'
+                               AND trigger.tgtype = 34
+                               AND trigger.tgnargs = 0
+                           ) = 1
+                         )
+                  FROM pg_catalog.pg_trigger AS trigger
+                  JOIN pg_catalog.pg_class AS relation ON relation.oid = trigger.tgrelid
+                  JOIN pg_catalog.pg_proc AS routine ON routine.oid = trigger.tgfoid
+                  WHERE relation.relnamespace = schema.oid AND NOT trigger.tgisinternal
+                )
+              )
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_rewrite AS rewrite_rule
+              JOIN pg_catalog.pg_class AS relation ON relation.oid = rewrite_rule.ev_class
+              WHERE relation.relnamespace = schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_inherits AS inheritance
+              JOIN pg_catalog.pg_class AS child_relation
+                ON child_relation.oid = inheritance.inhrelid
+              JOIN pg_catalog.pg_class AS parent_relation
+                ON parent_relation.oid = inheritance.inhparent
+              WHERE child_relation.relnamespace = schema.oid
+                 OR parent_relation.relnamespace = schema.oid
+            )
+            AND (
+              SELECT count(*) = CASE WHEN $22::boolean THEN 35 WHEN $17::boolean THEN 21 ELSE 15 END
+                     AND bool_and(policy.polpermissive)
+                     AND bool_and(
+                       policy.polroles = ARRAY[role.oid]::oid[]
+                       OR policy.polroles = ARRAY[schema.nspowner]::oid[]
+                     )
+                     AND count(*) FILTER (
+                       WHERE policy.polname =
+                               'local_pilot_households_migrator_provision_insert'
+                         AND policy.polcmd = 'a'
+                         AND relation.relname = 'local_pilot_households'
+                         AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                         AND policy.polqual IS NULL
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = $11
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname =
+                               'local_pilot_members_migrator_provision_insert'
+                         AND policy.polcmd = 'a'
+                         AND relation.relname = 'local_pilot_members'
+                         AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                         AND policy.polqual IS NULL
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = $12
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname =
+                               'local_pilot_households_proof_authority_select'
+                         AND policy.polcmd = 'r'
+                         AND relation.relname = 'local_pilot_households'
+                         AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = pg_catalog.format(
+                           '((CURRENT_USER = %L::name) AND (SESSION_USER = ANY (ARRAY[%L::name, %L::name])) AND (status = %L::text))',
+                           pg_catalog.pg_get_userbyid(schema.nspowner),
+                           $14,
+                           $1,
+                           'active'
+                         )
+                         AND policy.polwithcheck IS NULL
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname =
+                               'local_pilot_households_proof_authority_lock'
+                         AND policy.polcmd = 'w'
+                         AND relation.relname = 'local_pilot_households'
+                         AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = pg_catalog.format(
+                           '((CURRENT_USER = %L::name) AND (SESSION_USER = ANY (ARRAY[%L::name, %L::name])) AND (status = %L::text))',
+                           pg_catalog.pg_get_userbyid(schema.nspowner),
+                           $14,
+                           $1,
+                           'active'
+                         )
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = 'false'
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname =
+                               'local_pilot_members_proof_authority_select'
+                         AND policy.polcmd = 'r'
+                         AND relation.relname = 'local_pilot_members'
+                         AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = pg_catalog.format(
+                           '((CURRENT_USER = %L::name) AND (SESSION_USER = ANY (ARRAY[%L::name, %L::name])) AND (status = %L::text))',
+                           pg_catalog.pg_get_userbyid(schema.nspowner),
+                           $14,
+                           $1,
+                           'active'
+                         )
+                         AND policy.polwithcheck IS NULL
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname =
+                               'local_pilot_members_proof_authority_lock'
+                         AND policy.polcmd = 'w'
+                         AND relation.relname = 'local_pilot_members'
+                         AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = pg_catalog.format(
+                           '((CURRENT_USER = %L::name) AND (SESSION_USER = ANY (ARRAY[%L::name, %L::name])) AND (status = %L::text))',
+                           pg_catalog.pg_get_userbyid(schema.nspowner),
+                           $14,
+                           $1,
+                           'active'
+                         )
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = 'false'
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname = 'local_pilot_login_proofs_issue'
+                         AND policy.polcmd = 'a'
+                         AND relation.relname = 'local_pilot_login_proofs'
+                         AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                         AND policy.polqual IS NULL
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = pg_catalog.format(
+                           '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (purpose = %L::text) AND (consumed_at IS NULL))',
+                           pg_catalog.pg_get_userbyid(schema.nspowner),
+                           $14,
+                           'local_pilot_login'
+                         )
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname = 'local_pilot_login_proofs_consume_select'
+                         AND policy.polcmd = 'r'
+                         AND relation.relname = 'local_pilot_login_proofs'
+                         AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = pg_catalog.format(
+                           '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (purpose = %L::text))',
+                           pg_catalog.pg_get_userbyid(schema.nspowner),
+                           $1,
+                           'local_pilot_login'
+                         )
+                         AND policy.polwithcheck IS NULL
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname = 'local_pilot_login_proofs_consume_update'
+                         AND policy.polcmd = 'w'
+                         AND relation.relname = 'local_pilot_login_proofs'
+                         AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = pg_catalog.format(
+                           '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (purpose = %L::text) AND (consumed_at IS NULL))',
+                           pg_catalog.pg_get_userbyid(schema.nspowner),
+                           $1,
+                           'local_pilot_login'
+                         )
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = pg_catalog.format(
+                           '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (purpose = %L::text) AND (consumed_at IS NOT NULL))',
+                           pg_catalog.pg_get_userbyid(schema.nspowner),
+                           $1,
+                           'local_pilot_login'
+                         )
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname = 'local_pilot_households_active_member_select'
+                         AND policy.polcmd = 'r'
+                         AND relation.relname = 'local_pilot_households'
+                         AND policy.polroles = ARRAY[role.oid]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = $3
+                         AND policy.polwithcheck IS NULL
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname = 'local_pilot_households_active_member_lock'
+                         AND policy.polcmd = 'w'
+                         AND relation.relname = 'local_pilot_households'
+                         AND policy.polroles = ARRAY[role.oid]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = $3
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = 'false'
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname = 'local_pilot_members_self_select'
+                         AND policy.polcmd = 'r'
+                         AND relation.relname = 'local_pilot_members'
+                         AND policy.polroles = ARRAY[role.oid]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = $4
+                         AND policy.polwithcheck IS NULL
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname = 'local_pilot_members_self_lock'
+                         AND policy.polcmd = 'w'
+                         AND relation.relname = 'local_pilot_members'
+                         AND policy.polroles = ARRAY[role.oid]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = $4
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = 'false'
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname = 'local_pilot_turns_self_select'
+                         AND policy.polcmd = 'r'
+                         AND relation.relname = 'local_pilot_turns'
+                         AND policy.polroles = ARRAY[role.oid]::oid[]
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = $5
+                         AND policy.polwithcheck IS NULL
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE policy.polname = 'local_pilot_turns_self_insert'
+                         AND policy.polcmd = 'a'
+                         AND relation.relname = 'local_pilot_turns'
+                         AND policy.polroles = ARRAY[role.oid]::oid[]
+                         AND policy.polqual IS NULL
+                         AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                           '[[:space:]]+', ' ', 'g'
+                         )) = $5
+                     ) = 1
+                     AND (
+                       NOT $17::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname =
+                                 'local_pilot_deletion_requests_function_select'
+                           AND policy.polcmd = 'r'
+                           AND relation.relname = 'local_pilot_deletion_requests'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $1
+                           )
+                           AND policy.polwithcheck IS NULL
+                       ) = 1
+                     )
+                     AND (
+                       NOT $17::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname =
+                                 'local_pilot_deletion_requests_function_insert'
+                           AND policy.polcmd = 'a'
+                           AND relation.relname = 'local_pilot_deletion_requests'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND policy.polqual IS NULL
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (household_id = pa_local_pilot_current_household_id()) AND (requested_by_member_id = pa_local_pilot_current_member_id()) AND (status = %L::text) AND (stop_use_epoch = 1))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $1,
+                             'stop_use_committed'
+                           )
+                       ) = 1
+                     )
+                     AND (
+                       NOT $17::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname =
+                                 'local_pilot_households_deletion_function_select'
+                           AND policy.polcmd = 'r'
+                           AND relation.relname = 'local_pilot_households'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (id = pa_local_pilot_current_household_id()) AND (status = %L::text) AND (stop_use_epoch = 1))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $1, 'deleting'
+                           )
+                           AND policy.polwithcheck IS NULL
+                       ) = 1
+                     )
+                     AND (
+                       NOT $17::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname =
+                                 'local_pilot_members_deletion_function_select'
+                           AND policy.polcmd = 'r'
+                           AND relation.relname = 'local_pilot_members'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (household_id = pa_local_pilot_current_household_id()) AND (status = %L::text) AND (revoked_at IS NOT NULL))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $1, 'revoked'
+                           )
+                           AND policy.polwithcheck IS NULL
+                       ) = 1
+                     )
+                     AND (
+                       NOT $17::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname =
+                                 'local_pilot_households_deletion_function_update'
+                           AND policy.polcmd = 'w'
+                           AND relation.relname = 'local_pilot_households'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (id = pa_local_pilot_current_household_id()) AND (status = %L::text) AND (stop_use_epoch = 0))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $1, 'active'
+                           )
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (id = pa_local_pilot_current_household_id()) AND (status = %L::text) AND (stop_use_epoch = 1))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $1, 'deleting'
+                           )
+                       ) = 1
+                     )
+                     AND (
+                       NOT $17::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname = 'local_pilot_members_deletion_function_update'
+                           AND policy.polcmd = 'w'
+                           AND relation.relname = 'local_pilot_members'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (household_id = pa_local_pilot_current_household_id()) AND (status = %L::text))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $1, 'active'
+                           )
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (household_id = pa_local_pilot_current_household_id()) AND (status = %L::text) AND (revoked_at IS NOT NULL))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $1, 'revoked'
+                           )
+                       ) = 1
+                     )
+                     AND (
+                       NOT $22::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname IN (
+                           'local_pilot_purge_receipts_function_select',
+                           'local_pilot_households_purge_function_select',
+                           'local_pilot_members_purge_function_select',
+                           'local_pilot_deletion_requests_purge_function_select',
+                           'local_pilot_login_proofs_purge_function_select',
+                           'local_pilot_login_proofs_purge_function_delete',
+                           'local_pilot_turns_purge_function_select',
+                           'local_pilot_turns_purge_function_delete'
+                         )
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $21
+                           )
+                           AND policy.polwithcheck IS NULL
+                           AND (
+                             (policy.polcmd = 'r' AND (
+                               (policy.polname = 'local_pilot_purge_receipts_function_select'
+                                 AND relation.relname = 'local_pilot_purge_receipts')
+                               OR (policy.polname = 'local_pilot_households_purge_function_select'
+                                 AND relation.relname = 'local_pilot_households')
+                               OR (policy.polname = 'local_pilot_members_purge_function_select'
+                                 AND relation.relname = 'local_pilot_members')
+                               OR (policy.polname =
+                                     'local_pilot_deletion_requests_purge_function_select'
+                                 AND relation.relname = 'local_pilot_deletion_requests')
+                               OR (policy.polname =
+                                     'local_pilot_login_proofs_purge_function_select'
+                                 AND relation.relname = 'local_pilot_login_proofs')
+                               OR (policy.polname = 'local_pilot_turns_purge_function_select'
+                                 AND relation.relname = 'local_pilot_turns')
+                             ))
+                             OR (policy.polcmd = 'd' AND (
+                               (policy.polname =
+                                     'local_pilot_login_proofs_purge_function_delete'
+                                 AND relation.relname = 'local_pilot_login_proofs')
+                               OR (policy.polname = 'local_pilot_turns_purge_function_delete'
+                                 AND relation.relname = 'local_pilot_turns')
+                             ))
+                           )
+                       ) = 8
+                     )
+                     AND (
+                       NOT $22::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname IN (
+                           'local_pilot_purge_receipts_function_lock',
+                           'local_pilot_deletion_requests_purge_function_lock'
+                         )
+                           AND policy.polcmd = 'w'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND (
+                             (policy.polname = 'local_pilot_purge_receipts_function_lock'
+                               AND relation.relname = 'local_pilot_purge_receipts')
+                             OR (policy.polname =
+                                   'local_pilot_deletion_requests_purge_function_lock'
+                               AND relation.relname = 'local_pilot_deletion_requests')
+                           )
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $21
+                           )
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = 'false'
+                       ) = 2
+                     )
+                     AND (
+                       NOT $22::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname =
+                                 'local_pilot_purge_receipts_function_insert'
+                           AND policy.polcmd = 'a'
+                           AND relation.relname = 'local_pilot_purge_receipts'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND policy.polqual IS NULL
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (status = %L::text) AND (stop_use_epoch = 1) AND (purge_epoch = 1) AND (watermark_sequence = 2) AND (stopped_at <= purged_at))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $21,
+                             'active_payload_purged'
+                           )
+                       ) = 1
+                     )
+                     AND (
+                       NOT $22::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname = 'local_pilot_households_purge_function_update'
+                           AND policy.polcmd = 'w'
+                           AND relation.relname = 'local_pilot_households'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (status = ANY (ARRAY[%L::text, %L::text, %L::text])) AND (stop_use_epoch = ANY (ARRAY[(0)::bigint, (1)::bigint])))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $21,
+                             'active', 'deleting', 'deleted'
+                           )
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (status = ANY (ARRAY[%L::text, %L::text])) AND (stop_use_epoch = 1))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $21,
+                             'deleting', 'deleted'
+                           )
+                       ) = 1
+                     )
+                     AND (
+                       NOT $22::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname = 'local_pilot_members_purge_function_update'
+                           AND policy.polcmd = 'w'
+                           AND relation.relname = 'local_pilot_members'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (status = ANY (ARRAY[%L::text, %L::text])))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $21,
+                             'active', 'revoked'
+                           )
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (status = %L::text) AND (revoked_at IS NOT NULL))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $21, 'revoked'
+                           )
+                       ) = 1
+                     )
+                     AND (
+                       NOT $22::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname =
+                                 'local_pilot_deletion_requests_purge_function_insert'
+                           AND policy.polcmd = 'a'
+                           AND relation.relname = 'local_pilot_deletion_requests'
+                           AND policy.polroles = ARRAY[schema.nspowner]::oid[]
+                           AND policy.polqual IS NULL
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = pg_catalog.format(
+                             '((CURRENT_USER = %L::name) AND (SESSION_USER = %L::name) AND (status = %L::text) AND (stop_use_epoch = 1))',
+                             pg_catalog.pg_get_userbyid(schema.nspowner), $21,
+                             'stop_use_committed'
+                           )
+                       ) = 1
+                     )
+              FROM pg_catalog.pg_policy AS policy
+              JOIN pg_catalog.pg_class AS relation ON relation.oid = policy.polrelid
+              WHERE relation.relnamespace = schema.oid
+            )
+            AND (
+              SELECT count(*) = 3
+                     AND bool_and(privilege.grantee = role.oid)
+                     AND bool_and(privilege.privilege_type = 'SELECT')
+                     AND bool_and(NOT privilege.is_grantable)
+                     AND bool_and(relation.relname IN (
+                       'local_pilot_households',
+                       'local_pilot_members',
+                       'local_pilot_turns'
+                     ))
+              FROM pg_catalog.pg_class AS relation
+              CROSS JOIN LATERAL pg_catalog.aclexplode(relation.relacl) AS privilege
+              WHERE relation.relnamespace = schema.oid
+                AND privilege.grantee <> relation.relowner
+            )
+            AND (
+              SELECT count(*) = 8
+                     AND bool_and(privilege.grantee = role.oid)
+                     AND bool_and(NOT privilege.is_grantable)
+                     AND bool_and(
+                       (
+                         relation.relname IN ('local_pilot_households', 'local_pilot_members')
+                         AND attribute.attname = 'id'
+                         AND privilege.privilege_type = 'UPDATE'
+                       )
+                       OR (
+                         relation.relname = 'local_pilot_turns'
+                         AND attribute.attname IN (
+                           'id', 'household_id', 'member_id', 'request_fingerprint',
+                           'request_ciphertext', 'reply_ciphertext'
+                         )
+                         AND privilege.privilege_type = 'INSERT'
+                       )
+                     )
+              FROM pg_catalog.pg_class AS relation
+              JOIN pg_catalog.pg_attribute AS attribute ON attribute.attrelid = relation.oid
+              CROSS JOIN LATERAL pg_catalog.aclexplode(attribute.attacl) AS privilege
+              WHERE relation.relnamespace = schema.oid
+                AND privilege.grantee <> relation.relowner
+            )
+            AND (
+              SELECT count(*) = CASE WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
+                     AND bool_and(privilege.grantee IN (
+                       role.oid, issuer.oid, maintenance.oid
+                     ))
+                     AND bool_and(privilege.privilege_type = 'EXECUTE')
+                     AND bool_and(NOT privilege.is_grantable)
+                     AND count(*) FILTER (
+                       WHERE privilege.grantee = role.oid
+                         AND routine.proname IN (
+                           'pa_local_pilot_current_household_id',
+                           'pa_local_pilot_current_member_id'
+                         )
+                     ) = 2
+                     AND count(*) FILTER (
+                       WHERE privilege.grantee = role.oid
+                         AND routine.proname = 'pa_local_pilot_consume_login_proof'
+                     ) = 1
+                     AND count(*) FILTER (
+                       WHERE privilege.grantee = issuer.oid
+                         AND routine.proname = 'pa_local_pilot_issue_login_proof'
+                     ) = 1
+                     AND (
+                       NOT $17::boolean
+                       OR count(*) FILTER (
+                         WHERE privilege.grantee = role.oid
+                           AND routine.proname =
+                                 'pa_local_pilot_request_household_deletion'
+                       ) = 1
+                     )
+                     AND (
+                       NOT $22::boolean
+                       OR count(*) FILTER (
+                         WHERE privilege.grantee = maintenance.oid
+                           AND routine.proname = 'pa_local_pilot_apply_purge_watermark'
+                           AND pg_catalog.pg_get_function_identity_arguments(routine.oid) =
+                             'p_purge_request_id uuid, p_household_id uuid, p_deletion_request_id uuid, p_requested_by_member_id uuid, p_stop_use_epoch bigint, p_purge_epoch bigint, p_watermark_sequence bigint, p_stopped_at timestamp with time zone, p_purged_at timestamp with time zone'
+                       ) = 1
+                     )
+              FROM pg_catalog.pg_proc AS routine
+              CROSS JOIN LATERAL pg_catalog.aclexplode(routine.proacl) AS privilege
+              WHERE routine.pronamespace = schema.oid
+                AND privilege.grantee <> routine.proowner
+            )
+            AND (
+              SELECT count(*) = CASE WHEN $22::boolean THEN 3 ELSE 2 END
+                     AND bool_and(privilege.grantee IN (
+                       role.oid, issuer.oid, maintenance.oid
+                     ))
+                     AND bool_and(privilege.privilege_type = 'USAGE')
+                     AND bool_and(NOT privilege.is_grantable)
+              FROM pg_catalog.aclexplode(schema.nspacl) AS privilege
+              WHERE privilege.grantee <> schema.nspowner
+            )
+            AND (
+              SELECT count(*) = 1
+                     AND bool_and(privilege.grantee = role.oid)
+                     AND bool_and(privilege.privilege_type = 'CONNECT')
+                     AND bool_and(NOT privilege.is_grantable)
+              FROM pg_catalog.aclexplode(database.datacl) AS privilege
+              WHERE privilege.grantee = role.oid
+            )
+            AND (
+              SELECT count(*) = 1
+                     AND bool_and(privilege.privilege_type = 'CONNECT')
+                     AND bool_and(NOT privilege.is_grantable)
+              FROM pg_catalog.aclexplode(database.datacl) AS privilege
+              WHERE privilege.grantee = issuer.oid
+            )
+            AND (
+              SELECT count(*) = 1
+                     AND bool_and(privilege.privilege_type = 'CONNECT')
+                     AND bool_and(NOT privilege.is_grantable)
+              FROM pg_catalog.aclexplode(database.datacl) AS privilege
+              WHERE privilege.grantee = maintenance.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM pg_catalog.aclexplode(database.datacl) AS privilege
+              WHERE privilege.grantee = 0
+                 OR privilege.grantee NOT IN (
+                      role.oid,
+                      issuer.oid,
+                      maintenance.oid,
+                      schema.nspowner,
+                      database.datdba
+                    )
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_namespace AS other_schema
+              WHERE other_schema.oid <> schema.oid
+                AND other_schema.nspname <> 'pg_catalog'
+                AND other_schema.nspname <> 'information_schema'
+                AND other_schema.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+                AND (
+                  pg_catalog.has_schema_privilege(role.oid, other_schema.oid, 'USAGE')
+                  OR pg_catalog.has_schema_privilege(role.oid, other_schema.oid, 'CREATE')
+                  OR pg_catalog.has_schema_privilege(issuer.oid, other_schema.oid, 'USAGE')
+                  OR pg_catalog.has_schema_privilege(issuer.oid, other_schema.oid, 'CREATE')
+                  OR pg_catalog.has_schema_privilege(
+                       maintenance.oid,
+                       other_schema.oid,
+                       'USAGE'
+                     )
+                  OR pg_catalog.has_schema_privilege(
+                       maintenance.oid,
+                       other_schema.oid,
+                       'CREATE'
+                     )
+                )
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_class AS relation
+              CROSS JOIN LATERAL pg_catalog.aclexplode(relation.relacl) AS privilege
+              WHERE privilege.grantee IN (role.oid, issuer.oid, maintenance.oid)
+                AND relation.relnamespace <> schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_class AS relation
+              JOIN pg_catalog.pg_attribute AS attribute ON attribute.attrelid = relation.oid
+              CROSS JOIN LATERAL pg_catalog.aclexplode(attribute.attacl) AS privilege
+              WHERE privilege.grantee IN (role.oid, issuer.oid, maintenance.oid)
+                AND relation.relnamespace <> schema.oid
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_proc AS routine
+              CROSS JOIN LATERAL pg_catalog.aclexplode(routine.proacl) AS privilege
+              WHERE privilege.grantee IN (role.oid, issuer.oid, maintenance.oid)
+                AND routine.pronamespace <> schema.oid
+            )
+          ) AS contract_ok
+          FROM runtime_role AS role
+          CROSS JOIN issuer_role AS issuer
+          CROSS JOIN maintenance_role AS maintenance
+          CROSS JOIN owner_role AS owner
+          CROSS JOIN target_schema AS schema
+          CROSS JOIN target_database AS database`;
+}
+
+function normalizeCoordinates(
+  coordinates: LocalPilotDatabaseCoordinates,
+): LocalPilotDatabaseCoordinates {
+  if (!isExactRecord(coordinates, COORDINATE_KEYS)) throw UNSAFE_CONNECTION;
+  const { issuerRole, maintenanceRole, runtimeRole, schemaName } = coordinates;
+  if (
+    typeof issuerRole !== 'string' ||
+    typeof maintenanceRole !== 'string' ||
+    typeof runtimeRole !== 'string' ||
+    typeof schemaName !== 'string' ||
+    !DATABASE_IDENTIFIER.test(issuerRole) ||
+    !DATABASE_IDENTIFIER.test(maintenanceRole) ||
+    !DATABASE_IDENTIFIER.test(runtimeRole) ||
+    !DATABASE_IDENTIFIER.test(schemaName) ||
+    issuerRole === 'public' ||
+    issuerRole.startsWith('pg_') ||
+    maintenanceRole === 'public' ||
+    maintenanceRole.startsWith('pg_') ||
+    runtimeRole === 'public' ||
+    runtimeRole.startsWith('pg_') ||
+    new Set([issuerRole, maintenanceRole, runtimeRole]).size !== 3 ||
+    schemaName === 'public' ||
+    schemaName === 'information_schema' ||
+    schemaName.startsWith('pg_')
+  ) {
+    throw UNSAFE_CONNECTION;
+  }
+  return Object.freeze({ issuerRole, maintenanceRole, runtimeRole, schemaName });
+}
+
+function isExactRecord<const Keys extends readonly string[]>(
+  value: unknown,
+  keys: Keys,
+): value is Record<Keys[number], unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  const actualKeys = Reflect.ownKeys(value);
+  return (
+    actualKeys.length === keys.length &&
+    actualKeys.every(
+      (key) =>
+        typeof key === 'string' &&
+        keys.includes(key) &&
+        Object.hasOwn(Object.getOwnPropertyDescriptor(value, key) ?? {}, 'value'),
+    )
+  );
+}
+
+function connectionFailure(error: unknown): Error {
+  return error instanceof Error ? error : UNSAFE_CONNECTION;
+}
+
+function failRuntime(): never {
+  throw new LocalPilotRuntimeAttestationError();
+}

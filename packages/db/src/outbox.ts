@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 
-import type { Queryable, TransactionPort } from './index.js';
+import type { HouseholdTransactionPort, Queryable } from './index.js';
 import { requireHouseholdScope } from './scope.js';
 
 const UUID_V7_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -251,9 +251,16 @@ export class OutboxRepository {
     assertUuidV7(scope, 'householdId');
     assertPattern(queueName, QUEUE_NAME_PATTERN, 'queueName');
     const recovered = await this.db.query<StatusRow>(
-      `UPDATE outbox_events
+      `WITH active_household AS MATERIALIZED (
+         SELECT household.id
+         FROM households AS household
+         WHERE household.id = $1
+           AND household.status = 'active'
+         FOR UPDATE OF household
+       )
+       UPDATE outbox_events AS event
        SET status = CASE
-             WHEN publisher_lease_kind = 'reconcile' THEN 'published'
+             WHEN event.publisher_lease_kind = 'reconcile' THEN 'published'
              ELSE 'publish_uncertain'
            END,
            available_at = clock_timestamp(),
@@ -262,25 +269,26 @@ export class OutboxRepository {
            leased_until = NULL,
            publisher_lease_kind = NULL,
            published_at = CASE
-             WHEN publisher_lease_kind = 'reconcile' THEN clock_timestamp()
+             WHEN event.publisher_lease_kind = 'reconcile' THEN clock_timestamp()
              ELSE NULL
            END,
            last_error_code = CASE
-             WHEN publisher_lease_kind = 'reconcile' THEN 'QUEUE_RECONCILIATION_FAILED'
+             WHEN event.publisher_lease_kind = 'reconcile' THEN 'QUEUE_RECONCILIATION_FAILED'
              ELSE 'PUBLISH_ACK_UNCERTAIN'
            END,
            last_error_summary = CASE
-             WHEN publisher_lease_kind = 'reconcile'
+             WHEN event.publisher_lease_kind = 'reconcile'
                THEN 'Queue reconciliation lease expired before observation'
              ELSE 'Publisher lease expired before durable acknowledgement'
            END,
            last_failed_at = clock_timestamp(),
            updated_at = clock_timestamp()
-       WHERE household_id = $1
-         AND queue_name = $2
-         AND status = 'publishing'
-         AND leased_until <= clock_timestamp()
-       RETURNING status`,
+       FROM active_household AS household
+       WHERE event.household_id = household.id
+         AND event.queue_name = $2
+         AND event.status = 'publishing'
+         AND event.leased_until <= clock_timestamp()
+       RETURNING event.status`,
       [scope, queueName],
     );
     return Object.freeze({
@@ -292,9 +300,17 @@ export class OutboxRepository {
     const normalized = normalizeClaimOptions(options);
     const leaseToken = randomBytes(32).toString('hex');
     const claimed = await this.db.query<LeaseRow>(
-      `WITH candidates AS (
+      `WITH active_household AS MATERIALIZED (
+         SELECT household.id
+         FROM households AS household
+         WHERE household.id = $1
+           AND household.status = 'active'
+         FOR UPDATE OF household
+       ), candidates AS (
          SELECT event.id
          FROM outbox_events AS event
+         JOIN active_household AS household
+           ON household.id = event.household_id
          WHERE event.household_id = $1
            AND event.queue_name = $2
            AND event.status IN ('pending', 'publish_uncertain', 'retry_wait')
@@ -307,7 +323,7 @@ export class OutboxRepository {
                AND failure.outbox_event_id = event.id
            )
          ORDER BY event.available_at, event.created_at, event.id
-         FOR UPDATE SKIP LOCKED
+         FOR UPDATE OF event SKIP LOCKED
          LIMIT $3
        )
        UPDATE outbox_events AS event
@@ -347,9 +363,17 @@ export class OutboxRepository {
     const normalized = normalizeReconciliationOptions(options);
     const leaseToken = randomBytes(32).toString('hex');
     const claimed = await this.db.query<LeaseRow>(
-      `WITH candidates AS (
+      `WITH active_household AS MATERIALIZED (
+         SELECT household.id
+         FROM households AS household
+         WHERE household.id = $1
+           AND household.status = 'active'
+         FOR UPDATE OF household
+       ), candidates AS (
          SELECT event.id
          FROM outbox_events AS event
+         JOIN active_household AS household
+           ON household.id = event.household_id
          WHERE event.household_id = $1
            AND event.queue_name = $2
            AND event.status = 'published'
@@ -570,9 +594,17 @@ export class OutboxRepository {
   ): Promise<number> {
     const normalized = normalizeReconciliationOptions(options);
     const failed = await this.db.query(
-      `WITH candidates AS (
+      `WITH active_household AS MATERIALIZED (
+         SELECT household.id
+         FROM households AS household
+         WHERE household.id = $1
+           AND household.status = 'active'
+         FOR UPDATE OF household
+       ), candidates AS (
          SELECT event.id
          FROM outbox_events AS event
+         JOIN active_household AS household
+           ON household.id = event.household_id
          WHERE event.household_id = $1
            AND event.queue_name = $2
            AND event.status = 'published'
@@ -1088,7 +1120,7 @@ export type ConsumeOutboxOnceResult = 'processed' | 'duplicate';
  * effects; those belong in another outbox event.
  */
 export class IdempotentOutboxConsumer {
-  constructor(private readonly transactions: TransactionPort) {}
+  constructor(private readonly transactions: HouseholdTransactionPort) {}
 
   async consumeOnce(
     input: ConsumeOutboxOnceInput,
@@ -1097,42 +1129,45 @@ export class IdempotentOutboxConsumer {
   ): Promise<ConsumeOutboxOnceResult> {
     const householdId = requireHouseholdScope(input.householdId);
     assertUuidV7(householdId, 'householdId');
-    assertUuidV7(input.outboxEventId, 'outboxEventId');
-    assertPattern(input.queueName, QUEUE_NAME_PATTERN, 'queueName');
-    assertPattern(input.eventName, EVENT_NAME_PATTERN, 'eventName');
-    assertPattern(input.consumerName, CONSUMER_NAME_PATTERN, 'consumerName');
+    const outboxEventId = input.outboxEventId;
+    const queueName = input.queueName;
+    const eventName = input.eventName;
+    const consumerName = input.consumerName;
+    assertUuidV7(outboxEventId, 'outboxEventId');
+    assertPattern(queueName, QUEUE_NAME_PATTERN, 'queueName');
+    assertPattern(eventName, EVENT_NAME_PATTERN, 'eventName');
+    assertPattern(consumerName, CONSUMER_NAME_PATTERN, 'consumerName');
 
-    return this.transactions.withTransaction(async (transaction) => {
-      // This validation is intentionally inseparable from first-time receipt
-      // insertion. A caller cannot acknowledge an arbitrary outbox ID without
-      // proving its household, route, status and payload integrity.
-      const event = await new OutboxEventLoader(transaction).load({
-        householdId,
-        outboxEventId: input.outboxEventId,
-        queueName: input.queueName,
-        eventName: input.eventName,
-      });
-      const receipt = await transaction.query(
-        `INSERT INTO outbox_consumptions (household_id, outbox_event_id, consumer_name)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (household_id, consumer_name, outbox_event_id) DO NOTHING`,
-        [householdId, input.outboxEventId, input.consumerName],
-      );
-      if (receipt.rowCount !== 1) {
-        await clearConsumerFailure(
-          transaction,
+    return this.transactions.withHouseholdTransaction(
+      householdId,
+      async (transaction) => {
+        // This validation is intentionally inseparable from first-time receipt
+        // insertion. A caller cannot acknowledge an arbitrary outbox ID without
+        // proving its household, route, status and payload integrity.
+        const event = await new OutboxEventLoader(transaction).load({
           householdId,
-          input.outboxEventId,
-          input.consumerName,
+          outboxEventId,
+          queueName,
+          eventName,
+        });
+        const receipt = await transaction.query(
+          `INSERT INTO outbox_consumptions (household_id, outbox_event_id, consumer_name)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (household_id, consumer_name, outbox_event_id) DO NOTHING`,
+          [householdId, outboxEventId, consumerName],
         );
-        await normalizeConsumedOutboxStatus(transaction, householdId, input.outboxEventId);
-        return 'duplicate';
-      }
-      await handler(event, transaction);
-      await clearConsumerFailure(transaction, householdId, input.outboxEventId, input.consumerName);
-      await normalizeConsumedOutboxStatus(transaction, householdId, input.outboxEventId);
-      return 'processed';
-    }, signal);
+        if (receipt.rowCount !== 1) {
+          await clearConsumerFailure(transaction, householdId, outboxEventId, consumerName);
+          await normalizeConsumedOutboxStatus(transaction, householdId, outboxEventId);
+          return 'duplicate';
+        }
+        await handler(event, transaction);
+        await clearConsumerFailure(transaction, householdId, outboxEventId, consumerName);
+        await normalizeConsumedOutboxStatus(transaction, householdId, outboxEventId);
+        return 'processed';
+      },
+      signal === undefined ? {} : { signal },
+    );
   }
 }
 

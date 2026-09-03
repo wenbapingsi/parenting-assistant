@@ -1,0 +1,303 @@
+import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
+
+import { LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE } from '@parenting-assistant/config';
+
+export const LOCAL_PILOT_OFFLINE_INIT_IMAGE =
+  'parenting-assistant-local-pilot-init:synthetic-v1' as const;
+export const LOCAL_PILOT_OFFLINE_INIT_CONTRACT = 'local-pilot-synthetic-v1' as const;
+export const LOCAL_PILOT_OFFLINE_OUTPUT_CONTRACT = 'local-pilot-synthetic-output-v1' as const;
+export const LOCAL_PILOT_OFFLINE_RECEIPT_CONTRACT =
+  'local-pilot-synthetic-initialization-receipt-v1' as const;
+export const LOCAL_PILOT_POSTGRESQL_VOLUME_NAME =
+  'parenting-assistant-local-pilot-postgresql-data-v1' as const;
+export const LOCAL_PILOT_MIGRATIONS = Object.freeze([
+  Object.freeze({
+    name: '0001_local_pilot_rls_contract.up.sql',
+    sha256: '645e538a7ea6356b3283ac2d1e6421722a9a6b98befc324f050c157b58958fd7',
+  }),
+  Object.freeze({
+    name: '0002_local_pilot_deletion_stop_use.up.sql',
+    sha256: 'c40e9f5e091bedeed9a722e32ab48b8b7d9c941e7662217c5ef2985532b7d3ae',
+  }),
+  Object.freeze({
+    name: '0003_local_pilot_purge_restore.up.sql',
+    sha256: '6c63f364bef7d01fac39650d0c43b46ed910a71b32c36fac818157778df6d432',
+  }),
+] as const);
+export const LOCAL_PILOT_PGDATA_COMPLETION_BASENAME = 'PA_LOCAL_PILOT_SYNTHETIC_V1' as const;
+export const LOCAL_PILOT_OFFLINE_OUTPUT_COMPLETE_BASENAME = 'COMPLETE' as const;
+export const LOCAL_PILOT_SEALED_PGDATA_HBA_BYTES = 76 as const;
+export const LOCAL_PILOT_SEALED_PGDATA_HBA_SHA256 =
+  'cd13bc626fbd0273256ca91d1f3034ac9b14c35e26f68c9462a732d28ed2bce3' as const;
+export const LOCAL_PILOT_SEALED_PGDATA_CONFIG_BYTES = 496 as const;
+export const LOCAL_PILOT_SEALED_PGDATA_CONFIG_SHA256 =
+  'efe1c866a207e1279c6daa2281913504ce03c66856c7df13776d9f3242f7fef0' as const;
+
+export const LOCAL_PILOT_OFFLINE_INIT_OK = 'LOCAL_PILOT_OFFLINE_INIT_OK' as const;
+export const LOCAL_PILOT_OFFLINE_MARKER_OK = 'LOCAL_PILOT_OFFLINE_MARKER_OK' as const;
+export const LOCAL_PILOT_OFFLINE_INIT_FAILED = 'LOCAL_PILOT_OFFLINE_INIT_FAILED' as const;
+
+const NONCE_PATTERN = /^[a-f0-9]{64}$/u;
+const IMAGE_ID_PATTERN = /^sha256:[a-f0-9]{64}$/u;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+const ISO_INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+const RECEIPT_KEYS = [
+  'contract',
+  'profile',
+  'initializerImageId',
+  'initializationNonce',
+  'volumeName',
+  'migrations',
+  'principals',
+  'proofs',
+] as const;
+
+const PROFILE = LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE;
+
+export type LocalPilotOfflineReceipt = Readonly<{
+  contract: typeof LOCAL_PILOT_OFFLINE_RECEIPT_CONTRACT;
+  profile: typeof PROFILE.profile;
+  initializerImageId: string;
+  initializationNonce: string;
+  volumeName: typeof LOCAL_PILOT_POSTGRESQL_VOLUME_NAME;
+  migrations: typeof LOCAL_PILOT_MIGRATIONS;
+  principals: Readonly<{
+    householdId: typeof PROFILE.principals.householdId;
+    husbandMemberId: typeof PROFILE.principals.husbandMemberId;
+    wifeMemberId: typeof PROFILE.principals.wifeMemberId;
+  }>;
+  proofs: Readonly<{
+    husband: Readonly<{ expiresAt: string }>;
+    husbandUnused: Readonly<{ expiresAt: string }>;
+    wife: Readonly<{ expiresAt: string }>;
+  }>;
+}>;
+
+export function assertLocalPilotInitializationNonce(value: unknown): asserts value is string {
+  if (typeof value !== 'string' || !matchesEntirePattern(NONCE_PATTERN, value)) fail();
+}
+
+export function assertLocalPilotInitializerImageId(value: unknown): asserts value is string {
+  if (typeof value !== 'string' || !matchesEntirePattern(IMAGE_ID_PATTERN, value)) fail();
+}
+
+export function isExactLocalPilotRootBindOwnership(
+  observedUid: unknown,
+  observedGid: unknown,
+  requestedUid: unknown,
+  requestedGid: unknown,
+): boolean {
+  if (
+    typeof observedUid !== 'bigint' ||
+    typeof observedGid !== 'bigint' ||
+    typeof requestedUid !== 'number' ||
+    typeof requestedGid !== 'number' ||
+    !Number.isSafeInteger(requestedUid) ||
+    !Number.isSafeInteger(requestedGid) ||
+    requestedUid < 1 ||
+    requestedGid < 1
+  ) {
+    return false;
+  }
+  return (
+    (observedUid === BigInt(requestedUid) && observedGid === BigInt(requestedGid)) ||
+    (observedUid === 0n && observedGid === 0n)
+  );
+}
+
+export function isExactLocalPilotRootBindPath(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    value.includes('\0') ||
+    value.endsWith('/') ||
+    posix.normalize(value) !== value
+  ) {
+    return false;
+  }
+  return (
+    value === '/output' ||
+    value.startsWith('/output/') ||
+    value === '/published' ||
+    value.startsWith('/published/')
+  );
+}
+
+export function createLocalPilotOfflineReceipt(
+  initializerImageId: string,
+  initializationNonce: string,
+  husbandExpiresAt: string,
+  husbandUnusedExpiresAt: string,
+  wifeExpiresAt: string,
+): LocalPilotOfflineReceipt {
+  assertLocalPilotInitializerImageId(initializerImageId);
+  assertLocalPilotInitializationNonce(initializationNonce);
+  assertCanonicalFutureProofInstant(husbandExpiresAt);
+  assertCanonicalFutureProofInstant(husbandUnusedExpiresAt);
+  assertCanonicalFutureProofInstant(wifeExpiresAt);
+  return Object.freeze({
+    contract: LOCAL_PILOT_OFFLINE_RECEIPT_CONTRACT,
+    profile: PROFILE.profile,
+    initializerImageId,
+    initializationNonce,
+    volumeName: LOCAL_PILOT_POSTGRESQL_VOLUME_NAME,
+    migrations: LOCAL_PILOT_MIGRATIONS,
+    principals: Object.freeze({
+      householdId: PROFILE.principals.householdId,
+      husbandMemberId: PROFILE.principals.husbandMemberId,
+      wifeMemberId: PROFILE.principals.wifeMemberId,
+    }),
+    proofs: Object.freeze({
+      husband: Object.freeze({ expiresAt: husbandExpiresAt }),
+      husbandUnused: Object.freeze({ expiresAt: husbandUnusedExpiresAt }),
+      wife: Object.freeze({ expiresAt: wifeExpiresAt }),
+    }),
+  });
+}
+
+export function parseLocalPilotOfflineReceipt(
+  source: string,
+  expectedImageId: string,
+  expectedNonce: string,
+): LocalPilotOfflineReceipt {
+  assertLocalPilotInitializerImageId(expectedImageId);
+  assertLocalPilotInitializationNonce(expectedNonce);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(source) as unknown;
+  } catch {
+    return fail();
+  }
+  if (!isExactRecord(parsed, RECEIPT_KEYS) || JSON.stringify(parsed) !== source) fail();
+  const migrations = parsed['migrations'];
+  const principals = parsed['principals'];
+  const proofs = parsed['proofs'];
+  if (
+    parsed['contract'] !== LOCAL_PILOT_OFFLINE_RECEIPT_CONTRACT ||
+    parsed['profile'] !== PROFILE.profile ||
+    parsed['initializerImageId'] !== expectedImageId ||
+    parsed['initializationNonce'] !== expectedNonce ||
+    parsed['volumeName'] !== LOCAL_PILOT_POSTGRESQL_VOLUME_NAME ||
+    !isExactMigrationLedger(migrations) ||
+    !isExactRecord(principals, ['householdId', 'husbandMemberId', 'wifeMemberId']) ||
+    principals['householdId'] !== PROFILE.principals.householdId ||
+    principals['husbandMemberId'] !== PROFILE.principals.husbandMemberId ||
+    principals['wifeMemberId'] !== PROFILE.principals.wifeMemberId ||
+    !isExactRecord(proofs, ['husband', 'husbandUnused', 'wife']) ||
+    !isExactRecord(proofs['husband'], ['expiresAt']) ||
+    !isExactRecord(proofs['husbandUnused'], ['expiresAt']) ||
+    !isExactRecord(proofs['wife'], ['expiresAt'])
+  ) {
+    fail();
+  }
+  const husbandExpiresAt = proofs['husband']['expiresAt'];
+  const husbandUnusedExpiresAt = proofs['husbandUnused']['expiresAt'];
+  const wifeExpiresAt = proofs['wife']['expiresAt'];
+  assertCanonicalFutureProofInstant(husbandExpiresAt);
+  assertCanonicalFutureProofInstant(husbandUnusedExpiresAt);
+  assertCanonicalFutureProofInstant(wifeExpiresAt);
+  return createLocalPilotOfflineReceipt(
+    expectedImageId,
+    expectedNonce,
+    husbandExpiresAt,
+    husbandUnusedExpiresAt,
+    wifeExpiresAt,
+  );
+}
+
+export function localPilotReceiptSha256(source: string): string {
+  return createHash('sha256').update(source, 'utf8').digest('hex');
+}
+
+export function renderLocalPilotOutputComplete(
+  initializerImageId: string,
+  initializationNonce: string,
+  receiptSha256: string,
+): string {
+  assertLocalPilotInitializerImageId(initializerImageId);
+  assertLocalPilotInitializationNonce(initializationNonce);
+  if (!matchesEntirePattern(SHA256_PATTERN, receiptSha256)) fail();
+  return JSON.stringify({
+    contract: LOCAL_PILOT_OFFLINE_OUTPUT_CONTRACT,
+    initializerImageId,
+    initializationNonce,
+    receiptSha256,
+  });
+}
+
+export function renderLocalPilotPgdataCompletionMarker(
+  initializerImageId: string,
+  initializationNonce: string,
+  receiptSha256: string,
+): string {
+  assertLocalPilotInitializerImageId(initializerImageId);
+  assertLocalPilotInitializationNonce(initializationNonce);
+  if (!matchesEntirePattern(SHA256_PATTERN, receiptSha256)) fail();
+  return JSON.stringify({
+    contract: LOCAL_PILOT_OFFLINE_INIT_CONTRACT,
+    initializerImageId,
+    initializationNonce,
+    migrations: LOCAL_PILOT_MIGRATIONS,
+    receiptSha256,
+    principals: {
+      householdId: PROFILE.principals.householdId,
+      husbandMemberId: PROFILE.principals.husbandMemberId,
+      wifeMemberId: PROFILE.principals.wifeMemberId,
+    },
+  });
+}
+
+function assertCanonicalFutureProofInstant(value: unknown): asserts value is string {
+  if (typeof value !== 'string' || !matchesEntirePattern(ISO_INSTANT_PATTERN, value)) fail();
+  const timestamp = Date.parse(value);
+  if (
+    !Number.isSafeInteger(timestamp) ||
+    new Date(timestamp).toISOString() !== value ||
+    timestamp <= Date.now()
+  ) {
+    fail();
+  }
+}
+
+function matchesEntirePattern(pattern: RegExp, value: string): boolean {
+  return pattern.exec(value)?.[0] === value;
+}
+
+function isExactMigrationLedger(value: unknown): value is typeof LOCAL_PILOT_MIGRATIONS {
+  return (
+    Array.isArray(value) &&
+    value.length === LOCAL_PILOT_MIGRATIONS.length &&
+    value.every((entry, index) => {
+      const expected = LOCAL_PILOT_MIGRATIONS[index];
+      return (
+        expected !== undefined &&
+        isExactRecord(entry, ['name', 'sha256']) &&
+        entry['name'] === expected.name &&
+        entry['sha256'] === expected.sha256
+      );
+    })
+  );
+}
+
+function isExactRecord<const Keys extends readonly string[]>(
+  value: unknown,
+  keys: Keys,
+): value is Record<Keys[number], unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  const actualKeys = Reflect.ownKeys(value);
+  return (
+    (prototype === Object.prototype || prototype === null) &&
+    actualKeys.length === keys.length &&
+    actualKeys.every(
+      (key) =>
+        typeof key === 'string' &&
+        keys.includes(key) &&
+        Object.hasOwn(Object.getOwnPropertyDescriptor(value, key) ?? {}, 'value'),
+    )
+  );
+}
+
+function fail(): never {
+  throw new Error(LOCAL_PILOT_OFFLINE_INIT_FAILED);
+}

@@ -1,0 +1,16 @@
+{
+  "name": "parenting-assistant-local-pilot-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "dependencies": {
+    "@fastify/helmet": "13.1.0",
+    "@fastify/rate-limit": "10.3.0",
+    "fastify": "5.12.0",
+    "pg": "8.23.0",
+    "zod": "4.4.3"
+  }
+}

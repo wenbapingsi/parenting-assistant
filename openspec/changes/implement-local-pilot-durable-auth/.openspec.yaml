@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-08-28
+goal: Implement durable one-time pilot authentication and authority-atomic local turn processing
+  without activating a real-data runtime

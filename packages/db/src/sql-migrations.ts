@@ -15,7 +15,7 @@ export interface MigrationClient {
     text: string,
     values?: readonly unknown[],
   ): Promise<QueryResult<R>>;
-  release(error?: Error | boolean): void;
+  release(error?: Error | boolean): void | Promise<void>;
 }
 
 export interface MigrationConnectionProvider {
@@ -131,7 +131,7 @@ async function withMigrationSession<T>(
   let clientReleaseError: unknown;
   try {
     const unsafeSessionError = unlockError ?? (outcome.ok ? undefined : outcome.error);
-    client.release(
+    await client.release(
       unsafeSessionError === undefined ? undefined : connectionFailure(unsafeSessionError),
     );
   } catch (error) {

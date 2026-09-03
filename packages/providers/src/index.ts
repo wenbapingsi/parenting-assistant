@@ -3,9 +3,19 @@ import type { z } from 'zod';
 export * from './aliyun-nls.js';
 export * from './aliyun-ocr.js';
 export * from './media.js';
+export * from './openai-responses.js';
 export * from './provider-errors.js';
 
 export type DataClassification = 'synthetic' | 'family_sensitive';
+
+export type GenerationProviderDescriptor = Readonly<{
+  provider: string;
+  model: string;
+  modelVersion: string;
+  region: string;
+  retention: string;
+  approvalPolicyId: string;
+}>;
 
 export type ProviderMetadata = Readonly<{
   provider: string;
@@ -28,6 +38,12 @@ export type GenerationRequest<T> = Readonly<{
   classification: DataClassification;
   correlationId: string;
   timeoutMs: number;
+  requestId?: string;
+  schemaName?: string;
+  schemaVersion?: string;
+  promptTemplateVersion?: string;
+  maxOutputTokens?: number;
+  signal?: AbortSignal;
 }>;
 
 export type GenerationResult<T> = Readonly<{
@@ -38,6 +54,7 @@ export type GenerationResult<T> = Readonly<{
 export interface GenerationProvider {
   readonly provider: string;
   readonly approvedForSensitiveData: boolean;
+  readonly descriptor?: GenerationProviderDescriptor | undefined;
   generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>>;
 }
 
@@ -59,22 +76,23 @@ export type MockGenerator = (request: Omit<GenerationRequest<unknown>, 'schema'>
 export class MockGenerationProvider implements GenerationProvider {
   readonly provider = 'mock';
   readonly approvedForSensitiveData = true;
+  readonly descriptor: GenerationProviderDescriptor = Object.freeze({
+    provider: this.provider,
+    model: 'deterministic-fixture',
+    modelVersion: '1',
+    region: 'local',
+    retention: 'none',
+    approvalPolicyId: 'local-deterministic-fixture-v1',
+  });
 
   constructor(private readonly generator: MockGenerator) {}
 
   async generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>> {
     const startedAt = Date.now();
+    const { schema, ...generatorRequest } = request;
+    void schema;
     const value = await runWithTimeout(
-      Promise.resolve(
-        this.generator({
-          systemInstructions: request.systemInstructions,
-          userInput: request.userInput,
-          context: request.context,
-          classification: request.classification,
-          correlationId: request.correlationId,
-          timeoutMs: request.timeoutMs,
-        }),
-      ),
+      Promise.resolve(this.generator(generatorRequest)),
       request.timeoutMs,
     );
     const parsed = request.schema.safeParse(value);
@@ -107,6 +125,10 @@ export class PolicyEnforcedGenerationProvider implements GenerationProvider {
 
   get approvedForSensitiveData(): boolean {
     return this.delegate.approvedForSensitiveData;
+  }
+
+  get descriptor(): GenerationProviderDescriptor | undefined {
+    return this.delegate.descriptor;
   }
 
   constructor(private readonly delegate: GenerationProvider) {}

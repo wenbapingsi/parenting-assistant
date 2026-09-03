@@ -1,0 +1,386 @@
+import { randomBytes } from 'node:crypto';
+
+import { Client, Pool } from 'pg';
+import { describe, expect, it } from 'vitest';
+
+import { PgIsolatedPrincipalTransactionPort } from './index.js';
+import {
+  applyLocalPilotSqlMigrations,
+  assertLocalPilotRuntimeContract,
+  LocalPilotPrincipalTransactionPort,
+  LocalPilotProvisioningError,
+  provisionLocalPilotHousehold,
+} from './local-pilot-database.js';
+
+declare const LOCAL_LIVE_URL: unique symbol;
+declare const SAFE_SQL_IDENTIFIER: unique symbol;
+type LocalLiveDatabaseUrl = string & Readonly<{ [LOCAL_LIVE_URL]: true }>;
+type SafeSqlIdentifier = string & Readonly<{ [SAFE_SQL_IDENTIFIER]: true }>;
+
+const DATABASE_IDENTIFIER = /^[a-z][a-z0-9_]{0,62}$/u;
+const configuredLiveDatabaseUrl = process.env['PA_DB_MIGRATION_TEST_URL'];
+const liveDatabaseUrl =
+  configuredLiveDatabaseUrl === undefined || configuredLiveDatabaseUrl === ''
+    ? undefined
+    : validatedLocalLiveDatabaseUrl(configuredLiveDatabaseUrl);
+
+const DESCRIPTOR = Object.freeze({
+  householdId: '00000000-0000-7000-8000-000000000021',
+  husbandMemberId: '00000000-0000-7000-8000-000000000022',
+  wifeMemberId: '00000000-0000-7000-8000-000000000023',
+});
+
+describe.skipIf(liveDatabaseUrl === undefined)(
+  'offline local-pilot provisioning with direct PostgreSQL 17 credentials',
+  () => {
+    it('creates only one spouse pair, rejects contaminated/non-empty reuse, and preserves runtime isolation', async () => {
+      if (liveDatabaseUrl === undefined) {
+        throw new Error('PA_DB_MIGRATION_TEST_URL unexpectedly disappeared');
+      }
+
+      const suffix = randomBytes(8).toString('hex');
+      const databaseName = safeSqlIdentifier(`pa_pilot_provision_${suffix}`);
+      const schemaName = safeSqlIdentifier(`pilot_provision_${suffix}`);
+      const extraSchemaName = safeSqlIdentifier(`pilot_extra_${suffix}`);
+      const migratorRole = safeSqlIdentifier(`pilot_provision_migrator_${suffix}`);
+      const issuerRole = safeSqlIdentifier(`pilot_provision_issuer_${suffix}`);
+      const maintenanceRole = safeSqlIdentifier(`pilot_provision_maintenance_${suffix}`);
+      const runtimeRole = safeSqlIdentifier(`pilot_provision_runtime_${suffix}`);
+      const migratorPassword = `migrator_secret_${randomBytes(18).toString('hex')}`;
+      const issuerPassword = `issuer_secret_${randomBytes(18).toString('hex')}`;
+      const maintenancePassword = `maintenance_secret_${randomBytes(18).toString('hex')}`;
+      const runtimePassword = `runtime_secret_${randomBytes(18).toString('hex')}`;
+      const coordinates = Object.freeze({ issuerRole, maintenanceRole, runtimeRole, schemaName });
+      const admin = new Client({ connectionString: liveDatabaseUrl });
+      let adminConnected = false;
+      let databaseCreated = false;
+      let migratorCreated = false;
+      let issuerCreated = false;
+      let maintenanceCreated = false;
+      let runtimeCreated = false;
+      let runtimePool: Pool | undefined;
+
+      try {
+        await admin.connect();
+        adminConnected = true;
+        await admin.query(
+          `CREATE ROLE ${migratorRole}
+             WITH LOGIN PASSWORD ${sqlLiteral(migratorPassword)}
+             NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+             NOINHERIT NOREPLICATION`,
+        );
+        migratorCreated = true;
+        await admin.query(
+          `CREATE ROLE ${issuerRole}
+             WITH LOGIN PASSWORD ${sqlLiteral(issuerPassword)}
+             NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+             NOINHERIT NOREPLICATION`,
+        );
+        issuerCreated = true;
+        await admin.query(
+          `CREATE ROLE ${maintenanceRole}
+             WITH LOGIN PASSWORD ${sqlLiteral(maintenancePassword)}
+             NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+             NOINHERIT NOREPLICATION`,
+        );
+        maintenanceCreated = true;
+        await admin.query(
+          `CREATE ROLE ${runtimeRole}
+             WITH LOGIN PASSWORD ${sqlLiteral(runtimePassword)}
+             NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+             NOINHERIT NOREPLICATION`,
+        );
+        runtimeCreated = true;
+        await admin.query(`CREATE DATABASE ${databaseName} OWNER ${migratorRole}`);
+        databaseCreated = true;
+        await admin.query(`REVOKE CONNECT, TEMPORARY ON DATABASE ${databaseName} FROM PUBLIC`);
+        await admin.query(
+          `GRANT CONNECT ON DATABASE ${databaseName} TO ${migratorRole}, ${issuerRole}, ${maintenanceRole}, ${runtimeRole}`,
+        );
+
+        const migratorUrl = credentialDatabaseUrl(
+          liveDatabaseUrl,
+          databaseName,
+          migratorRole,
+          migratorPassword,
+          schemaName,
+        );
+        const bootstrap = new Client({
+          connectionString: credentialDatabaseUrl(
+            liveDatabaseUrl,
+            databaseName,
+            migratorRole,
+            migratorPassword,
+            safeSqlIdentifier('pg_catalog'),
+          ),
+        });
+        await bootstrap.connect();
+        try {
+          await expectDirectIdentity(bootstrap, migratorRole);
+          await bootstrap.query(`CREATE SCHEMA ${schemaName} AUTHORIZATION ${migratorRole}`);
+          await bootstrap.query(`REVOKE ALL ON SCHEMA public FROM PUBLIC`);
+        } finally {
+          await bootstrap.end();
+        }
+
+        const migrationPool = new Pool({ connectionString: migratorUrl, max: 1 });
+        try {
+          await expect(applyLocalPilotSqlMigrations(migrationPool, coordinates)).resolves.toEqual([
+            '0001_local_pilot_rls_contract.up.sql',
+            '0002_local_pilot_deletion_stop_use.up.sql',
+            '0003_local_pilot_purge_restore.up.sql',
+          ]);
+          expect(migrationPool.totalCount).toBe(0);
+        } finally {
+          await migrationPool.end();
+        }
+
+        const ledgerMutator = new Client({ connectionString: migratorUrl });
+        await ledgerMutator.connect();
+        let expectedChecksum: string;
+        try {
+          const ledger = await ledgerMutator.query<{ checksum: string }>(
+            `SELECT checksum
+             FROM schema_migrations
+             WHERE name = '0001_local_pilot_rls_contract.up.sql'`,
+          );
+          expectedChecksum = ledger.rows[0]!.checksum;
+          await ledgerMutator.query(
+            `UPDATE schema_migrations
+             SET checksum = $1
+             WHERE name = '0001_local_pilot_rls_contract.up.sql'`,
+            ['f'.repeat(64)],
+          );
+        } finally {
+          await ledgerMutator.end();
+        }
+        const driftedLedgerPool = new Pool({ connectionString: migratorUrl, max: 1 });
+        try {
+          await expect(
+            provisionLocalPilotHousehold(driftedLedgerPool, coordinates, DESCRIPTOR),
+          ).rejects.toEqual(new LocalPilotProvisioningError());
+          expect(driftedLedgerPool.totalCount).toBe(0);
+        } finally {
+          await driftedLedgerPool.end();
+        }
+        const ledgerRestorer = new Client({ connectionString: migratorUrl });
+        await ledgerRestorer.connect();
+        try {
+          await ledgerRestorer.query(
+            `UPDATE schema_migrations
+             SET checksum = $1
+             WHERE name = '0001_local_pilot_rls_contract.up.sql'`,
+            [expectedChecksum],
+          );
+        } finally {
+          await ledgerRestorer.end();
+        }
+
+        const contaminator = new Client({ connectionString: migratorUrl });
+        await contaminator.connect();
+        try {
+          await expectDirectIdentity(contaminator, migratorRole);
+          await contaminator.query(
+            `CREATE SCHEMA ${extraSchemaName} AUTHORIZATION ${migratorRole}`,
+          );
+        } finally {
+          await contaminator.end();
+        }
+        const contaminatedPool = new Pool({ connectionString: migratorUrl, max: 1 });
+        try {
+          await expect(
+            provisionLocalPilotHousehold(contaminatedPool, coordinates, DESCRIPTOR),
+          ).rejects.toEqual(new LocalPilotProvisioningError());
+          expect(contaminatedPool.totalCount).toBe(0);
+        } finally {
+          await contaminatedPool.end();
+        }
+
+        const decontaminator = new Client({ connectionString: migratorUrl });
+        await decontaminator.connect();
+        try {
+          await decontaminator.query(`DROP SCHEMA ${extraSchemaName}`);
+        } finally {
+          await decontaminator.end();
+        }
+
+        const provisioningPool = new Pool({ connectionString: migratorUrl, max: 1 });
+        try {
+          await expect(
+            provisionLocalPilotHousehold(provisioningPool, coordinates, DESCRIPTOR),
+          ).resolves.toEqual({ state: 'created', ...DESCRIPTOR });
+          expect(provisioningPool.totalCount).toBe(0);
+        } finally {
+          await provisioningPool.end();
+        }
+
+        const retryPool = new Pool({ connectionString: migratorUrl, max: 1 });
+        try {
+          await expect(
+            provisionLocalPilotHousehold(retryPool, coordinates, DESCRIPTOR),
+          ).rejects.toEqual(new LocalPilotProvisioningError());
+          expect(retryPool.totalCount).toBe(0);
+        } finally {
+          await retryPool.end();
+        }
+
+        const fixtureAdmin = new Client({
+          connectionString: databaseUrlWithSearchPath(liveDatabaseUrl, databaseName, schemaName),
+        });
+        await fixtureAdmin.connect();
+        try {
+          const authority = await fixtureAdmin.query<{
+            households: string;
+            members: string;
+            proofs: string;
+            turns: string;
+          }>(
+            `SELECT
+               (SELECT count(*)::text FROM local_pilot_households) AS households,
+               (SELECT count(*)::text FROM local_pilot_members) AS members,
+               (SELECT count(*)::text FROM local_pilot_login_proofs) AS proofs,
+               (SELECT count(*)::text FROM local_pilot_turns) AS turns`,
+          );
+          expect(authority.rows).toEqual([
+            { households: '1', members: '2', proofs: '0', turns: '0' },
+          ]);
+        } finally {
+          await fixtureAdmin.end();
+        }
+
+        const runtimeUrl = credentialDatabaseUrl(
+          liveDatabaseUrl,
+          databaseName,
+          runtimeRole,
+          runtimePassword,
+          schemaName,
+        );
+        const runtimeProbe = new Client({ connectionString: runtimeUrl });
+        await runtimeProbe.connect();
+        try {
+          await assertLocalPilotRuntimeContract(runtimeProbe, coordinates);
+          await expect(
+            runtimeProbe.query(
+              `INSERT INTO local_pilot_households (id)
+               VALUES ('00000000-0000-7000-8000-000000000024')`,
+            ),
+          ).rejects.toMatchObject({ code: '42501' });
+        } finally {
+          await runtimeProbe.end();
+        }
+
+        runtimePool = new Pool({ connectionString: runtimeUrl, max: 1 });
+        const principals = new LocalPilotPrincipalTransactionPort(
+          new PgIsolatedPrincipalTransactionPort(runtimePool),
+          coordinates,
+        );
+        for (const memberId of [DESCRIPTOR.husbandMemberId, DESCRIPTOR.wifeMemberId]) {
+          await expect(
+            principals.withPrincipalTransaction(
+              { householdId: DESCRIPTOR.householdId, memberId },
+              async (transaction) => {
+                const members = await transaction.query<{ id: string; relationship: string }>(
+                  `SELECT id, relationship FROM local_pilot_members ORDER BY id`,
+                );
+                return members.rows;
+              },
+            ),
+          ).resolves.toEqual([
+            {
+              id: memberId,
+              relationship: memberId === DESCRIPTOR.husbandMemberId ? 'husband' : 'wife',
+            },
+          ]);
+          expect(runtimePool.totalCount).toBe(0);
+        }
+      } finally {
+        if (runtimePool !== undefined) await runtimePool.end().catch(() => undefined);
+        if (adminConnected) {
+          if (databaseCreated) {
+            await admin.query(`DROP DATABASE ${databaseName} WITH (FORCE)`).catch(() => undefined);
+          }
+          if (runtimeCreated) {
+            await admin.query(`DROP ROLE ${runtimeRole}`).catch(() => undefined);
+          }
+          if (maintenanceCreated) {
+            await admin.query(`DROP ROLE ${maintenanceRole}`).catch(() => undefined);
+          }
+          if (issuerCreated) {
+            await admin.query(`DROP ROLE ${issuerRole}`).catch(() => undefined);
+          }
+          if (migratorCreated) {
+            await admin.query(`DROP ROLE ${migratorRole}`).catch(() => undefined);
+          }
+          await admin.end().catch(() => undefined);
+        }
+      }
+    }, 120_000);
+  },
+);
+
+async function expectDirectIdentity(client: Client, expectedRole: string): Promise<void> {
+  const identity = await client.query<{ current_role: string; session_role: string }>(
+    `SELECT current_user AS current_role, session_user AS session_role`,
+  );
+  expect(identity.rows).toEqual([{ current_role: expectedRole, session_role: expectedRole }]);
+}
+
+function credentialDatabaseUrl(
+  connectionString: LocalLiveDatabaseUrl,
+  databaseName: SafeSqlIdentifier,
+  role: SafeSqlIdentifier,
+  password: string,
+  searchPath: SafeSqlIdentifier,
+): string {
+  const url = new URL(connectionString);
+  url.pathname = `/${databaseName}`;
+  url.username = role;
+  url.password = password;
+  url.searchParams.set('options', `-csearch_path=${searchPath}`);
+  return url.toString();
+}
+
+function databaseUrlWithSearchPath(
+  connectionString: LocalLiveDatabaseUrl,
+  databaseName: SafeSqlIdentifier,
+  searchPath: SafeSqlIdentifier,
+): string {
+  const url = new URL(connectionString);
+  url.pathname = `/${databaseName}`;
+  url.searchParams.set('options', `-csearch_path=${searchPath}`);
+  return url.toString();
+}
+
+function sqlLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+function validatedLocalLiveDatabaseUrl(value: string): LocalLiveDatabaseUrl {
+  let url: URL;
+  try {
+    if (value !== value.trim()) throw new Error();
+    url = new URL(value);
+  } catch {
+    throw new Error('Local pilot provisioning live test database URL is unsafe');
+  }
+  if (
+    url.protocol !== 'postgresql:' ||
+    url.hostname !== '127.0.0.1' ||
+    url.port !== '5432' ||
+    url.pathname !== '/parenting' ||
+    url.username !== 'parenting' ||
+    !/^[a-zA-Z0-9_-]{1,128}$/u.test(url.password) ||
+    url.search !== '' ||
+    url.hash !== ''
+  ) {
+    throw new Error('Local pilot provisioning live test database URL is unsafe');
+  }
+  return url.toString() as LocalLiveDatabaseUrl;
+}
+
+function safeSqlIdentifier(value: string): SafeSqlIdentifier {
+  if (!DATABASE_IDENTIFIER.test(value)) {
+    throw new Error('Local pilot provisioning live test SQL identifier is unsafe');
+  }
+  return value as SafeSqlIdentifier;
+}

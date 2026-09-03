@@ -28,7 +28,8 @@ import {
   type FieldProtector,
 } from './field-protection.js';
 import { lockChannelIdentityAddress } from './channel-identity-address-lock.js';
-import type { Queryable, TransactionPort } from './index.js';
+import { requestHouseholdDeletionInTransaction } from './household-deletion.js';
+import { setHouseholdScopeInTransaction, type Queryable, type TransactionPort } from './index.js';
 
 export const CHANNEL_IDENTITY_ADDRESS_FINGERPRINT_PURPOSE = 'channel-identity-address:v1';
 export const INVITATION_REDEMPTION_FINGERPRINT_PURPOSE = 'invitation-redemption-identity:v1';
@@ -57,6 +58,11 @@ interface InitializationRow {
   readonly command_key_hash: string;
   readonly payload_fingerprint_ciphertext: Uint8Array;
   readonly created_at: DateColumn;
+}
+
+interface HouseholdLocatorRow {
+  readonly id: string;
+  readonly household_id: string;
 }
 
 interface MembershipRow {
@@ -193,12 +199,23 @@ export class PgHouseholdGovernanceRepository implements HouseholdGovernanceRepos
 }
 
 class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction {
+  #householdScope: Readonly<{ householdId: string; ready: Promise<string> }> | undefined;
+
   constructor(
     private readonly db: Queryable,
     private readonly protector: FieldProtector,
   ) {}
 
   async findInitialization(scope: string): Promise<HouseholdInitializationRecord | undefined> {
+    const located = await this.db.query<{ readonly household_id: string }>(
+      `SELECT household_id
+       FROM household_initializations
+       WHERE scope = $1`,
+      [scope],
+    );
+    const locator = located.rows[0];
+    if (locator === undefined) return undefined;
+    await this.scopeHousehold(locator.household_id);
     const result = await this.db.query<InitializationRow>(
       `SELECT initialization.scope,
               initialization.household_id,
@@ -212,14 +229,23 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
        JOIN households AS household
          ON household.id = initialization.household_id
        WHERE initialization.scope = $1
-         AND initialization.household_id = household.id`,
-      [scope],
+         AND initialization.household_id = $2
+         AND initialization.household_id = household.id
+         AND household.status = 'active'
+       FOR UPDATE OF initialization, household`,
+      [scope, locator.household_id],
     );
     const row = result.rows[0];
-    return row === undefined ? undefined : this.mapInitialization(row);
+    if (row === undefined) {
+      throw new HouseholdGovernanceRepositoryConflictError(
+        'Household initialization is no longer active',
+      );
+    }
+    return this.mapInitialization(row);
   }
 
   async insertInitialization(record: HouseholdInitializationRecord): Promise<void> {
+    await this.scopeHousehold(record.result.householdId);
     const payloadFingerprintCiphertext = validCiphertext(
       await this.protector.protectString(
         record.payloadFingerprint,
@@ -248,6 +274,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async insertHousehold(record: HouseholdRecord): Promise<void> {
+    await this.scopeHousehold(record.id);
     await expectOne(
       this.db.query(
         `INSERT INTO households (id, status, created_at, updated_at)
@@ -258,7 +285,17 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     );
   }
 
+  async requestHouseholdDeletion(input: {
+    requestId: HouseholdRecord['id'];
+    householdId: HouseholdRecord['id'];
+    requestedByMemberId: HouseholdRecord['id'];
+  }) {
+    await this.scopeHousehold(input.householdId);
+    return requestHouseholdDeletionInTransaction(this.db, input);
+  }
+
   async insertChild(record: ChildRecord): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     await expectOne(
       this.db.query(
         `INSERT INTO children (id, household_id, status, created_at, updated_at)
@@ -273,6 +310,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     householdId: HouseholdId,
     memberId: MemberId,
   ): Promise<GovernanceMembership | undefined> {
+    await this.scopeHousehold(householdId);
     const result = await this.db.query<MembershipRow>(
       `SELECT household_id, user_id, roles, status, relationship, version,
               created_at, revoked_at
@@ -286,6 +324,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async insertMembership(record: GovernanceMembership): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     await expectOne(
       this.db.query(`INSERT INTO users (id, created_at) VALUES ($1, $2)`, [
         record.memberId,
@@ -315,6 +354,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async saveMembership(record: GovernanceMembership): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     const expectedVersion = record.version - 1;
     await expectOne(
       this.db.query(
@@ -355,6 +395,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     );
     const locator = located.rows[0];
     if (locator === undefined) return undefined;
+    await this.scopeHousehold(locator.household_id);
     if (!(await this.lockMembership(locator.household_id, locator.user_id))) return undefined;
     const result = await this.db.query<BindingRow>(
       `${bindingSelect()}
@@ -385,6 +426,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     );
     const locator = located.rows[0];
     if (locator === undefined) return undefined;
+    await this.scopeHousehold(locator.household_id);
     if (!(await this.lockMembership(locator.household_id, locator.user_id))) return undefined;
     const result = await this.db.query<BindingRow>(
       `${bindingSelect()}
@@ -400,6 +442,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async insertBinding(record: ChannelIdentityBinding): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     const fingerprint = await this.addressFingerprint(record.address);
     const accountCiphertext = await this.protectAddressPart(
       record.address.accountId,
@@ -440,6 +483,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async saveBinding(record: ChannelIdentityBinding): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     const fingerprint = await this.addressFingerprint(record.address);
     await lockChannelIdentityAddress(this.db, record.address.channel, fingerprint);
     await expectOne(
@@ -472,6 +516,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     householdId: HouseholdId,
     memberId: MemberId,
   ): Promise<readonly ChannelIdentityBinding[]> {
+    await this.scopeHousehold(householdId);
     const result = await this.db.query<BindingRow>(
       `${bindingSelect()}
        WHERE identity.household_id = $1
@@ -485,13 +530,34 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async findInvitationByTokenHash(tokenHash: string): Promise<HouseholdInvitation | undefined> {
+    const located = await this.db.query<HouseholdLocatorRow>(
+      `SELECT id, household_id
+       FROM household_invitations
+       WHERE token_hash = $1`,
+      [tokenHash],
+    );
+    const locator = located.rows[0];
+    if (locator === undefined) return undefined;
+    await this.scopeHousehold(locator.household_id);
+    const activeHousehold = await this.db.query(
+      `SELECT household.id
+       FROM households AS household
+       WHERE household.id = $1
+         AND household.status = 'active'
+       FOR UPDATE OF household`,
+      [locator.household_id],
+    );
+    if (activeHousehold.rowCount !== 1) return undefined;
     const result = await this.db.query<InvitationRow>(
       `${invitationSelect()}
        JOIN households AS household ON household.id = invitation.household_id
        WHERE invitation.token_hash = $1
+         AND invitation.household_id = $2
+         AND invitation.id = $3
          AND invitation.household_id = household.id
+         AND household.status = 'active'
        FOR UPDATE OF invitation`,
-      [tokenHash],
+      [tokenHash, locator.household_id, locator.id],
     );
     const row = result.rows[0];
     return row === undefined ? undefined : mapInvitation(row);
@@ -501,6 +567,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     householdId: HouseholdId,
     invitationId: InvitationId,
   ): Promise<HouseholdInvitation | undefined> {
+    await this.scopeHousehold(householdId);
     const result = await this.db.query<InvitationRow>(
       `${invitationSelect()}
        WHERE invitation.household_id = $1 AND invitation.id = $2
@@ -512,6 +579,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async insertInvitation(record: HouseholdInvitation): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     await expectOne(
       this.db.query(
         `INSERT INTO household_invitations
@@ -539,6 +607,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async saveInvitation(record: HouseholdInvitation): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     await expectOne(
       this.db.query(
         `UPDATE household_invitations
@@ -579,6 +648,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     invitationId: InvitationId,
     identityFingerprint: string,
   ): Promise<boolean> {
+    const householdId = await this.requireHouseholdScope();
     const fingerprint = await this.redemptionFingerprint(identityFingerprint);
     const result = await this.db.query<{ readonly found: boolean }>(
       `SELECT EXISTS (
@@ -588,15 +658,17 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
            ON invitation.household_id = redemption.household_id
           AND invitation.id = redemption.invitation_id
          WHERE invitation.id = $1
+           AND invitation.household_id = $2
            AND redemption.household_id = invitation.household_id
-           AND redemption.identity_fingerprint = $2
+           AND redemption.identity_fingerprint = $3
        ) AS found`,
-      [invitationId, fingerprint],
+      [invitationId, householdId, fingerprint],
     );
     return result.rows[0]?.found === true;
   }
 
   async insertInvitationRedemption(record: InvitationRedemption): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     const fingerprint = await this.redemptionFingerprint(record.identityFingerprint);
     await expectOne(
       this.db.query(
@@ -625,6 +697,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     );
     const locator = located.rows[0];
     if (locator === undefined) return undefined;
+    await this.scopeHousehold(locator.household_id);
     if (!(await this.lockAuthorizationCoordinates(locator))) return undefined;
     const result = await this.db.query<HandoffRow>(
       `${handoffSelect()}
@@ -641,6 +714,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async insertLoginHandoff(record: LoginHandoff): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     await expectOne(
       this.db.query(
         `INSERT INTO login_handoffs
@@ -666,6 +740,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async saveLoginHandoff(record: LoginHandoff): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     await expectOne(
       this.db.query(
         `UPDATE login_handoffs
@@ -701,6 +776,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     householdId: HouseholdId,
     memberId: MemberId,
   ): Promise<readonly LoginHandoff[]> {
+    await this.scopeHousehold(householdId);
     const result = await this.db.query<HandoffRow>(
       `${handoffSelect()}
        WHERE handoff.household_id = $1 AND handoff.member_id = $2
@@ -722,6 +798,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     );
     const locator = located.rows[0];
     if (locator === undefined) return undefined;
+    await this.scopeHousehold(locator.household_id);
     if (!(await this.lockAuthorizationCoordinates(locator))) return undefined;
     const result = await this.db.query<SessionRow>(
       `${sessionSelect()}
@@ -738,6 +815,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async insertManagementSession(record: ManagementSession): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     await expectOne(
       this.db.query(
         `INSERT INTO management_sessions
@@ -763,6 +841,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async saveManagementSession(record: ManagementSession): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     await expectOne(
       this.db.query(
         `UPDATE management_sessions
@@ -796,6 +875,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     householdId: HouseholdId,
     memberId: MemberId,
   ): Promise<readonly ManagementSession[]> {
+    await this.scopeHousehold(householdId);
     const result = await this.db.query<SessionRow>(
       `${sessionSelect()}
        WHERE session.household_id = $1 AND session.member_id = $2
@@ -807,6 +887,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async insertAudit(record: GovernanceAuditRecord): Promise<void> {
+    await this.scopeHousehold(record.householdId);
     await expectOne(
       this.db.query(
         `INSERT INTO audit_events
@@ -829,6 +910,7 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
   }
 
   async listAudits(householdId: HouseholdId): Promise<readonly GovernanceAuditRecord[]> {
+    await this.scopeHousehold(householdId);
     const result = await this.db.query<AuditRow>(
       `SELECT id, household_id, actor_user_id, action, object_type, object_id,
               safe_metadata, created_at
@@ -841,12 +923,47 @@ class PgHouseholdGovernanceTransaction implements HouseholdGovernanceTransaction
     return result.rows.map(mapAudit);
   }
 
+  private async scopeHousehold(householdId: string): Promise<void> {
+    const existing = this.#householdScope;
+    if (existing !== undefined) {
+      if (existing.householdId !== householdId) {
+        throw new HouseholdGovernanceRepositoryConflictError(
+          'Governance transaction cannot cross household scope',
+        );
+      }
+      await existing.ready;
+      return;
+    }
+    // Reserve the household synchronously before yielding to the scope SQL.
+    // Concurrent first operations for another household must never enqueue a
+    // second set_config on the same PostgreSQL transaction.
+    const ready = setHouseholdScopeInTransaction(this.db, householdId);
+    this.#householdScope = Object.freeze({ householdId, ready });
+    await ready;
+  }
+
+  private async requireHouseholdScope(): Promise<string> {
+    const scope = this.#householdScope;
+    if (scope === undefined) {
+      throw new HouseholdGovernanceRepositoryConflictError(
+        'Governance transaction requires a resolved household scope',
+      );
+    }
+    await scope.ready;
+    return scope.householdId;
+  }
+
   private async lockMembership(householdId: string, memberId: string): Promise<boolean> {
     const locked = await this.db.query(
-      `SELECT user_id
-       FROM household_memberships
-       WHERE household_id = $1 AND user_id = $2
-       FOR UPDATE`,
+      `SELECT membership.user_id
+       FROM household_memberships AS membership
+       JOIN households AS household
+         ON household.id = membership.household_id
+       WHERE membership.household_id = $1
+         AND membership.user_id = $2
+         AND household.status = 'active'
+         AND membership.status = 'active'
+       FOR UPDATE OF household, membership`,
       [householdId, memberId],
     );
     return locked.rowCount === 1;
@@ -1097,7 +1214,11 @@ function mapAudit(row: AuditRow): GovernanceAuditRecord {
   if (!GOVERNANCE_AUDIT_ACTIONS.includes(row.action as GovernanceAuditAction)) {
     throw new TypeError('Stored governance audit action is invalid');
   }
-  if (!['household', 'invitation', 'membership', 'session'].includes(row.object_type)) {
+  if (
+    !['household', 'household_deletion_request', 'invitation', 'membership', 'session'].includes(
+      row.object_type,
+    )
+  ) {
     throw new TypeError('Stored governance audit object type is invalid');
   }
   return {

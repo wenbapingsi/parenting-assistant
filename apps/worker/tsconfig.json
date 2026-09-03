@@ -13,6 +13,7 @@
     { "path": "../../packages/contracts" },
     { "path": "../../packages/db" },
     { "path": "../../packages/observability" },
+    { "path": "../../packages/providers" },
     { "path": "../../packages/queue" },
     { "path": "../../packages/safety" },
     { "path": "../../packages/testkit" }

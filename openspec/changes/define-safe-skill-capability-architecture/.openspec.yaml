@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-08-27
+goal: Define a manifest-pinned, policy-mediated Skill capability architecture without implementing
+  a runtime or enabling dynamic Skills in the real-text pilot

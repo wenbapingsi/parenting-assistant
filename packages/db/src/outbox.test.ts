@@ -10,8 +10,10 @@ import {
   publishAvailable,
   reconcilePublishedButUnconsumed,
   withTransaction,
+  type HouseholdTransactionOptions,
+  type HouseholdTransactionPort,
   type OutboxLease,
-  type TransactionPort,
+  type Queryable,
 } from './index.js';
 
 const householdId = '00000000-0000-7000-8000-000000000001';
@@ -181,7 +183,10 @@ describe('transactional outbox repository', () => {
     expect(query.mock.calls[0]?.[0]).toContain(
       "status IN ('pending', 'publish_uncertain', 'retry_wait')",
     );
-    expect(query.mock.calls[0]?.[0]).toContain('FOR UPDATE SKIP LOCKED');
+    expect(query.mock.calls[0]?.[0]).toContain('WITH active_household AS MATERIALIZED');
+    expect(query.mock.calls[0]?.[0]).toContain("household.status = 'active'");
+    expect(query.mock.calls[0]?.[0]).toContain('FOR UPDATE OF household');
+    expect(query.mock.calls[0]?.[0]).toContain('FOR UPDATE OF event SKIP LOCKED');
     expect(query.mock.calls[0]?.[0]).toContain('event.attempt_count < event.max_attempts');
     expect(query.mock.calls[0]?.[0]).toContain('outbox_consumer_failures');
     expect(query.mock.calls[0]?.[0]).not.toContain('failure.status');
@@ -211,6 +216,9 @@ describe('transactional outbox repository', () => {
       publishUncertain: 2,
     });
     const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).toContain('WITH active_household AS MATERIALIZED');
+    expect(sql).toContain("household.status = 'active'");
+    expect(sql).toContain('FOR UPDATE OF household');
     expect(sql).toContain("publisher_lease_kind = 'reconcile'");
     expect(sql).toContain("THEN 'published'");
     expect(sql).toContain("ELSE 'publish_uncertain'");
@@ -319,7 +327,10 @@ describe('transactional outbox repository', () => {
     ).resolves.toEqual([lease({ leaseOwner: 'outbox.reconciler' })]);
 
     const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).toContain('WITH active_household AS MATERIALIZED');
     expect(sql).toContain("event.status = 'published'");
+    expect(sql).toContain("household.status = 'active'");
+    expect(sql).toContain('FOR UPDATE OF household');
     expect(sql).toContain('NOT EXISTS');
     expect(sql).toContain('outbox_consumptions');
     expect(sql).toContain('outbox_consumer_failures');
@@ -359,6 +370,7 @@ describe('transactional outbox repository', () => {
     expect(sql).not.toContain("SET status = 'failed_permanent'");
     expect(sql).toContain("last_error_code = 'CONSUMER_RECEIPT_MISSING'");
     expect(sql).toContain("last_error_code IS DISTINCT FROM 'CONSUMER_RECEIPT_MISSING'");
+    expect(sql).toContain("household.status = 'active'");
     expect(sql).toContain('NOT EXISTS');
     expect(sql).toContain('outbox_consumer_failures');
     expect(sql).toContain('FOR UPDATE OF event SKIP LOCKED');
@@ -729,12 +741,22 @@ describe('transaction and idempotent-consumer boundaries', () => {
     let receiptCommitted = false;
     let domainWrites = 0;
     const statusUpdates: string[] = [];
-    const transactions: TransactionPort = {
-      async withTransaction(operation) {
+    const transactionEvents: string[][] = [];
+    const transactionSignals: Array<AbortSignal | undefined> = [];
+    const transactions: HouseholdTransactionPort = {
+      async withHouseholdTransaction<T>(
+        scope: string,
+        operation: (transaction: Queryable) => Promise<T>,
+        options: HouseholdTransactionOptions = {},
+      ): Promise<T> {
+        const events = [`scope:${scope}`];
+        transactionEvents.push(events);
+        transactionSignals.push(options.signal);
         let receiptInTransaction = receiptCommitted;
         let writesInTransaction = domainWrites;
         const transaction = {
           query: vi.fn(async (sql: string) => {
+            events.push('query');
             if (sql.includes('FROM outbox_events')) {
               return {
                 rows: [
@@ -771,7 +793,7 @@ describe('transaction and idempotent-consumer boundaries', () => {
             writesInTransaction += 1;
             return { rows: [], rowCount: 1 };
           }),
-        } as unknown as Parameters<typeof operation>[0];
+        } as unknown as Queryable;
         const result = await operation(transaction);
         receiptCommitted = receiptInTransaction;
         domainWrites = writesInTransaction;
@@ -796,17 +818,46 @@ describe('transaction and idempotent-consumer boundaries', () => {
     expect(receiptCommitted).toBe(false);
     expect(domainWrites).toBe(0);
 
+    const abortController = new AbortController();
     await expect(
-      consumer.consumeOnce(input, async (_event, transaction) => {
-        await transaction.query('UPDATE synthetic_domain_state SET version = version + 1');
-      }),
+      consumer.consumeOnce(
+        input,
+        async (_event, transaction) => {
+          await transaction.query('UPDATE synthetic_domain_state SET version = version + 1');
+        },
+        abortController.signal,
+      ),
     ).resolves.toBe('processed');
     await expect(consumer.consumeOnce(input, async () => undefined)).resolves.toBe('duplicate');
     expect(receiptCommitted).toBe(true);
     expect(domainWrites).toBe(1);
+    expect(transactionEvents).toHaveLength(3);
+    for (const events of transactionEvents) {
+      expect(events.slice(0, 2)).toEqual([`scope:${householdId}`, 'query']);
+    }
+    expect(transactionSignals).toEqual([undefined, abortController.signal, undefined]);
     expect(statusUpdates).toHaveLength(2);
     expect(statusUpdates[0]).toContain(
       "status IN ('publishing', 'published', 'publish_uncertain')",
     );
+  });
+
+  it('rejects an invalid consumer household before opening a scoped transaction', async () => {
+    const withHouseholdTransaction = vi.fn();
+    const consumer = new IdempotentOutboxConsumer({ withHouseholdTransaction });
+
+    await expect(
+      consumer.consumeOnce(
+        {
+          householdId: 'not-a-household',
+          outboxEventId: eventId,
+          queueName: 'conversation',
+          eventName: 'channel.message.received.v1',
+          consumerName: 'profile.projector.v1',
+        },
+        async () => undefined,
+      ),
+    ).rejects.toBeInstanceOf(OutboxValidationError);
+    expect(withHouseholdTransaction).not.toHaveBeenCalled();
   });
 });

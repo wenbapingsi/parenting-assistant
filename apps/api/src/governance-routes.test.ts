@@ -492,13 +492,13 @@ describe('production household governance gate', () => {
     },
   );
 
-  it('allows a PostgreSQL-declared composition and reuses the bounded readiness result', async () => {
+  it('allows a PostgreSQL-declared local durable composition and rechecks its runtime dependencies', async () => {
     const services = setup();
     const initializeHousehold = vi.spyOn(services.service, 'initializeHousehold');
     const database = vi.fn(async () => true);
     const fieldProtection = vi.fn(async () => true);
     const app = await buildApp({
-      config: productionConfig(),
+      config: loadConfig({ NODE_ENV: 'development', PA_LOCAL_DURABLE: 'true' }),
       governance: { ...services.governance, durability: 'postgresql' },
       runtimeDependencies: {
         database,
@@ -513,8 +513,8 @@ describe('production household governance gate', () => {
     expect(response.statusCode).toBe(201);
     expect(replay.statusCode).toBe(200);
     expect(initializeHousehold).toHaveBeenCalledTimes(2);
-    expect(database).toHaveBeenCalledTimes(1);
-    expect(fieldProtection).toHaveBeenCalledTimes(1);
+    expect(database).toHaveBeenCalledTimes(2);
+    expect(fieldProtection).toHaveBeenCalledTimes(2);
   });
 });
 

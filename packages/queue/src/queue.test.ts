@@ -317,6 +317,7 @@ describe('queue registry and configuration', () => {
 
     expect(context.queueFactoryInputs.map(({ physicalName }) => physicalName)).toEqual([
       'family_agent.conversation',
+      'family_agent.generation',
       'family_agent.document',
       'family_agent.delivery',
       'family_agent.reminder',
@@ -325,6 +326,12 @@ describe('queue registry and configuration', () => {
     expect(context.registry.get('conversation').policy).toMatchObject({
       concurrency: 3,
       attempts: 2,
+    });
+    expect(context.registry.get('generation').policy).toMatchObject({
+      concurrency: 2,
+      attempts: 3,
+      timeoutMs: 60_000,
+      backoffDelayMs: 105_000,
     });
     expect(context.registry.get('document').policy.concurrency).toBe(2);
     expect(context.registry.get('delivery').policy.backoffDelayMs).toBe(75_000);

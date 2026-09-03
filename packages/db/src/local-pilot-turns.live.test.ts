@@ -1,0 +1,794 @@
+import { randomBytes } from 'node:crypto';
+
+import { Client, Pool } from 'pg';
+import { describe, expect, it } from 'vitest';
+
+import type { FieldProtectionContext, FieldProtector, Queryable } from './index.js';
+import {
+  DatabaseTransactionCapabilityClosedError,
+  NodeAes256GcmKeyringFieldProtector,
+  PgIsolatedPrincipalTransactionPort,
+} from './index.js';
+import {
+  applyLocalPilotSqlMigrations,
+  assertLocalPilotRuntimeContract,
+  LocalPilotPrincipalTransactionPort,
+} from './local-pilot-database.js';
+import {
+  LOCAL_PILOT_TURN_REPLY_POLICY_PURPOSE,
+  LocalPilotTurnAuthorityError,
+  LocalPilotTurnReplayConflictError,
+  PgLocalPilotTurnRepository,
+  type LocalPilotTurnReplyPolicy,
+} from './local-pilot-turns.js';
+
+declare const LOCAL_LIVE_URL: unique symbol;
+declare const SAFE_SQL_IDENTIFIER: unique symbol;
+type LocalLiveDatabaseUrl = string & Readonly<{ [LOCAL_LIVE_URL]: true }>;
+type SafeSqlIdentifier = string & Readonly<{ [SAFE_SQL_IDENTIFIER]: true }>;
+
+const DATABASE_IDENTIFIER = /^[a-z][a-z0-9_]{0,62}$/u;
+const PG_CATALOG = safeSqlIdentifier('pg_catalog');
+const configuredLiveDatabaseUrl = process.env['PA_DB_MIGRATION_TEST_URL'];
+const liveDatabaseUrl =
+  configuredLiveDatabaseUrl === undefined || configuredLiveDatabaseUrl === ''
+    ? undefined
+    : validatedLocalLiveDatabaseUrl(configuredLiveDatabaseUrl);
+
+const HOUSEHOLD = '00000000-0000-7000-8000-000000000001';
+const OTHER_HOUSEHOLD = '00000000-0000-7000-8000-000000000002';
+const DELETE_REPOSITORY_FIRST_HOUSEHOLD = '00000000-0000-7000-8000-000000000003';
+const DELETE_BLOCKED_HOUSEHOLD = '00000000-0000-7000-8000-000000000004';
+const HUSBAND = '00000000-0000-7000-8000-000000000011';
+const WIFE = '00000000-0000-7000-8000-000000000012';
+const OTHER_MEMBER = '00000000-0000-7000-8000-000000000013';
+const DELETE_REPOSITORY_FIRST_MEMBER = '00000000-0000-7000-8000-000000000014';
+const DELETE_BLOCKED_MEMBER = '00000000-0000-7000-8000-000000000015';
+const TURN = '00000000-0000-7000-8000-000000000101';
+const REVOKE_BLOCKED_TURN = '00000000-0000-7000-8000-000000000102';
+const REVOKE_REPOSITORY_FIRST_TURN = '00000000-0000-7000-8000-000000000103';
+const DELETE_REPOSITORY_FIRST_TURN = '00000000-0000-7000-8000-000000000104';
+const DELETE_BLOCKED_TURN = '00000000-0000-7000-8000-000000000105';
+const REQUEST = '真实数据入口仍未启用；这只是隔离数据库中的 live 测试文字。';
+const REPLY = '本地固定回复已生成，没有调用模型、渠道、队列或网络。';
+
+describe('local-pilot destructive live-test URL guard', () => {
+  it('accepts only the fixed loopback PostgreSQL base boundary', () => {
+    expect(
+      validatedLocalLiveDatabaseUrl(
+        'postgresql://parenting:parenting-local-only@127.0.0.1:5432/parenting',
+      ),
+    ).toBe('postgresql://parenting:parenting-local-only@127.0.0.1:5432/parenting');
+  });
+
+  it.each([
+    'postgres://parenting:password@127.0.0.1:5432/parenting',
+    'postgresql://parenting:password@localhost:5432/parenting',
+    'postgresql://parenting:password@127.0.0.1:5433/parenting',
+    'postgresql://other:password@127.0.0.1:5432/parenting',
+    'postgresql://parenting:password@127.0.0.1:5432/other',
+    'postgresql://parenting:password@127.0.0.1:5432/parenting?host=remote.example',
+    'postgresql://parenting:password@127.0.0.1:5432/parenting?sslkey=/private/key',
+    'postgresql://parenting:password@127.0.0.1:5432/parenting#override',
+    ' postgresql://parenting:password@127.0.0.1:5432/parenting',
+    'postgresql://parenting:@127.0.0.1:5432/parenting',
+  ])('rejects an unsafe base URL without exposing it: %s', (candidate) => {
+    const failure = captureFailure(() => validatedLocalLiveDatabaseUrl(candidate));
+    expect(failure).toEqual(new Error('Local pilot live test database URL is unsafe'));
+    expect(JSON.stringify(failure)).not.toContain(candidate);
+  });
+});
+
+describe.skipIf(liveDatabaseUrl === undefined)(
+  'local-pilot private turn repository with direct PostgreSQL 17 credentials',
+  () => {
+    it('persists PAF2 turns behind locked self authority and one-shot runtime sessions', async () => {
+      if (liveDatabaseUrl === undefined) {
+        throw new Error('PA_DB_MIGRATION_TEST_URL unexpectedly disappeared');
+      }
+
+      const suffix = randomBytes(8).toString('hex');
+      const databaseName = safeSqlIdentifier(`pa_pilot_turn_${suffix}`);
+      const schemaName = safeSqlIdentifier(`pilot_turn_${suffix}`);
+      const migratorRole = safeSqlIdentifier(`pilot_turn_migrator_${suffix}`);
+      const issuerRole = safeSqlIdentifier(`pilot_turn_issuer_${suffix}`);
+      const maintenanceRole = safeSqlIdentifier(`pilot_turn_maintenance_${suffix}`);
+      const runtimeRole = safeSqlIdentifier(`pilot_turn_runtime_${suffix}`);
+      const migratorPassword = `migrator_secret_${randomBytes(18).toString('hex')}`;
+      const issuerPassword = `issuer_secret_${randomBytes(18).toString('hex')}`;
+      const maintenancePassword = `maintenance_secret_${randomBytes(18).toString('hex')}`;
+      const runtimePassword = `runtime_secret_${randomBytes(18).toString('hex')}`;
+      const coordinates = Object.freeze({ issuerRole, maintenanceRole, runtimeRole, schemaName });
+      const admin = new Client({ connectionString: liveDatabaseUrl });
+      let adminConnected = false;
+      let databaseCreated = false;
+      let migratorCreated = false;
+      let issuerCreated = false;
+      let maintenanceCreated = false;
+      let runtimeCreated = false;
+      let fixtureAdmin: Client | undefined;
+      let runtimePool: Pool | undefined;
+      let authorityMutator: Client | undefined;
+      let pause: PausingReplyPolicy | undefined;
+
+      try {
+        await admin.connect();
+        adminConnected = true;
+        await admin.query(
+          `CREATE ROLE ${migratorRole}
+             WITH LOGIN PASSWORD ${sqlLiteral(migratorPassword)}
+             NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+             NOINHERIT NOREPLICATION`,
+        );
+        migratorCreated = true;
+        await admin.query(
+          `CREATE ROLE ${issuerRole}
+             WITH LOGIN PASSWORD ${sqlLiteral(issuerPassword)}
+             NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+             NOINHERIT NOREPLICATION`,
+        );
+        issuerCreated = true;
+        await admin.query(
+          `CREATE ROLE ${maintenanceRole}
+             WITH LOGIN PASSWORD ${sqlLiteral(maintenancePassword)}
+             NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+             NOINHERIT NOREPLICATION`,
+        );
+        maintenanceCreated = true;
+        await admin.query(
+          `CREATE ROLE ${runtimeRole}
+             WITH LOGIN PASSWORD ${sqlLiteral(runtimePassword)}
+             NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+             NOINHERIT NOREPLICATION`,
+        );
+        runtimeCreated = true;
+        await admin.query(`CREATE DATABASE ${databaseName} OWNER ${migratorRole}`);
+        databaseCreated = true;
+        await admin.query(`REVOKE CONNECT, TEMPORARY ON DATABASE ${databaseName} FROM PUBLIC`);
+        await admin.query(
+          `GRANT CONNECT ON DATABASE ${databaseName}
+             TO ${migratorRole}, ${issuerRole}, ${maintenanceRole}, ${runtimeRole}`,
+        );
+
+        const bootstrap = new Client({
+          connectionString: credentialDatabaseUrl(
+            liveDatabaseUrl,
+            databaseName,
+            migratorRole,
+            migratorPassword,
+            PG_CATALOG,
+          ),
+        });
+        await bootstrap.connect();
+        try {
+          await bootstrap.query(`CREATE SCHEMA ${schemaName} AUTHORIZATION ${migratorRole}`);
+          await bootstrap.query(`REVOKE ALL ON SCHEMA public FROM PUBLIC`);
+        } finally {
+          await bootstrap.end();
+        }
+
+        const migrationPool = new Pool({
+          connectionString: credentialDatabaseUrl(
+            liveDatabaseUrl,
+            databaseName,
+            migratorRole,
+            migratorPassword,
+            schemaName,
+          ),
+          max: 1,
+        });
+        try {
+          await expect(applyLocalPilotSqlMigrations(migrationPool, coordinates)).resolves.toEqual([
+            '0001_local_pilot_rls_contract.up.sql',
+            '0002_local_pilot_deletion_stop_use.up.sql',
+            '0003_local_pilot_purge_restore.up.sql',
+          ]);
+          expect(migrationPool.totalCount).toBe(0);
+        } finally {
+          await migrationPool.end();
+        }
+
+        fixtureAdmin = new Client({
+          connectionString: databaseUrlWithSearchPath(liveDatabaseUrl, databaseName, schemaName),
+        });
+        await fixtureAdmin.connect();
+        await fixtureAdmin.query(
+          `INSERT INTO local_pilot_households (id) VALUES ($1), ($2), ($3), ($4)`,
+          [HOUSEHOLD, OTHER_HOUSEHOLD, DELETE_REPOSITORY_FIRST_HOUSEHOLD, DELETE_BLOCKED_HOUSEHOLD],
+        );
+        await fixtureAdmin.query(
+          `INSERT INTO local_pilot_members (id, household_id, relationship)
+           VALUES
+             ($1, $2, 'husband'),
+             ($3, $2, 'wife'),
+             ($4, $5, 'husband'),
+             ($6, $7, 'husband'),
+             ($8, $9, 'husband')`,
+          [
+            HUSBAND,
+            HOUSEHOLD,
+            WIFE,
+            OTHER_MEMBER,
+            OTHER_HOUSEHOLD,
+            DELETE_REPOSITORY_FIRST_MEMBER,
+            DELETE_REPOSITORY_FIRST_HOUSEHOLD,
+            DELETE_BLOCKED_MEMBER,
+            DELETE_BLOCKED_HOUSEHOLD,
+          ],
+        );
+
+        const runtimeUrl = credentialDatabaseUrl(
+          liveDatabaseUrl,
+          databaseName,
+          runtimeRole,
+          runtimePassword,
+          schemaName,
+        );
+        const runtimeProbe = new Client({ connectionString: runtimeUrl });
+        await runtimeProbe.connect();
+        try {
+          await assertLocalPilotRuntimeContract(runtimeProbe, coordinates);
+        } finally {
+          await runtimeProbe.end();
+        }
+
+        runtimePool = new Pool({ connectionString: runtimeUrl, max: 2 });
+        const principalTransactions = new LocalPilotPrincipalTransactionPort(
+          new PgIsolatedPrincipalTransactionPort(runtimePool),
+          coordinates,
+        );
+        const initialProtector = keyringProtector('pilot-enc-a');
+        const initialRepository = new PgLocalPilotTurnRepository({
+          transactionPort: principalTransactions,
+          fieldProtector: initialProtector,
+          replyPolicy: fixedReplyPolicy(REPLY),
+        });
+
+        const stored = await initialRepository.store({
+          principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+          requestId: TURN,
+          request: REQUEST,
+        });
+        expect(stored).toMatchObject({ requestId: TURN, replayed: false });
+        expect(stored.turnId).not.toBe(TURN);
+        expect(stored.turnId.slice(0, 13)).toBe(TURN.slice(0, 13));
+        expect(runtimePool.totalCount).toBe(0);
+
+        const persisted = await fixtureAdmin.query<{
+          request_ciphertext: Buffer;
+          reply_ciphertext: Buffer;
+          request_fingerprint: string;
+        }>(
+          `SELECT request_ciphertext, reply_ciphertext, request_fingerprint
+           FROM local_pilot_turns WHERE id = $1`,
+          [stored.turnId],
+        );
+        expect(persisted.rows).toHaveLength(1);
+        const persistedRow = persisted.rows[0]!;
+        for (const ciphertext of [persistedRow.request_ciphertext, persistedRow.reply_ciphertext]) {
+          expect(ciphertext.subarray(0, 4).toString('ascii')).toBe('PAF2');
+          expect(ciphertext.includes(Buffer.from(REQUEST, 'utf8'))).toBe(false);
+          expect(ciphertext.includes(Buffer.from(REPLY, 'utf8'))).toBe(false);
+          expect(ciphertext.byteLength).toBeLessThanOrEqual(16 * 1024);
+        }
+        expect(persistedRow.request_fingerprint).toMatch(/^[a-f0-9]{64}$/u);
+        expect(persistedRow.request_fingerprint).not.toContain(REQUEST);
+
+        // A new keyring object models restart. The active encryption key has
+        // rotated, while the old key and exact fingerprint key remain present.
+        const restartedProtector = new CountingProtector(keyringProtector('pilot-enc-b'));
+        const restartedRepository = new PgLocalPilotTurnRepository({
+          transactionPort: principalTransactions,
+          fieldProtector: restartedProtector,
+          replyPolicy: fixedReplyPolicy('rotated deterministic local reply'),
+        });
+        await expect(
+          restartedRepository.findExact({
+            principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+            requestId: TURN,
+          }),
+        ).resolves.toMatchObject({ request: REQUEST, reply: REPLY });
+        expect(restartedProtector.revealCount).toBe(2);
+
+        const replay = await restartedRepository.store({
+          principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+          requestId: TURN,
+          request: REQUEST,
+        });
+        expect(replay).toEqual({ ...stored, replayed: true });
+        expect(replay.reply).toBe(REPLY);
+        const conflictingRequest = `${REQUEST} conflict`;
+        const failure = await restartedRepository
+          .store({
+            principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+            requestId: TURN,
+            request: conflictingRequest,
+          })
+          .catch((error: unknown) => error);
+        expect(failure).toEqual(new LocalPilotTurnReplayConflictError());
+        expect(JSON.stringify(failure)).not.toContain(conflictingRequest);
+        expect(
+          (await fixtureAdmin.query(`SELECT count(*)::text AS count FROM local_pilot_turns`)).rows,
+        ).toEqual([{ count: '1' }]);
+
+        const beforeSpouseRead = restartedProtector.revealCount;
+        await expect(
+          restartedRepository.findExact({
+            principal: { householdId: HOUSEHOLD, memberId: WIFE },
+            requestId: TURN,
+          }),
+        ).resolves.toBeUndefined();
+        expect(restartedProtector.revealCount).toBe(beforeSpouseRead);
+
+        const spouseStored = await restartedRepository.store({
+          principal: { householdId: HOUSEHOLD, memberId: WIFE },
+          requestId: TURN,
+          request: 'spouse-private same-request-id fixture',
+        });
+        const otherHouseholdStored = await restartedRepository.store({
+          principal: { householdId: OTHER_HOUSEHOLD, memberId: OTHER_MEMBER },
+          requestId: TURN,
+          request: 'other-household same-request-id fixture',
+        });
+        expect(
+          new Set([stored.turnId, spouseStored.turnId, otherHouseholdStored.turnId]).size,
+        ).toBe(3);
+        await expect(
+          restartedRepository.findExact({
+            principal: { householdId: HOUSEHOLD, memberId: WIFE },
+            requestId: TURN,
+          }),
+        ).resolves.toMatchObject({
+          turnId: spouseStored.turnId,
+          request: 'spouse-private same-request-id fixture',
+        });
+        await expect(
+          restartedRepository.findExact({
+            principal: { householdId: OTHER_HOUSEHOLD, memberId: OTHER_MEMBER },
+            requestId: TURN,
+          }),
+        ).resolves.toMatchObject({
+          turnId: otherHouseholdStored.turnId,
+          request: 'other-household same-request-id fixture',
+        });
+        await expect(
+          restartedRepository.findExact({
+            principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+            requestId: TURN,
+          }),
+        ).resolves.toMatchObject({ turnId: stored.turnId, request: REQUEST });
+
+        let escaped: Queryable | undefined;
+        await principalTransactions.withPrincipalTransaction(
+          { householdId: HOUSEHOLD, memberId: HUSBAND },
+          async (transaction) => {
+            escaped = transaction;
+            await transaction.query(`SELECT id FROM local_pilot_households WHERE id = $1`, [
+              HOUSEHOLD,
+            ]);
+          },
+        );
+        if (escaped === undefined) throw new Error('principal transaction was not captured');
+        await expect(
+          escaped.query(`SELECT request_ciphertext FROM local_pilot_turns`),
+        ).rejects.toEqual(new DatabaseTransactionCapabilityClosedError());
+        expect(runtimePool.totalCount).toBe(0);
+
+        const mutatorApplicationName = `pilot_turn_authority_${suffix}`;
+        authorityMutator = new Client({
+          connectionString: databaseUrlWithSearchPath(liveDatabaseUrl, databaseName, schemaName),
+          application_name: mutatorApplicationName,
+        });
+        await authorityMutator.connect();
+        const mutatorBackend = await authorityMutator.query<{ backend_pid: number }>(
+          `SELECT pg_catalog.pg_backend_pid() AS backend_pid`,
+        );
+        const mutatorBackendPid = mutatorBackend.rows[0]!.backend_pid;
+        const authorityCountingProtector = new CountingProtector(keyringProtector('pilot-enc-b'));
+        const authorityReplyPolicy = new CountingReplyPolicy('authority local reply');
+        const authorityRepository = new PgLocalPilotTurnRepository({
+          transactionPort: principalTransactions,
+          fieldProtector: authorityCountingProtector,
+          replyPolicy: authorityReplyPolicy.port,
+        });
+
+        // Revocation wins the race. Both store and find may observe the old
+        // row in their first snapshot, but must block on the member row and
+        // return without touching the protector after the revocation commits.
+        await authorityMutator.query('BEGIN');
+        await authorityMutator.query(
+          `UPDATE local_pilot_members
+           SET status = 'revoked', revoked_at = statement_timestamp(),
+               version = version + 1, updated_at = statement_timestamp()
+           WHERE household_id = $1 AND id = $2`,
+          [HOUSEHOLD, HUSBAND],
+        );
+        const beforeRevocationWins = authorityCountingProtector.operationCount;
+        const rejectedStore = expect(
+          authorityRepository.store({
+            principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+            requestId: REVOKE_BLOCKED_TURN,
+            request: 'revocation-first request',
+          }),
+        ).rejects.toEqual(new LocalPilotTurnAuthorityError());
+        const hiddenFind = authorityRepository.findExact({
+          principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+          requestId: TURN,
+        });
+        await expectRuntimeBlockedByMutator(fixtureAdmin, runtimeRole, mutatorBackendPid, 2);
+        expect(authorityCountingProtector.operationCount).toBe(beforeRevocationWins);
+        await authorityMutator.query('COMMIT');
+        await rejectedStore;
+        await expect(hiddenFind).resolves.toBeUndefined();
+        expect(authorityCountingProtector.operationCount).toBe(beforeRevocationWins);
+        expect(authorityReplyPolicy.callCount).toBe(0);
+        await restoreActiveMember(fixtureAdmin);
+
+        // The repository wins the reverse member race: both authority locks
+        // are held by the time the local reply policy pauses, so revocation
+        // must wait and no cryptography may start before the policy resolves.
+        pause = new PausingReplyPolicy('repository-first revocation reply');
+        const revocationFirstProtector = new CountingProtector(keyringProtector('pilot-enc-b'));
+        const revocationFirstRepository = new PgLocalPilotTurnRepository({
+          transactionPort: principalTransactions,
+          fieldProtector: revocationFirstProtector,
+          replyPolicy: pause.port,
+        });
+        const repositoryWinsRevocation = revocationFirstRepository.store({
+          principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+          requestId: REVOKE_REPOSITORY_FIRST_TURN,
+          request: 'repository-first revocation request',
+        });
+        await pause.reached;
+        expect(pause.callCount).toBe(1);
+        expect(revocationFirstProtector.operationCount).toBe(0);
+        await authorityMutator.query('BEGIN');
+        const blockedRevocation = authorityMutator.query(
+          `UPDATE local_pilot_members
+           SET status = 'revoked', revoked_at = statement_timestamp(),
+               version = version + 1, updated_at = statement_timestamp()
+           WHERE household_id = $1 AND id = $2`,
+          [HOUSEHOLD, HUSBAND],
+        );
+        await expectBlockedByRepositoryLock(fixtureAdmin, mutatorApplicationName);
+        pause.release();
+        await expect(repositoryWinsRevocation).resolves.toMatchObject({
+          requestId: REVOKE_REPOSITORY_FIRST_TURN,
+          replayed: false,
+        });
+        await expect(blockedRevocation).resolves.toMatchObject({ rowCount: 1 });
+        await authorityMutator.query('COMMIT');
+        const beforeCommittedRevocationRead = authorityCountingProtector.operationCount;
+        await expect(
+          authorityRepository.findExact({
+            principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+            requestId: REVOKE_REPOSITORY_FIRST_TURN,
+          }),
+        ).resolves.toBeUndefined();
+        expect(authorityCountingProtector.operationCount).toBe(beforeCommittedRevocationRead);
+        await restoreActiveMember(fixtureAdmin);
+
+        // The repository also wins one deletion race at the household lock.
+        pause = new PausingReplyPolicy('repository-first deletion reply');
+        const deletionFirstProtector = new CountingProtector(keyringProtector('pilot-enc-b'));
+        const deletionFirstRepository = new PgLocalPilotTurnRepository({
+          transactionPort: principalTransactions,
+          fieldProtector: deletionFirstProtector,
+          replyPolicy: pause.port,
+        });
+        const repositoryWinsDeletion = deletionFirstRepository.store({
+          principal: {
+            householdId: DELETE_REPOSITORY_FIRST_HOUSEHOLD,
+            memberId: DELETE_REPOSITORY_FIRST_MEMBER,
+          },
+          requestId: DELETE_REPOSITORY_FIRST_TURN,
+          request: 'repository-first deletion request',
+        });
+        await pause.reached;
+        expect(pause.callCount).toBe(1);
+        expect(deletionFirstProtector.operationCount).toBe(0);
+        await authorityMutator.query('BEGIN');
+        const blockedDeletion = authorityMutator.query(
+          `UPDATE local_pilot_households
+           SET status = 'deleting', stop_use_epoch = 1,
+               updated_at = statement_timestamp()
+           WHERE id = $1`,
+          [DELETE_REPOSITORY_FIRST_HOUSEHOLD],
+        );
+        await expectBlockedByRepositoryLock(fixtureAdmin, mutatorApplicationName);
+        pause.release();
+        await expect(repositoryWinsDeletion).resolves.toMatchObject({
+          requestId: DELETE_REPOSITORY_FIRST_TURN,
+          replayed: false,
+        });
+        await expect(blockedDeletion).resolves.toMatchObject({ rowCount: 1 });
+        await authorityMutator.query('COMMIT');
+        expect(runtimePool.totalCount).toBe(0);
+        const beforeCommittedDeletionRead = authorityCountingProtector.operationCount;
+        await expect(
+          authorityRepository.findExact({
+            principal: {
+              householdId: DELETE_REPOSITORY_FIRST_HOUSEHOLD,
+              memberId: DELETE_REPOSITORY_FIRST_MEMBER,
+            },
+            requestId: DELETE_REPOSITORY_FIRST_TURN,
+          }),
+        ).resolves.toBeUndefined();
+        expect(authorityCountingProtector.operationCount).toBe(beforeCommittedDeletionRead);
+
+        // Deletion wins the reverse race. The household FOR SHARE is the
+        // repository's first business query, so both store and find block
+        // there and enter no protector call after the deleting row commits.
+        await authorityMutator.query('BEGIN');
+        await authorityMutator.query(
+          `UPDATE local_pilot_households
+           SET status = 'deleting', stop_use_epoch = 1,
+               updated_at = statement_timestamp()
+           WHERE id = $1`,
+          [DELETE_BLOCKED_HOUSEHOLD],
+        );
+        const beforeDeletionWins = authorityCountingProtector.operationCount;
+        const deletionRejectedStore = expect(
+          authorityRepository.store({
+            principal: {
+              householdId: DELETE_BLOCKED_HOUSEHOLD,
+              memberId: DELETE_BLOCKED_MEMBER,
+            },
+            requestId: DELETE_BLOCKED_TURN,
+            request: 'deletion-first request',
+          }),
+        ).rejects.toEqual(new LocalPilotTurnAuthorityError());
+        const deletionHiddenFind = authorityRepository.findExact({
+          principal: {
+            householdId: DELETE_BLOCKED_HOUSEHOLD,
+            memberId: DELETE_BLOCKED_MEMBER,
+          },
+          requestId: TURN,
+        });
+        await expectRuntimeBlockedByMutator(fixtureAdmin, runtimeRole, mutatorBackendPid, 2);
+        expect(authorityCountingProtector.operationCount).toBe(beforeDeletionWins);
+        await authorityMutator.query('COMMIT');
+        await deletionRejectedStore;
+        await expect(deletionHiddenFind).resolves.toBeUndefined();
+        expect(authorityCountingProtector.operationCount).toBe(beforeDeletionWins);
+        expect(authorityReplyPolicy.callCount).toBe(0);
+        expect(runtimePool.totalCount).toBe(0);
+      } finally {
+        pause?.release();
+        if (authorityMutator !== undefined) {
+          await authorityMutator.end().catch(() => undefined);
+        }
+        if (runtimePool !== undefined) await runtimePool.end().catch(() => undefined);
+        if (fixtureAdmin !== undefined) await fixtureAdmin.end().catch(() => undefined);
+        if (adminConnected) {
+          if (databaseCreated) {
+            await admin.query(`DROP DATABASE ${databaseName} WITH (FORCE)`).catch(() => undefined);
+          }
+          if (runtimeCreated) {
+            await admin.query(`DROP ROLE ${runtimeRole}`).catch(() => undefined);
+          }
+          if (maintenanceCreated) {
+            await admin.query(`DROP ROLE ${maintenanceRole}`).catch(() => undefined);
+          }
+          if (issuerCreated) {
+            await admin.query(`DROP ROLE ${issuerRole}`).catch(() => undefined);
+          }
+          if (migratorCreated) {
+            await admin.query(`DROP ROLE ${migratorRole}`).catch(() => undefined);
+          }
+          await admin.end().catch(() => undefined);
+        }
+      }
+    }, 120_000);
+  },
+);
+
+class CountingProtector implements FieldProtector {
+  protectCount = 0;
+  revealCount = 0;
+  fingerprintCount = 0;
+
+  constructor(private readonly delegate: FieldProtector) {}
+
+  get operationCount(): number {
+    return this.protectCount + this.revealCount + this.fingerprintCount;
+  }
+
+  protectString(plaintext: string, context: FieldProtectionContext): Promise<Uint8Array> {
+    this.protectCount += 1;
+    return this.delegate.protectString(plaintext, context);
+  }
+
+  revealString(ciphertext: Uint8Array, context: FieldProtectionContext): Promise<string> {
+    this.revealCount += 1;
+    return this.delegate.revealString(ciphertext, context);
+  }
+
+  keyedFingerprint(plaintext: string, purpose: string): Promise<string> {
+    this.fingerprintCount += 1;
+    return this.delegate.keyedFingerprint(plaintext, purpose);
+  }
+}
+
+class CountingReplyPolicy {
+  callCount = 0;
+  readonly port: LocalPilotTurnReplyPolicy;
+
+  constructor(private readonly reply: string) {
+    this.port = Object.freeze({
+      purpose: LOCAL_PILOT_TURN_REPLY_POLICY_PURPOSE,
+      evaluate: async () => {
+        this.callCount += 1;
+        return this.reply;
+      },
+    });
+  }
+}
+
+class PausingReplyPolicy {
+  callCount = 0;
+  readonly reached: Promise<void>;
+  readonly #release: Promise<void>;
+  readonly port: LocalPilotTurnReplyPolicy;
+  #markReached!: () => void;
+  #resume!: () => void;
+  #released = false;
+
+  constructor(private readonly reply: string) {
+    this.reached = new Promise((resolve) => {
+      this.#markReached = resolve;
+    });
+    this.#release = new Promise((resolve) => {
+      this.#resume = resolve;
+    });
+    this.port = Object.freeze({
+      purpose: LOCAL_PILOT_TURN_REPLY_POLICY_PURPOSE,
+      evaluate: async () => {
+        this.callCount += 1;
+        this.#markReached();
+        await this.#release;
+        return this.reply;
+      },
+    });
+  }
+
+  release(): void {
+    if (this.#released) return;
+    this.#released = true;
+    this.#resume();
+  }
+}
+
+function fixedReplyPolicy(reply: string) {
+  return Object.freeze({
+    purpose: LOCAL_PILOT_TURN_REPLY_POLICY_PURPOSE,
+    evaluate: async () => reply,
+  });
+}
+
+function keyringProtector(activeKeyId: 'pilot-enc-a' | 'pilot-enc-b') {
+  return new NodeAes256GcmKeyringFieldProtector({
+    activeKeyId,
+    fingerprintKeyId: 'pilot-enc-a',
+    keys: [
+      { keyId: 'pilot-enc-a', masterKey: Buffer.alloc(32, 11) },
+      { keyId: 'pilot-enc-b', masterKey: Buffer.alloc(32, 22) },
+    ],
+  });
+}
+
+async function expectBlockedByRepositoryLock(observer: Client, applicationName: string) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const state = await observer.query<{ blocked: boolean }>(
+      `SELECT pg_catalog.cardinality(pg_catalog.pg_blocking_pids(activity.pid)) > 0 AS blocked
+       FROM pg_catalog.pg_stat_activity AS activity
+       WHERE activity.application_name = $1`,
+      [applicationName],
+    );
+    if (state.rows.some(({ blocked }) => blocked)) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('authority mutation did not block behind repository FOR SHARE lock');
+}
+
+async function expectRuntimeBlockedByMutator(
+  observer: Client,
+  runtimeRole: string,
+  mutatorBackendPid: number,
+  minimumCount: number,
+) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const state = await observer.query<{ blocked_count: number }>(
+      `SELECT count(*)::integer AS blocked_count
+       FROM pg_catalog.pg_stat_activity AS activity
+       WHERE activity.usename = $1
+         AND $2::integer = ANY(pg_catalog.pg_blocking_pids(activity.pid))`,
+      [runtimeRole, mutatorBackendPid],
+    );
+    if ((state.rows[0]?.blocked_count ?? 0) >= minimumCount) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('repository transactions did not block behind authority mutation');
+}
+
+async function restoreActiveMember(administrator: Client): Promise<void> {
+  const restored = await administrator.query(
+    `UPDATE local_pilot_members
+     SET status = 'active', revoked_at = NULL,
+         version = version + 1, updated_at = statement_timestamp()
+     WHERE household_id = $1 AND id = $2`,
+    [HOUSEHOLD, HUSBAND],
+  );
+  expect(restored.rowCount).toBe(1);
+}
+
+function credentialDatabaseUrl(
+  connectionString: LocalLiveDatabaseUrl,
+  databaseName: SafeSqlIdentifier,
+  role: SafeSqlIdentifier,
+  password: string,
+  searchPath: SafeSqlIdentifier,
+): string {
+  const url = new URL(connectionString);
+  url.pathname = `/${databaseName}`;
+  url.username = role;
+  url.password = password;
+  url.searchParams.set('options', `-csearch_path=${searchPath}`);
+  return url.toString();
+}
+
+function databaseUrlWithSearchPath(
+  connectionString: LocalLiveDatabaseUrl,
+  databaseName: SafeSqlIdentifier,
+  searchPath: SafeSqlIdentifier,
+): string {
+  const url = new URL(connectionString);
+  url.pathname = `/${databaseName}`;
+  url.searchParams.set('options', `-csearch_path=${searchPath}`);
+  return url.toString();
+}
+
+function sqlLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+function validatedLocalLiveDatabaseUrl(value: string): LocalLiveDatabaseUrl {
+  let url: URL;
+  try {
+    if (value !== value.trim()) throw new Error();
+    url = new URL(value);
+  } catch {
+    throw new Error('Local pilot live test database URL is unsafe');
+  }
+  if (
+    url.protocol !== 'postgresql:' ||
+    url.hostname !== '127.0.0.1' ||
+    url.port !== '5432' ||
+    url.pathname !== '/parenting' ||
+    url.username !== 'parenting' ||
+    !/^[a-zA-Z0-9_-]{1,128}$/u.test(url.password) ||
+    url.search !== '' ||
+    url.hash !== ''
+  ) {
+    throw new Error('Local pilot live test database URL is unsafe');
+  }
+  return url.toString() as LocalLiveDatabaseUrl;
+}
+
+function safeSqlIdentifier(value: string): SafeSqlIdentifier {
+  if (!DATABASE_IDENTIFIER.test(value)) {
+    throw new Error('Local pilot live test SQL identifier is unsafe');
+  }
+  return value as SafeSqlIdentifier;
+}
+
+function captureFailure(operation: () => unknown): unknown {
+  try {
+    operation();
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}

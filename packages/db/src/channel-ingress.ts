@@ -17,7 +17,7 @@ import {
   CHANNEL_IDENTITY_ADDRESS_FINGERPRINT_PURPOSE,
   canonicalizeChannelIdentityAddress,
 } from './household-governance.js';
-import type { Queryable, TransactionPort } from './index.js';
+import { setHouseholdScopeInTransaction, type Queryable, type TransactionPort } from './index.js';
 
 export const CHANNEL_CALLBACK_ACCOUNT_FINGERPRINT_PURPOSE = 'channel-callback-account:v1' as const;
 export const CHANNEL_CALLBACK_EVENT_FINGERPRINT_PURPOSE =
@@ -110,6 +110,11 @@ interface ActiveBindingRow {
   readonly user_id: string;
 }
 
+interface BindingLocatorRow extends ActiveBindingRow {
+  readonly identity_status: 'active' | 'revoked';
+  readonly household_status: 'active' | 'deleting' | 'deleted';
+}
+
 interface ConversationRow {
   readonly id: string;
 }
@@ -173,14 +178,27 @@ export class PgTextWebhookIngress {
     const prior = await findReceipt(transaction, event, fingerprints);
     if (prior !== undefined) return duplicateResult(prior, fingerprints);
 
-    const binding = await findAndLockActiveBinding(
+    const locator = await findBindingLocator(transaction, event.channel, fingerprints.address);
+    if (locator === undefined) {
+      return this.#persistUnbound(transaction, event, fingerprints, createdAt);
+    }
+    // An address remains reserved after revocation/deletion. Treating that
+    // known address as a new unbound identity would recreate onboarding work
+    // after stop-use committed.
+    if (locator.identity_status !== 'active' || locator.household_status !== 'active') {
+      throw new TextWebhookIngressPersistenceError();
+    }
+    await setHouseholdScopeInTransaction(transaction, locator.household_id);
+    const binding = await lockAndVerifyActiveBinding(
       transaction,
       event.channel,
       fingerprints.address,
+      locator,
     );
-    if (binding === undefined) {
-      return this.#persistUnbound(transaction, event, fingerprints, createdAt);
-    }
+    // A locator is only a routing hint. If membership, household, or binding
+    // authority changed before the scoped lock, fail closed rather than
+    // converting a once-bound callback into onboarding work.
+    if (binding === undefined) throw new TextWebhookIngressPersistenceError();
     return this.#persistBound(transaction, event, fingerprints, binding, createdAt);
   }
 
@@ -501,10 +519,30 @@ async function findReceipt(
   return result.rows[0];
 }
 
-async function findAndLockActiveBinding(
+async function findBindingLocator(
   db: Queryable,
   channel: string,
   addressFingerprint: string,
+): Promise<BindingLocatorRow | undefined> {
+  const result = await db.query<BindingLocatorRow>(
+    `SELECT identity.id, identity.household_id, identity.user_id,
+            identity.status AS identity_status,
+            household.status AS household_status
+     FROM channel_identities AS identity
+     JOIN households AS household ON household.id = identity.household_id
+     WHERE identity.channel = $1
+       AND identity.address_fingerprint = $2
+     LIMIT 1`,
+    [channel, addressFingerprint],
+  );
+  return result.rows[0];
+}
+
+async function lockAndVerifyActiveBinding(
+  db: Queryable,
+  channel: string,
+  addressFingerprint: string,
+  locator: ActiveBindingRow,
 ): Promise<ActiveBindingRow | undefined> {
   const result = await db.query<ActiveBindingRow>(
     `SELECT identity.id, identity.household_id, identity.user_id
@@ -514,13 +552,16 @@ async function findAndLockActiveBinding(
       AND membership.user_id = identity.user_id
      JOIN households AS household
        ON household.id = identity.household_id
-     WHERE identity.channel = $1
-       AND identity.address_fingerprint = $2
+     WHERE identity.id = $1
+       AND identity.household_id = $2
+       AND identity.user_id = $3
+       AND identity.channel = $4
+       AND identity.address_fingerprint = $5
        AND identity.status = 'active'
        AND membership.status = 'active'
        AND household.status = 'active'
      FOR UPDATE OF identity, membership, household`,
-    [channel, addressFingerprint],
+    [locator.id, locator.household_id, locator.user_id, channel, addressFingerprint],
   );
   return result.rows[0];
 }

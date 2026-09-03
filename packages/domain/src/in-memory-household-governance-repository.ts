@@ -6,6 +6,7 @@ import type {
   ChildRecord,
   GovernanceAuditRecord,
   GovernanceMembership,
+  HouseholdDeletionRequestResult,
   HouseholdInitializationRecord,
   HouseholdInvitation,
   HouseholdRecord,
@@ -35,6 +36,7 @@ type RepositoryState = {
   sessionsById: Map<OpaqueId, ManagementSession>;
   sessionIdsByTokenHash: Map<string, OpaqueId>;
   auditsById: Map<OpaqueId, GovernanceAuditRecord>;
+  deletionRequestsById: Map<OpaqueId, HouseholdDeletionRequestResult>;
 };
 
 function emptyState(): RepositoryState {
@@ -54,6 +56,7 @@ function emptyState(): RepositoryState {
     sessionsById: new Map(),
     sessionIdsByTokenHash: new Map(),
     auditsById: new Map(),
+    deletionRequestsById: new Map(),
   };
 }
 
@@ -144,6 +147,12 @@ function cloneAudit(record: GovernanceAuditRecord): GovernanceAuditRecord {
   };
 }
 
+function cloneDeletionRequest(
+  record: HouseholdDeletionRequestResult,
+): HouseholdDeletionRequestResult {
+  return { ...record, stoppedAt: cloneDate(record.stoppedAt) };
+}
+
 function cloneState(state: RepositoryState): RepositoryState {
   return {
     initializations: new Map(
@@ -177,6 +186,9 @@ function cloneState(state: RepositoryState): RepositoryState {
     ),
     sessionIdsByTokenHash: new Map(state.sessionIdsByTokenHash),
     auditsById: new Map([...state.auditsById].map(([key, record]) => [key, cloneAudit(record)])),
+    deletionRequestsById: new Map(
+      [...state.deletionRequestsById].map(([key, record]) => [key, cloneDeletionRequest(record)]),
+    ),
   };
 }
 
@@ -195,7 +207,13 @@ class InMemoryTransaction implements HouseholdGovernanceTransaction {
 
   async findInitialization(scope: string): Promise<HouseholdInitializationRecord | undefined> {
     const record = this.state.initializations.get(scope);
-    return record === undefined ? undefined : cloneInitialization(record);
+    if (record === undefined) return undefined;
+    if (this.state.households.get(record.result.householdId)?.status !== 'active') {
+      throw new HouseholdGovernanceRepositoryConflictError(
+        'Household initialization is no longer active',
+      );
+    }
+    return cloneInitialization(record);
   }
 
   async insertInitialization(record: HouseholdInitializationRecord): Promise<void> {
@@ -209,6 +227,107 @@ class InMemoryTransaction implements HouseholdGovernanceTransaction {
   async insertHousehold(record: HouseholdRecord): Promise<void> {
     assertAbsent(this.state.households.get(record.id), 'Household ID already exists');
     this.state.households.set(record.id, cloneHousehold(record));
+  }
+
+  async requestHouseholdDeletion(input: {
+    requestId: OpaqueId;
+    householdId: OpaqueId;
+    requestedByMemberId: OpaqueId;
+  }): Promise<HouseholdDeletionRequestResult> {
+    const existing = this.state.deletionRequestsById.get(input.requestId);
+    if (existing !== undefined) {
+      if (
+        existing.householdId !== input.householdId ||
+        existing.requestedByMemberId !== input.requestedByMemberId
+      ) {
+        throw new HouseholdGovernanceRepositoryConflictError(
+          'Household deletion request coordinates conflict',
+        );
+      }
+      return { ...cloneDeletionRequest(existing), replayed: true };
+    }
+    if (
+      [...this.state.deletionRequestsById.values()].some(
+        (request) => request.householdId === input.householdId,
+      )
+    ) {
+      throw new HouseholdGovernanceRepositoryConflictError(
+        'Household deletion was already requested',
+      );
+    }
+    const household = this.state.households.get(input.householdId);
+    const actor = this.state.memberships.get(
+      membershipKey(input.householdId, input.requestedByMemberId),
+    );
+    if (household?.status !== 'active' || actor?.status !== 'active') {
+      throw new HouseholdGovernanceRepositoryConflictError(
+        'Household deletion authority is inactive',
+      );
+    }
+
+    const stoppedAt = new Date();
+    const result: HouseholdDeletionRequestResult = {
+      requestId: input.requestId,
+      householdId: input.householdId,
+      requestedByMemberId: input.requestedByMemberId,
+      status: 'stop_use_committed',
+      stopUseEpoch: 1,
+      stoppedAt,
+      replayed: false,
+    };
+    this.state.households.set(input.householdId, { ...household, status: 'deleting' });
+    for (const [key, membership] of this.state.memberships) {
+      if (membership.householdId === input.householdId && membership.status !== 'revoked') {
+        this.state.memberships.set(key, {
+          ...membership,
+          status: 'revoked',
+          version: membership.version + 1,
+          revokedAt: stoppedAt,
+        });
+      }
+    }
+    for (const [id, binding] of this.state.bindingsById) {
+      if (binding.householdId === input.householdId && binding.status === 'active') {
+        this.state.bindingsById.set(id, {
+          ...binding,
+          status: 'revoked',
+          version: binding.version + 1,
+          revokedAt: stoppedAt,
+        });
+      }
+    }
+    for (const [id, handoff] of this.state.handoffsById) {
+      if (handoff.householdId === input.householdId && handoff.status === 'active') {
+        this.state.handoffsById.set(id, { ...handoff, status: 'revoked', revokedAt: stoppedAt });
+      }
+    }
+    for (const [id, session] of this.state.sessionsById) {
+      if (session.householdId === input.householdId && session.status === 'active') {
+        this.state.sessionsById.set(id, { ...session, status: 'revoked', revokedAt: stoppedAt });
+      }
+    }
+    for (const [id, invitation] of this.state.invitationsById) {
+      if (invitation.householdId === input.householdId && invitation.status === 'active') {
+        this.state.invitationsById.set(id, {
+          ...invitation,
+          status: 'revoked',
+          version: invitation.version + 1,
+          revokedAt: stoppedAt,
+        });
+      }
+    }
+    this.state.deletionRequestsById.set(input.requestId, result);
+    this.state.auditsById.set(input.requestId, {
+      id: input.requestId,
+      householdId: input.householdId,
+      actorMemberId: input.requestedByMemberId,
+      action: 'household_deletion_requested',
+      objectType: 'household_deletion_request',
+      objectId: input.requestId,
+      occurredAt: stoppedAt,
+      metadata: {},
+    });
+    return cloneDeletionRequest(result);
   }
 
   async insertChild(record: ChildRecord): Promise<void> {
@@ -230,6 +349,7 @@ class InMemoryTransaction implements HouseholdGovernanceTransaction {
     householdId: OpaqueId,
     memberId: OpaqueId,
   ): Promise<GovernanceMembership | undefined> {
+    if (this.state.households.get(householdId)?.status !== 'active') return undefined;
     const record = this.state.memberships.get(membershipKey(householdId, memberId));
     return record === undefined ? undefined : cloneMembership(record);
   }
@@ -294,6 +414,12 @@ class InMemoryTransaction implements HouseholdGovernanceTransaction {
     const id = this.state.invitationIdsByTokenHash.get(tokenHash);
     if (id === undefined) return undefined;
     const record = this.state.invitationsById.get(id);
+    if (
+      record !== undefined &&
+      this.state.households.get(record.householdId)?.status !== 'active'
+    ) {
+      return undefined;
+    }
     return record === undefined ? undefined : cloneInvitation(record);
   }
 

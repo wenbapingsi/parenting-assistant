@@ -24,12 +24,30 @@ export type HouseholdTransactionOptions = Readonly<{
   signal?: AbortSignal;
 }>;
 
+export type PrincipalTransactionScope = Readonly<{
+  householdId: string;
+  memberId: string;
+}>;
+
+export type PrincipalTransactionOptions = Readonly<{
+  signal?: AbortSignal;
+}>;
+
 export class InvalidHouseholdTransactionScopeError extends Error {
   readonly code = 'HOUSEHOLD_TRANSACTION_SCOPE_INVALID';
 
   constructor() {
     super('Household transaction scope must be a canonical lowercase UUIDv7');
     this.name = 'InvalidHouseholdTransactionScopeError';
+  }
+}
+
+export class InvalidMemberTransactionScopeError extends Error {
+  readonly code = 'MEMBER_TRANSACTION_SCOPE_INVALID';
+
+  constructor() {
+    super('Member transaction scope must be a canonical lowercase UUIDv7');
+    this.name = 'InvalidMemberTransactionScopeError';
   }
 }
 
@@ -82,13 +100,42 @@ export interface HouseholdTransactionPort {
   ): Promise<T>;
 }
 
+/**
+ * Context propagation for a principal already authenticated by the caller.
+ * Implementations must establish both transaction-local database settings
+ * before invoking the callback. This port does not authenticate, authorize,
+ * or prove current household/membership authority.
+ */
+export interface PrincipalTransactionPort {
+  withPrincipalTransaction<T>(
+    scope: PrincipalTransactionScope,
+    operation: (client: Queryable) => Promise<T>,
+    options?: PrincipalTransactionOptions,
+  ): Promise<T>;
+}
+
+/** A principal transaction port whose physical connection is never reused. */
+export interface IsolatedPrincipalTransactionPort extends PrincipalTransactionPort {
+  readonly connectionDisposition: 'destroy';
+}
+
 const TRANSACTION_CLEANUP_TIMEOUT_MS = 5_000;
 const ABORTED_CONNECTION_ERROR = 'Database transaction connection was aborted';
+const ONE_SHOT_CONNECTION_ERROR = 'Database transaction connection is one-shot';
 
 export async function withTransaction<T>(
   pool: Pool,
   operation: (client: Queryable) => Promise<T>,
   signal?: AbortSignal,
+): Promise<T> {
+  return withTransactionUsingConnectionDisposition(pool, operation, signal, 'reuse');
+}
+
+async function withTransactionUsingConnectionDisposition<T>(
+  pool: Pool,
+  operation: (client: Queryable) => Promise<T>,
+  signal: AbortSignal | undefined,
+  connectionDisposition: 'reuse' | 'destroy',
 ): Promise<T> {
   const cancellation = new TransactionCancellation(pool, signal);
   let client: PoolClient;
@@ -208,7 +255,12 @@ export async function withTransaction<T>(
     // pg-pool removes rather than reuses a client when release receives an
     // error. This is mandatory after BEGIN/ROLLBACK failure because transaction
     // state is unknown and must never return to the shared pool.
-    if (!cancellation.released) client.release(releaseError);
+    if (!cancellation.released) {
+      client.release(
+        releaseError ??
+          (connectionDisposition === 'destroy' ? new Error(ONE_SHOT_CONNECTION_ERROR) : undefined),
+      );
+    }
   }
 }
 
@@ -223,14 +275,11 @@ export async function withHouseholdTransaction<T>(
   operation: (client: Queryable) => Promise<T>,
   options: HouseholdTransactionOptions = {},
 ): Promise<T> {
-  if (typeof householdId !== 'string' || !OPAQUE_ID_PATTERN.test(householdId)) {
-    throw new InvalidHouseholdTransactionScopeError();
-  }
-  const scope = householdId;
+  const scope = validatedHouseholdTransactionScope(householdId);
   return withTransaction(
     pool,
     async (transaction) => {
-      await transaction.query(`SELECT set_config('app.household_id', $1, true)`, [scope]);
+      await setHouseholdScopeInTransaction(transaction, scope);
       // The scope query may settle in the same turn as cancellation. Recheck
       // before invoking tenant business code so a losing Promise.race branch
       // cannot start the callback after the transaction has been isolated.
@@ -239,6 +288,105 @@ export async function withHouseholdTransaction<T>(
     },
     options.signal,
   );
+}
+
+/**
+ * Propagates one caller-authenticated principal. Both settings are validated
+ * before pool acquisition and are transaction-local, so commit and rollback
+ * clear them before the connection can be reused. A business repository must
+ * lock and revalidate its command-specific authority as its first callback
+ * step; the settings themselves are not authentication or authorization.
+ */
+export async function withPrincipalTransaction<T>(
+  pool: Pool,
+  principal: PrincipalTransactionScope,
+  operation: (client: Queryable) => Promise<T>,
+  options: PrincipalTransactionOptions = {},
+): Promise<T> {
+  return withPrincipalTransactionUsingConnectionDisposition(
+    pool,
+    principal,
+    operation,
+    options,
+    'reuse',
+  );
+}
+
+async function withPrincipalTransactionUsingConnectionDisposition<T>(
+  pool: Pool,
+  principal: PrincipalTransactionScope,
+  operation: (client: Queryable) => Promise<T>,
+  options: PrincipalTransactionOptions,
+  connectionDisposition: 'reuse' | 'destroy',
+): Promise<T> {
+  const scope = validatedPrincipalTransactionScope(principal);
+  return withTransactionUsingConnectionDisposition(
+    pool,
+    async (transaction) => {
+      await setHouseholdScopeInTransaction(transaction, scope.householdId);
+      await transaction.query(`SELECT set_config('app.member_id', $1, true)`, [scope.memberId]);
+      // A scope query may settle in the same turn as cancellation. Recheck
+      // before invoking principal business code so the losing race branch
+      // cannot enter the callback.
+      options.signal?.throwIfAborted();
+      return operation(transaction);
+    },
+    options.signal,
+    connectionDisposition,
+  );
+}
+
+/**
+ * Uses the same principal-scope semantics as `withPrincipalTransaction` but
+ * destroys the physical connection after commit or rollback. This is intended
+ * for boundaries that cannot safely prove post-transaction session cleanup.
+ */
+export async function withIsolatedPrincipalTransaction<T>(
+  pool: Pool,
+  principal: PrincipalTransactionScope,
+  operation: (client: Queryable) => Promise<T>,
+  options: PrincipalTransactionOptions = {},
+): Promise<T> {
+  return withPrincipalTransactionUsingConnectionDisposition(
+    pool,
+    principal,
+    operation,
+    options,
+    'destroy',
+  );
+}
+
+/**
+ * Establishes a household scope after a trusted service-only locator has
+ * resolved the authoritative household inside the same transaction. Callers
+ * must re-read and lock the tenant row after this call; locator output alone is
+ * never an authorization decision.
+ */
+export async function setHouseholdScopeInTransaction(
+  transaction: Queryable,
+  householdId: string,
+): Promise<string> {
+  const scope = validatedHouseholdTransactionScope(householdId);
+  await transaction.query(`SELECT set_config('app.household_id', $1, true)`, [scope]);
+  return scope;
+}
+
+function validatedHouseholdTransactionScope(householdId: string): string {
+  if (typeof householdId !== 'string' || !OPAQUE_ID_PATTERN.test(householdId)) {
+    throw new InvalidHouseholdTransactionScopeError();
+  }
+  return householdId;
+}
+
+function validatedPrincipalTransactionScope(
+  principal: PrincipalTransactionScope,
+): PrincipalTransactionScope {
+  const householdId = validatedHouseholdTransactionScope(principal?.householdId);
+  const memberId = principal?.memberId;
+  if (typeof memberId !== 'string' || !OPAQUE_ID_PATTERN.test(memberId)) {
+    throw new InvalidMemberTransactionScopeError();
+  }
+  return Object.freeze({ householdId, memberId });
 }
 
 type AbortOutcome = Readonly<{ kind: 'aborted' }>;
@@ -483,7 +631,9 @@ function connectionFailure(error: unknown): Error {
   return error instanceof Error ? error : new Error('Database connection state is invalid');
 }
 
-export class PgTransactionPort implements TransactionPort, HouseholdTransactionPort {
+export class PgTransactionPort
+  implements TransactionPort, HouseholdTransactionPort, PrincipalTransactionPort
+{
   constructor(private readonly pool: Pool) {}
 
   async withTransaction<T>(
@@ -499,6 +649,28 @@ export class PgTransactionPort implements TransactionPort, HouseholdTransactionP
     options: HouseholdTransactionOptions = {},
   ): Promise<T> {
     return withHouseholdTransaction(this.pool, householdId, operation, options);
+  }
+
+  async withPrincipalTransaction<T>(
+    scope: PrincipalTransactionScope,
+    operation: (client: Queryable) => Promise<T>,
+    options: PrincipalTransactionOptions = {},
+  ): Promise<T> {
+    return withPrincipalTransaction(this.pool, scope, operation, options);
+  }
+}
+
+export class PgIsolatedPrincipalTransactionPort implements IsolatedPrincipalTransactionPort {
+  readonly connectionDisposition = 'destroy' as const;
+
+  constructor(private readonly pool: Pool) {}
+
+  async withPrincipalTransaction<T>(
+    scope: PrincipalTransactionScope,
+    operation: (client: Queryable) => Promise<T>,
+    options: PrincipalTransactionOptions = {},
+  ): Promise<T> {
+    return withIsolatedPrincipalTransaction(this.pool, scope, operation, options);
   }
 }
 
@@ -566,3 +738,10 @@ export * from './outbox-repair.js';
 export * from './sql-migrations.js';
 export * from './local-durable-seed.js';
 export * from './runtime-role-preflight.js';
+export * from './generation-runs.js';
+export * from './household-deletion.js';
+export * from './local-pilot-database.js';
+export * from './local-pilot-deletion.js';
+export * from './local-pilot-proofs.js';
+export * from './local-pilot-turns.js';
+export * from './local-pilot-runtime.js';

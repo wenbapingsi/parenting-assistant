@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   IdempotentOutboxConsumer,
+  type HouseholdTransactionPort,
   type Queryable,
-  type TransactionPort,
 } from '@parenting-assistant/db';
 
 import {
@@ -34,9 +34,9 @@ function transactionHarness() {
   let domainWrites = 0;
   const queries: string[] = [];
   const signals: Array<AbortSignal | undefined> = [];
-  const transactionPort: TransactionPort = {
-    async withTransaction(operation, signal) {
-      signals.push(signal);
+  const transactionPort: HouseholdTransactionPort = {
+    async withHouseholdTransaction(_householdId, operation, options = {}) {
+      signals.push(options.signal);
       let stagedReceipt = receiptCommitted;
       let stagedWrites = domainWrites;
       const query = vi.fn(async (sql: string) => {

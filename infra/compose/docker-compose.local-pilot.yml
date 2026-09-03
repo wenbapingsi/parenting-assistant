@@ -1,0 +1,329 @@
+name: parenting-assistant-local-pilot-v1
+
+# This is a standalone, synthetic-only runtime composition. It must never be
+# layered over another Compose file. The
+# PostgreSQL volume is external on purpose: raw `compose up` fails until an
+# independently initialized pilot volume exists. The only supported launcher
+# is `scripts/local-pilot.mjs up`; direct Compose cannot attest Docker labels
+# or exclusive attachment and is intentionally unsupported.
+
+services:
+  pilot-api:
+    image: parenting-assistant-local-pilot:synthetic-v1
+    build:
+      context: ../..
+      dockerfile: infra/local-pilot/Dockerfile
+      target: runtime
+    init: true
+    user: '10001:10001'
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 96
+    cpus: '1.00'
+    mem_limit: 512m
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 1024
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777,uid=10001,gid=10001
+      - /run/parenting-pilot/secrets:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=10001,gid=10001
+    secrets:
+      - source: local-pilot-database-url
+        target: database-url
+        uid: '10001'
+        gid: '10001'
+        mode: 0400
+      - source: local-pilot-paf2-keyring
+        target: paf2-keyring.json
+        uid: '10001'
+        gid: '10001'
+        mode: 0400
+      - source: local-pilot-proof-signing-key
+        target: proof-signing-key
+        uid: '10001'
+        gid: '10001'
+        mode: 0400
+      - source: local-pilot-request-id-key
+        target: request-id-key
+        uid: '10001'
+        gid: '10001'
+        mode: 0400
+      - source: local-pilot-session-signing-key
+        target: session-signing-key
+        uid: '10001'
+        gid: '10001'
+        mode: 0400
+      - source: local-pilot-tls-certificate
+        target: tls-certificate.pem
+        uid: '10001'
+        gid: '10001'
+        mode: 0400
+      - source: local-pilot-tls-private-key
+        target: tls-private-key.pem
+        uid: '10001'
+        gid: '10001'
+        mode: 0400
+    dns:
+      - 127.0.0.1
+    dns_opt:
+      - timeout:1
+      - attempts:1
+      - ndots:0
+    extra_hosts:
+      - 'postgresql:172.30.253.2'
+    networks:
+      local-pilot-data:
+        ipv4_address: 172.30.253.3
+        interface_name: eth0
+        priority: 1000
+      local-pilot-app-ingress:
+        ipv4_address: 172.30.252.2
+        interface_name: eth1
+        priority: 100
+    depends_on:
+      postgresql:
+        condition: service_healthy
+        restart: false
+        required: true
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const fs=require('node:fs');const https=require('node:https');
+          const ca=fs.readFileSync('/run/secrets/tls-certificate.pem');
+          const request=https.get({hostname:'127.0.0.1',port:3443,
+          path:'/pilot/v1/synthetic-readiness',ca,headers:{host:'127.0.0.1:3443',
+          'sec-fetch-site':'same-origin','sec-fetch-mode':'cors','sec-fetch-dest':'empty'}},
+          response=>{let body='';response.setEncoding('utf8');
+          response.on('data',chunk=>{body+=chunk;if(body.length>4096)request.destroy()});
+          response.on('end',()=>{if(response.statusCode!==200||body!==
+          '{"profile":"local-pilot-synthetic-https-v1","status":"synthetic_only","acceptsFamilyData":false}')
+          process.exit(1)})});
+          request.setTimeout(2000,()=>request.destroy());request.on('error',()=>process.exit(1));
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    stop_grace_period: 15s
+    restart: 'no'
+    logging:
+      driver: local
+      options:
+        max-size: 5m
+        max-file: '2'
+
+  pilot-ingress:
+    image: parenting-assistant-local-pilot-ingress:synthetic-v1
+    build:
+      context: ../..
+      dockerfile: infra/local-pilot/Dockerfile
+      target: ingress
+    init: true
+    user: '10001:10001'
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    cpus: '0.25'
+    mem_limit: 128m
+    ulimits:
+      nofile:
+        soft: 512
+        hard: 512
+    ports:
+      - '127.0.0.1:3443:3443'
+    dns:
+      - 127.0.0.1
+    dns_opt:
+      - timeout:1
+      - attempts:1
+      - ndots:0
+    networks:
+      local-pilot-frontend:
+        ipv4_address: 172.30.251.2
+        interface_name: eth0
+        priority: 1000
+        gw_priority: 1
+      local-pilot-app-ingress:
+        ipv4_address: 172.30.252.3
+        interface_name: eth1
+        priority: 100
+        gw_priority: 0
+    depends_on:
+      pilot-api:
+        condition: service_healthy
+        restart: false
+        required: true
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const tls=require('node:tls');let secure=false;const socket=tls.connect({
+          host:'172.30.251.2',port:3443,minVersion:'TLSv1.3',maxVersion:'TLSv1.3',
+          rejectUnauthorized:false},()=>{secure=true;socket.end()});
+          socket.setTimeout(2000,()=>socket.destroy(new Error('timeout')));
+          socket.once('error',()=>{process.exitCode=1});
+          socket.once('close',()=>{if(!secure)process.exitCode=1});
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    stop_grace_period: 15s
+    restart: 'no'
+    logging:
+      driver: local
+      options:
+        max-size: 5m
+        max-file: '2'
+
+  postgresql:
+    image: pgvector/pgvector:0.8.1-pg17@sha256:3e8b3adfd27b5707128f60956f62a793c3c9326ea8cfaf0eab7adccb5d700b21
+    user: '999:999'
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    cpus: '1.00'
+    mem_limit: 768m
+    shm_size: 128m
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 1024
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777,uid=999,gid=999
+      - /var/run/postgresql:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=999,gid=999
+    volumes:
+      - type: volume
+        source: local-pilot-postgresql-data
+        target: /var/lib/postgresql/data
+        volume:
+          nocopy: true
+      - type: bind
+        source: ../local-pilot/pg_hba.conf
+        target: /etc/parenting-pilot/pg_hba.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../local-pilot/postgresql.conf
+        target: /etc/parenting-pilot/postgresql.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../local-pilot/start-postgresql.sh
+        target: /etc/parenting-pilot/start-postgresql.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    entrypoint:
+      - /bin/sh
+      - /etc/parenting-pilot/start-postgresql.sh
+    dns:
+      - 127.0.0.1
+    dns_opt:
+      - timeout:1
+      - attempts:1
+      - ndots:0
+    networks:
+      local-pilot-data:
+        ipv4_address: 172.30.253.2
+        interface_name: eth0
+    healthcheck:
+      test:
+        - CMD
+        - pg_isready
+        - --host=172.30.253.2
+        - --port=5432
+        - --dbname=parenting_pilot_synthetic_v1
+        - --username=parenting_pilot_synthetic_runtime_v1
+        - --timeout=2
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    stop_grace_period: 30s
+    restart: 'no'
+    logging:
+      driver: local
+      options:
+        max-size: 5m
+        max-file: '2'
+
+networks:
+  local-pilot-data:
+    name: parenting-assistant-local-pilot-data-v1
+    driver: bridge
+    internal: true
+    attachable: false
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: 'false'
+      com.docker.network.bridge.enable_icc: 'true'
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.host_binding_ipv4: 127.0.0.1
+    ipam:
+      config:
+        - subnet: 172.30.253.0/29
+          gateway: 172.30.253.1
+  local-pilot-app-ingress:
+    name: parenting-assistant-local-pilot-app-ingress-v1
+    driver: bridge
+    internal: true
+    attachable: false
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: 'false'
+      com.docker.network.bridge.enable_icc: 'true'
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.host_binding_ipv4: 127.0.0.1
+    ipam:
+      config:
+        - subnet: 172.30.252.0/29
+          gateway: 172.30.252.1
+  local-pilot-frontend:
+    name: parenting-assistant-local-pilot-frontend-v1
+    driver: bridge
+    internal: false
+    attachable: false
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: 'false'
+      com.docker.network.bridge.enable_icc: 'false'
+      com.docker.network.bridge.gateway_mode_ipv4: nat
+      com.docker.network.bridge.host_binding_ipv4: 127.0.0.1
+    ipam:
+      config:
+        - subnet: 172.30.251.0/29
+          gateway: 172.30.251.1
+
+volumes:
+  local-pilot-postgresql-data:
+    name: parenting-assistant-local-pilot-postgresql-data-v1
+    external: true
+
+secrets:
+  local-pilot-database-url:
+    file: ${PA_LOCAL_PILOT_SECRET_SOURCE_ROOT:?set an absolute synthetic-only source root}/database-url
+  local-pilot-paf2-keyring:
+    file: ${PA_LOCAL_PILOT_SECRET_SOURCE_ROOT:?set an absolute synthetic-only source root}/paf2-keyring.json
+  local-pilot-proof-signing-key:
+    file: ${PA_LOCAL_PILOT_SECRET_SOURCE_ROOT:?set an absolute synthetic-only source root}/proof-signing-key
+  local-pilot-request-id-key:
+    file: ${PA_LOCAL_PILOT_SECRET_SOURCE_ROOT:?set an absolute synthetic-only source root}/request-id-key
+  local-pilot-session-signing-key:
+    file: ${PA_LOCAL_PILOT_SECRET_SOURCE_ROOT:?set an absolute synthetic-only source root}/session-signing-key
+  local-pilot-tls-certificate:
+    file: ${PA_LOCAL_PILOT_SECRET_SOURCE_ROOT:?set an absolute synthetic-only source root}/tls-certificate.pem
+  local-pilot-tls-private-key:
+    file: ${PA_LOCAL_PILOT_SECRET_SOURCE_ROOT:?set an absolute synthetic-only source root}/tls-private-key.pem

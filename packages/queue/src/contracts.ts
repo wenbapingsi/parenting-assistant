@@ -6,6 +6,7 @@ const MACHINE_NAME_PATTERN = /^[a-z][a-z0-9_.-]{0,63}$/u;
 
 export const QueueClassSchema = z.enum([
   'conversation',
+  'generation',
   'document',
   'delivery',
   'reminder',
@@ -71,6 +72,24 @@ export const DEFAULT_QUEUE_POLICIES: Readonly<Record<QueueClass, QueuePolicy>> =
     timeoutMs: 45_000,
     backoffDelayMs: 1_000,
     lockDurationMs: 60_000,
+    maxStalledCount: 1,
+    completedRetentionSeconds: 604_800,
+    completedRetentionCount: 10_000,
+    failedRetentionSeconds: 2_592_000,
+    failedRetentionCount: 10_000,
+  }),
+  generation: Object.freeze({
+    concurrency: 2,
+    // PostgreSQL generation_runs, not BullMQ attempts, own provider-call
+    // retry and cost budgets. These attempts cover only transient database or
+    // queue orchestration failures before a durable outcome is recorded. The
+    // backoff exceeds the default 90s PostgreSQL call lease so a stalled job
+    // does not repeatedly burn physical attempts before recovery can classify
+    // the call outcome as uncertain.
+    attempts: 3,
+    timeoutMs: 60_000,
+    backoffDelayMs: 105_000,
+    lockDurationMs: 75_000,
     maxStalledCount: 1,
     completedRetentionSeconds: 604_800,
     completedRetentionCount: 10_000,

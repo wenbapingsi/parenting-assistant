@@ -9,8 +9,8 @@ import {
   OutboxConsumerFailureRepository,
   OutboxRepository,
   OutboxValidationError,
+  type HouseholdTransactionPort,
   type Queryable,
-  type TransactionPort,
 } from './index.js';
 
 const foundationUp = await sql('../migrations/0001_trusted_text_foundation.up.sql');
@@ -280,11 +280,15 @@ async function uninstallRuntimePublisherLeaseKind(client: Client): Promise<void>
   );
 }
 
-function transactionPortForClient(client: Client): TransactionPort {
+function transactionPortForClient(client: Client): HouseholdTransactionPort {
   return {
-    async withTransaction<T>(operation: (transaction: Queryable) => Promise<T>): Promise<T> {
+    async withHouseholdTransaction<T>(
+      householdId: string,
+      operation: (transaction: Queryable) => Promise<T>,
+    ): Promise<T> {
       await client.query('BEGIN');
       try {
+        await client.query(`SELECT set_config('app.household_id', $1, true)`, [householdId]);
         const result = await operation(client);
         await client.query('COMMIT');
         return result;

@@ -43,8 +43,15 @@ describe('service-wide outbox maintenance repository', () => {
     });
     const sql = String(query.mock.calls[0]?.[0]);
     expect(sql).toContain("status = 'publishing'");
-    expect(sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(sql).toContain('WITH household_candidates AS MATERIALIZED');
+    expect(sql).toContain("household.status = 'active'");
+    expect(sql).toContain('FOR UPDATE OF household SKIP LOCKED');
+    expect(sql).toContain('ORDER BY household.id, event.leased_until, event.id');
+    expect(sql).toContain('FOR UPDATE OF event SKIP LOCKED');
     expect(sql).toContain('LIMIT $2');
+    expect(sql.indexOf('FOR UPDATE OF household SKIP LOCKED')).toBeLessThan(
+      sql.indexOf('LIMIT $2'),
+    );
     expect(sql).toContain("event.publisher_lease_kind = 'reconcile'");
     expect(sql).toContain("THEN 'published'");
     expect(sql).toContain("ELSE 'publish_uncertain'");
@@ -204,8 +211,15 @@ describe('service-wide outbox maintenance repository', () => {
       },
     ]);
     const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).toContain('WITH household_candidates AS MATERIALIZED');
     expect(sql).toContain("status IN ('pending', 'publish_uncertain', 'retry_wait')");
-    expect(sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(sql).toContain("household.status = 'active'");
+    expect(sql).toContain('FOR UPDATE OF household SKIP LOCKED');
+    expect(sql).toContain('ORDER BY household.id, event.available_at, event.created_at, event.id');
+    expect(sql).toContain('FOR UPDATE OF event SKIP LOCKED');
+    expect(sql.indexOf('FOR UPDATE OF household SKIP LOCKED')).toBeLessThan(
+      sql.indexOf('LIMIT $2'),
+    );
     expect(sql).toContain('outbox_consumer_failures');
     expect(sql).not.toContain('failure.status');
     expect(sql).toContain("publisher_lease_kind = 'publish'");
@@ -242,11 +256,18 @@ describe('service-wide outbox maintenance repository', () => {
       const sql = String(call[0]);
       expect(sql).toContain("clock_timestamp() - ($2::integer * interval '1 millisecond')");
       expect(sql).toContain('outbox_consumptions');
+      expect(sql).toContain("household.status = 'active'");
       expect(sql).toContain('consumer_name = $4');
+      expect(sql).toContain('WITH household_candidates AS MATERIALIZED');
+      expect(sql).toContain('FOR UPDATE OF household SKIP LOCKED');
+      expect(sql).toContain('ORDER BY household.id, event.published_at, event.id');
       expect(sql).toContain('FOR UPDATE OF event SKIP LOCKED');
       expect(sql).not.toContain('payload');
     }
     const claimSql = String(query.mock.calls[0]?.[0]);
+    expect(claimSql.indexOf('FOR UPDATE OF household SKIP LOCKED')).toBeLessThan(
+      claimSql.indexOf('LIMIT $5'),
+    );
     expect(claimSql).toContain('outbox_consumer_failures');
     expect(claimSql).not.toContain('failure.status');
     expect(claimSql).not.toContain('reconciliation_attempt_count + 1');

@@ -22,6 +22,8 @@ import {
   PgOnboardingDeliveryRepository,
   PgOutboundDeliveryRepository,
   type FieldProtectionContext,
+  type HouseholdTransactionOptions,
+  type HouseholdTransactionPort,
   type OutboundDeliveryLease,
   type OutboundDeliveryLocator,
   type Queryable,
@@ -31,6 +33,7 @@ import {
 
 const NOW = new Date('2026-08-14T08:00:00.000Z');
 const HOUSEHOLD_ID = '00000000-0000-7000-8000-000000000001';
+const OTHER_HOUSEHOLD_ID = '00000000-0000-7000-8000-000000000021';
 const MEMBER_ID = '00000000-0000-7000-8000-000000000002';
 const BINDING_ID = '00000000-0000-7000-8000-000000000003';
 const CONVERSATION_ID = '00000000-0000-7000-8000-000000000004';
@@ -61,11 +64,13 @@ describe('durable deterministic reply writer', () => {
       step('INSERT INTO outbound_messages'),
       step('UPDATE inbound_events'),
     ]);
-    const writer = replyWriter(db, protector, [
-      RESPONSE_MESSAGE_ID,
-      OUTBOUND_MESSAGE_ID,
-      DELIVERY_OUTBOX_ID,
-    ]);
+    const transactions = new DirectHouseholdTransactionPort(db);
+    const writer = replyWriter(
+      db,
+      protector,
+      [RESPONSE_MESSAGE_ID, OUTBOUND_MESSAGE_ID, DELIVERY_OUTBOX_ID],
+      transactions,
+    );
 
     await expect(
       writer.writeReply({
@@ -82,6 +87,12 @@ describe('durable deterministic reply writer', () => {
       deliveryOutboxEventId: DELIVERY_OUTBOX_ID,
       status: 'pending',
     });
+
+    expect(transactions.scopes).toEqual([HOUSEHOLD_ID]);
+    expect(transactions.transactionEvents[0]?.slice(0, 2)).toEqual([
+      `scope:${HOUSEHOLD_ID}`,
+      'query',
+    ]);
 
     const responseWrite = db.requiredCall('INSERT INTO messages');
     expect(responseWrite.values[5]).toBeInstanceOf(Uint8Array);
@@ -216,7 +227,8 @@ describe('fenced bound outbound delivery repository', () => {
       step('UPDATE outbound_messages', [sending]),
       step('FROM messages', [{ body_ciphertext: bodyCiphertext }]),
     ]);
-    const repository = outboundRepository(db, protector, []);
+    const transactions = new DirectHouseholdTransactionPort(db);
+    const repository = outboundRepository(db, protector, [], transactions);
     const found = await repository.findLocator({
       householdId: HOUSEHOLD_ID,
       outboxEventId: DELIVERY_OUTBOX_ID,
@@ -247,6 +259,10 @@ describe('fenced bound outbound delivery repository', () => {
         sourceReceivedAt: '2026-08-14T07:59:00.000Z',
       },
     });
+    expect(transactions.scopes).toEqual([HOUSEHOLD_ID, HOUSEHOLD_ID, HOUSEHOLD_ID]);
+    for (const events of transactions.transactionEvents) {
+      expect(events.slice(0, 2)).toEqual([`scope:${HOUSEHOLD_ID}`, 'query']);
+    }
     expect(db.requiredCall('UPDATE outbound_messages').values[8]).toBe(60_000);
     expect(db.requiredCall('FROM messages').text).toContain("direction = 'outbound'");
   });
@@ -407,6 +423,7 @@ describe('fenced bound outbound delivery repository', () => {
       created_at: '2026-08-14T07:58:00.000Z',
     });
     const db = new SequenceQueryable([
+      step('FROM households AS household', [{ id: HOUSEHOLD_ID }]),
       step('FROM outbound_messages', [sending]),
       outboxTriggerStep(),
       step('SELECT EXISTS', [{ exists: false }]),
@@ -426,6 +443,9 @@ describe('fenced bound outbound delivery repository', () => {
       sendUncertain: 1,
     });
     expect(db.calls.some((call) => call.text.includes('INSERT INTO outbox_events'))).toBe(false);
+    const householdLock = db.requiredCall('FROM households AS household');
+    expect(householdLock.text).toContain("household.status = 'active'");
+    expect(householdLock.text).toContain('FOR UPDATE OF household');
     expect(db.requiredCall('DELETE FROM outbox_consumer_failures').values).toEqual([
       HOUSEHOLD_ID,
       DELIVERY_OUTBOX_ID,
@@ -440,17 +460,126 @@ describe('fenced bound outbound delivery repository', () => {
     );
     const bindingLock = db.calls.findIndex((call) => call.text.includes('FROM channel_identities'));
     const outboundLock = db.calls.findIndex(
-      (call, index) => index > 0 && call.text.includes('FROM outbound_messages'),
+      (call, index) => index > bindingLock && call.text.includes('FROM outbound_messages'),
     );
+    const householdLockIndex = db.calls.findIndex((call) =>
+      call.text.includes('FROM households AS household'),
+    );
+    expect(householdLockIndex).toBe(0);
+    expect(householdLockIndex).toBeLessThan(outboxLock);
     expect(outboxLock).toBeGreaterThan(0);
     expect(outboxLock).toBeLessThan(membershipLock);
     expect(membershipLock).toBeLessThan(bindingLock);
     expect(bindingLock).toBeLessThan(outboundLock);
   });
+
+  it('returns no recovery work for a non-active household before reading deliveries or writing retry outbox', async () => {
+    const db = new SequenceQueryable([step('FROM households AS household', [], 0)]);
+    const repository = outboundRepository(db, protectorForTest(), [ATTEMPT_ID, NEXT_OUTBOX_ID]);
+
+    await expect(repository.recoverExpiredLeases(HOUSEHOLD_ID)).resolves.toEqual({
+      retryWait: 0,
+      failedPermanent: 0,
+      sendUncertain: 0,
+    });
+
+    expect(db.calls).toHaveLength(1);
+    expect(db.calls[0]?.text).toContain("household.status = 'active'");
+    expect(db.calls[0]?.text).toContain('FOR UPDATE OF household');
+    expect(db.calls[0]?.text).not.toMatch(/outbound_messages|outbox_events/iu);
+  });
+
+  it('uses the exact household per call and rejects invalid scopes before opening a transaction', async () => {
+    const transactions = new CapturingHouseholdTransactionPort(undefined);
+    const repository = new PgOutboundDeliveryRepository({
+      transactionPort: transactions,
+      fieldProtector: protectorForTest(),
+    });
+
+    await repository.findLocator({
+      householdId: HOUSEHOLD_ID,
+      outboxEventId: DELIVERY_OUTBOX_ID,
+      consumerName: CONSUMER,
+    });
+    await repository.findLocator({
+      householdId: OTHER_HOUSEHOLD_ID,
+      outboxEventId: DELIVERY_OUTBOX_ID,
+      consumerName: CONSUMER,
+    });
+    expect(transactions.scopes).toEqual([HOUSEHOLD_ID, OTHER_HOUSEHOLD_ID]);
+
+    const invalidLocator = { ...locator(), householdId: 'not-a-household' };
+    const invalidFence = {
+      locator: invalidLocator,
+      triggerOutboxEventId: DELIVERY_OUTBOX_ID,
+      attemptNumber: 1,
+      leaseOwner: 'worker-1',
+      leaseToken: LEASE_TOKEN,
+    } as const;
+    const invalidLease = {
+      ...invalidFence,
+      maxAttempts: 5,
+      leasedUntil: '2099-08-14T08:01:00.000Z',
+      rowVersion: 2,
+    } as const;
+    const invalidOperations: ReadonlyArray<() => Promise<unknown>> = [
+      async () =>
+        await repository.findLocator({
+          householdId: 'not-a-household',
+          outboxEventId: DELIVERY_OUTBOX_ID,
+          consumerName: CONSUMER,
+        }),
+      async () => await repository.acquireLease({ locator: invalidLocator, workerId: 'worker-1' }),
+      async () => await repository.authorizeAndStartSend(invalidLease),
+      async () =>
+        await repository.recordDelivered({
+          ...invalidFence,
+          channelMessageId: 'channel-message-invalid-scope',
+        }),
+      async () =>
+        await repository.recordRetryableFailure({
+          ...invalidFence,
+          errorCode: 'CHANNEL_RETRYABLE_FAILURE',
+          operatorSafeSummary: 'The channel returned an explicit retryable result',
+          retryAt: new Date('2099-08-14T08:02:00.000Z'),
+        }),
+      async () =>
+        await repository.recordPermanentFailure({
+          ...invalidFence,
+          errorCode: 'CHANNEL_PERMANENT_FAILURE',
+          operatorSafeSummary: 'The channel returned an explicit permanent result',
+        }),
+      async () =>
+        await repository.recordSendUncertain({
+          ...invalidFence,
+          errorCode: 'CHANNEL_SEND_UNCERTAIN',
+          operatorSafeSummary: 'The channel send outcome could not be proven',
+        }),
+      async () => await repository.findTerminalState(invalidLocator),
+      async () => await repository.recoverExpiredLeases('not-a-household'),
+    ];
+    for (const operation of invalidOperations) {
+      await expect(operation()).rejects.toBeInstanceOf(OutboundDeliveryValidationError);
+    }
+
+    const writer = new PgDeterministicReplyWriter({
+      transactionPort: transactions,
+      fieldProtector: protectorForTest(),
+    });
+    await expect(
+      writer.writeReply({
+        householdId: 'not-a-household',
+        inboundEventId: INBOUND_EVENT_ID,
+        body: 'invalid scope',
+        purpose: 'conversation_reply',
+      }),
+    ).rejects.toBeInstanceOf(OutboundDeliveryValidationError);
+    expect(transactions.scopes).toEqual([HOUSEHOLD_ID, OTHER_HOUSEHOLD_ID]);
+  });
 });
 
 describe('fenced onboarding delivery repository', () => {
-  it('persists route version and reveals targets only after the active-binding EXISTS check', async () => {
+  it('persists route version and reveals targets only after the known-address EXISTS check', async () => {
     const protector = protectorForTest();
     const row = await onboardingRow(protector, 'pending');
     const leased = {
@@ -498,11 +627,75 @@ describe('fenced onboarding delivery repository', () => {
     });
     expect(db.requiredCall('UPDATE onboarding_outbound_messages').values[3]).toBe(60_000);
     const addressLock = db.requiredCall('pg_advisory_xact_lock');
-    const activeBindingCheck = db.requiredCall('SELECT EXISTS');
+    const knownBindingCheck = db.requiredCall('SELECT EXISTS');
     expect(addressLock.values[0]).toBe(
       `channel-identity-address:mock:${row['address_fingerprint'] as string}`,
     );
-    expect(db.calls.indexOf(addressLock)).toBeLessThan(db.calls.indexOf(activeBindingCheck));
+    expect(knownBindingCheck.text).toContain('FROM channel_identities AS identity');
+    expect(knownBindingCheck.text).not.toContain('household_memberships');
+    expect(knownBindingCheck.text).not.toContain('household.status');
+    expect(knownBindingCheck.text).not.toContain('identity.status');
+    expect(db.calls.indexOf(addressLock)).toBeLessThan(db.calls.indexOf(knownBindingCheck));
+  });
+
+  it('blocks onboarding for a known address even after its household authority is revoked', async () => {
+    const protector = protectorForTest();
+    const leased = {
+      ...(await onboardingRow(protector, 'leased')),
+      attempt_count: 1,
+      version: 2,
+      lease_owner: 'worker-1',
+      lease_token: LEASE_TOKEN,
+      lease_expires_at: '2026-08-14T08:01:00.000Z',
+    };
+    const blocked = {
+      ...leased,
+      status: 'blocked',
+      version: 3,
+      lease_owner: null,
+      lease_token: null,
+      lease_expires_at: null,
+      last_error_code: 'ONBOARDING_IDENTITY_ALREADY_KNOWN',
+      last_error_summary: 'Onboarding suppressed because the identity is already known',
+      blocked_at: NOW,
+      last_failed_at: NOW,
+    };
+    const db = new SequenceQueryable([
+      step('FROM onboarding_outbound_messages', [leased]),
+      step('pg_advisory_xact_lock', [{}]),
+      step('SELECT EXISTS', [{ exists: true }]),
+      step('UPDATE onboarding_outbound_messages', [blocked]),
+    ]);
+    const repository = new PgOnboardingDeliveryRepository({
+      transactionPort: new DirectTransactionPort(db),
+      fieldProtector: protector,
+    });
+
+    await expect(
+      repository.authorizeAndStartSend({
+        locator: {
+          onboardingOutboundMessageId: ONBOARDING_ID,
+          adapterId: 'mock_wechat',
+          adapterVersion: '1',
+          channel: 'mock',
+        },
+        attemptNumber: 1,
+        maxAttempts: 5,
+        leaseOwner: 'worker-1',
+        leaseToken: LEASE_TOKEN,
+        leasedUntil: '2026-08-14T08:01:00.000Z',
+        rowVersion: 2,
+      }),
+    ).resolves.toMatchObject({
+      kind: 'blocked',
+      terminal: {
+        status: 'blocked',
+        errorCode: 'ONBOARDING_IDENTITY_ALREADY_KNOWN',
+      },
+    });
+    const knownBindingCheck = db.requiredCall('SELECT EXISTS');
+    expect(knownBindingCheck.text).not.toContain("identity.status = 'active'");
+    expect(db.calls.some((call) => call.text.includes('body_ciphertext'))).toBe(false);
   });
 
   it('rejects arbitrary onboarding summaries before service-only state access', async () => {
@@ -562,7 +755,24 @@ describe('fenced onboarding delivery repository', () => {
 describe('delivery transaction cancellation propagation', () => {
   it('passes caller signals through bound and onboarding transaction entry points', async () => {
     const signal = new AbortController().signal;
-    const boundTransactions = new CapturingTransactionPort(undefined);
+    const replyTransactions = new CapturingHouseholdTransactionPort(undefined);
+    const writer = new PgDeterministicReplyWriter({
+      transactionPort: replyTransactions,
+      fieldProtector: protectorForTest(),
+    });
+    await writer.writeReply(
+      {
+        householdId: HOUSEHOLD_ID,
+        inboundEventId: INBOUND_EVENT_ID,
+        body: 'signal propagation',
+        purpose: 'conversation_reply',
+      },
+      signal,
+    );
+    expect(replyTransactions.scopes).toEqual([HOUSEHOLD_ID]);
+    expect(replyTransactions.signals).toEqual([signal]);
+
+    const boundTransactions = new CapturingHouseholdTransactionPort(undefined);
     const bound = new PgOutboundDeliveryRepository({
       transactionPort: boundTransactions,
       fieldProtector: protectorForTest(),
@@ -585,7 +795,45 @@ describe('delivery transaction cancellation propagation', () => {
     await bound.acquireLease({ locator: boundLocator, workerId: 'worker-1' }, signal);
     await bound.authorizeAndStartSend(boundLease, signal);
     await bound.findTerminalState(boundLocator, signal);
-    expect(boundTransactions.signals).toEqual([signal, signal, signal, signal]);
+    const boundFence = {
+      locator: boundLocator,
+      triggerOutboxEventId: DELIVERY_OUTBOX_ID,
+      attemptNumber: 1,
+      leaseOwner: 'worker-1',
+      leaseToken: LEASE_TOKEN,
+    } as const;
+    await bound.recordDelivered(
+      { ...boundFence, channelMessageId: 'bound-channel-message' },
+      signal,
+    );
+    await bound.recordRetryableFailure(
+      {
+        ...boundFence,
+        errorCode: 'CHANNEL_RETRYABLE_FAILURE',
+        operatorSafeSummary: 'The channel returned an explicit retryable result',
+        retryAt: new Date('2099-08-14T08:02:00.000Z'),
+      },
+      signal,
+    );
+    await bound.recordPermanentFailure(
+      {
+        ...boundFence,
+        errorCode: 'CHANNEL_PERMANENT_FAILURE',
+        operatorSafeSummary: 'The channel returned an explicit permanent result',
+      },
+      signal,
+    );
+    await bound.recordSendUncertain(
+      {
+        ...boundFence,
+        errorCode: 'CHANNEL_SEND_UNCERTAIN',
+        operatorSafeSummary: 'The channel send outcome could not be proven',
+      },
+      signal,
+    );
+    await bound.recoverExpiredLeases(HOUSEHOLD_ID, 25, signal);
+    expect(boundTransactions.scopes).toEqual(Array.from({ length: 9 }, () => HOUSEHOLD_ID));
+    expect(boundTransactions.signals).toEqual(Array.from({ length: 9 }, () => signal));
 
     const claimTransactions = new CapturingTransactionPort([]);
     const claimRepository = new PgOnboardingDeliveryRepository({
@@ -808,6 +1056,52 @@ class DirectTransactionPort implements TransactionPort {
     operation: (client: Queryable) => Promise<Result>,
   ): Promise<Result> {
     return operation(this.db);
+  }
+}
+
+class DirectHouseholdTransactionPort implements HouseholdTransactionPort {
+  readonly scopes: string[] = [];
+  readonly signals: Array<AbortSignal | undefined> = [];
+  readonly transactionEvents: string[][] = [];
+
+  constructor(private readonly db: Queryable) {}
+
+  async withHouseholdTransaction<Result>(
+    householdId: string,
+    operation: (client: Queryable) => Promise<Result>,
+    options: HouseholdTransactionOptions = {},
+  ): Promise<Result> {
+    const events = [`scope:${householdId}`];
+    this.scopes.push(householdId);
+    this.signals.push(options.signal);
+    this.transactionEvents.push(events);
+    const scoped: Queryable = {
+      query: async <Row extends QueryResultRow = QueryResultRow>(
+        text: string,
+        values: readonly unknown[] = [],
+      ): Promise<QueryResult<Row>> => {
+        events.push('query');
+        return this.db.query<Row>(text, values);
+      },
+    };
+    return operation(scoped);
+  }
+}
+
+class CapturingHouseholdTransactionPort implements HouseholdTransactionPort {
+  readonly scopes: string[] = [];
+  readonly signals: Array<AbortSignal | undefined> = [];
+
+  constructor(private readonly result: unknown) {}
+
+  async withHouseholdTransaction<Result>(
+    householdId: string,
+    _operation: (client: Queryable) => Promise<Result>,
+    options: HouseholdTransactionOptions = {},
+  ): Promise<Result> {
+    this.scopes.push(householdId);
+    this.signals.push(options.signal);
+    return this.result as Result;
   }
 }
 
@@ -1062,10 +1356,11 @@ function replyWriter(
   db: Queryable,
   protector: NodeAes256GcmFieldProtector,
   ids: readonly string[],
+  transactions: HouseholdTransactionPort = new DirectHouseholdTransactionPort(db),
 ): PgDeterministicReplyWriter {
   let index = 0;
   return new PgDeterministicReplyWriter({
-    transactionPort: new DirectTransactionPort(db),
+    transactionPort: transactions,
     fieldProtector: protector,
     now: () => new Date(NOW),
     idGenerator: () => ids[index++] ?? '00000000-0000-7000-8000-000000000099',
@@ -1187,10 +1482,11 @@ function outboundRepository(
   db: Queryable,
   protector: NodeAes256GcmFieldProtector,
   ids: readonly string[],
+  transactions: HouseholdTransactionPort = new DirectHouseholdTransactionPort(db),
 ): PgOutboundDeliveryRepository {
   let index = 0;
   return new PgOutboundDeliveryRepository({
-    transactionPort: new DirectTransactionPort(db),
+    transactionPort: transactions,
     fieldProtector: protector,
     now: () => new Date(NOW),
     idGenerator: () => ids[index++] ?? '00000000-0000-7000-8000-000000000099',

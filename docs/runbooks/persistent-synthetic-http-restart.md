@@ -4,7 +4,7 @@
 
 适用范围：P1.3/P1.4 合成数据、Mock 文字渠道、PostgreSQL/Redis 持久链路验收
 
-证据状态：**实现已完成，等待带 PostgreSQL/Redis 的 CI 以 0 skip 实际运行**
+证据状态：**实现及本机 Docker 0-skip 执行已完成，等待 GitHub CI 留档**
 
 生产状态：**禁止启用**
 
@@ -163,9 +163,10 @@ volume 或修改 production 数据。
 namespace 的非敏感后缀、状态和计数器、固定错误码。
 
 任务 5.2 与 5.8 当前都保持未勾选。P1.3/P1.4 的安全聚合、API 提交顺序、Redis 解耦和 ACK
-定量场景已经实现，但实现存在不等于 live 验收已经发生；本机没有可引用的 PostgreSQL/Redis
-live URLs，这些场景仍会 skip。必须先获得带 PostgreSQL/Redis 的完整 `npm run check` 结果，
-并确认本文件实际运行且为 0 skip，才可重新评估 5.2/5.8。通过结果只能证明“合成 Mock webhook
+定量场景已经实现，并于 2026-08-24 在本机 Docker PostgreSQL/Redis 上随完整
+`npm run check` 实际运行：81 个测试文件、854 个测试、0 skip。该本机结果尚无可引用的
+GitHub CI run；必须在 CI 中再次确认本文件实际运行且为 0 skip，才可重新评估 5.2/5.8。
+通过结果只能证明“合成 Mock webhook
 安全事件与 ACK 一致性”以及“合成 Mock HTTP→PG→Redis→worker→loopback sink 的整服务重启
 验收”，不得写成任务 15.4 完整性能报告、“production 可用”“官方微信完成”“P1 出口通过”
 或“允许导入真实家庭资料”。

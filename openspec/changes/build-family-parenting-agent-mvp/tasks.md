@@ -85,6 +85,14 @@
 > production-role 跨家庭负向测试。因此 3.12 仍未完成，本 checkpoint 不改变任何 14.x/15.x
 > checkbox，真实家庭数据仍禁止。
 
+> 第二阶段 RLS expand checkpoint（2026-08-24）：`0010` 已验证两个历史 message/member
+> 复合外键，并为 22 张 tenant 表和 3 张 service/global 表安装 30 条 fixed-duty policy；
+> household-known consumer/failure/reply/bound-delivery 路径也已切到 scoped transaction。
+> 迁移有意不执行 `ENABLE/FORCE ROW LEVEL SECURITY`，不创建角色、不授权。外部 role
+> bootstrap、精确 ACL、role-separated pools、minimum-projection service locator/procedure、
+> 剩余 repository 迁移、最终 enforce migration 与真实 non-owner 跨家庭测试仍缺。因此
+> 3.13 与所有 14.x/15.x checkbox 均不因本 checkpoint 改变，真实家庭数据仍禁止。
+
 ## 4. 家庭身份、角色与审核治理（household-governance）
 
 - [ ] 4.1 实现家庭初始化命令，创建一个活动宝宝并绑定丈夫的 system_admin/co_guardian 与妻子的 family_steward/co_guardian 角色
@@ -109,8 +117,9 @@
 > reason/minute 聚合，不接收正文、请求头或身份；API 等待其独立提交后才返回 401/409，记录失败
 > 或 1 秒超时固定返回 503，精确重复不记安全事件。API webhook/readiness 不依赖 Redis。新增
 > API-only live 场景不启动 worker，经 5 次预热后顺序测量 25 个唯一回调，以 nearest-rank
-> 断言完整 202 响应 p95 < 1000ms，并要求全部 outbox pending、sink 计数为 0。任务保持未勾选，
-> 因为本机无 live URLs、该文件仍 skip，尚缺带 PostgreSQL/Redis 的完整 CI 0-skip 证据；M0
+> 断言完整 202 响应 p95 < 1000ms，并要求全部 outbox pending、sink 计数为 0。2026-08-24
+> 本机 Docker 完整门禁已执行 81 个测试文件、854 个测试且 0 skip，包含本文件 4 个 live
+> 场景。任务仍保持未勾选，因为尚缺同一分支可引用的 GitHub CI 0-skip 证据；M0
 > 内存体验台和 unit test 不能替代该证据，本断言也不是 15.4 的完整性能报告。
 
 - [ ] 5.3 实现消息/媒体下载任务，校验类型和大小后写入私有对象存储，不在队列载荷中传正文
@@ -125,9 +134,9 @@
 > 独立 sink、API/worker `SIGKILL`/restart、恢复后一次投递、duplicate 无新增效果、
 > fixed-safe-template 正文哈希验收、accepted-without-ack → `send_uncertain`，以及等待 retained
 > delivery job 完成后证明 worker 再重启不重发，并加入子进程日志披露扫描。
-> P1.4 还在同一文件验证拒绝安全聚合跨重启保留，并加入无 worker 的 ACK p95 场景。任务继续
-> 保持未勾选，因为新 live 文件尚未在带 PostgreSQL/Redis 的完整 CI gate 中以 0 skip 实际运行
-> 并记录证据。M0 本地体验台仍是独立内存验收；queue repair 也不构成官方渠道状态查询或未知
+> P1.4 还在同一文件验证拒绝安全聚合跨重启保留，并加入无 worker 的 ACK p95 场景。该文件已在
+> 2026-08-24 本机 Docker 完整 gate 中 0 skip 实际运行；任务继续保持未勾选，因为尚缺同一分支
+> 的 GitHub CI 留档。M0 本地体验台仍是独立内存验收；queue repair 也不构成官方渠道状态查询或未知
 > 发送重试许可。运行方法见
 > `docs/runbooks/persistent-synthetic-http-restart.md`。
 - [ ] 5.9 在禁用真实外发的测试环境完成官方回调验证和合成/批准的 smoke message，记录操作手册
@@ -153,6 +162,24 @@
 - [ ] 7.5 实现最小必要 context builder，加入 token/字符预算并验证无关原件和私人记忆被排除
 - [ ] 7.6 实现简单问题直答、复杂问题 1-3 个关键追问和“先给安全帮助”的响应策略
 - [ ] 7.7 实现结构化 generation provider 端口、mock、超时、后备提供者和 usage 元数据记录
+
+> Synthetic durable-generation checkpoint（2026-08-24）：`0011` 已增加
+> household-scoped run/attempt/source manifest、加密最小请求/成功回复、ID-only
+> outbox、租约 fencing、有界尝试与原子 reply/receipt/finalization；过期
+> `calling` 会进入 `call_uncertain` 并落固定 fallback，不盲目重试。OpenAI
+> Responses 候选 adapter 仅接受代码固定 `gpt-5.4-mini-2026-03-17`、strict
+> structured output 和 synthetic classification；scheduler/handler 仅允许一条代码审阅的
+> 公开合成文本，输出还必须重跑 `healthAnswersEnabled: false` 的本地 safety gate 与
+> post-validator。`openai-default/provider_default` 只是代码 attestation，不是区域/保留
+> 批准。独立 test-only live-key profile 不接 `0011`、数据库、API/default worker 或渠道；每次
+> 受保护 GitHub Environment 人工审批创建一笔新的最多 1-call campaign，固定
+> commit/run/`GITHUB_RUN_ATTEMPT=1`/kill epoch，并只保留 fixture/request digest 与
+> body-free usage/safety 证据。当前 private repo 缺少可用的 branch/Environment 保护，真实 smoke
+> fail closed 且不得公开绕过；accepted live run、runtime/default composition、授权
+> context/retrieval 与 fallback provider 仍缺；config static readiness 在 development 和
+> production 都保持不可用。因此 **6.8、7.2 与 7.7 仍保持未勾选**，adapter/profile/state
+> machine code ready 不等于可填入 key 直接启动。
+
 - [ ] 7.8 实现 citation validator、权限 validator、确认策略 validator 和 outbound payload validator
 - [ ] 7.9 实现白名单行动应用器，覆盖普通记录、候选审核、候选计划和提醒确认，拒绝越权或未确认关键变更
 - [ ] 7.10 实现专业、温和、简洁、有行动感的中文回答渲染和来源/不确定性表述
@@ -244,6 +271,13 @@
 
 ## 14. 隐私、导出、删除、审计与可观测性（privacy-operations）
 
+> Synthetic generation 已实现固定语料最小化、代码固定 provider descriptor、无自由文本的
+> durable attempt 元数据，以及独立的人工审批 1-call cloud-smoke profile。该 smoke 每次新
+> dispatch/Environment 审批都是新 campaign，Actions rerun 必须在 fetch 前拒绝；当前 GitHub
+> 保护控制缺失使 live run 禁止执行。它也没有完成字段级数据清单、真实 region/retention 审批、所有 provider 路径的
+> 调用审计、生产密钥托管、删除/导出或可观测性闭环。因此 **14.1、14.3 及其他未完成的
+> 14.x checkbox 全部保持未勾选**；本 checkpoint 不改变任何已有 14.x 状态，真实家庭数据仍禁止。
+
 - [ ] 14.1 创建字段级数据清单，记录分类、用途、可见性、加密、provider 暴露、保留和删除行为
 - [x] 14.2 实现结构化 allowlist 日志、统一 redaction 和日志扫描测试，禁止消息/转写/报告/提示全文
 - [ ] 14.3 实现 provider request data minimization 和调用审计，验证未批准区域只允许合成数据
@@ -258,6 +292,11 @@
 - [ ] 14.12 执行 webhook 重放、横向/纵向越权、签名 URL 过期、secret/log 扫描和删除集成测试
 
 ## 15. 性能、部署与家庭私测发布（all capabilities）
+
+> OpenAI fixed-synthetic cloud smoke 即使取得首次 protected live green，也只证明单一固定
+> provider contract。它不证明 production deployment/rollback、全路径性能、完整 traceability、
+> 全套 CI/security/privacy/golden gate、provider region/retention、删除/恢复、RLS enforce、官方
+> 微信或家庭私测。因此本 checkpoint **不勾选任何 15.x task**。
 
 - [ ] 15.1 为 api、worker、web 创建最小权限、多阶段生产镜像并生成 SBOM
 - [ ] 15.2 创建 vendor-neutral 生产部署模板、迁移 job、secret 清单、readiness 和独立 worker concurrency 配置

@@ -137,10 +137,12 @@ type DerivedKeyMaterial = Readonly<{
  * database migration, not a decryption fallback.
  */
 export class NodeAes256GcmKeyringFieldProtector implements FieldProtector {
+  readonly #brand = true;
   readonly #activeKeyId: string;
   readonly #fingerprintKeyId: string;
   readonly #paf1DecryptionKeyId: string | undefined;
   readonly #keys: ReadonlyMap<string, DerivedKeyMaterial>;
+  #disposed = false;
 
   constructor(options: NodeFieldProtectionKeyringOptions) {
     const parsed = parseKeyringOptions(options);
@@ -148,6 +150,7 @@ export class NodeAes256GcmKeyringFieldProtector implements FieldProtector {
     this.#fingerprintKeyId = parsed.fingerprintKeyId;
     this.#paf1DecryptionKeyId = parsed.paf1DecryptionKeyId;
     this.#keys = parsed.keys;
+    Object.freeze(this);
   }
 
   get activeKeyId(): string {
@@ -163,6 +166,7 @@ export class NodeAes256GcmKeyringFieldProtector implements FieldProtector {
   }
 
   async protectString(plaintext: string, context: FieldProtectionContext): Promise<Uint8Array> {
+    this.#assertActive();
     const active = this.#keys.get(this.activeKeyId);
     if (active === undefined) throw new InvalidFieldProtectionKeyError();
     const input = Buffer.from(plaintext, 'utf8');
@@ -197,6 +201,7 @@ export class NodeAes256GcmKeyringFieldProtector implements FieldProtector {
   }
 
   async revealString(ciphertext: Uint8Array, context: FieldProtectionContext): Promise<string> {
+    this.#assertActive();
     const envelope = Buffer.from(ciphertext);
     if (hasEnvelopeMagic(envelope, PAF2_ENVELOPE_MAGIC)) {
       return this.#revealPaf2(envelope, context);
@@ -211,9 +216,41 @@ export class NodeAes256GcmKeyringFieldProtector implements FieldProtector {
   }
 
   async keyedFingerprint(plaintext: string, purpose: string): Promise<string> {
+    this.#assertActive();
     const material = this.#keys.get(this.fingerprintKeyId);
     if (material === undefined) throw new InvalidFieldProtectionKeyError();
     return keyedFingerprint(plaintext, purpose, material.fingerprintKey);
+  }
+
+  /** Clears every derived key copy owned by this keyring. */
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    for (const material of this.#keys.values()) {
+      material.encryptionKey.fill(0);
+      material.fingerprintKey.fill(0);
+    }
+  }
+
+  /** Rejects structural lookalikes, forged prototypes, subclasses and disposed keyrings. */
+  static isRuntimeInstance(value: unknown): value is NodeAes256GcmKeyringFieldProtector {
+    try {
+      return (
+        typeof value === 'object' &&
+        value !== null &&
+        Object.getPrototypeOf(value) === NodeAes256GcmKeyringFieldProtector.prototype &&
+        #brand in value &&
+        value.#brand === true &&
+        value.#disposed === false &&
+        Object.isFrozen(value)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  #assertActive(): void {
+    if (this.#disposed) throw new InvalidFieldProtectionKeyError();
   }
 
   #revealPaf2(envelope: Buffer, context: FieldProtectionContext): string {
@@ -310,6 +347,8 @@ function parseKeyringOptions(options: NodeFieldProtectionKeyringOptions): Readon
   const rawKeys = strictKeyArray(candidate['keys']);
 
   const masters: Array<{ keyId: string; masterKey: Buffer }> = [];
+  const derived: Array<{ keyId: string; material: DerivedKeyMaterial }> = [];
+  let transferred = false;
   try {
     for (const rawEntry of rawKeys) {
       const entry = strictRecord(rawEntry, ['keyId', 'masterKey']);
@@ -343,22 +382,38 @@ function parseKeyringOptions(options: NodeFieldProtectionKeyringOptions): Readon
       }
     }
 
+    for (const entry of masters) {
+      let encryptionKey: Buffer | undefined;
+      let fingerprintKey: Buffer | undefined;
+      try {
+        encryptionKey = deriveKey(entry.masterKey, 'aes-256-gcm');
+        fingerprintKey = deriveKey(entry.masterKey, 'hmac-sha256');
+        derived.push({
+          keyId: entry.keyId,
+          material: Object.freeze({ encryptionKey, fingerprintKey }),
+        });
+      } catch {
+        encryptionKey?.fill(0);
+        fingerprintKey?.fill(0);
+        throw new InvalidFieldProtectionKeyError();
+      }
+    }
+    const keys = new Map(derived.map(({ keyId, material }) => [keyId, material]));
+    transferred = true;
     return {
       activeKeyId,
       fingerprintKeyId,
       paf1DecryptionKeyId,
-      keys: new Map(
-        masters.map((entry) => [
-          entry.keyId,
-          Object.freeze({
-            encryptionKey: deriveKey(entry.masterKey, 'aes-256-gcm'),
-            fingerprintKey: deriveKey(entry.masterKey, 'hmac-sha256'),
-          }),
-        ]),
-      ),
+      keys,
     };
   } finally {
     for (const entry of masters) entry.masterKey.fill(0);
+    if (!transferred) {
+      for (const { material } of derived) {
+        material.encryptionKey.fill(0);
+        material.fingerprintKey.fill(0);
+      }
+    }
   }
 }
 
