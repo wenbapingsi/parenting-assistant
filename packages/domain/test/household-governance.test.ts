@@ -4,6 +4,7 @@ import { OpaqueIdSchema, type OpaqueId } from '@parenting-assistant/contracts';
 
 import {
   HouseholdGovernanceService,
+  HOUSEHOLD_DELETION_CONFIRMATION,
   InMemoryHouseholdGovernanceRepository,
   type GovernanceError,
   type VerifiedChannelIdentity,
@@ -143,6 +144,101 @@ describe('household initialization', () => {
         wifeIdentity: identity('wife', services.now()),
       }),
     ).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+  });
+});
+
+describe('household deletion stop-use initiation', () => {
+  it('requires the system administrator and explicit confirmation, then revokes normal access', async () => {
+    const services = setup();
+    const initialized = await initialize(services);
+    const husbandSession = await openSession(services, 'husband');
+    const wifeSession = await openSession(services, 'wife');
+    const invitation = await services.service.createInvitation({
+      sessionToken: husbandSession.sessionToken,
+      csrfToken: husbandSession.csrfToken,
+      expectedRoles: ['caregiver'],
+      relationship: 'grandparent',
+      expiresInSeconds: 600,
+      maxUses: 1,
+    });
+    const requestId = OpaqueIdSchema.parse('018f2b6c-7a00-7000-8000-999999999999');
+
+    await expect(
+      services.service.requestHouseholdDeletion({
+        sessionToken: husbandSession.sessionToken,
+        csrfToken: husbandSession.csrfToken,
+        requestId,
+        confirmation: 'WRONG' as typeof HOUSEHOLD_DELETION_CONFIRMATION,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_COMMAND' });
+    await expect(
+      services.service.requestHouseholdDeletion({
+        sessionToken: wifeSession.sessionToken,
+        csrfToken: wifeSession.csrfToken,
+        requestId,
+        confirmation: HOUSEHOLD_DELETION_CONFIRMATION,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const stopped = await services.service.requestHouseholdDeletion({
+      sessionToken: husbandSession.sessionToken,
+      csrfToken: husbandSession.csrfToken,
+      requestId,
+      confirmation: HOUSEHOLD_DELETION_CONFIRMATION,
+    });
+    expect(stopped).toMatchObject({
+      requestId,
+      householdId: initialized.householdId,
+      requestedByMemberId: initialized.husbandMemberId,
+      status: 'stop_use_committed',
+      stopUseEpoch: 1,
+      replayed: false,
+    });
+
+    await expect(
+      services.service.authenticateManagementSession(husbandSession.sessionToken),
+    ).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+    await expect(
+      services.service.authenticateManagementSession(wifeSession.sessionToken),
+    ).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+    await expect(
+      services.service.resolveActiveChannelIdentity(identity('husband', services.now())),
+    ).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+    await expect(
+      services.service.acceptInvitation({
+        invitationToken: invitation.invitationToken,
+        identity: identity('caregiver-after-stop', services.now()),
+      }),
+    ).rejects.toMatchObject({ code: 'INVITATION_UNAVAILABLE' });
+    await expect(
+      services.service.initializeHousehold({
+        idempotencyKey: 'setup-key-123456',
+        husbandIdentity: identity('husband', services.now()),
+        wifeIdentity: identity('wife', services.now()),
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const audits = await services.repository.transaction((transaction) =>
+      transaction.listAudits(initialized.householdId),
+    );
+    expect(audits).toContainEqual(
+      expect.objectContaining({
+        id: requestId,
+        action: 'household_deletion_requested',
+        objectType: 'household_deletion_request',
+        objectId: requestId,
+        metadata: {},
+      }),
+    );
+    await expect(
+      services.repository.transaction((transaction) =>
+        transaction.requestHouseholdDeletion({
+          requestId,
+          householdId: initialized.householdId,
+          requestedByMemberId: initialized.husbandMemberId,
+        }),
+      ),
+    ).resolves.toMatchObject({ replayed: true, stopUseEpoch: 1 });
   });
 });
 

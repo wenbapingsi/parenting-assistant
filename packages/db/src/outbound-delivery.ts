@@ -17,7 +17,7 @@ import {
   ONBOARDING_TEMPLATE_VERSION,
 } from './channel-ingress.js';
 import { lockChannelIdentityAddress } from './channel-identity-address-lock.js';
-import type { Queryable, TransactionPort } from './index.js';
+import type { HouseholdTransactionPort, Queryable, TransactionPort } from './index.js';
 import { OutboxEventLoader } from './outbox.js';
 import { requireHouseholdScope } from './scope.js';
 
@@ -159,7 +159,7 @@ export interface DeterministicReplyResult {
 }
 
 export interface PgDeterministicReplyWriterOptions {
-  readonly transactionPort: TransactionPort;
+  readonly transactionPort: HouseholdTransactionPort;
   readonly fieldProtector?: FieldProtector;
   readonly now?: () => Date;
   readonly idGenerator?: (now: Date) => string;
@@ -236,7 +236,7 @@ interface ExistingOutboundRow {
  * then share one caller-owned PostgreSQL transaction.
  */
 export class PgDeterministicReplyWriter {
-  readonly #transactions: TransactionPort;
+  readonly #transactions: HouseholdTransactionPort;
   readonly #protector: FieldProtector;
   readonly #now: () => Date;
   readonly #idGenerator: (now: Date) => string;
@@ -258,9 +258,15 @@ export class PgDeterministicReplyWriter {
     return this.#revealAuthorizedInbound(authority);
   }
 
-  async writeReply(input: DeterministicReplyInput): Promise<DeterministicReplyResult> {
-    return this.#transactions.withTransaction((transaction) =>
-      this.writeReplyInTransaction(transaction, input),
+  async writeReply(
+    input: DeterministicReplyInput,
+    signal?: AbortSignal,
+  ): Promise<DeterministicReplyResult> {
+    const normalized = normalizeReplyInput(input);
+    return this.#transactions.withHouseholdTransaction(
+      normalized.householdId,
+      (transaction) => this.writeReplyInTransaction(transaction, normalized),
+      signal === undefined ? {} : { signal },
     );
   }
 
@@ -831,7 +837,7 @@ export interface RecoverOutboundDeliveryLeasesResult {
 }
 
 export interface PgOutboundDeliveryRepositoryOptions {
-  readonly transactionPort: TransactionPort;
+  readonly transactionPort: HouseholdTransactionPort;
   readonly fieldProtector?: FieldProtector;
   readonly now?: () => Date;
   readonly idGenerator?: (now: Date) => string;
@@ -928,7 +934,7 @@ interface ExpiredOutboundCandidate {
 
 /** Durable, fenced sender-side repository for bound household replies. */
 export class PgOutboundDeliveryRepository {
-  readonly #transactions: TransactionPort;
+  readonly #transactions: HouseholdTransactionPort;
   readonly #protector: FieldProtector;
   readonly #now: () => Date;
   readonly #idGenerator: (now: Date) => string;
@@ -946,32 +952,36 @@ export class PgOutboundDeliveryRepository {
     signal?: AbortSignal,
   ): Promise<OutboundDeliveryLocatorResult> {
     const normalized = normalizeFindLocatorInput(input);
-    return this.#transactions.withTransaction(async (transaction) => {
-      const event = await loadDeliveryTrigger(transaction, normalized);
-      if (event === undefined) return Object.freeze({ kind: 'unavailable' as const });
-      if (await hasConsumption(transaction, normalized)) {
-        return Object.freeze({ kind: 'consumed' as const });
-      }
-      const result = await transaction.query<LocatorRow>(
-        `SELECT id, household_id, member_id, binding_id
+    return this.#transactions.withHouseholdTransaction(
+      normalized.householdId,
+      async (transaction) => {
+        const event = await loadDeliveryTrigger(transaction, normalized);
+        if (event === undefined) return Object.freeze({ kind: 'unavailable' as const });
+        if (await hasConsumption(transaction, normalized)) {
+          return Object.freeze({ kind: 'consumed' as const });
+        }
+        const result = await transaction.query<LocatorRow>(
+          `SELECT id, household_id, member_id, binding_id
          FROM outbound_messages
          WHERE household_id = $1 AND id = $2`,
-        [normalized.householdId, event.outboundMessageId],
-      );
-      const row = result.rows[0];
-      if (row === undefined) return Object.freeze({ kind: 'unavailable' as const });
-      return Object.freeze({
-        kind: 'ready' as const,
-        locator: Object.freeze({
-          householdId: row.household_id,
-          outboundMessageId: row.id,
-          memberId: row.member_id,
-          bindingId: row.binding_id,
-          triggerOutboxEventId: normalized.outboxEventId,
-          consumerName: normalized.consumerName,
-        }),
-      });
-    }, signal);
+          [normalized.householdId, event.outboundMessageId],
+        );
+        const row = result.rows[0];
+        if (row === undefined) return Object.freeze({ kind: 'unavailable' as const });
+        return Object.freeze({
+          kind: 'ready' as const,
+          locator: Object.freeze({
+            householdId: row.household_id,
+            outboundMessageId: row.id,
+            memberId: row.member_id,
+            bindingId: row.binding_id,
+            triggerOutboxEventId: normalized.outboxEventId,
+            consumerName: normalized.consumerName,
+          }),
+        });
+      },
+      signal === undefined ? {} : { signal },
+    );
   }
 
   async acquireLease(
@@ -980,37 +990,39 @@ export class PgOutboundDeliveryRepository {
   ): Promise<OutboundDeliveryLease | undefined> {
     const normalized = normalizeAcquireInput(input);
     const leaseToken = randomBytes(32).toString('hex');
-    return this.#transactions.withTransaction(async (transaction) => {
-      const event = await loadDeliveryTrigger(transaction, {
-        householdId: normalized.locator.householdId,
-        outboxEventId: normalized.locator.triggerOutboxEventId,
-        consumerName: normalized.locator.consumerName,
-      });
-      if (
-        event === undefined ||
-        event.outboundMessageId !== normalized.locator.outboundMessageId ||
-        (await hasConsumption(transaction, {
+    return this.#transactions.withHouseholdTransaction(
+      normalized.locator.householdId,
+      async (transaction) => {
+        const event = await loadDeliveryTrigger(transaction, {
           householdId: normalized.locator.householdId,
           outboxEventId: normalized.locator.triggerOutboxEventId,
           consumerName: normalized.locator.consumerName,
-        }))
-      ) {
-        return undefined;
-      }
+        });
+        if (
+          event === undefined ||
+          event.outboundMessageId !== normalized.locator.outboundMessageId ||
+          (await hasConsumption(transaction, {
+            householdId: normalized.locator.householdId,
+            outboxEventId: normalized.locator.triggerOutboxEventId,
+            consumerName: normalized.locator.consumerName,
+          }))
+        ) {
+          return undefined;
+        }
 
-      const locked = await lockDeliveryAuthority(transaction, normalized.locator);
-      const outbound = locked.outbound;
-      if (
-        outbound.expected_delivery_outbox_event_id !== normalized.locator.triggerOutboxEventId ||
-        (outbound.status !== 'pending' && outbound.status !== 'retry_wait') ||
-        toDate(outbound.available_at).valueOf() > validNow(this.#now).valueOf() ||
-        outbound.attempt_count >= outbound.max_attempts
-      ) {
-        return undefined;
-      }
+        const locked = await lockDeliveryAuthority(transaction, normalized.locator);
+        const outbound = locked.outbound;
+        if (
+          outbound.expected_delivery_outbox_event_id !== normalized.locator.triggerOutboxEventId ||
+          (outbound.status !== 'pending' && outbound.status !== 'retry_wait') ||
+          toDate(outbound.available_at).valueOf() > validNow(this.#now).valueOf() ||
+          outbound.attempt_count >= outbound.max_attempts
+        ) {
+          return undefined;
+        }
 
-      const claimed = await transaction.query<LockedOutboundRow>(
-        `UPDATE outbound_messages
+        const claimed = await transaction.query<LockedOutboundRow>(
+          `UPDATE outbound_messages
          SET status = 'leased',
              attempt_count = attempt_count + 1,
              lease_outbox_event_id = $5,
@@ -1033,39 +1045,41 @@ export class PgOutboundDeliveryRepository {
            AND attempt_count < max_attempts
            AND version = $10
          RETURNING ${outboundReturningColumns()}`,
-        [
-          normalized.locator.householdId,
-          normalized.locator.outboundMessageId,
-          normalized.locator.memberId,
-          normalized.locator.bindingId,
-          normalized.locator.triggerOutboxEventId,
-          normalized.locator.consumerName,
-          normalized.workerId,
-          leaseToken,
-          normalized.leaseMs,
-          outbound.version,
-        ],
-      );
-      const row = claimed.rows[0];
-      if (
-        row === undefined ||
-        row.lease_owner === null ||
-        row.lease_token === null ||
-        row.lease_expires_at === null
-      ) {
-        return undefined;
-      }
-      return Object.freeze({
-        locator: normalized.locator,
-        triggerOutboxEventId: normalized.locator.triggerOutboxEventId,
-        attemptNumber: row.attempt_count,
-        maxAttempts: row.max_attempts,
-        leaseOwner: row.lease_owner,
-        leaseToken: row.lease_token,
-        leasedUntil: toIsoString(row.lease_expires_at),
-        rowVersion: row.version,
-      });
-    }, signal);
+          [
+            normalized.locator.householdId,
+            normalized.locator.outboundMessageId,
+            normalized.locator.memberId,
+            normalized.locator.bindingId,
+            normalized.locator.triggerOutboxEventId,
+            normalized.locator.consumerName,
+            normalized.workerId,
+            leaseToken,
+            normalized.leaseMs,
+            outbound.version,
+          ],
+        );
+        const row = claimed.rows[0];
+        if (
+          row === undefined ||
+          row.lease_owner === null ||
+          row.lease_token === null ||
+          row.lease_expires_at === null
+        ) {
+          return undefined;
+        }
+        return Object.freeze({
+          locator: normalized.locator,
+          triggerOutboxEventId: normalized.locator.triggerOutboxEventId,
+          attemptNumber: row.attempt_count,
+          maxAttempts: row.max_attempts,
+          leaseOwner: row.lease_owner,
+          leaseToken: row.lease_token,
+          leasedUntil: toIsoString(row.lease_expires_at),
+          rowVersion: row.version,
+        });
+      },
+      signal === undefined ? {} : { signal },
+    );
   }
 
   async authorizeAndStartSend(
@@ -1073,39 +1087,41 @@ export class PgOutboundDeliveryRepository {
     signal?: AbortSignal,
   ): Promise<OutboundDeliveryAuthorizationResult> {
     const normalized = normalizeLease(lease);
-    return this.#transactions.withTransaction(async (transaction) => {
-      const locked = await lockDeliveryAuthority(transaction, normalized.locator);
-      const outbound = locked.outbound;
-      const authorizationNow = validNow(this.#now);
-      assertCurrentLease(outbound, normalized, authorizationNow);
-      const sourceResult = await transaction.query<DeliverySourceRow>(
-        `SELECT channel, adapter_id, adapter_version, received_at
+    return this.#transactions.withHouseholdTransaction(
+      normalized.locator.householdId,
+      async (transaction) => {
+        const locked = await lockDeliveryAuthority(transaction, normalized.locator);
+        const outbound = locked.outbound;
+        const authorizationNow = validNow(this.#now);
+        assertCurrentLease(outbound, normalized, authorizationNow);
+        const sourceResult = await transaction.query<DeliverySourceRow>(
+          `SELECT channel, adapter_id, adapter_version, received_at
          FROM inbound_events
          WHERE household_id = $1
            AND id = $2
            AND message_id = $3`,
-        [
-          outbound.household_id,
-          outbound.source_inbound_event_id,
-          outbound.source_inbound_message_id,
-        ],
-      );
-      const source = sourceResult.rows[0];
-      const authorityFailure = deliveryAuthorityFailure(locked, source);
-      if (authorityFailure !== undefined) {
-        const terminal = await blockLeasedOutbound(
-          transaction,
-          normalized,
-          outbound,
-          authorityFailure,
-          this.#nextId(authorizationNow),
-          authorizationNow,
+          [
+            outbound.household_id,
+            outbound.source_inbound_event_id,
+            outbound.source_inbound_message_id,
+          ],
         );
-        return Object.freeze({ kind: 'blocked' as const, terminal });
-      }
+        const source = sourceResult.rows[0];
+        const authorityFailure = deliveryAuthorityFailure(locked, source);
+        if (authorityFailure !== undefined) {
+          const terminal = await blockLeasedOutbound(
+            transaction,
+            normalized,
+            outbound,
+            authorityFailure,
+            this.#nextId(authorizationNow),
+            authorizationNow,
+          );
+          return Object.freeze({ kind: 'blocked' as const, terminal });
+        }
 
-      const started = await transaction.query<LockedOutboundRow>(
-        `UPDATE outbound_messages
+        const started = await transaction.query<LockedOutboundRow>(
+          `UPDATE outbound_messages
          SET status = 'sending',
              sending_started_at = clock_timestamp(),
              version = version + 1,
@@ -1121,26 +1137,26 @@ export class PgOutboundDeliveryRepository {
            AND lease_expires_at > clock_timestamp()
            AND version = $8
          RETURNING ${outboundReturningColumns()}`,
-        [
-          outbound.household_id,
-          outbound.id,
-          normalized.attemptNumber,
-          normalized.leaseOwner,
-          normalized.leaseToken,
-          normalized.triggerOutboxEventId,
-          normalized.locator.consumerName,
-          outbound.version,
-        ],
-      );
-      const sending = started.rows[0];
-      if (sending === undefined || source === undefined) {
-        throw new OutboundDeliveryLeaseConflictError();
-      }
+          [
+            outbound.household_id,
+            outbound.id,
+            normalized.attemptNumber,
+            normalized.leaseOwner,
+            normalized.leaseToken,
+            normalized.triggerOutboxEventId,
+            normalized.locator.consumerName,
+            outbound.version,
+          ],
+        );
+        const sending = started.rows[0];
+        if (sending === undefined || source === undefined) {
+          throw new OutboundDeliveryLeaseConflictError();
+        }
 
-      // Body access occurs only after authorization and a successful fenced
-      // transition to sending. A decryption failure rolls the transaction back.
-      const bodyResult = await transaction.query<ResponseBodyRow>(
-        `SELECT body_ciphertext
+        // Body access occurs only after authorization and a successful fenced
+        // transition to sending. A decryption failure rolls the transaction back.
+        const bodyResult = await transaction.query<ResponseBodyRow>(
+          `SELECT body_ciphertext
          FROM messages
          WHERE household_id = $1
            AND id = $2
@@ -1148,66 +1164,80 @@ export class PgOutboundDeliveryRepository {
            AND channel_identity_id = $4
            AND direction = 'outbound'
            AND kind = 'text'`,
-        [sending.household_id, sending.response_message_id, sending.member_id, sending.binding_id],
-      );
-      const bodyCiphertext = bodyResult.rows[0]?.body_ciphertext;
-      if (bodyCiphertext === null || bodyCiphertext === undefined) {
-        throw new OutboundDeliveryPersistenceError('Outbound response body is unavailable');
-      }
-      const coordinates = outboundCoordinates(sending);
-      const [body, targetAccountId, targetExternalUserId] = await Promise.all([
-        this.#protector.revealString(
-          validCiphertext(bodyCiphertext),
-          outboundStoredBodyContext(coordinates),
-        ),
-        this.#protector.revealString(
-          validCiphertext(sending.target_account_id_ciphertext, MAX_LOCATOR_CIPHERTEXT_BYTES),
-          outboundStoredTargetContext(
-            OUTBOUND_TARGET_ACCOUNT_PROTECTION_PURPOSE,
-            coordinates,
-            'accountId',
+          [
+            sending.household_id,
+            sending.response_message_id,
+            sending.member_id,
+            sending.binding_id,
+          ],
+        );
+        const bodyCiphertext = bodyResult.rows[0]?.body_ciphertext;
+        if (bodyCiphertext === null || bodyCiphertext === undefined) {
+          throw new OutboundDeliveryPersistenceError('Outbound response body is unavailable');
+        }
+        const coordinates = outboundCoordinates(sending);
+        const [body, targetAccountId, targetExternalUserId] = await Promise.all([
+          this.#protector.revealString(
+            validCiphertext(bodyCiphertext),
+            outboundStoredBodyContext(coordinates),
           ),
-        ),
-        this.#protector.revealString(
-          validCiphertext(sending.target_external_user_id_ciphertext, MAX_LOCATOR_CIPHERTEXT_BYTES),
-          outboundStoredTargetContext(
-            OUTBOUND_TARGET_EXTERNAL_USER_PROTECTION_PURPOSE,
-            coordinates,
-            'externalUserId',
+          this.#protector.revealString(
+            validCiphertext(sending.target_account_id_ciphertext, MAX_LOCATOR_CIPHERTEXT_BYTES),
+            outboundStoredTargetContext(
+              OUTBOUND_TARGET_ACCOUNT_PROTECTION_PURPOSE,
+              coordinates,
+              'accountId',
+            ),
           ),
-        ),
-      ]);
-      return Object.freeze({
-        kind: 'authorized' as const,
-        delivery: Object.freeze({
-          locator: normalized.locator,
-          triggerOutboxEventId: normalized.triggerOutboxEventId,
-          attemptNumber: normalized.attemptNumber,
-          maxAttempts: sending.max_attempts,
-          leaseOwner: normalized.leaseOwner,
-          leaseToken: normalized.leaseToken,
-          leaseExpiresAt: toIsoString(
-            requiredLeaseExpiry(sending.lease_expires_at, 'Outbound sending lease is incomplete'),
+          this.#protector.revealString(
+            validCiphertext(
+              sending.target_external_user_id_ciphertext,
+              MAX_LOCATOR_CIPHERTEXT_BYTES,
+            ),
+            outboundStoredTargetContext(
+              OUTBOUND_TARGET_EXTERNAL_USER_PROTECTION_PURPOSE,
+              coordinates,
+              'externalUserId',
+            ),
           ),
-          idempotencyKey: sending.business_fingerprint,
-          adapterId: sending.adapter_id,
-          adapterVersion: sending.adapter_version,
-          channel: sending.channel,
-          kind: 'text' as const,
-          body,
-          targetAccountId,
-          targetExternalUserId,
-          sourceReceivedAt: toIsoString(source.received_at),
-        }),
-      });
-    }, signal);
+        ]);
+        return Object.freeze({
+          kind: 'authorized' as const,
+          delivery: Object.freeze({
+            locator: normalized.locator,
+            triggerOutboxEventId: normalized.triggerOutboxEventId,
+            attemptNumber: normalized.attemptNumber,
+            maxAttempts: sending.max_attempts,
+            leaseOwner: normalized.leaseOwner,
+            leaseToken: normalized.leaseToken,
+            leaseExpiresAt: toIsoString(
+              requiredLeaseExpiry(sending.lease_expires_at, 'Outbound sending lease is incomplete'),
+            ),
+            idempotencyKey: sending.business_fingerprint,
+            adapterId: sending.adapter_id,
+            adapterVersion: sending.adapter_version,
+            channel: sending.channel,
+            kind: 'text' as const,
+            body,
+            targetAccountId,
+            targetExternalUserId,
+            sourceReceivedAt: toIsoString(source.received_at),
+          }),
+        });
+      },
+      signal === undefined ? {} : { signal },
+    );
   }
 
   async recordDelivered(
     input: RecordOutboundDeliveredInput,
+    signal?: AbortSignal,
   ): Promise<OutboundDeliveryRecordResult | undefined> {
-    return this.#transactions.withTransaction((transaction) =>
-      this.recordDeliveredInTransaction(transaction, input),
+    const normalized = normalizeDeliveredInput(input);
+    return this.#transactions.withHouseholdTransaction(
+      normalized.locator.householdId,
+      (transaction) => this.recordDeliveredInTransaction(transaction, normalized),
+      signal === undefined ? {} : { signal },
     );
   }
 
@@ -1226,9 +1256,13 @@ export class PgOutboundDeliveryRepository {
 
   async recordRetryableFailure(
     input: RecordOutboundRetryableFailureInput,
+    signal?: AbortSignal,
   ): Promise<OutboundDeliveryRecordResult | undefined> {
-    return this.#transactions.withTransaction((transaction) =>
-      this.recordRetryableFailureInTransaction(transaction, input),
+    const normalized = normalizeRetryableInput(input);
+    return this.#transactions.withHouseholdTransaction(
+      normalized.locator.householdId,
+      (transaction) => this.recordRetryableFailureInTransaction(transaction, normalized),
+      signal === undefined ? {} : { signal },
     );
   }
 
@@ -1249,9 +1283,13 @@ export class PgOutboundDeliveryRepository {
 
   async recordPermanentFailure(
     input: RecordOutboundPermanentFailureInput,
+    signal?: AbortSignal,
   ): Promise<OutboundDeliveryRecordResult | undefined> {
-    return this.#transactions.withTransaction((transaction) =>
-      this.recordPermanentFailureInTransaction(transaction, input),
+    const normalized = normalizeFailureInput(input);
+    return this.#transactions.withHouseholdTransaction(
+      normalized.locator.householdId,
+      (transaction) => this.recordPermanentFailureInTransaction(transaction, normalized),
+      signal === undefined ? {} : { signal },
     );
   }
 
@@ -1271,9 +1309,13 @@ export class PgOutboundDeliveryRepository {
 
   async recordSendUncertain(
     input: RecordOutboundSendUncertainInput,
+    signal?: AbortSignal,
   ): Promise<OutboundDeliveryRecordResult | undefined> {
-    return this.#transactions.withTransaction((transaction) =>
-      this.recordSendUncertainInTransaction(transaction, input),
+    const normalized = normalizeFailureInput(input);
+    return this.#transactions.withHouseholdTransaction(
+      normalized.locator.householdId,
+      (transaction) => this.recordSendUncertainInTransaction(transaction, normalized),
+      signal === undefined ? {} : { signal },
     );
   }
 
@@ -1295,9 +1337,11 @@ export class PgOutboundDeliveryRepository {
     locator: OutboundDeliveryLocator,
     signal?: AbortSignal,
   ): Promise<OutboundDeliveryTerminalState | undefined> {
-    return this.#transactions.withTransaction(
-      (transaction) => this.findTerminalStateInTransaction(transaction, locator),
-      signal,
+    const normalized = normalizeLocator(locator);
+    return this.#transactions.withHouseholdTransaction(
+      normalized.householdId,
+      (transaction) => this.findTerminalStateInTransaction(transaction, normalized),
+      signal === undefined ? {} : { signal },
     );
   }
 
@@ -1329,135 +1373,153 @@ export class PgOutboundDeliveryRepository {
   async recoverExpiredLeases(
     householdId: string,
     limit = 100,
+    signal?: AbortSignal,
   ): Promise<RecoverOutboundDeliveryLeasesResult> {
     const scope = requireHouseholdScope(householdId);
     validUuid(scope, 'householdId');
     const normalizedLimit = boundedInteger(limit, 1, 500, 'limit');
-    return this.#transactions.withTransaction(async (transaction) => {
-      // Candidate discovery deliberately takes no outbound row lock. Every
-      // recovery below first locks its triggering outbox event, then uses the
-      // common membership -> binding -> outbound authority lock order. This
-      // matches consumeOnce (outbox -> outbound) and avoids a deadlock cycle.
-      const result = await transaction.query<ExpiredOutboundCandidate>(
-        `SELECT household_id, id, member_id, binding_id, status, attempt_count,
+    return this.#transactions.withHouseholdTransaction(
+      scope,
+      async (transaction) => {
+        // Stop-use owns the same household row with FOR UPDATE. Recovery must
+        // linearize here before it may discover an expired delivery or create
+        // a replacement outbox event. The remaining lock order is the shared
+        // household -> outbox -> membership -> binding -> outbound order.
+        const activeHousehold = await transaction.query(
+          `SELECT household.id
+           FROM households AS household
+           WHERE household.id = $1
+             AND household.status = 'active'
+           FOR UPDATE OF household`,
+          [scope],
+        );
+        const counters = { retryWait: 0, failedPermanent: 0, sendUncertain: 0 };
+        if (activeHousehold.rowCount === 0) return Object.freeze(counters);
+        if (activeHousehold.rowCount !== 1) throw new OutboundDeliveryPersistenceError();
+
+        // Candidate discovery deliberately takes no outbound row lock. Every
+        // recovery below first locks its triggering outbox event, then uses the
+        // common membership -> binding -> outbound authority lock order. This
+        // matches consumeOnce (outbox -> outbound) and avoids a deadlock cycle.
+        const result = await transaction.query<ExpiredOutboundCandidate>(
+          `SELECT household_id, id, member_id, binding_id, status, attempt_count,
                 version, lease_outbox_event_id, lease_consumer_name, lease_owner,
                 lease_token, lease_expires_at
          FROM outbound_messages
          WHERE household_id = $1
            AND status IN ('leased', 'sending')
            AND lease_expires_at <= clock_timestamp()
-         ORDER BY lease_expires_at, id
+          ORDER BY lease_expires_at, id
          LIMIT $2`,
-        [scope, normalizedLimit],
-      );
-      const counters = { retryWait: 0, failedPermanent: 0, sendUncertain: 0 };
-      for (const candidate of result.rows) {
-        const route = {
-          householdId: candidate.household_id,
-          outboxEventId: candidate.lease_outbox_event_id,
-          consumerName: candidate.lease_consumer_name,
-        };
-        const event = await loadDeliveryTrigger(transaction, route);
-        if (event?.outboundMessageId !== candidate.id) {
-          throw new OutboundDeliveryPersistenceError('Expired delivery trigger is inconsistent');
-        }
-        if (await hasConsumption(transaction, route)) continue;
+          [scope, normalizedLimit],
+        );
+        for (const candidate of result.rows) {
+          const route = {
+            householdId: candidate.household_id,
+            outboxEventId: candidate.lease_outbox_event_id,
+            consumerName: candidate.lease_consumer_name,
+          };
+          const event = await loadDeliveryTrigger(transaction, route);
+          if (event?.outboundMessageId !== candidate.id) {
+            throw new OutboundDeliveryPersistenceError('Expired delivery trigger is inconsistent');
+          }
+          if (await hasConsumption(transaction, route)) continue;
 
-        const locator = Object.freeze({
-          householdId: candidate.household_id,
-          outboundMessageId: candidate.id,
-          memberId: candidate.member_id,
-          bindingId: candidate.binding_id,
-          triggerOutboxEventId: candidate.lease_outbox_event_id,
-          consumerName: candidate.lease_consumer_name,
-        });
-        const row = (await lockDeliveryAuthority(transaction, locator)).outbound;
-        if (!isCurrentExpiredCandidate(row, candidate)) continue;
+          const locator = Object.freeze({
+            householdId: candidate.household_id,
+            outboundMessageId: candidate.id,
+            memberId: candidate.member_id,
+            bindingId: candidate.binding_id,
+            triggerOutboxEventId: candidate.lease_outbox_event_id,
+            consumerName: candidate.lease_consumer_name,
+          });
+          const row = (await lockDeliveryAuthority(transaction, locator)).outbound;
+          if (!isCurrentExpiredCandidate(row, candidate)) continue;
 
-        await transaction.query(
-          `INSERT INTO outbox_consumptions
+          await transaction.query(
+            `INSERT INTO outbox_consumptions
             (household_id, outbox_event_id, consumer_name)
            VALUES ($1, $2, $3)
            ON CONFLICT (household_id, consumer_name, outbox_event_id) DO NOTHING`,
-          [row.household_id, row.lease_outbox_event_id, row.lease_consumer_name],
-        );
-        await normalizeRecoveredDeliveryTrigger(transaction, route);
-        const attemptId = this.#nextId(validNow(this.#now));
-        if (row.status === 'sending') {
-          await expectOne(
-            transaction.query(
-              `${terminalUpdateSql('send_uncertain')}
+            [row.household_id, row.lease_outbox_event_id, row.lease_consumer_name],
+          );
+          await normalizeRecoveredDeliveryTrigger(transaction, route);
+          const attemptId = this.#nextId(validNow(this.#now));
+          if (row.status === 'sending') {
+            await expectOne(
+              transaction.query(
+                `${terminalUpdateSql('send_uncertain')}
                AND status = 'sending'
                AND attempt_count = $3
                AND lease_token = $4`,
-              [
-                row.household_id,
-                row.id,
-                row.attempt_count,
-                row.lease_token,
-                'DELIVERY_SEND_OUTCOME_UNKNOWN',
-                'Sending lease expired before a durable channel result',
-              ],
-            ),
-          );
-          await insertDeliveryAttempt(transaction, {
-            id: attemptId,
-            row,
-            triggerOutboxEventId: candidate.lease_outbox_event_id,
-            result: 'uncertain',
-            errorCode: 'DELIVERY_SEND_OUTCOME_UNKNOWN',
-            operatorSafeSummary: 'Sending lease expired before a durable channel result',
-            completedAt: validNow(this.#now),
-          });
-          counters.sendUncertain += 1;
-          continue;
-        }
+                [
+                  row.household_id,
+                  row.id,
+                  row.attempt_count,
+                  row.lease_token,
+                  'DELIVERY_SEND_OUTCOME_UNKNOWN',
+                  'Sending lease expired before a durable channel result',
+                ],
+              ),
+            );
+            await insertDeliveryAttempt(transaction, {
+              id: attemptId,
+              row,
+              triggerOutboxEventId: candidate.lease_outbox_event_id,
+              result: 'uncertain',
+              errorCode: 'DELIVERY_SEND_OUTCOME_UNKNOWN',
+              operatorSafeSummary: 'Sending lease expired before a durable channel result',
+              completedAt: validNow(this.#now),
+            });
+            counters.sendUncertain += 1;
+            continue;
+          }
 
-        const now = validNow(this.#now);
-        if (row.attempt_count >= row.max_attempts) {
-          await expectOne(
-            transaction.query(
-              `${terminalUpdateSql('failed_permanent')}
+          const now = validNow(this.#now);
+          if (row.attempt_count >= row.max_attempts) {
+            await expectOne(
+              transaction.query(
+                `${terminalUpdateSql('failed_permanent')}
                AND status = 'leased'
                AND attempt_count = $3
                AND lease_token = $4`,
-              [
-                row.household_id,
-                row.id,
-                row.attempt_count,
-                row.lease_token,
-                'DELIVERY_RETRY_BUDGET_EXHAUSTED',
-                'Delivery lease expired after the retry budget was exhausted',
-              ],
-            ),
-          );
-          await insertDeliveryAttempt(transaction, {
-            id: attemptId,
-            row,
-            triggerOutboxEventId: candidate.lease_outbox_event_id,
-            result: 'permanent_failure',
-            errorCode: 'DELIVERY_RETRY_BUDGET_EXHAUSTED',
-            operatorSafeSummary: 'Delivery lease expired after the retry budget was exhausted',
-            completedAt: now,
-          });
-          counters.failedPermanent += 1;
-          continue;
-        }
+                [
+                  row.household_id,
+                  row.id,
+                  row.attempt_count,
+                  row.lease_token,
+                  'DELIVERY_RETRY_BUDGET_EXHAUSTED',
+                  'Delivery lease expired after the retry budget was exhausted',
+                ],
+              ),
+            );
+            await insertDeliveryAttempt(transaction, {
+              id: attemptId,
+              row,
+              triggerOutboxEventId: candidate.lease_outbox_event_id,
+              result: 'permanent_failure',
+              errorCode: 'DELIVERY_RETRY_BUDGET_EXHAUSTED',
+              operatorSafeSummary: 'Delivery lease expired after the retry budget was exhausted',
+              completedAt: now,
+            });
+            counters.failedPermanent += 1;
+            continue;
+          }
 
-        const nextOutboxEventId = this.#nextId(now);
-        await insertDeliveryOutbox(
-          transaction,
-          row.household_id,
-          row.id,
-          nextOutboxEventId,
-          row.attempt_count + 1,
-          row.max_attempts,
-          now,
-          now,
-        );
-        await expectOne(
-          transaction.query(
-            `UPDATE outbound_messages
+          const nextOutboxEventId = this.#nextId(now);
+          await insertDeliveryOutbox(
+            transaction,
+            row.household_id,
+            row.id,
+            nextOutboxEventId,
+            row.attempt_count + 1,
+            row.max_attempts,
+            now,
+            now,
+          );
+          await expectOne(
+            transaction.query(
+              `UPDATE outbound_messages
              SET status = 'retry_wait',
                  expected_delivery_outbox_event_id = $5,
                  available_at = $6,
@@ -1476,22 +1538,31 @@ export class PgOutboundDeliveryRepository {
                AND status = 'leased'
                AND attempt_count = $3
                AND lease_token = $4`,
-            [row.household_id, row.id, row.attempt_count, row.lease_token, nextOutboxEventId, now],
-          ),
-        );
-        await insertDeliveryAttempt(transaction, {
-          id: attemptId,
-          row,
-          triggerOutboxEventId: candidate.lease_outbox_event_id,
-          result: 'retryable_failure',
-          errorCode: 'DELIVERY_LEASE_EXPIRED',
-          operatorSafeSummary: 'Delivery lease expired before transport started',
-          completedAt: now,
-        });
-        counters.retryWait += 1;
-      }
-      return Object.freeze(counters);
-    });
+              [
+                row.household_id,
+                row.id,
+                row.attempt_count,
+                row.lease_token,
+                nextOutboxEventId,
+                now,
+              ],
+            ),
+          );
+          await insertDeliveryAttempt(transaction, {
+            id: attemptId,
+            row,
+            triggerOutboxEventId: candidate.lease_outbox_event_id,
+            result: 'retryable_failure',
+            errorCode: 'DELIVERY_LEASE_EXPIRED',
+            operatorSafeSummary: 'Delivery lease expired before transport started',
+            completedAt: now,
+          });
+          counters.retryWait += 1;
+        }
+        return Object.freeze(counters);
+      },
+      signal === undefined ? {} : { signal },
+    );
   }
 
   async #recordInTransaction(
@@ -2274,7 +2345,7 @@ function normalizeDeliveredInput(
 }
 
 function normalizeFailureInput<T extends OutboundDeliveryFailureInput>(input: T): T {
-  normalizeFencing(input);
+  const fencing = normalizeFencing(input);
   assertApprovedFailure(input.errorCode, input.operatorSafeSummary, OUTBOUND_FAILURE_SUMMARIES);
   if (input.providerCode !== undefined) {
     throw new OutboundDeliveryValidationError(
@@ -2282,15 +2353,20 @@ function normalizeFailureInput<T extends OutboundDeliveryFailureInput>(input: T)
     );
   }
   if (input.durationMs !== undefined) boundedInteger(input.durationMs, 0, 86_400_000, 'durationMs');
-  return input;
+  return Object.freeze({
+    ...fencing,
+    errorCode: input.errorCode,
+    operatorSafeSummary: input.operatorSafeSummary,
+    ...(input.durationMs === undefined ? {} : { durationMs: input.durationMs }),
+  }) as T;
 }
 
 function normalizeRetryableInput(
   input: RecordOutboundRetryableFailureInput,
 ): RecordOutboundRetryableFailureInput {
-  normalizeFailureInput(input);
+  const failure = normalizeFailureInput(input);
   const retryAt = validDate(input.retryAt, 'retryAt');
-  return Object.freeze({ ...input, retryAt });
+  return Object.freeze({ ...failure, retryAt });
 }
 
 export type OnboardingDeliveryStatus = OutboundDeliveryStatus;
@@ -2515,31 +2591,24 @@ export class PgOnboardingDeliveryRepository {
     return this.#transactions.withTransaction(async (transaction) => {
       const row = await lockOnboardingLease(transaction, normalized);
       await lockChannelIdentityAddress(transaction, row.channel, row.address_fingerprint);
-      const activeBinding = await transaction.query<ConsumptionRow>(
+      const knownBinding = await transaction.query<ConsumptionRow>(
         `SELECT EXISTS (
            SELECT 1
            FROM channel_identities AS identity
-           JOIN household_memberships AS membership
-             ON membership.household_id = identity.household_id
-            AND membership.user_id = identity.user_id
-           JOIN households AS household ON household.id = identity.household_id
            WHERE identity.channel = $1
              AND identity.address_fingerprint = $2
-             AND identity.status = 'active'
-             AND membership.status = 'active'
-             AND household.status = 'active'
          ) AS exists`,
         [row.channel, row.address_fingerprint],
       );
-      if (activeBinding.rows[0]?.exists === true) {
+      if (knownBinding.rows[0]?.exists === true) {
         const blocked = await transaction.query<OnboardingRow>(
           `UPDATE onboarding_outbound_messages
            SET status = 'blocked',
                lease_owner = NULL,
                lease_token = NULL,
                lease_expires_at = NULL,
-               last_error_code = 'ONBOARDING_IDENTITY_NOW_BOUND',
-               last_error_summary = 'Onboarding suppressed because the identity is now bound',
+               last_error_code = 'ONBOARDING_IDENTITY_ALREADY_KNOWN',
+               last_error_summary = 'Onboarding suppressed because the identity is already known',
                last_failed_at = clock_timestamp(),
                blocked_at = clock_timestamp(),
                version = version + 1,

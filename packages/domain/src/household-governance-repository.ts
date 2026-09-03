@@ -6,6 +6,7 @@ import type {
   ChildRecord,
   GovernanceAuditRecord,
   GovernanceMembership,
+  HouseholdDeletionRequestResult,
   HouseholdInitializationRecord,
   HouseholdInvitation,
   HouseholdRecord,
@@ -35,6 +36,11 @@ export interface HouseholdGovernanceTransaction {
   insertInitialization(record: HouseholdInitializationRecord): Promise<void>;
 
   insertHousehold(record: HouseholdRecord): Promise<void>;
+  requestHouseholdDeletion(input: {
+    requestId: OpaqueId;
+    householdId: OpaqueId;
+    requestedByMemberId: OpaqueId;
+  }): Promise<HouseholdDeletionRequestResult>;
   insertChild(record: ChildRecord): Promise<void>;
 
   findMembership(

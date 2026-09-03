@@ -31,9 +31,10 @@ describe('managed SQL migrations', () => {
 
     const applied = await applySqlMigrations(provider, directory);
 
-    expect(applied).toHaveLength(9);
+    expect(applied).toHaveLength(12);
     expect(applied[0]).toBe('0001_trusted_text_foundation.up.sql');
-    expect(applied.at(-1)).toBe('0009_channel_webhook_security_events.up.sql');
+    expect(applied.at(-1)).toBe('0012_household_deletion_stop_use.up.sql');
+    expect(applied).not.toContain('0001_local_pilot_rls_contract.up.sql');
   });
 
   it('applies a strict prefix once and reports immutable checksums', async () => {

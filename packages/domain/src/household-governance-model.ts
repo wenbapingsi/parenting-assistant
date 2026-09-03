@@ -35,6 +35,16 @@ export type HouseholdRecord = Readonly<{
   createdAt: Date;
 }>;
 
+export type HouseholdDeletionRequestResult = Readonly<{
+  requestId: OpaqueId;
+  householdId: OpaqueId;
+  requestedByMemberId: OpaqueId;
+  status: 'stop_use_committed';
+  stopUseEpoch: number;
+  stoppedAt: Date;
+  replayed: boolean;
+}>;
+
 export type ChildRecord = Readonly<{
   id: OpaqueId;
   householdId: OpaqueId;
@@ -141,6 +151,7 @@ export const GOVERNANCE_AUDIT_ACTIONS = [
   'management_session_created',
   'management_session_revoked',
   'member_revoked',
+  'household_deletion_requested',
 ] as const;
 
 export type GovernanceAuditAction = (typeof GOVERNANCE_AUDIT_ACTIONS)[number];
@@ -150,7 +161,7 @@ export type GovernanceAuditRecord = Readonly<{
   householdId: OpaqueId;
   actorMemberId?: OpaqueId;
   action: GovernanceAuditAction;
-  objectType: 'household' | 'invitation' | 'membership' | 'session';
+  objectType: 'household' | 'household_deletion_request' | 'invitation' | 'membership' | 'session';
   objectId: OpaqueId;
   occurredAt: Date;
   metadata: Readonly<Record<string, string | number | boolean>>;

@@ -20,12 +20,7 @@ import {
   type ChannelSendResult,
   type OutboundSendRequest,
 } from '@parenting-assistant/channels';
-import {
-  AgentDecisionSchema,
-  OpaqueIdSchema,
-  type AgentIntent,
-  type RiskLevel,
-} from '@parenting-assistant/contracts';
+import { OpaqueIdSchema, type AgentIntent, type RiskLevel } from '@parenting-assistant/contracts';
 import type { HouseholdMembership, HouseholdRole } from '@parenting-assistant/domain';
 import { MockGenerationProvider } from '@parenting-assistant/providers';
 import { SYNTHETIC_CHANNEL_IDENTITIES, SYNTHETIC_IDS } from '@parenting-assistant/testkit';
@@ -181,15 +176,15 @@ export class LocalSyntheticDemo {
               actions: ['继续使用合成内容检查交互和权限边界'],
               observe: [],
             };
-      return AgentDecisionSchema.parse({
+      return {
         schemaVersion: '1',
         intent,
         riskLevel: 'non_health',
-        answer,
-        citations: [],
-        proposedRecords: [],
-        proposedReviewItems: [],
-      });
+        answer: {
+          ...answer,
+          escalation: null,
+        },
+      } as const;
     });
     this.#runtime = new TrustedTextRuntime({
       generationProvider: provider,

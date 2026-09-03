@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-08-28
+goal: Build an uncomposed local-pilot provisioning and authenticated private-turn kernel while
+  keeping every family-data runtime gate fail-closed

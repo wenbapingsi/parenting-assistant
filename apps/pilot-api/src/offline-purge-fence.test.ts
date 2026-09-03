@@ -1,0 +1,287 @@
+import { constants } from 'node:fs';
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { inspect } from 'node:util';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  createLocalPilotOfflinePurgeFence,
+  LOCAL_PILOT_OFFLINE_PURGE_FENCE_BASENAME,
+  LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED,
+  LocalPilotOfflinePurgeFenceError,
+  type LocalPilotOfflinePurgeFenceInput,
+  type LocalPilotPurgeFenceMigrations,
+  parseLocalPilotOfflinePurgeFence,
+  publishLocalPilotOfflinePurgeFence,
+  readLocalPilotOfflinePurgeFence,
+  renderLocalPilotOfflinePurgeFence,
+} from './offline-purge-fence.js';
+
+const IMAGE_ID = `sha256:${'c'.repeat(64)}`;
+const NONCE = 'a'.repeat(64);
+const RECEIPT_SHA256 = 'b'.repeat(64);
+const MIGRATION_3_SHA256 = '6c63f364bef7d01fac39650d0c43b46ed910a71b32c36fac818157778df6d432';
+const REQUEST_ID = '00000000-0000-7000-8000-000000000099';
+const STOPPED_AT = '2026-09-01T01:02:03.004Z';
+const UID = process.geteuid?.() ?? process.getuid?.() ?? 0;
+const GID = process.getegid?.() ?? process.getgid?.() ?? 0;
+const MIGRATIONS: LocalPilotPurgeFenceMigrations = Object.freeze([
+  Object.freeze({
+    name: '0001_local_pilot_rls_contract.up.sql',
+    sha256: '645e538a7ea6356b3283ac2d1e6421722a9a6b98befc324f050c157b58958fd7',
+  }),
+  Object.freeze({
+    name: '0002_local_pilot_deletion_stop_use.up.sql',
+    sha256: 'c40e9f5e091bedeed9a722e32ab48b8b7d9c941e7662217c5ef2985532b7d3ae',
+  }),
+  Object.freeze({
+    name: '0003_local_pilot_purge_restore.up.sql',
+    sha256: MIGRATION_3_SHA256,
+  }),
+]);
+const INPUT: LocalPilotOfflinePurgeFenceInput = Object.freeze({
+  initializerImageId: IMAGE_ID,
+  initializationNonce: NONCE,
+  receiptSha256: RECEIPT_SHA256,
+  migrations: MIGRATIONS,
+  requestId: REQUEST_ID,
+  stoppedAt: STOPPED_AT,
+});
+const CANONICAL =
+  '{"contract":"local-pilot-synthetic-purge-fence-v1",' +
+  '"profile":"local-pilot-synthetic-https-v1",' +
+  `"initializerImageId":"${IMAGE_ID}",` +
+  `"initializationNonce":"${NONCE}",` +
+  `"receiptSha256":"${RECEIPT_SHA256}",` +
+  '"migrations":[{"name":"0001_local_pilot_rls_contract.up.sql",' +
+  '"sha256":"645e538a7ea6356b3283ac2d1e6421722a9a6b98befc324f050c157b58958fd7"},' +
+  '{"name":"0002_local_pilot_deletion_stop_use.up.sql",' +
+  '"sha256":"c40e9f5e091bedeed9a722e32ab48b8b7d9c941e7662217c5ef2985532b7d3ae"},' +
+  '{"name":"0003_local_pilot_purge_restore.up.sql",' +
+  `"sha256":"${MIGRATION_3_SHA256}"}],` +
+  '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
+  '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
+  '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
+  `"requestId":"${REQUEST_ID}",` +
+  '"stopUseEpoch":1,' +
+  `"stoppedAt":"${STOPPED_AT}",` +
+  '"targetStatus":"active_payload_purged"}';
+
+const roots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+describe('offline purge target-state fence contract', () => {
+  it('renders and parses one exact immutable canonical shape', () => {
+    expect(renderLocalPilotOfflinePurgeFence(INPUT)).toBe(CANONICAL);
+    expect(createLocalPilotOfflinePurgeFence(INPUT)).toEqual(JSON.parse(CANONICAL));
+    expect(parseLocalPilotOfflinePurgeFence(CANONICAL, INPUT)).toEqual(JSON.parse(CANONICAL));
+    expect(Object.isFrozen(createLocalPilotOfflinePurgeFence(INPUT))).toBe(true);
+    expect(Object.isFrozen(createLocalPilotOfflinePurgeFence(INPUT).migrations)).toBe(true);
+    expect(Object.isFrozen(createLocalPilotOfflinePurgeFence(INPUT).principals)).toBe(true);
+  });
+
+  it('requires exact 0001+0002+caller-supplied 0003 evidence', () => {
+    for (const migrations of [
+      INPUT.migrations.slice(0, 2),
+      [...INPUT.migrations, INPUT.migrations[2]],
+      INPUT.migrations.toReversed(),
+      INPUT.migrations.map((entry, index) =>
+        index === 2 ? { ...entry, name: '0003_unknown.up.sql' } : entry,
+      ),
+      INPUT.migrations.map((entry, index) =>
+        index === 2 ? { ...entry, sha256: 'not-ready' } : entry,
+      ),
+      INPUT.migrations.map((entry, index) =>
+        index === 1 ? { ...entry, sha256: 'e'.repeat(64) } : entry,
+      ),
+    ]) {
+      expect(() =>
+        renderLocalPilotOfflinePurgeFence({
+          ...INPUT,
+          migrations,
+        } as unknown as LocalPilotOfflinePurgeFenceInput),
+      ).toThrow(LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED);
+    }
+  });
+
+  it('rejects noncanonical JSON, identity, epoch, status, timestamp and UUIDv7 input', () => {
+    const parsed = JSON.parse(CANONICAL) as Record<string, unknown>;
+    const reordered = JSON.stringify(Object.fromEntries(Object.entries(parsed).toReversed()));
+    for (const malformed of [
+      `${CANONICAL}\n`,
+      `${CANONICAL}\r`,
+      CANONICAL.replace('{"contract":', '{"extra":true,"contract":'),
+      CANONICAL.replace('"stopUseEpoch":1', '"stopUseEpoch":2'),
+      CANONICAL.replace('active_payload_purged', 'deleting'),
+      CANONICAL.replace(REQUEST_ID, '00000000-0000-6000-8000-000000000099'),
+      CANONICAL.replace(STOPPED_AT, '2026-09-01T01:02:03Z'),
+      CANONICAL.replace(
+        '00000000-0000-7000-8000-000000000041',
+        '00000000-0000-7000-8000-000000000044',
+      ),
+      reordered,
+    ]) {
+      expect(() => parseLocalPilotOfflinePurgeFence(malformed, INPUT)).toThrow(
+        LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED,
+      );
+    }
+    for (const changed of [
+      { ...INPUT, initializerImageId: `sha256:${'C'.repeat(64)}` },
+      { ...INPUT, initializationNonce: `${NONCE}\n` },
+      { ...INPUT, receiptSha256: 'f'.repeat(63) },
+      { ...INPUT, requestId: '00000000-0000-6000-8000-000000000099' },
+      { ...INPUT, stoppedAt: '2026-09-01T01:02:03Z' },
+    ]) {
+      expect(() => renderLocalPilotOfflinePurgeFence(changed)).toThrow(
+        LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED,
+      );
+    }
+  });
+
+  it('publishes one no-replace 0400 file and reads it through stable metadata', async () => {
+    const { root, path } = await privateRoot();
+    const published = await publishLocalPilotOfflinePurgeFence(path, INPUT, UID, GID);
+    const stats = await lstat(path, { bigint: true });
+
+    expect(published).toEqual(JSON.parse(CANONICAL));
+    expect(await readFile(path, 'utf8')).toBe(CANONICAL);
+    expect(stats.isFile()).toBe(true);
+    expect(stats.isSymbolicLink()).toBe(false);
+    expect(stats.uid).toBe(BigInt(UID));
+    expect(stats.gid).toBe(BigInt(GID));
+    expect(stats.nlink).toBe(1n);
+    expect(stats.mode & 0o7777n).toBe(0o400n);
+    expect(await readLocalPilotOfflinePurgeFence(path, INPUT, UID, GID)).toEqual(
+      JSON.parse(CANONICAL),
+    );
+    expect((await lstat(root, { bigint: true })).mode & 0o7777n).toBe(0o700n);
+  });
+
+  it('never overwrites an existing file or symbolic link', async () => {
+    const first = await privateRoot();
+    await publishLocalPilotOfflinePurgeFence(first.path, INPUT, UID, GID);
+    await expect(
+      publishLocalPilotOfflinePurgeFence(
+        first.path,
+        { ...INPUT, stoppedAt: '2026-09-02T00:00:00.000Z' },
+        UID,
+        GID,
+      ),
+    ).rejects.toThrow(LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED);
+    expect(await readFile(first.path, 'utf8')).toBe(CANONICAL);
+
+    const second = await privateRoot();
+    const other = join(second.root, 'other');
+    await writeFile(other, 'do-not-follow', { mode: 0o400 });
+    await symlink(other, second.path);
+    await expect(publishLocalPilotOfflinePurgeFence(second.path, INPUT, UID, GID)).rejects.toThrow(
+      LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED,
+    );
+    expect(await readFile(other, 'utf8')).toBe('do-not-follow');
+  });
+
+  it('fails stable reads for tampering, links, broad modes and owner mismatch', async () => {
+    const tampered = await privateRoot();
+    await publishLocalPilotOfflinePurgeFence(tampered.path, INPUT, UID, GID);
+    await chmod(tampered.path, 0o600);
+    await writeFile(tampered.path, `${CANONICAL}\n`);
+    await chmod(tampered.path, 0o400);
+    await expect(readLocalPilotOfflinePurgeFence(tampered.path, INPUT, UID, GID)).rejects.toThrow(
+      LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED,
+    );
+
+    const linked = await privateRoot();
+    await publishLocalPilotOfflinePurgeFence(linked.path, INPUT, UID, GID);
+    await link(linked.path, join(linked.root, 'second-link'));
+    await expect(readLocalPilotOfflinePurgeFence(linked.path, INPUT, UID, GID)).rejects.toThrow(
+      LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED,
+    );
+
+    const broad = await privateRoot();
+    await publishLocalPilotOfflinePurgeFence(broad.path, INPUT, UID, GID);
+    await chmod(broad.path, 0o600);
+    await expect(readLocalPilotOfflinePurgeFence(broad.path, INPUT, UID, GID)).rejects.toThrow(
+      LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED,
+    );
+
+    const wrongOwner = await privateRoot();
+    await expect(
+      publishLocalPilotOfflinePurgeFence(wrongOwner.path, INPUT, UID + 1, GID),
+    ).rejects.toThrow(LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED);
+  });
+
+  it('rejects noncanonical paths, broad parent permissions and symlinked parents', async () => {
+    const invalid = await privateRoot();
+    await chmod(invalid.root, 0o750);
+    await expect(publishLocalPilotOfflinePurgeFence(invalid.path, INPUT, UID, GID)).rejects.toThrow(
+      LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED,
+    );
+
+    const parent = await privateRoot();
+    const realDirectory = join(parent.root, 'real');
+    const linkedDirectory = join(parent.root, 'linked');
+    await mkdir(realDirectory, { mode: 0o700 });
+    await symlink(realDirectory, linkedDirectory);
+    await expect(
+      publishLocalPilotOfflinePurgeFence(
+        join(linkedDirectory, LOCAL_PILOT_OFFLINE_PURGE_FENCE_BASENAME),
+        INPUT,
+        UID,
+        GID,
+      ),
+    ).rejects.toThrow(LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED);
+    await expect(
+      publishLocalPilotOfflinePurgeFence(join(parent.root, 'other-name.json'), INPUT, UID, GID),
+    ).rejects.toThrow(LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED);
+  });
+
+  it('uses fixed disclosure-safe public errors and explicit no-follow/fsync primitives', async () => {
+    const { path } = await privateRoot();
+    let observed: unknown;
+    try {
+      await readLocalPilotOfflinePurgeFence(path, INPUT, UID, GID);
+    } catch (error) {
+      observed = error;
+    }
+    expect(observed).toBeInstanceOf(LocalPilotOfflinePurgeFenceError);
+    expect(String(observed)).toBe(
+      'LocalPilotOfflinePurgeFenceError: LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED',
+    );
+    expect(JSON.stringify(observed)).toBe(
+      '{"name":"LocalPilotOfflinePurgeFenceError","code":"LOCAL_PILOT_OFFLINE_PURGE_FENCE_FAILED"}',
+    );
+    expect(inspect(observed)).not.toContain(path);
+    expect(inspect(observed)).not.toContain(REQUEST_ID);
+
+    const source = await readFile(new URL('./offline-purge-fence.ts', import.meta.url), 'utf8');
+    expect(source).toContain('constants.O_EXCL | constants.O_NOFOLLOW');
+    expect(source).toContain('constants.O_RDONLY | constants.O_NOFOLLOW');
+    expect(source).toContain('await handle.sync()');
+    expect(source).toContain('await directory.handle.sync()');
+    expect(constants.O_NOFOLLOW).toBeTypeOf('number');
+  });
+});
+
+async function privateRoot(): Promise<Readonly<{ root: string; path: string }>> {
+  const canonicalTemporaryRoot = await realpath(tmpdir());
+  const root = await mkdtemp(join(canonicalTemporaryRoot, 'parenting-pilot-purge-fence-'));
+  roots.push(root);
+  await chmod(root, 0o700);
+  return Object.freeze({ root, path: join(root, LOCAL_PILOT_OFFLINE_PURGE_FENCE_BASENAME) });
+}

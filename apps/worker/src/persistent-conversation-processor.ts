@@ -119,7 +119,7 @@ export class PgDeterministicConversationProcessor implements TransactionalConver
       { text: inbound.normalizedBody },
       { healthAnswersEnabled: false },
     );
-    const reply = deterministicReply(safety);
+    const reply = deterministicReplyForSafety(safety);
     assertNotAborted(input.signal);
 
     const written = await this.#writer.writeReplyInTransaction(input.transaction, {
@@ -138,9 +138,9 @@ export class PgDeterministicConversationProcessor implements TransactionalConver
   }
 }
 
-type DeterministicReply = Readonly<{ body: string; purpose: string }>;
+export type DeterministicReply = Readonly<{ body: string; purpose: string }>;
 
-function deterministicReply(safety: SafetyEvaluationResult): DeterministicReply {
+export function deterministicReplyForSafety(safety: SafetyEvaluationResult): DeterministicReply {
   if (safety.route === 'continue') {
     return {
       body: SYNTHETIC_SAFE_UNAVAILABLE_TEMPLATE.text,

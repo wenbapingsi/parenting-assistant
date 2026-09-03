@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { OpaqueIdSchema, type OpaqueId } from '@parenting-assistant/contracts';
 
-import { authorizeHouseholdAction } from './authorization.js';
+import { authorizeHouseholdAction, type HouseholdPermission } from './authorization.js';
 import {
   HOUSEHOLD_RELATIONSHIPS,
   type ActiveGovernancePrincipal,
@@ -11,6 +11,7 @@ import {
   type GovernanceAuditRecord,
   type GovernanceMembership,
   type HouseholdInitializationResult,
+  type HouseholdDeletionRequestResult,
   type HouseholdRelationship,
   type VerifiedChannelIdentity,
 } from './household-governance-model.js';
@@ -116,6 +117,15 @@ export type ManagementSessionResponse = Readonly<{
   csrfToken: string;
   expiresAt: Date;
   principal: ActiveGovernancePrincipal;
+}>;
+
+export const HOUSEHOLD_DELETION_CONFIRMATION = 'DELETE_HOUSEHOLD' as const;
+
+export type RequestHouseholdDeletionCommand = Readonly<{
+  sessionToken: string;
+  csrfToken: string;
+  requestId: string;
+  confirmation: typeof HOUSEHOLD_DELETION_CONFIRMATION;
 }>;
 
 export class HouseholdGovernanceService {
@@ -608,6 +618,27 @@ export class HouseholdGovernanceService {
     });
   }
 
+  async requestHouseholdDeletion(
+    command: RequestHouseholdDeletionCommand,
+  ): Promise<HouseholdDeletionRequestResult> {
+    const sessionToken = validSecret(command.sessionToken, 'sessionToken');
+    const csrfToken = validSecret(command.csrfToken, 'csrfToken');
+    const requestId = parseOpaqueId(command.requestId, 'requestId');
+    if (command.confirmation !== HOUSEHOLD_DELETION_CONFIRMATION) {
+      throw new GovernanceError('INVALID_COMMAND', 'Household deletion confirmation is invalid');
+    }
+    const now = this.#currentTime();
+    return this.#run(async (transaction) => {
+      const principal = await this.#requireSession(transaction, sessionToken, now, csrfToken);
+      await this.#requirePermission(transaction, principal, 'household_deletion:request');
+      return transaction.requestHouseholdDeletion({
+        requestId,
+        householdId: principal.householdId,
+        requestedByMemberId: principal.memberId,
+      });
+    });
+  }
+
   async revokeManagementSession(command: {
     sessionToken: string;
     csrfToken: string;
@@ -706,7 +737,7 @@ export class HouseholdGovernanceService {
   async #requirePermission(
     transaction: HouseholdGovernanceTransaction,
     principal: ActiveGovernancePrincipal,
-    permission: 'household_members:manage',
+    permission: HouseholdPermission,
   ): Promise<void> {
     const membership = await transaction.findMembership(principal.householdId, principal.memberId);
     const decision = authorizeHouseholdAction({

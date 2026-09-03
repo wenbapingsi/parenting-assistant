@@ -1,4 +1,4 @@
-import type { Queryable, TransactionPort } from './index.js';
+import type { HouseholdTransactionPort, Queryable } from './index.js';
 import { OutboxValidationError } from './outbox.js';
 import { requireHouseholdScope } from './scope.js';
 
@@ -88,7 +88,7 @@ interface FailureRow {
  * terminal and cannot be downgraded by a stale BullMQ delivery.
  */
 export class OutboxConsumerFailureRepository implements OutboxConsumerFailureRecorder {
-  constructor(private readonly transactions: TransactionPort) {}
+  constructor(private readonly transactions: HouseholdTransactionPort) {}
 
   async recordFailure(
     input: RecordOutboxConsumerFailureInput,
@@ -98,20 +98,22 @@ export class OutboxConsumerFailureRepository implements OutboxConsumerFailureRec
       normalized.kind === 'permanent' || normalized.attempt >= normalized.maxAttempts
         ? 'dead'
         : 'retrying';
-    return this.transactions.withTransaction(async (transaction) => {
-      await lockConsumableEvent(transaction, normalized);
-      if (await hasConsumptionReceipt(transaction, normalized)) {
-        await deleteFailure(transaction, normalized);
-        return Object.freeze({
-          householdId: normalized.householdId,
-          outboxEventId: normalized.outboxEventId,
-          consumerName: normalized.consumerName,
-          status: 'consumed' as const,
-        });
-      }
+    return this.transactions.withHouseholdTransaction(
+      normalized.householdId,
+      async (transaction) => {
+        await lockConsumableEvent(transaction, normalized);
+        if (await hasConsumptionReceipt(transaction, normalized)) {
+          await deleteFailure(transaction, normalized);
+          return Object.freeze({
+            householdId: normalized.householdId,
+            outboxEventId: normalized.outboxEventId,
+            consumerName: normalized.consumerName,
+            status: 'consumed' as const,
+          });
+        }
 
-      const recorded = await transaction.query<FailureRow>(
-        `INSERT INTO outbox_consumer_failures
+        const recorded = await transaction.query<FailureRow>(
+          `INSERT INTO outbox_consumer_failures
            (household_id, outbox_event_id, consumer_name, status,
             attempt_count, max_attempts, error_code,
             first_failed_at, last_failed_at, updated_at)
@@ -135,22 +137,22 @@ export class OutboxConsumerFailureRepository implements OutboxConsumerFailureRec
          RETURNING household_id, outbox_event_id, consumer_name, status,
                    attempt_count, max_attempts, error_code,
                    first_failed_at, last_failed_at, updated_at`,
-        [
-          normalized.householdId,
-          normalized.outboxEventId,
-          normalized.consumerName,
-          status,
-          normalized.attempt,
-          normalized.maxAttempts,
-          normalized.errorCode,
-        ],
-      );
-      const row = recorded.rows[0] ?? (await selectFailure(transaction, normalized));
-      if (row === undefined) {
-        throw new OutboxValidationError('consumer failure state could not be recorded');
-      }
-      await transaction.query(
-        `UPDATE outbox_events
+          [
+            normalized.householdId,
+            normalized.outboxEventId,
+            normalized.consumerName,
+            status,
+            normalized.attempt,
+            normalized.maxAttempts,
+            normalized.errorCode,
+          ],
+        );
+        const row = recorded.rows[0] ?? (await selectFailure(transaction, normalized));
+        if (row === undefined) {
+          throw new OutboxValidationError('consumer failure state could not be recorded');
+        }
+        await transaction.query(
+          `UPDATE outbox_events
          SET last_error_code = NULL,
              last_error_summary = NULL,
              last_failed_at = NULL,
@@ -158,20 +160,23 @@ export class OutboxConsumerFailureRepository implements OutboxConsumerFailureRec
          WHERE household_id = $1
            AND id = $2
            AND last_error_code = 'CONSUMER_RECEIPT_MISSING'`,
-        [normalized.householdId, normalized.outboxEventId],
-      );
-      return mapFailure(row);
-    });
+          [normalized.householdId, normalized.outboxEventId],
+        );
+        return mapFailure(row);
+      },
+    );
   }
 
   async clearFailure(input: ClearOutboxConsumerFailureInput): Promise<boolean> {
     const normalized = normalizeReference(input);
-    return this.transactions.withTransaction(async (transaction) => {
-      await lockEvent(transaction, normalized);
-      const cleared = await deleteFailure(transaction, normalized);
-      if (cleared) {
-        await transaction.query(
-          `UPDATE outbox_events
+    return this.transactions.withHouseholdTransaction(
+      normalized.householdId,
+      async (transaction) => {
+        await lockEvent(transaction, normalized);
+        const cleared = await deleteFailure(transaction, normalized);
+        if (cleared) {
+          await transaction.query(
+            `UPDATE outbox_events
            SET reconciliation_attempt_count = 0,
                last_reconciled_at = NULL,
                last_error_code = CASE
@@ -188,11 +193,12 @@ export class OutboxConsumerFailureRepository implements OutboxConsumerFailureRec
                END,
                updated_at = clock_timestamp()
            WHERE household_id = $1 AND id = $2`,
-          [normalized.householdId, normalized.outboxEventId],
-        );
-      }
-      return cleared;
-    });
+            [normalized.householdId, normalized.outboxEventId],
+          );
+        }
+        return cleared;
+      },
+    );
   }
 
   async listOperatorFailures(
@@ -201,7 +207,7 @@ export class OutboxConsumerFailureRepository implements OutboxConsumerFailureRec
   ): Promise<readonly OutboxConsumerFailureState[]> {
     const scope = validatedHouseholdId(householdId);
     const boundedLimit = boundedInteger(limit, 1, 100, 'limit');
-    return this.transactions.withTransaction(async (transaction) => {
+    return this.transactions.withHouseholdTransaction(scope, async (transaction) => {
       const result = await transaction.query<FailureRow>(
         `SELECT household_id, outbox_event_id, consumer_name, status,
                 attempt_count, max_attempts, error_code,

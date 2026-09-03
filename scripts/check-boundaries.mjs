@@ -95,6 +95,14 @@ const knownPackageRules = new Map([
     },
   ],
   [
+    'local-alpha-core',
+    {
+      allowedPackages: new Set(['agent', 'config', 'contracts', 'db', 'domain', 'providers']),
+      reason:
+        'local-alpha-core may compose only the reviewed agent, configuration, contract, persistence, domain, and provider packages',
+    },
+  ],
+  [
     'testkit',
     {
       allowedPackages: new Set([

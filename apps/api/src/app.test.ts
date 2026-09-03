@@ -454,6 +454,7 @@ describe('service health', () => {
 
     expect(response.statusCode).toBe(503);
     expect(response.json<{ failedChecks: string[] }>().failedChecks).toEqual([
+      'GENERATION_PROVIDER_INCOMPLETE',
       'GOVERNANCE_COMPOSITION_MISSING',
     ]);
   });

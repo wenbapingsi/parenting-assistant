@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   OutboxConsumerFailureRepository,
   OutboxValidationError,
+  type HouseholdTransactionPort,
   type Queryable,
-  type TransactionPort,
 } from './index.js';
 
 const householdId = '00000000-0000-7000-8000-000000000001';
@@ -31,14 +31,31 @@ function failureRow(overrides: Readonly<Record<string, unknown>> = {}) {
 }
 
 function harness(...responses: ReadonlyArray<unknown>) {
-  const query = vi.fn();
-  for (const response of responses) query.mockResolvedValueOnce(response);
-  const transactions: TransactionPort = {
-    async withTransaction<T>(operation: (transaction: Queryable) => Promise<T>): Promise<T> {
-      return await operation({ query });
+  const events: string[] = [];
+  const scopes: string[] = [];
+  let responseIndex = 0;
+  const query = vi.fn(async (sql: string, values?: readonly unknown[]) => {
+    void sql;
+    void values;
+    events.push('query');
+    return responses[responseIndex++];
+  });
+  const transactions: HouseholdTransactionPort = {
+    async withHouseholdTransaction<T>(
+      scope: string,
+      operation: (transaction: Queryable) => Promise<T>,
+    ): Promise<T> {
+      scopes.push(scope);
+      events.push(`scope:${scope}`);
+      return await operation({ query } as unknown as Queryable);
     },
   };
-  return { query, repository: new OutboxConsumerFailureRepository(transactions) };
+  return {
+    events,
+    query,
+    scopes,
+    repository: new OutboxConsumerFailureRepository(transactions),
+  };
 }
 
 describe('durable outbox consumer failure repository', () => {
@@ -75,6 +92,8 @@ describe('durable outbox consumer failure repository', () => {
       updatedAt: timestamp.toISOString(),
     });
 
+    expect(context.events.slice(0, 2)).toEqual([`scope:${householdId}`, 'query']);
+    expect(context.scopes).toEqual([householdId]);
     expect(String(context.query.mock.calls[0]?.[0])).toContain('FOR UPDATE');
     expect(String(context.query.mock.calls[1]?.[0])).toContain('FROM outbox_consumptions');
     const recordSql = String(context.query.mock.calls[2]?.[0]);
@@ -194,6 +213,25 @@ describe('durable outbox consumer failure repository', () => {
     expect(JSON.stringify(context.query.mock.calls)).not.toContain('INSERT INTO');
   });
 
+  it('opens clearFailure in the validated household before locking or deleting rows', async () => {
+    const context = harness(
+      { rows: [{ id: outboxEventId }], rowCount: 1 },
+      { rows: [], rowCount: 1 },
+      { rows: [], rowCount: 1 },
+    );
+
+    await expect(
+      context.repository.clearFailure({ householdId, outboxEventId, consumerName }),
+    ).resolves.toBe(true);
+
+    expect(context.events.slice(0, 2)).toEqual([`scope:${householdId}`, 'query']);
+    expect(context.scopes).toEqual([householdId]);
+    expect(String(context.query.mock.calls[0]?.[0])).toContain('FOR UPDATE');
+    expect(String(context.query.mock.calls[1]?.[0])).toContain(
+      'DELETE FROM outbox_consumer_failures',
+    );
+  });
+
   it('rejects an event outside the trusted route or consumable status before writing', async () => {
     const context = harness({ rows: [], rowCount: 0 });
 
@@ -235,6 +273,8 @@ describe('durable outbox consumer failure repository', () => {
       }),
     ]);
     expect(context.query.mock.calls[0]?.[1]).toEqual([householdId, 10]);
+    expect(context.events.slice(0, 2)).toEqual([`scope:${householdId}`, 'query']);
+    expect(context.scopes).toEqual([householdId]);
     const sql = String(context.query.mock.calls[0]?.[0]);
     expect(sql).not.toMatch(/payload|exception|message_body|stack|summary/iu);
 
@@ -253,5 +293,40 @@ describe('durable outbox consumer failure repository', () => {
       }),
     ).rejects.toBeInstanceOf(OutboxValidationError);
     expect(invalid.query).not.toHaveBeenCalled();
+    expect(invalid.scopes).toEqual([]);
+  });
+
+  it('rejects invalid record, clear, and list scopes before opening a transaction', async () => {
+    const record = harness();
+    await expect(
+      record.repository.recordFailure({
+        householdId: 'not-a-household',
+        outboxEventId,
+        consumerName,
+        queueName,
+        eventName,
+        attempt: 1,
+        maxAttempts: 3,
+        kind: 'permanent',
+        errorCode: 'QUEUE_EVENT_NOT_FOUND',
+      }),
+    ).rejects.toBeInstanceOf(OutboxValidationError);
+    expect(record.events).toEqual([]);
+
+    const clear = harness();
+    await expect(
+      clear.repository.clearFailure({
+        householdId: 'not-a-household',
+        outboxEventId,
+        consumerName,
+      }),
+    ).rejects.toBeInstanceOf(OutboxValidationError);
+    expect(clear.events).toEqual([]);
+
+    const list = harness();
+    await expect(list.repository.listOperatorFailures('not-a-household')).rejects.toBeInstanceOf(
+      OutboxValidationError,
+    );
+    expect(list.events).toEqual([]);
   });
 });

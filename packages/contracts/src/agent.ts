@@ -188,3 +188,67 @@ export const AgentDecisionSchema = z
   });
 
 export type AgentDecision = z.infer<typeof AgentDecisionSchema>;
+
+/**
+ * Provider-facing wire schema for the first durable, advisory-only generation
+ * slice. Every property is required (nullable where appropriate) so it can be
+ * used with strict JSON Schema providers without granting the model any
+ * mutation, citation, plan, or review capability.
+ */
+export const AdvisoryGenerationOutputSchema = z
+  .object({
+    schemaVersion: z.literal(AGENT_DECISION_SCHEMA_VERSION),
+    intent: z.literal('consultation'),
+    riskLevel: z.literal('non_health'),
+    answer: z
+      .object({
+        conclusion: z.string().trim().min(1).max(2_000),
+        explanation: z.string().trim().min(1).max(8_000).nullable(),
+        actions: z.array(AnswerListItemSchema).max(10),
+        observe: z.array(AnswerListItemSchema).max(10),
+        escalation: z.string().trim().min(1).max(2_000).nullable(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export type AdvisoryGenerationOutput = z.infer<typeof AdvisoryGenerationOutputSchema>;
+
+/**
+ * Fully explicit provider wire contract for interactive read-only answers.
+ * Nullable answer details keep every JSON Schema property required, while the
+ * absence of citation and mutation fields makes those capabilities impossible
+ * for the provider to request through this contract.
+ */
+export const ReadOnlyGenerationOutputSchema = z
+  .object({
+    schemaVersion: z.literal(AGENT_DECISION_SCHEMA_VERSION),
+    intent: AgentIntentSchema,
+    riskLevel: RiskLevelSchema,
+    answer: z
+      .object({
+        conclusion: z.string().trim().min(1).max(2_000),
+        explanation: z.string().trim().min(1).max(8_000).nullable(),
+        actions: z.array(AnswerListItemSchema).max(10),
+        observe: z.array(AnswerListItemSchema).max(10),
+        escalation: z.string().trim().min(1).max(2_000).nullable(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export type ReadOnlyGenerationOutput = z.infer<typeof ReadOnlyGenerationOutputSchema>;
+
+/**
+ * Durable generation work is referenced through PostgreSQL-owned identifiers.
+ * Redis never carries the prompt, message body, member identity, or context.
+ */
+export const AgentGenerationRequestedEventSchema = z
+  .object({
+    id: OpaqueIdSchema,
+    type: z.literal('agent.generation.requested.v1'),
+    payload: z.object({ generationRunId: OpaqueIdSchema }).strict(),
+  })
+  .strict();
+
+export type AgentGenerationRequestedEvent = z.infer<typeof AgentGenerationRequestedEventSchema>;

@@ -30,8 +30,9 @@ one-second timeout returns a fixed 503, while an exact duplicate remains a body-
 202. The API webhook/readiness path probes PostgreSQL and field protection rather than Redis. A new
 API-only live scenario starts no worker, performs 5 warmups plus 25 sequential unique callbacks, and
 uses nearest-rank p95 < 1000 ms for the complete 202 response while every outbox remains pending and
-the sink remains at zero. Implementation is complete, but these live scenarios have no recorded
-PostgreSQL/Redis CI run at 0 skips yet. Tasks 5.2 and 5.8 therefore remain unchecked; this focused ACK
+the sink remains at zero. The 2026-08-24 local Docker PostgreSQL/Redis full gate executed 81 test
+files and 854 tests with 0 skips, including all four scenarios in this live file. A corresponding
+recorded GitHub CI run is still missing, so tasks 5.2 and 5.8 remain unchecked; this focused ACK
 assertion is not the complete task 15.4 performance report. See the
 [persistent synthetic acceptance runbook](../../../docs/runbooks/persistent-synthetic-http-restart.md).
 
@@ -44,14 +45,53 @@ first-green/0-skip result, so task 2.10 remains unchecked. This profile is not t
 walkthrough, the disposable P1.3/P1.4 acceptance harness, or a production deployment. See the
 [retained local development runbook](../../../docs/runbooks/local-durable-development.md).
 
-The current first-stage hardening checkpoint also implements a strict PAF2 keyring and production
-static configuration gate, a transaction boundary that establishes household scope before caller
-SQL, and a fail-closed runtime-role baseline preflight. These are foundations, not completion of the
-privacy or deployment tasks. PostgreSQL RLS/grants, external role bootstrap, role-separated pools,
-repository migration, managed KMS/secret custody, re-encryption/old-key removal, fingerprint
-migration, critical-health-field coverage, and live cross-household negative tests under real
-non-owner production roles are still absent. No 14.x or 15.x task is completed by this checkpoint,
-and real family data remains prohibited.
+The production-hardening checkpoints implement a strict PAF2 keyring and production static
+configuration gate, a transaction boundary that establishes household scope before caller SQL, a
+fail-closed runtime-role baseline preflight, and expand migration `0010`. The migration validates two
+historical message/member foreign keys and installs 30 duty-bound policies over 22 tenant and three
+service/global tables; household-known consumer/failure/reply/delivery paths now require the scoped
+transaction port. These are foundations, not completion of the privacy or deployment tasks. `0010`
+does not enable/force RLS, create roles, or grant privileges. External role bootstrap,
+role-separated pools, minimum-projection service locators/procedures, remaining repository
+migration, final RLS enforcement, managed KMS/secret custody, re-encryption/old-key removal,
+fingerprint migration, critical-health-field coverage, and live cross-household negative tests under
+real non-owner production roles are still absent. No 14.x or 15.x task is completed by this
+checkpoint, and real family data remains prohibited.
+
+The current synthetic-generation checkpoint adds expand migration `0011`, a household-scoped
+generation run/attempt/source state machine, an ID-only generation queue contract, and uncomposed
+scheduler/handler components. Request and successful-response content is context-bound ciphertext;
+the source manifest and attempt metadata carry no payload text. Provider work runs outside database
+transactions, while scheduling/outbox creation and reply/receipt/finalization are atomic. Leased calls
+use random fencing and bounded attempt/timing budgets. An expired `calling` state is recovered as
+`call_uncertain` with the fixed fallback and is not blindly called again. The three `0011` RLS
+policies remain inactive and add no roles or grants.
+
+The OpenAI Responses candidate adapter is code-pinned to `gpt-5.4-mini-2026-03-17`, strict structured
+output, `store: false`, no tools/streaming, bounded bodies, cancellation, and sanitized errors. Both
+the scheduler and caller accept only one code-reviewed public synthetic fixture, not arbitrary text.
+The rendered structured answer must pass local `evaluateSafety` with health answers disabled and the
+post-generation validator before commit. The code-owned `openai-default/provider_default` attestation
+does not approve endpoint location, data residency, retention, or sensitive data. Static readiness
+keeps OpenAI model readiness false in development and production. There is no API/worker entrypoint
+or default composition; adding a key cannot activate the product path.
+
+A separate test-only cloud-smoke profile now defines the only live-key boundary. It has no database,
+queue, API/default worker, channel, object store, or free-input source. Each protected GitHub
+Environment approval of a new `workflow_dispatch` is a new campaign with at most one network call;
+the campaign binds protected-main commit, run ID, `GITHUB_RUN_ATTEMPT=1`, and kill epoch. Actions
+reruns are rejected before fetch. A failed, cancelled, timed-out, or uncertain campaign is not retried
+in place; another request needs another dispatch and human approval and is explicitly a new campaign.
+Evidence is body-free and binds those coordinates to fixture/request-contract digests, usage/cost/
+latency, one call, zero skips, strict output, and local safety. The private repository currently
+lacks the required branch/Environment approval controls, so live execution is fail-closed and no
+accepted run exists; the repository must not be made public as a workaround.
+
+This profile proves at most fixed-synthetic OpenAI provider conformance. It does not exercise `0011`,
+approve region/retention or real family data, create production credential custody, enable RLS, or
+provide a default composition. Tasks 6.8, 7.2, 7.7, 14.1, 14.3, and all incomplete 15.x tasks remain
+open; this checkpoint changes no existing checkbox. See the
+[cloud-smoke runbook](../../../docs/runbooks/openai-synthetic-cloud-smoke.md).
 
 An explicitly enabled M0 browser walkthrough may compose the existing synthetic in-memory path for
 local product acceptance. It binds only to loopback and has no official WeChat, cloud-provider,

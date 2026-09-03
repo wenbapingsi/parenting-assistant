@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   FieldProtectionIntegrityError,
@@ -108,6 +108,71 @@ describe('Node AES-GCM field protector', () => {
 describe('Node AES-GCM keyring field protector', () => {
   const legacyKey = Uint8Array.from({ length: 32 }, (_value, index) => index + 11);
   const activeKey = Uint8Array.from({ length: 32 }, (_value, index) => 255 - index);
+
+  it('is exact-branded, clears every derived key once, and fails closed after disposal', async () => {
+    const protector = keyringProtector();
+    const ciphertext = await protector.protectString('disposal fixture', context);
+    expect(NodeAes256GcmKeyringFieldProtector.isRuntimeInstance(protector)).toBe(true);
+    expect(
+      NodeAes256GcmKeyringFieldProtector.isRuntimeInstance({
+        activeKeyId: protector.activeKeyId,
+        fingerprintKeyId: protector.fingerprintKeyId,
+        protectString: protector.protectString.bind(protector),
+        revealString: protector.revealString.bind(protector),
+        keyedFingerprint: protector.keyedFingerprint.bind(protector),
+        dispose: protector.dispose.bind(protector),
+      }),
+    ).toBe(false);
+    expect(
+      NodeAes256GcmKeyringFieldProtector.isRuntimeInstance(
+        Object.create(NodeAes256GcmKeyringFieldProtector.prototype),
+      ),
+    ).toBe(false);
+
+    const fill = vi.spyOn(Buffer.prototype, 'fill');
+    protector.dispose();
+    expect(fill).toHaveBeenCalledTimes(4);
+    expect(fill.mock.calls.every(([value]) => value === 0)).toBe(true);
+    fill.mockClear();
+    protector.dispose();
+    expect(fill).not.toHaveBeenCalled();
+    fill.mockRestore();
+
+    expect(NodeAes256GcmKeyringFieldProtector.isRuntimeInstance(protector)).toBe(false);
+    await expect(protector.protectString('private', context)).rejects.toEqual(
+      new InvalidFieldProtectionKeyError(),
+    );
+    await expect(protector.revealString(ciphertext, context)).rejects.toEqual(
+      new InvalidFieldProtectionKeyError(),
+    );
+    await expect(protector.keyedFingerprint('private', 'purpose:v1')).rejects.toEqual(
+      new InvalidFieldProtectionKeyError(),
+    );
+  });
+
+  it('clears partially derived material when key derivation fails during construction', () => {
+    const originalFrom = Buffer.from.bind(Buffer);
+    const fill = vi.spyOn(Buffer.prototype, 'fill');
+    const from = vi.spyOn(Buffer, 'from');
+    from.mockImplementation(((value: Parameters<typeof Buffer.from>[0], ...args: unknown[]) => {
+      if (value === 'hmac-sha256') throw new Error('injected HKDF preparation failure');
+      return Reflect.apply(originalFrom, Buffer, [value, ...args]) as Buffer;
+    }) as typeof Buffer.from);
+
+    expect(
+      () =>
+        new NodeAes256GcmKeyringFieldProtector({
+          activeKeyId: 'enc-2026-01',
+          fingerprintKeyId: 'enc-2026-01',
+          keys: [{ keyId: 'enc-2026-01', masterKey: legacyKey }],
+        }),
+    ).toThrow(new InvalidFieldProtectionKeyError());
+    expect(fill.mock.calls.filter(([value]) => value === 0)).toHaveLength(2);
+    expect(JSON.stringify(fill.mock.calls)).not.toContain('injected HKDF preparation failure');
+
+    from.mockRestore();
+    fill.mockRestore();
+  });
 
   it('writes PAF2 with the active key ID and authenticates the serialized header and context', async () => {
     const protector = keyringProtector({ activeKeyId: 'enc-2026-02' });

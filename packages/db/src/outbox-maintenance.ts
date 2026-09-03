@@ -56,14 +56,28 @@ export class PgOutboxMaintenanceRepository {
     const queue = machineName(queueName, QUEUE_NAME_PATTERN, 'queueName');
     const boundedLimit = boundedInteger(limit, 1, 500, 'limit');
     const result = await this.db.query<{ readonly status: 'published' | 'publish_uncertain' }>(
-      `WITH candidates AS (
-         SELECT household_id, id
-         FROM outbox_events
-         WHERE queue_name = $1
-           AND status = 'publishing'
-           AND leased_until <= clock_timestamp()
-         ORDER BY leased_until, household_id, id
-         FOR UPDATE SKIP LOCKED
+      `WITH household_candidates AS MATERIALIZED (
+         SELECT household.id AS household_id, event.id
+         FROM outbox_events AS event
+         JOIN households AS household
+           ON household.id = event.household_id
+          AND household.status = 'active'
+         WHERE event.queue_name = $1
+           AND event.status = 'publishing'
+           AND event.leased_until <= clock_timestamp()
+         ORDER BY household.id, event.leased_until, event.id
+         FOR UPDATE OF household SKIP LOCKED
+         LIMIT $2
+       ), candidates AS (
+         SELECT event.household_id, event.id
+         FROM household_candidates AS selected
+         JOIN outbox_events AS event
+           ON event.household_id = selected.household_id
+          AND event.id = selected.id
+         WHERE event.status = 'publishing'
+           AND event.leased_until <= clock_timestamp()
+         ORDER BY event.household_id, event.leased_until, event.id
+         FOR UPDATE OF event SKIP LOCKED
          LIMIT $2
        )
        UPDATE outbox_events AS event
@@ -109,9 +123,12 @@ export class PgOutboxMaintenanceRepository {
     const normalized = normalizeServiceClaim(options);
     const leaseToken = randomBytes(32).toString('hex');
     const result = await this.db.query<LeaseRow>(
-      `WITH candidates AS (
-         SELECT event.household_id, event.id
+      `WITH household_candidates AS MATERIALIZED (
+         SELECT household.id AS household_id, event.id
          FROM outbox_events AS event
+         JOIN households AS household
+           ON household.id = event.household_id
+          AND household.status = 'active'
          WHERE event.queue_name = $1
            AND event.status IN ('pending', 'publish_uncertain', 'retry_wait')
            AND event.available_at <= clock_timestamp()
@@ -121,9 +138,27 @@ export class PgOutboxMaintenanceRepository {
              FROM outbox_consumer_failures AS failure
              WHERE failure.household_id = event.household_id
                AND failure.outbox_event_id = event.id
+         )
+         ORDER BY household.id, event.available_at, event.created_at, event.id
+         FOR UPDATE OF household SKIP LOCKED
+         LIMIT $2
+       ), candidates AS (
+         SELECT event.household_id, event.id
+         FROM household_candidates AS selected
+         JOIN outbox_events AS event
+           ON event.household_id = selected.household_id
+          AND event.id = selected.id
+         WHERE event.status IN ('pending', 'publish_uncertain', 'retry_wait')
+           AND event.available_at <= clock_timestamp()
+           AND event.attempt_count < event.max_attempts
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumer_failures AS failure
+             WHERE failure.household_id = event.household_id
+               AND failure.outbox_event_id = event.id
            )
-         ORDER BY event.available_at, event.created_at, event.household_id, event.id
-         FOR UPDATE SKIP LOCKED
+         ORDER BY event.household_id, event.available_at, event.created_at, event.id
+         FOR UPDATE OF event SKIP LOCKED
          LIMIT $2
        )
        UPDATE outbox_events AS event
@@ -151,9 +186,12 @@ export class PgOutboxMaintenanceRepository {
     const normalized = normalizeServiceReconciliation(options);
     const leaseToken = randomBytes(32).toString('hex');
     const result = await this.db.query<LeaseRow>(
-      `WITH candidates AS (
-         SELECT event.household_id, event.id
+      `WITH household_candidates AS MATERIALIZED (
+         SELECT household.id AS household_id, event.id
          FROM outbox_events AS event
+         JOIN households AS household
+           ON household.id = event.household_id
+          AND household.status = 'active'
          WHERE event.queue_name = $1
            AND event.status = 'published'
            AND event.published_at <=
@@ -172,8 +210,35 @@ export class PgOutboxMaintenanceRepository {
              WHERE failure.household_id = event.household_id
                AND failure.outbox_event_id = event.id
                AND failure.consumer_name = $4
+         )
+         ORDER BY household.id, event.published_at, event.id
+         FOR UPDATE OF household SKIP LOCKED
+         LIMIT $5
+       ), candidates AS (
+         SELECT event.household_id, event.id
+         FROM household_candidates AS selected
+         JOIN outbox_events AS event
+           ON event.household_id = selected.household_id
+          AND event.id = selected.id
+         WHERE event.status = 'published'
+           AND event.published_at <=
+             clock_timestamp() - ($2::integer * interval '1 millisecond')
+           AND event.reconciliation_attempt_count < $3
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumptions AS consumption
+             WHERE consumption.household_id = event.household_id
+               AND consumption.outbox_event_id = event.id
+               AND consumption.consumer_name = $4
            )
-         ORDER BY event.published_at, event.household_id, event.id
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumer_failures AS failure
+             WHERE failure.household_id = event.household_id
+               AND failure.outbox_event_id = event.id
+               AND failure.consumer_name = $4
+           )
+         ORDER BY event.household_id, event.published_at, event.id
          FOR UPDATE OF event SKIP LOCKED
          LIMIT $5
        )
@@ -208,9 +273,12 @@ export class PgOutboxMaintenanceRepository {
   async flagReceiptGaps(options: ServicePublishedReconciliationOptions): Promise<number> {
     const normalized = normalizeServiceReconciliation(options);
     const result = await this.db.query(
-      `WITH candidates AS (
-         SELECT event.household_id, event.id
+      `WITH household_candidates AS MATERIALIZED (
+         SELECT household.id AS household_id, event.id
          FROM outbox_events AS event
+         JOIN households AS household
+           ON household.id = event.household_id
+          AND household.status = 'active'
          WHERE event.queue_name = $1
            AND event.status = 'published'
            AND event.published_at <=
@@ -230,8 +298,36 @@ export class PgOutboxMaintenanceRepository {
              WHERE failure.household_id = event.household_id
                AND failure.outbox_event_id = event.id
                AND failure.consumer_name = $4
+         )
+         ORDER BY household.id, event.published_at, event.id
+         FOR UPDATE OF household SKIP LOCKED
+         LIMIT $5
+       ), candidates AS (
+         SELECT event.household_id, event.id
+         FROM household_candidates AS selected
+         JOIN outbox_events AS event
+           ON event.household_id = selected.household_id
+          AND event.id = selected.id
+         WHERE event.status = 'published'
+           AND event.published_at <=
+             clock_timestamp() - ($2::integer * interval '1 millisecond')
+           AND event.reconciliation_attempt_count >= $3
+           AND event.last_error_code IS DISTINCT FROM 'CONSUMER_RECEIPT_MISSING'
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumptions AS consumption
+             WHERE consumption.household_id = event.household_id
+               AND consumption.outbox_event_id = event.id
+               AND consumption.consumer_name = $4
            )
-         ORDER BY event.published_at, event.household_id, event.id
+           AND NOT EXISTS (
+             SELECT 1
+             FROM outbox_consumer_failures AS failure
+             WHERE failure.household_id = event.household_id
+               AND failure.outbox_event_id = event.id
+               AND failure.consumer_name = $4
+           )
+         ORDER BY event.household_id, event.published_at, event.id
          FOR UPDATE OF event SKIP LOCKED
          LIMIT $5
        )

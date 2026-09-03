@@ -8,6 +8,7 @@ import {
   IdempotentOutboxConsumer,
   OutboxIdempotencyConflictError,
   OutboxRepository,
+  type HouseholdTransactionPort,
   type Queryable,
   type TransactionPort,
 } from './index.js';
@@ -340,19 +341,27 @@ describe.skipIf(liveDatabaseUrl === undefined)('transactional outbox on PostgreS
   });
 });
 
-function transactionPortForClient(client: Client): TransactionPort {
-  return {
-    async withTransaction<T>(operation: (transaction: Queryable) => Promise<T>): Promise<T> {
-      await client.query('BEGIN');
-      try {
-        const result = await operation(client);
-        await client.query('COMMIT');
-        return result;
-      } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
+function transactionPortForClient(client: Client): TransactionPort & HouseholdTransactionPort {
+  const run = async <T>(
+    operation: (transaction: Queryable) => Promise<T>,
+    householdId?: string,
+  ): Promise<T> => {
+    await client.query('BEGIN');
+    try {
+      if (householdId !== undefined) {
+        await client.query(`SELECT set_config('app.household_id', $1, true)`, [householdId]);
       }
-    },
+      const result = await operation(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
+  };
+  return {
+    withTransaction: async (operation) => await run(operation),
+    withHouseholdTransaction: async (householdId, operation) => await run(operation, householdId),
   };
 }
 

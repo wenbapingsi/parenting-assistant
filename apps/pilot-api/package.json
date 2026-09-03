@@ -1,0 +1,28 @@
+{
+  "name": "@parenting-assistant/pilot-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "bootstrap:real-text-alpha": "node dist/real-text-alpha-bootstrap-index.js",
+    "start:real-text-alpha-client": "node dist/real-text-alpha-client-index.js",
+    "start:real-text-alpha-https": "node dist/real-text-alpha-https-index.js",
+    "start:synthetic-https": "node dist/synthetic-https-index.js",
+    "typecheck": "tsc -b --pretty false",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/helmet": "^13.0.0",
+    "@fastify/rate-limit": "^10.0.0",
+    "@parenting-assistant/config": "0.1.0",
+    "@parenting-assistant/db": "0.1.0",
+    "@parenting-assistant/local-alpha-core": "0.1.0",
+    "@parenting-assistant/safety": "0.1.0",
+    "fastify": "^5.10.0",
+    "pg": "^8.0.0"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.0.0"
+  }
+}

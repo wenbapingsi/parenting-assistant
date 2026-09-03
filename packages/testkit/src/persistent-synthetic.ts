@@ -30,7 +30,7 @@ export const PERSISTENT_SYNTHETIC_MARKER = Object.freeze({
 export const LOCAL_DURABLE_SYNTHETIC_PROFILE = Object.freeze({
   kind: 'parenting-assistant-local-durable-synthetic' as const,
   profileVersion: '1' as const,
-  requiredMigration: '0009_channel_webhook_security_events.up.sql',
+  requiredMigration: '0012_household_deletion_stop_use.up.sql',
   householdId: SYNTHETIC_IDS.household,
   childId: SYNTHETIC_IDS.child,
   timezone: 'Asia/Shanghai' as const,

@@ -283,6 +283,9 @@ export class PgOutboxRepairRepository {
                 'CONSUMER_RECEIPT_MISSING'::text AS reason_code,
                 event.updated_at
          FROM outbox_events AS event
+         JOIN households AS household
+           ON household.id = event.household_id
+          AND household.status = 'active'
          WHERE event.queue_name = $1
            AND event.status IN ('published', 'publish_uncertain')
            AND event.last_error_code = 'CONSUMER_RECEIPT_MISSING'
@@ -319,6 +322,9 @@ export class PgOutboxRepairRepository {
          JOIN outbox_events AS event
            ON event.household_id = failure.household_id
           AND event.id = failure.outbox_event_id
+         JOIN households AS household
+           ON household.id = event.household_id
+          AND household.status = 'active'
          WHERE failure.consumer_name = $2
            AND failure.status IN ('retrying', 'dead')
            AND event.queue_name = $1
@@ -374,14 +380,23 @@ async function lockRepairableEvent(
   >,
 ): Promise<EventRepairRow> {
   const result = await transaction.query<EventRepairRow>(
-    `SELECT id, household_id, queue_name, event_name, last_error_code
-     FROM outbox_events
-     WHERE household_id = $1
-       AND id = $2
-       AND queue_name = $3
-       AND event_name = $4
-       AND status IN ('published', 'publish_uncertain')
-     FOR UPDATE`,
+    `WITH active_household AS MATERIALIZED (
+       SELECT household.id
+       FROM households AS household
+       WHERE household.id = $1
+         AND household.status = 'active'
+       FOR UPDATE OF household
+     )
+     SELECT event.id, event.household_id, event.queue_name, event.event_name,
+            event.last_error_code
+     FROM active_household AS household
+     JOIN outbox_events AS event
+       ON event.household_id = household.id
+     WHERE event.id = $2
+       AND event.queue_name = $3
+       AND event.event_name = $4
+       AND event.status IN ('published', 'publish_uncertain')
+     FOR UPDATE OF event`,
     [input.householdId, input.outboxEventId, input.queueName, input.eventName],
   );
   const row = result.rows[0];

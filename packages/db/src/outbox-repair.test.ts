@@ -128,8 +128,15 @@ describe('audited outbox repair repository', () => {
       },
     });
 
-    expect(String(context.query.mock.calls[0]?.[0])).toContain('FROM outbox_events');
-    expect(String(context.query.mock.calls[0]?.[0])).toContain('FOR UPDATE');
+    const eventLockSql = String(context.query.mock.calls[0]?.[0]);
+    expect(eventLockSql).toContain('WITH active_household AS MATERIALIZED');
+    expect(eventLockSql).toContain("household.status = 'active'");
+    expect(eventLockSql).toContain('FOR UPDATE OF household');
+    expect(eventLockSql).toContain('JOIN outbox_events AS event');
+    expect(eventLockSql).toContain('FOR UPDATE OF event');
+    expect(eventLockSql.indexOf('FOR UPDATE OF household')).toBeLessThan(
+      eventLockSql.indexOf('FOR UPDATE OF event'),
+    );
     expect(String(context.query.mock.calls[2]?.[0])).toContain('FROM outbox_consumptions');
     expect(String(context.query.mock.calls[3]?.[0])).toContain('FROM outbox_consumer_failures');
     const insertSql = String(context.query.mock.calls[5]?.[0]);
@@ -503,6 +510,8 @@ describe('audited outbox repair repository', () => {
     expect(failureSql).toContain('FROM outbox_consumer_failures AS failure');
     expect(failureSql).not.toMatch(/LEFT JOIN|\sOR\s/u);
     for (const sql of [markerSql, failureSql]) {
+      expect(sql).toContain('JOIN households AS household');
+      expect(sql).toContain("household.status = 'active'");
       expect(sql).toContain('repair.repair_expires_at > clock_timestamp()');
       expect(sql).toContain('LIMIT $3');
     }

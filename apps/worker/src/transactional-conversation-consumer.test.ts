@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises';
 
 import {
   IdempotentOutboxConsumer,
+  type HouseholdTransactionPort,
   type JsonObject,
   type Queryable,
-  type TransactionPort,
 } from '@parenting-assistant/db';
 import {
   PermanentQueueHandlerError,
@@ -61,8 +61,8 @@ function createHarness(overrides: Partial<StoredEvent> = {}) {
   let receiptCommitted = false;
   let domainWrites = 0;
   let queryCount = 0;
-  const transactions: TransactionPort = {
-    async withTransaction(operation) {
+  const transactions: HouseholdTransactionPort = {
+    async withHouseholdTransaction(_householdId, operation) {
       let stagedReceipt = receiptCommitted;
       let stagedWrites = domainWrites;
       const transaction = {

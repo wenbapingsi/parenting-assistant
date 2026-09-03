@@ -57,7 +57,22 @@ function safeDecision(): AgentDecision {
   };
 }
 
-const provider = new MockGenerationProvider(() => safeDecision());
+function safeWireOutput() {
+  return {
+    schemaVersion: '1' as const,
+    intent: 'consultation' as const,
+    riskLevel: 'non_health' as const,
+    answer: {
+      conclusion: '可以从柔软的小牙刷和清水开始。',
+      explanation: null,
+      actions: ['每天早晚各一次'],
+      observe: ['牙龈是否不适'],
+      escalation: null,
+    },
+  };
+}
+
+const provider = new MockGenerationProvider(() => safeWireOutput());
 
 describe('bounded agent orchestrator', () => {
   it('returns emergency action before identity and model work', async () => {
@@ -89,6 +104,21 @@ describe('bounded agent orchestrator', () => {
 
     expect(result.safetyAudit.eventId).toBe(ids.correlation);
     expect(JSON.stringify(result.safetyAudit)).not.toContain(inputText);
+  });
+
+  it('maps the strict read-only provider wire result into an agent decision', async () => {
+    const result = await orchestrateAssist(
+      { request: request('今天怎么安排十分钟亲子活动？'), membership, context },
+      { generationProvider: provider },
+    );
+
+    expect(result.response.ok).toBe(true);
+    if (result.response.ok) {
+      expect(result.response.decision.answer.conclusion).toContain('小牙刷');
+      expect(result.response.decision.citations).toEqual([]);
+      expect(result.response.decision.proposedRecords).toEqual([]);
+      expect(result.response.decision.proposedPlan).toBeUndefined();
+    }
   });
 
   it('blocks personalized medication calculation without calling the model', async () => {
@@ -254,11 +284,13 @@ describe('bounded agent orchestrator', () => {
 
   it('blocks unsafe model output in the post-generation validator', async () => {
     const unsafeProvider = new MockGenerationProvider(() => ({
-      ...safeDecision(),
+      ...safeWireOutput(),
       answer: {
         conclusion: '宝宝肯定是肺炎。',
+        explanation: null,
         actions: ['马上停药'],
         observe: [],
+        escalation: null,
       },
     }));
     const result = await orchestrateAssist(
@@ -292,6 +324,29 @@ describe('bounded agent orchestrator', () => {
     expect(observedRequest).toBeUndefined();
     expect(JSON.stringify(result.response)).not.toContain('ageMonths');
     expect(JSON.stringify(result.response)).toContain('暂时不可用');
+  });
+
+  it('projects only the authenticated member recent-turn window to an approved provider', async () => {
+    let observedContext: Readonly<Record<string, unknown>> | undefined;
+    const contextProvider = new MockGenerationProvider((providerRequest) => {
+      observedContext = providerRequest.context;
+      return safeWireOutput();
+    });
+    const recentMemberTurns = Array.from({ length: 6 }, (_, index) => ({
+      request: `成员问题-${index}`,
+      reply: `助手回复-${index}`,
+    }));
+
+    await orchestrateAssist(
+      {
+        request: request('今天适合安排什么亲子游戏？'),
+        membership,
+        context: { ...context, recentMemberTurns },
+      },
+      { generationProvider: contextProvider },
+    );
+
+    expect(observedContext?.['recentMemberTurns']).toEqual(recentMemberTurns.slice(-4));
   });
 
   it('rejects model-injected write proposals for a read-only consultation', async () => {

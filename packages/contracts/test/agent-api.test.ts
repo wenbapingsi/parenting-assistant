@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { AgentDecisionSchema, AssistRequestSchema, AssistResponseSchema } from '../src/index.js';
+import {
+  AgentDecisionSchema,
+  AgentGenerationRequestedEventSchema,
+  AdvisoryGenerationOutputSchema,
+  AssistRequestSchema,
+  AssistResponseSchema,
+  ReadOnlyGenerationOutputSchema,
+} from '../src/index.js';
 
 const CORRELATION_ID = '01890f3e-6b4a-7cc1-98c8-31a2f48c0123';
 const HOUSEHOLD_ID = '01890f3e-6b4a-7cc1-88c8-31a2f48c0456';
@@ -20,6 +27,80 @@ const minimalDecision = {
   proposedRecords: [],
   proposedReviewItems: [],
 } as const;
+
+describe('durable generation event contract', () => {
+  it('keeps queue events ID-only', () => {
+    const event = {
+      id: '01890f3e-6b4a-7cc1-98c8-31a2f48c0123',
+      type: 'agent.generation.requested.v1',
+      payload: { generationRunId: '01890f3e-6b4a-7cc1-88c8-31a2f48c0456' },
+    } as const;
+
+    expect(AgentGenerationRequestedEventSchema.parse(event)).toEqual(event);
+    expect(
+      AgentGenerationRequestedEventSchema.safeParse({
+        ...event,
+        payload: { ...event.payload, prompt: 'sensitive text' },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('advisory generation wire contract', () => {
+  it('requires a fully explicit non-health answer and exposes no mutation fields', () => {
+    const output = {
+      schemaVersion: '1',
+      intent: 'consultation',
+      riskLevel: 'non_health',
+      answer: {
+        conclusion: '可以先建立固定、简短的睡前流程。',
+        explanation: null,
+        actions: ['每天在相近时间开始'],
+        observe: [],
+        escalation: null,
+      },
+    } as const;
+
+    expect(AdvisoryGenerationOutputSchema.parse(output)).toEqual(output);
+    expect(
+      AdvisoryGenerationOutputSchema.safeParse({
+        ...output,
+        proposedRecords: [{ content: 'not allowed' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      AdvisoryGenerationOutputSchema.safeParse({
+        ...output,
+        answer: { ...output.answer, explanation: undefined },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('interactive read-only generation wire contract', () => {
+  it('supports bounded advisory intents but exposes no mutation fields', () => {
+    const output = {
+      schemaVersion: '1',
+      intent: 'emotional_support',
+      riskLevel: 'non_health',
+      answer: {
+        conclusion: '先停一下，给自己两分钟喘口气。',
+        explanation: null,
+        actions: ['请伴侣暂时接手'],
+        observe: [],
+        escalation: null,
+      },
+    } as const;
+
+    expect(ReadOnlyGenerationOutputSchema.parse(output)).toEqual(output);
+    expect(
+      ReadOnlyGenerationOutputSchema.safeParse({
+        ...output,
+        proposedRecords: [{ content: '不应当出现' }],
+      }).success,
+    ).toBe(false);
+  });
+});
 
 describe('AgentDecision contract', () => {
   it('accepts a bounded answer and proposal set', () => {

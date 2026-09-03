@@ -11,6 +11,7 @@ import {
   MissingFieldProtectorError,
   PgTextWebhookIngress,
   TextWebhookIngressConflictError,
+  TextWebhookIngressPersistenceError,
   canonicalizeChannelIdentityAddress,
   type FieldProtectionContext,
   type FieldProtector,
@@ -54,10 +55,26 @@ describe('PostgreSQL authenticated text ingress', () => {
       inboundEventId: GENERATED_IDS[2],
     });
 
-    const bindingRead = db.calls.find((call) => call.text.includes('FROM channel_identities'));
-    expect(bindingRead?.text).toContain("identity.status = 'active'");
-    expect(bindingRead?.text).toContain("membership.status = 'active'");
-    expect(bindingRead?.text).toContain('FOR UPDATE OF identity, membership, household');
+    const bindingReads = db.calls.filter((call) =>
+      call.text.includes('FROM channel_identities AS identity'),
+    );
+    expect(bindingReads).toHaveLength(2);
+    expect(bindingReads[0]?.text).not.toContain('JOIN household_memberships');
+    expect(bindingReads[0]?.text).not.toContain('FOR UPDATE');
+    expect(bindingReads[0]?.text).toContain('identity.status AS identity_status');
+    expect(bindingReads[0]?.text).toContain('household.status AS household_status');
+    expect(bindingReads[1]?.text).toContain("identity.status = 'active'");
+    expect(bindingReads[1]?.text).toContain("membership.status = 'active'");
+    expect(bindingReads[1]?.text).toContain('FOR UPDATE OF identity, membership, household');
+    const locatorIndex = db.calls.indexOf(bindingReads[0]!);
+    const scopeIndex = db.calls.findIndex((call) =>
+      call.text.includes("set_config('app.household_id'"),
+    );
+    const authorityIndex = db.calls.indexOf(bindingReads[1]!);
+    expect(locatorIndex).toBeGreaterThanOrEqual(0);
+    expect(scopeIndex).toBeGreaterThan(locatorIndex);
+    expect(authorityIndex).toBeGreaterThan(scopeIndex);
+    expect(db.calls[scopeIndex]?.values).toEqual([HOUSEHOLD_ID]);
     expect(db.calls.some((call) => call.text.includes('pg_advisory_xact_lock'))).toBe(true);
 
     const messageWrite = requiredCall(db, 'INSERT INTO messages');
@@ -163,6 +180,33 @@ describe('PostgreSQL authenticated text ingress', () => {
     expect(JSON.stringify(db.calls)).not.toContain(event.accountId);
     expect(JSON.stringify(db.calls)).not.toContain(event.externalUserId);
     expect(JSON.stringify(db.calls)).not.toContain(event.text);
+  });
+
+  it('fails closed when binding authority changes after the global locator', async () => {
+    const db = new IngressQueryable(true, false, false);
+    const ingress = createIngress(db, new TestFieldProtector());
+
+    await expect(ingress.acceptInbound(textEvent())).rejects.toEqual(
+      new TextWebhookIngressPersistenceError(),
+    );
+
+    expect(db.calls.some((call) => call.text.includes("set_config('app.household_id'"))).toBe(true);
+    expect(db.writeCalls()).toEqual([]);
+    expect(db.calls.some((call) => call.text.includes('onboarding_outbound_messages'))).toBe(false);
+  });
+
+  it('never converts a revoked or deleting household binding into onboarding work', async () => {
+    const db = new IngressQueryable(true, false, true, false);
+    const ingress = createIngress(db, new TestFieldProtector());
+
+    await expect(ingress.acceptInbound(textEvent())).rejects.toEqual(
+      new TextWebhookIngressPersistenceError(),
+    );
+    expect(db.calls.some((call) => call.text.includes("set_config('app.household_id'"))).toBe(
+      false,
+    );
+    expect(db.writeCalls()).toEqual([]);
+    expect(db.calls.some((call) => call.text.includes('onboarding_outbound_messages'))).toBe(false);
   });
 
   it('re-reads the winning receipt after a concurrent callback unique race', async () => {
@@ -305,13 +349,22 @@ class TestFieldProtector implements FieldProtector {
 class IngressQueryable implements Queryable {
   readonly calls: Array<{ readonly text: string; readonly values: readonly unknown[] }> = [];
   readonly #bound: boolean;
+  readonly #authorityAvailable: boolean;
+  readonly #locatorActive: boolean;
   #failReceiptOnce: boolean;
   #receipt: Record<string, unknown> | undefined;
   #conversationId: string | undefined;
 
-  constructor(bound: boolean, failReceiptOnce = false) {
+  constructor(
+    bound: boolean,
+    failReceiptOnce = false,
+    authorityAvailable = true,
+    locatorActive = true,
+  ) {
     this.#bound = bound;
     this.#failReceiptOnce = failReceiptOnce;
+    this.#authorityAvailable = authorityAvailable;
+    this.#locatorActive = locatorActive;
   }
 
   async query<Row extends QueryResultRow = QueryResultRow>(
@@ -323,9 +376,21 @@ class IngressQueryable implements Queryable {
       return queryResult(this.#receipt === undefined ? [] : [this.#receipt], this.#receipt ? 1 : 0);
     }
     if (text.includes('FROM channel_identities AS identity')) {
+      const authoritative = text.includes('JOIN household_memberships AS membership');
+      const available = this.#bound && (!authoritative || this.#authorityAvailable);
       return queryResult(
-        this.#bound ? [{ id: BINDING_ID, household_id: HOUSEHOLD_ID, user_id: MEMBER_ID }] : [],
-        this.#bound ? 1 : 0,
+        available
+          ? [
+              {
+                id: BINDING_ID,
+                household_id: HOUSEHOLD_ID,
+                user_id: MEMBER_ID,
+                identity_status: this.#locatorActive ? 'active' : 'revoked',
+                household_status: this.#locatorActive ? 'active' : 'deleting',
+              },
+            ]
+          : [],
+        available ? 1 : 0,
       );
     }
     if (text.includes('FROM conversations AS conversation')) {

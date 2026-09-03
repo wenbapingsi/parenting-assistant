@@ -23,6 +23,29 @@ coverage
 *.pfx
 *.log
 
+# Never admit local-pilot source secret inventory into an image build context,
+# even if an operator incorrectly places a source directory below the repo.
+**/database-url
+**/paf2-keyring.json
+**/proof-signing-key
+**/request-id-key
+**/session-signing-key
+**/tls-certificate.pem
+**/tls-private-key.pem
+**/*.proof
+**/one-time-proofs
+**/runtime-secrets
+**/recovery-secrets
+**/purge-watermark
+**/cold-archive
+**/archive-key
+**/cold-archive-key
+**/COMPLETE
+**/receipt.json
+**/PA_LOCAL_PILOT_SYNTHETIC_V1
+**/.parenting-assistant-local-pilot*.staging-*
+**/.parenting-assistant-local-pilot*.control-*
+
 .DS_Store
 .idea
 .vscode

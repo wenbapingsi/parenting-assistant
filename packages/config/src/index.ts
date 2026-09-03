@@ -1,11 +1,42 @@
 import { z } from 'zod';
 
+export {
+  LOCAL_REAL_TEXT_PILOT_SECRET_FILE_SPEC,
+  LOCAL_REAL_TEXT_PILOT_SECRET_FILES_ERROR_CODE,
+  isLocalRealTextPilotSecretFiles,
+  loadLocalRealTextPilotSecretFiles,
+  LocalRealTextPilotSecretFilesError,
+  type LocalRealTextPilotPaf2Keyring,
+  type LocalRealTextPilotPaf2KeyringEntry,
+  type LocalRealTextPilotSecretFiles,
+} from './local-real-text-pilot-secret-files.js';
+
+export {
+  bootstrapLocalPilotSyntheticDockerSecrets,
+  isLocalPilotSyntheticSecretCustody,
+  LOCAL_PILOT_SYNTHETIC_APP_SECRET_ROOT,
+  LOCAL_PILOT_SYNTHETIC_DOCKER_SECRET_SOURCE_ROOT,
+  LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE,
+  LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE_ID,
+  LOCAL_PILOT_SYNTHETIC_SECRET_BOOTSTRAP_ERROR_CODE,
+  LOCAL_PILOT_SYNTHETIC_TURN_CORPUS,
+  LocalPilotSyntheticSecretBootstrapError,
+  type LocalPilotSyntheticSecretCustody,
+} from './local-pilot-synthetic-https.js';
+
 const booleanString = z
   .enum(['true', 'false'])
   .default('false')
   .transform((value) => value === 'true');
 
 const optionalSecret = z.string().trim().min(1).optional();
+const optionalIdentifier = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u)
+  .optional();
 const optionalFieldEncryptionKey = z
   .string()
   .trim()
@@ -106,6 +137,16 @@ export const RuntimeConfigSchema = z
     PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
     PA_LOCAL_DEMO: booleanString,
     PA_LOCAL_DURABLE: booleanString,
+    PA_LOCAL_REAL_TEXT_PILOT: booleanString,
+    PA_LOCAL_REAL_TEXT_ALPHA: booleanString,
+    PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: z.string().trim().min(1).max(1_024).optional(),
+    PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: optionalIdentifier,
+    PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION: z.string().trim().min(1).max(128).optional(),
+    PA_OPENAI_SYNTHETIC_SMOKE: booleanString,
+    PA_OPENAI_SYNTHETIC_SMOKE_APPROVAL_ID: optionalIdentifier,
+    PA_OPENAI_SYNTHETIC_SMOKE_KILL_SWITCH: z.enum(['armed', 'off']).optional(),
+    PA_OPENAI_SYNTHETIC_SMOKE_KILL_EPOCH: optionalIdentifier,
+    PA_OPENAI_SYNTHETIC_SMOKE_PROJECT_CONTROL_ATTESTATION_ID: optionalIdentifier,
     PA_LOCAL_DURABLE_DEPLOYMENT: z.enum(['host', 'compose']).default('host'),
     PA_LOCAL_DURABLE_WORKER_PORT: z.coerce.number().int().min(1).max(65_535).default(3212),
     PA_LOCAL_DURABLE_SINK_URL: z.string().url().optional(),
@@ -166,6 +207,24 @@ export const RuntimeConfigSchema = z
     ALIYUN_ASR_APPROVED_FOR_FAMILY_DATA: booleanString,
     ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA: booleanString,
   })
+  .superRefine((config, context) => {
+    if (
+      config.PA_LOCAL_REAL_TEXT_PILOT &&
+      [
+        config.PA_LOCAL_DEMO,
+        config.PA_LOCAL_DURABLE,
+        config.PA_LOCAL_REAL_TEXT_ALPHA,
+        config.PA_PERSISTENT_SYNTHETIC,
+        config.PA_OPENAI_SYNTHETIC_SMOKE,
+      ].some(Boolean)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['PA_LOCAL_REAL_TEXT_PILOT'],
+        message: 'The local real-text pilot preflight cannot be combined with a runtime profile',
+      });
+    }
+  })
   .readonly();
 
 export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;
@@ -193,20 +252,20 @@ export function evaluateStaticReadiness(config: RuntimeConfig): ReadinessReport 
   const production = config.NODE_ENV === 'production';
   const localDemoReady = !production || !config.PA_LOCAL_DEMO;
   const localDurableReady = !production || !config.PA_LOCAL_DURABLE;
+  // There is deliberately no runnable real-data profile yet. Setting the
+  // planning flag can only make every existing application less ready.
+  const localRealTextPilotReady = !config.PA_LOCAL_REAL_TEXT_PILOT;
+  const openAISyntheticSmokeReady = !production || !config.PA_OPENAI_SYNTHETIC_SMOKE;
   const persistentSyntheticReady = !production || !config.PA_PERSISTENT_SYNTHETIC;
   const officialChannelReady =
     !production || (config.WECHAT_ADAPTER === 'official' && config.WECHAT_PRODUCTION_VERIFIED);
   const outboundReady =
     !config.WECHAT_OUTBOUND_ENABLED ||
     (config.WECHAT_ADAPTER === 'official' && config.WECHAT_PRODUCTION_VERIFIED);
-  const modelReady =
-    (config.GENERATION_PROVIDER === 'mock' && !production) ||
-    (config.GENERATION_PROVIDER === 'openai' &&
-      present(config.OPENAI_API_KEY) &&
-      present(config.OPENAI_MODEL) &&
-      (!production ||
-        (config.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA &&
-          config.GENERATION_PROVIDER_RETENTION !== 'unreviewed')));
+  // The separate cloud-smoke entry point never composes the product runtime.
+  // A successful fixed-fixture smoke therefore cannot make the default API or
+  // worker ready for OpenAI, family data, or production traffic.
+  const modelReady = config.GENERATION_PROVIDER === 'mock' && !production;
   const objectStorageReady =
     !production ||
     (present(config.OBJECT_STORAGE_ENDPOINT) &&
@@ -255,6 +314,18 @@ export function evaluateStaticReadiness(config: RuntimeConfig): ReadinessReport 
       name: 'local_durable_disabled',
       ready: localDurableReady,
       ...(localDurableReady ? {} : { code: 'LOCAL_DURABLE_FORBIDDEN_IN_PRODUCTION' }),
+    },
+    {
+      name: 'local_real_text_pilot_unreleased',
+      ready: localRealTextPilotReady,
+      ...(localRealTextPilotReady ? {} : { code: 'LOCAL_REAL_TEXT_PILOT_NOT_RELEASED' }),
+    },
+    {
+      name: 'openai_synthetic_smoke_disabled',
+      ready: openAISyntheticSmokeReady,
+      ...(openAISyntheticSmokeReady
+        ? {}
+        : { code: 'OPENAI_SYNTHETIC_SMOKE_FORBIDDEN_IN_PRODUCTION' }),
     },
     {
       name: 'database_configuration',
@@ -326,10 +397,176 @@ export class LocalDurableConfigurationError extends Error {
   }
 }
 
+export class LocalRealTextAlphaConfigurationError extends Error {
+  readonly code: 'LOCAL_REAL_TEXT_ALPHA_DISABLED' | 'LOCAL_REAL_TEXT_ALPHA_UNSAFE_CONFIGURATION';
+
+  constructor(
+    code: 'LOCAL_REAL_TEXT_ALPHA_DISABLED' | 'LOCAL_REAL_TEXT_ALPHA_UNSAFE_CONFIGURATION',
+  ) {
+    super(code);
+    this.name = 'LocalRealTextAlphaConfigurationError';
+    this.code = code;
+  }
+}
+
+export class OpenAISyntheticSmokeConfigurationError extends Error {
+  readonly code: 'OPENAI_SYNTHETIC_SMOKE_DISABLED' | 'OPENAI_SYNTHETIC_SMOKE_UNSAFE_CONFIGURATION';
+
+  constructor(
+    code: 'OPENAI_SYNTHETIC_SMOKE_DISABLED' | 'OPENAI_SYNTHETIC_SMOKE_UNSAFE_CONFIGURATION',
+  ) {
+    super(code);
+    this.name = 'OpenAISyntheticSmokeConfigurationError';
+    this.code = code;
+  }
+}
+
 export const LOCAL_DURABLE_API_PORT = 3000 as const;
 export const LOCAL_DURABLE_WORKER_PORT = 3212 as const;
 export const LOCAL_DURABLE_QUEUE_NAMESPACE = 'local-durable' as const;
 export const LOCAL_DURABLE_MAINTENANCE_MODE = 'running' as const;
+export const LOCAL_REAL_TEXT_PILOT_PROFILE = 'local-real-text-pilot-v1' as const;
+export const LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID =
+  'openai-responses-family-sensitive-alpha-reviewed-v1' as const;
+export const LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL = 'gpt-5.4-mini-2026-03-17' as const;
+export const LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE = Object.freeze({
+  profile: 'local-real-text-alpha-v1' as const,
+  audience: 'https://127.0.0.1:3444' as const,
+  listen: Object.freeze({ host: '127.0.0.1' as const, port: 3444 as const }),
+  deployment: Object.freeze({
+    host: '127.0.0.1' as const,
+    port: 5432 as const,
+    databaseName: 'parenting_alpha_v1' as const,
+  }),
+  coordinates: Object.freeze({
+    issuerRole: 'parenting_alpha_issuer_v1' as const,
+    maintenanceRole: 'parenting_alpha_maintenance_v1' as const,
+    runtimeRole: 'parenting_alpha_runtime_v1' as const,
+    schemaName: 'local_real_text_alpha_v1' as const,
+  }),
+  shutdownDeadlineMs: 8_000 as const,
+  productionReady: false as const,
+});
+
+/**
+ * Code-owned target boundary for a future local real-data pilot.
+ *
+ * This is a planning manifest, not runtime authority. In this checkpoint it
+ * deliberately advertises no entrypoint and accepts no family data. Keeping
+ * the target scope here makes later composition work prove that it did not
+ * silently add a provider, channel, member, input kind, or high-risk feature.
+ */
+export const LOCAL_REAL_TEXT_PILOT_MANIFEST = Object.freeze({
+  profile: LOCAL_REAL_TEXT_PILOT_PROFILE,
+  currentMode: 'preflight_only' as const,
+  runnable: false as const,
+  acceptsFamilyData: false as const,
+  entrypoints: Object.freeze([] as const),
+  targetScope: Object.freeze({
+    householdLimit: 1 as const,
+    members: Object.freeze({
+      husband: Object.freeze(['system_admin', 'co_guardian'] as const),
+      wife: Object.freeze(['family_steward', 'co_guardian'] as const),
+    }),
+    inputKinds: Object.freeze(['text'] as const),
+    interactionSurface: 'local_authenticated_pull' as const,
+    runtimeServices: Object.freeze(['pilot-api', 'postgresql'] as const),
+    apiTransport: 'loopback_https' as const,
+    replyMode: 'local_deterministic_pull' as const,
+    queue: false as const,
+    worker: false as const,
+    objectStorage: false as const,
+    networkEgress: false as const,
+    providerDataHandling: 'zero_providers_scope_attestation_required' as const,
+    officialChannel: false as const,
+    externalOutbound: false as const,
+    generation: false as const,
+    voice: false as const,
+    asr: false as const,
+    ocr: false as const,
+    webRetrieval: false as const,
+    proactiveMessages: false as const,
+    ordinaryHealthAnswers: false as const,
+  }),
+});
+
+export const LOCAL_REAL_TEXT_PILOT_REQUIRED_GATES = Object.freeze([
+  'field_inventory',
+  'retention_approval',
+  'deletion_stop_use',
+  'physical_purge',
+  'backup_restore',
+  'active_rls_roles',
+  'keyring_secret_files',
+  'negative_isolation',
+  'full_log_scan',
+  'provider_data_handling',
+  'family_consent',
+  'pediatric_safety_review',
+  'zero_egress_composition',
+  'pilot_release_review',
+] as const);
+
+export type LocalRealTextPilotGateId = (typeof LOCAL_REAL_TEXT_PILOT_REQUIRED_GATES)[number];
+
+export type LocalRealTextPilotPreflightCheck = Readonly<{
+  id: 'activation_flag_disabled' | LocalRealTextPilotGateId;
+  ready: boolean;
+  code: string;
+}>;
+
+export type LocalRealTextPilotPreflightReport = Readonly<{
+  profile: typeof LOCAL_REAL_TEXT_PILOT_PROFILE;
+  ready: false;
+  runnable: false;
+  acceptsFamilyData: false;
+  code: 'LOCAL_REAL_TEXT_PILOT_GATES_INCOMPLETE';
+  checks: readonly LocalRealTextPilotPreflightCheck[];
+}>;
+
+/**
+ * Returns a disclosure-safe, read-only inventory of the unopened pilot gates.
+ * No environment attestation can turn a gate green in this checkpoint.
+ */
+export function evaluateLocalRealTextPilotPreflight(
+  config: RuntimeConfig,
+): LocalRealTextPilotPreflightReport {
+  const checks: LocalRealTextPilotPreflightCheck[] = [
+    Object.freeze({
+      id: 'activation_flag_disabled',
+      ready: !config.PA_LOCAL_REAL_TEXT_PILOT,
+      code: config.PA_LOCAL_REAL_TEXT_PILOT
+        ? 'LOCAL_REAL_TEXT_PILOT_FLAG_MUST_REMAIN_DISABLED'
+        : 'LOCAL_REAL_TEXT_PILOT_FLAG_DISABLED',
+    }),
+    ...LOCAL_REAL_TEXT_PILOT_REQUIRED_GATES.map((id) =>
+      Object.freeze({
+        id,
+        ready: false,
+        code: `LOCAL_REAL_TEXT_PILOT_${id.toUpperCase()}_PENDING`,
+      }),
+    ),
+  ];
+  return Object.freeze({
+    profile: LOCAL_REAL_TEXT_PILOT_PROFILE,
+    ready: false,
+    runnable: false,
+    acceptsFamilyData: false,
+    code: 'LOCAL_REAL_TEXT_PILOT_GATES_INCOMPLETE',
+    checks: Object.freeze(checks),
+  });
+}
+
+export const OPENAI_SYNTHETIC_SMOKE_PROFILE = 'openai-synthetic-smoke-v1' as const;
+export const OPENAI_SYNTHETIC_SMOKE_APPROVAL_ID = 'openai-synthetic-smoke-v1' as const;
+export const OPENAI_SYNTHETIC_SMOKE_PROJECT_CONTROL_ATTESTATION_ID =
+  'openai-project-smoke-limits-v1' as const;
+export const OPENAI_SYNTHETIC_SMOKE_MODEL = 'gpt-5.4-mini-2026-03-17' as const;
+export const OPENAI_SYNTHETIC_SMOKE_MAX_CALLS = 1 as const;
+export const OPENAI_SYNTHETIC_SMOKE_MAX_OUTPUT_TOKENS = 256 as const;
+export const OPENAI_SYNTHETIC_SMOKE_MAX_INPUT_TOKENS = 10_000 as const;
+export const OPENAI_SYNTHETIC_SMOKE_MAX_REQUEST_BYTES = 9_000 as const;
+export const OPENAI_SYNTHETIC_SMOKE_MAX_ESTIMATED_COST_MICRO_USD = 10_000 as const;
 
 const LOCAL_DURABLE_DEPENDENCIES = Object.freeze({
   host: Object.freeze({
@@ -343,6 +580,68 @@ const LOCAL_DURABLE_DEPENDENCIES = Object.freeze({
     sinkUrl: 'http://mock-channel:3213/send',
   }),
 });
+
+export type LocalRealTextAlphaRuntimeConfig = RuntimeConfig &
+  Readonly<{
+    NODE_ENV: 'development';
+    PA_LOCAL_REAL_TEXT_ALPHA: true;
+    PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: string;
+    PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: typeof LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID;
+    PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION: string;
+    DATABASE_URL: string;
+    LOG_LEVEL: 'silent';
+    GENERATION_PROVIDER: 'openai';
+    GENERATION_PROVIDER_RETENTION: 'none' | 'contractual';
+    GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: true;
+    OPENAI_API_KEY: string;
+    OPENAI_MODEL: typeof LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL;
+    PORT: typeof LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.listen.port;
+  }>;
+
+/**
+ * Hard gate for the deliberately narrow local real-text Alpha. It authorizes
+ * one reviewed OpenAI data-handling coordinate, not the default application or
+ * any production, channel, media, retrieval, proactive, or health capability.
+ */
+export function assertLocalRealTextAlphaConfiguration(
+  config: RuntimeConfig,
+): asserts config is LocalRealTextAlphaRuntimeConfig {
+  if (!config.PA_LOCAL_REAL_TEXT_ALPHA) {
+    throw new LocalRealTextAlphaConfigurationError('LOCAL_REAL_TEXT_ALPHA_DISABLED');
+  }
+  const highRiskFeatureEnabled = Object.values(publicFeatureFlags(config)).some(Boolean);
+  if (
+    config.NODE_ENV !== 'development' ||
+    config.PA_LOCAL_DEMO ||
+    config.PA_LOCAL_DURABLE ||
+    config.PA_LOCAL_REAL_TEXT_PILOT ||
+    config.PA_OPENAI_SYNTHETIC_SMOKE ||
+    config.PA_PERSISTENT_SYNTHETIC ||
+    config.PORT !== LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.listen.port ||
+    !isLocalRealTextAlphaSecretRoot(config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT) ||
+    !isLocalRealTextAlphaDatabaseUrl(config.DATABASE_URL) ||
+    config.LOG_LEVEL !== 'silent' ||
+    config.WECHAT_ADAPTER !== 'mock' ||
+    config.WECHAT_PRODUCTION_VERIFIED ||
+    config.GENERATION_PROVIDER !== 'openai' ||
+    !config.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA ||
+    (config.GENERATION_PROVIDER_RETENTION !== 'none' &&
+      config.GENERATION_PROVIDER_RETENTION !== 'contractual') ||
+    config.OPENAI_API_KEY === undefined ||
+    config.OPENAI_API_KEY.length > 8_192 ||
+    config.OPENAI_MODEL !== LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL ||
+    config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID !==
+      LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID ||
+    !isConcreteProviderRegion(config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION) ||
+    config.ASR_PROVIDER !== 'mock' ||
+    config.OCR_PROVIDER !== 'mock' ||
+    config.ALIYUN_ASR_APPROVED_FOR_FAMILY_DATA ||
+    config.ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA ||
+    highRiskFeatureEnabled
+  ) {
+    throw new LocalRealTextAlphaConfigurationError('LOCAL_REAL_TEXT_ALPHA_UNSAFE_CONFIGURATION');
+  }
+}
 
 /**
  * Hard gate for the durable local product loop. This profile is deliberately
@@ -374,7 +673,10 @@ export function assertLocalDurableConfiguration(config: RuntimeConfig): void {
   if (
     config.NODE_ENV !== 'development' ||
     config.PA_LOCAL_DEMO ||
+    config.PA_LOCAL_REAL_TEXT_ALPHA ||
+    config.PA_LOCAL_REAL_TEXT_PILOT ||
     config.PA_PERSISTENT_SYNTHETIC ||
+    config.PA_OPENAI_SYNTHETIC_SMOKE ||
     config.PORT !== LOCAL_DURABLE_API_PORT ||
     config.PA_LOCAL_DURABLE_WORKER_PORT !== LOCAL_DURABLE_WORKER_PORT ||
     config.DATABASE_URL !== dependencies.databaseUrl ||
@@ -429,6 +731,9 @@ export function assertPersistentSyntheticConfiguration(config: RuntimeConfig): v
     config.NODE_ENV !== 'development' ||
     config.PA_LOCAL_DEMO ||
     config.PA_LOCAL_DURABLE ||
+    config.PA_LOCAL_REAL_TEXT_ALPHA ||
+    config.PA_LOCAL_REAL_TEXT_PILOT ||
+    config.PA_OPENAI_SYNTHETIC_SMOKE ||
     config.DATABASE_URL === undefined ||
     config.REDIS_URL === undefined ||
     !isLiteralLoopbackPostgresUrl(config.DATABASE_URL) ||
@@ -449,6 +754,68 @@ export function assertPersistentSyntheticConfiguration(config: RuntimeConfig): v
     externalCredentialPresent
   ) {
     throw new PersistentSyntheticConfigurationError('PERSISTENT_SYNTHETIC_UNSAFE_CONFIGURATION');
+  }
+}
+
+/**
+ * Hard gate for the one-request OpenAI cloud conformance smoke. The runner has
+ * no database, queue, channel, user input, or default-service composition. It
+ * accepts one code-reviewed public fixture and a dedicated environment secret
+ * only; it never authorizes family-sensitive data or production readiness.
+ */
+export function assertOpenAISyntheticSmokeConfiguration(config: RuntimeConfig): void {
+  if (!config.PA_OPENAI_SYNTHETIC_SMOKE) {
+    throw new OpenAISyntheticSmokeConfigurationError('OPENAI_SYNTHETIC_SMOKE_DISABLED');
+  }
+  const highRiskFeatureEnabled = Object.values(publicFeatureFlags(config)).some(Boolean);
+  const unrelatedExternalConfigurationPresent = [
+    config.DATABASE_URL,
+    config.REDIS_URL,
+    config.OBJECT_STORAGE_ENDPOINT,
+    config.OBJECT_STORAGE_BUCKET,
+    config.OBJECT_STORAGE_ACCESS_KEY,
+    config.OBJECT_STORAGE_SECRET_KEY,
+    config.FIELD_ENCRYPTION_KEY,
+    config.PA_LOCAL_DURABLE_SINK_URL,
+    config.PA_LOCAL_DURABLE_SINK_TOKEN,
+    config.PA_SYNTHETIC_SINK_URL,
+    config.PA_SYNTHETIC_SINK_TOKEN,
+    config.ALIBABA_CLOUD_ACCESS_KEY_ID,
+    config.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
+    config.ALIBABA_CLOUD_SECURITY_TOKEN,
+    config.ALIYUN_NLS_APP_KEY,
+  ].some(present);
+  if (
+    config.NODE_ENV !== 'test' ||
+    config.PA_LOCAL_DEMO ||
+    config.PA_LOCAL_DURABLE ||
+    config.PA_LOCAL_REAL_TEXT_ALPHA ||
+    config.PA_LOCAL_REAL_TEXT_PILOT ||
+    config.PA_PERSISTENT_SYNTHETIC ||
+    config.PA_OPENAI_SYNTHETIC_SMOKE_APPROVAL_ID !== OPENAI_SYNTHETIC_SMOKE_APPROVAL_ID ||
+    config.PA_OPENAI_SYNTHETIC_SMOKE_KILL_SWITCH !== 'armed' ||
+    config.PA_OPENAI_SYNTHETIC_SMOKE_KILL_EPOCH === undefined ||
+    !/^[1-9][0-9]{0,15}$/u.test(config.PA_OPENAI_SYNTHETIC_SMOKE_KILL_EPOCH) ||
+    config.PA_OPENAI_SYNTHETIC_SMOKE_PROJECT_CONTROL_ATTESTATION_ID !==
+      OPENAI_SYNTHETIC_SMOKE_PROJECT_CONTROL_ATTESTATION_ID ||
+    config.LOG_LEVEL !== 'silent' ||
+    config.WECHAT_ADAPTER !== 'mock' ||
+    config.WECHAT_PRODUCTION_VERIFIED ||
+    config.GENERATION_PROVIDER !== 'openai' ||
+    config.GENERATION_PROVIDER_RETENTION !== 'unreviewed' ||
+    config.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA ||
+    config.OPENAI_API_KEY === undefined ||
+    config.OPENAI_API_KEY.length > 8_192 ||
+    config.OPENAI_MODEL !== OPENAI_SYNTHETIC_SMOKE_MODEL ||
+    config.FIELD_ENCRYPTION_KEYRING !== undefined ||
+    config.ASR_PROVIDER !== 'mock' ||
+    config.OCR_PROVIDER !== 'mock' ||
+    config.ALIYUN_ASR_APPROVED_FOR_FAMILY_DATA ||
+    config.ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA ||
+    highRiskFeatureEnabled ||
+    unrelatedExternalConfigurationPresent
+  ) {
+    throw new OpenAISyntheticSmokeConfigurationError('OPENAI_SYNTHETIC_SMOKE_UNSAFE_CONFIGURATION');
   }
 }
 
@@ -482,9 +849,45 @@ function isLiteralLoopbackPostgresUrl(value: string | undefined): boolean {
   );
 }
 
+function isLocalRealTextAlphaSecretRoot(value: string | undefined): value is string {
+  return (
+    value !== undefined &&
+    value.startsWith('/') &&
+    !value.includes('\0') &&
+    value !== '/' &&
+    !value.endsWith('/') &&
+    !value.split('/').some((segment) => segment === '.' || segment === '..')
+  );
+}
+
+function isLocalRealTextAlphaDatabaseUrl(value: string | undefined): value is string {
+  if (value === undefined || !isLiteralLoopbackPostgresUrl(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      parsed.hostname === LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.deployment.host &&
+      Number(parsed.port) === LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.deployment.port &&
+      parsed.pathname === `/${LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.deployment.databaseName}` &&
+      decodeURIComponent(parsed.username) ===
+        LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.coordinates.runtimeRole &&
+      decodeURIComponent(parsed.password).length > 0 &&
+      parsed.search.length === 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isLiteralLoopbackRedisUrl(value: string | undefined): boolean {
   const parsed = parseLiteralLoopbackDependencyUrl(value, ['redis:']);
   return parsed !== undefined && parsed.search.length === 0;
+}
+
+function isConcreteProviderRegion(value: string | undefined): value is string {
+  if (value === undefined || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/u.test(value)) return false;
+  return !value
+    .split('-')
+    .some((segment) => ['auto', 'default', 'global', 'unknown', 'unspecified'].includes(segment));
 }
 
 function isExactLoopbackSyntheticSinkUrl(value: string | undefined): boolean {

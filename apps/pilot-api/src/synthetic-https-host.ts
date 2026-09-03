@@ -1,0 +1,185 @@
+import { constants as cryptoConstants, X509Certificate } from 'node:crypto';
+import { TLSSocket } from 'node:tls';
+
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
+
+import {
+  isLocalRealTextPilotSecretFiles,
+  LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE,
+  type LocalRealTextPilotSecretFiles,
+} from '@parenting-assistant/config';
+
+export type LocalPilotSyntheticHttpsHost = Readonly<{ dispose(): Promise<void> }>;
+export type LocalPilotHttpsHost = LocalPilotSyntheticHttpsHost;
+
+type HostState = { active: boolean; composed: boolean; readonly app: FastifyInstance };
+
+const HOST_STATES = new WeakMap<LocalPilotSyntheticHttpsHost, HostState>();
+const SERVER_AUTH_OID = '1.3.6.1.5.5.7.3.1';
+const MAX_CERTIFICATE_LIFETIME_MS = 397 * 24 * 60 * 60 * 1_000;
+const MIN_CERTIFICATE_LIFETIME_MS = 24 * 60 * 60 * 1_000;
+const MIN_REMAINING_VALIDITY_MS = 60 * 60 * 1_000;
+const ALLOWED_SIGNATURE_OIDS = new Set([
+  '1.2.840.113549.1.1.11',
+  '1.2.840.113549.1.1.12',
+  '1.2.840.10045.4.3.2',
+  '1.2.840.10045.4.3.3',
+]);
+
+export class LocalPilotSyntheticHttpsHostError extends Error {
+  readonly code = 'LOCAL_PILOT_SYNTHETIC_HTTPS_HOST_FAILED';
+
+  constructor() {
+    super('Local pilot synthetic HTTPS host failed');
+    this.name = 'LocalPilotSyntheticHttpsHostError';
+  }
+}
+
+/**
+ * Synchronously creates the reviewed TLS 1.3 Fastify server while the exact
+ * source bundle is active. Node copies the keypair into its native secure
+ * context during construction; the temporary JavaScript copies are zeroed
+ * before this call returns.
+ */
+export function createExactLocalPilotSyntheticHttpsHost(
+  secrets: LocalRealTextPilotSecretFiles,
+): LocalPilotSyntheticHttpsHost {
+  if (!isLocalRealTextPilotSecretFiles(secrets)) fail();
+  let certificate: Buffer | undefined;
+  let privateKey: Buffer | undefined;
+  let app: FastifyInstance | undefined;
+  try {
+    certificate = Buffer.from(secrets.tlsCertificate);
+    privateKey = Buffer.from(secrets.tlsPrivateKey);
+    attestCertificate(certificate);
+    app = Fastify({
+      logger: false,
+      logController: new LogController({ disableRequestLogging: true }),
+      ajv: { customOptions: { removeAdditional: false } },
+      requestTimeout: 15_000,
+      bodyLimit: 17 * 1_024,
+      trustProxy: false,
+      exposeHeadRoutes: false,
+      forceCloseConnections: true,
+      https: {
+        cert: certificate,
+        key: privateKey,
+        minVersion: 'TLSv1.3',
+        maxVersion: 'TLSv1.3',
+        honorCipherOrder: true,
+        requestCert: false,
+        secureOptions: cryptoConstants.SSL_OP_NO_TICKET,
+      },
+    });
+    const host = {} as LocalPilotSyntheticHttpsHost;
+    const state: HostState = { active: true, composed: false, app };
+    Object.defineProperty(host, 'dispose', {
+      configurable: false,
+      enumerable: false,
+      writable: false,
+      value: async () => {
+        if (!state.active) return;
+        state.active = false;
+        HOST_STATES.delete(host);
+        await state.app.close();
+      },
+    });
+    Object.freeze(host);
+    HOST_STATES.set(host, state);
+    app.addHook('onClose', async () => {
+      state.active = false;
+      HOST_STATES.delete(host);
+    });
+    return host;
+  } catch {
+    if (app !== undefined) {
+      void app.close().catch(() => undefined);
+    }
+    throw new LocalPilotSyntheticHttpsHostError();
+  } finally {
+    certificate?.fill(0);
+    privateKey?.fill(0);
+  }
+}
+
+export function claimExactLocalPilotSyntheticHttpsHost(
+  value: unknown,
+): FastifyInstance | undefined {
+  try {
+    if (typeof value !== 'object' || value === null) return undefined;
+    const state = HOST_STATES.get(value as LocalPilotSyntheticHttpsHost);
+    if (state?.active !== true || state.composed) return undefined;
+    state.composed = true;
+    return state.app;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Shared TLS host constructor for the separate loopback Alpha composition. */
+export function createExactLocalPilotHttpsHost(
+  secrets: LocalRealTextPilotSecretFiles,
+): LocalPilotHttpsHost {
+  return createExactLocalPilotSyntheticHttpsHost(secrets);
+}
+
+export function claimExactLocalPilotHttpsHost(value: unknown): FastifyInstance | undefined {
+  return claimExactLocalPilotSyntheticHttpsHost(value);
+}
+
+export function isExactLocalPilotTlsSocket(value: unknown, port: number): boolean {
+  return (
+    Number.isSafeInteger(port) &&
+    port >= 1 &&
+    port <= 65_535 &&
+    value instanceof TLSSocket &&
+    value.encrypted === true &&
+    value.localPort === port
+  );
+}
+
+export function isExactLocalPilotSyntheticTlsSocket(value: unknown): boolean {
+  return isExactLocalPilotTlsSocket(value, LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE.listen.port);
+}
+
+function attestCertificate(certificateBytes: Buffer): void {
+  const certificate = new X509Certificate(certificateBytes);
+  const validFrom = certificate.validFromDate.getTime();
+  const validTo = certificate.validToDate.getTime();
+  const now = Date.now();
+  const lifetime = validTo - validFrom;
+  if (
+    !Number.isSafeInteger(validFrom) ||
+    !Number.isSafeInteger(validTo) ||
+    now < validFrom ||
+    now >= validTo ||
+    lifetime < MIN_CERTIFICATE_LIFETIME_MS ||
+    lifetime > MAX_CERTIFICATE_LIFETIME_MS ||
+    validTo - now < MIN_REMAINING_VALIDITY_MS ||
+    certificate.ca ||
+    certificate.subjectAltName !== 'IP Address:127.0.0.1' ||
+    certificate.checkIP('127.0.0.1') !== '127.0.0.1' ||
+    certificate.keyUsage.length !== 1 ||
+    certificate.keyUsage[0] !== SERVER_AUTH_OID ||
+    !ALLOWED_SIGNATURE_OIDS.has(certificate.signatureAlgorithmOid) ||
+    !isAllowedPublicKey(certificate)
+  ) {
+    fail();
+  }
+}
+
+function isAllowedPublicKey(certificate: X509Certificate): boolean {
+  const publicKey = certificate.publicKey;
+  const details = publicKey.asymmetricKeyDetails;
+  if (publicKey.asymmetricKeyType === 'rsa') {
+    return details?.modulusLength === 3_072 || details?.modulusLength === 4_096;
+  }
+  if (publicKey.asymmetricKeyType === 'ec') {
+    return details?.namedCurve === 'prime256v1' || details?.namedCurve === 'secp384r1';
+  }
+  return false;
+}
+
+function fail(): never {
+  throw new LocalPilotSyntheticHttpsHostError();
+}

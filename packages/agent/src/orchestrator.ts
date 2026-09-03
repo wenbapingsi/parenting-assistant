@@ -2,12 +2,14 @@ import {
   AgentDecisionSchema,
   AssistRequestSchema,
   AssistResponseSchema,
+  ReadOnlyGenerationOutputSchema,
   type AgentDecision,
   type AgentIntent,
   type AssistRequest,
   type AssistResponse,
   type CorrelationId,
   type OpaqueId,
+  type ReadOnlyGenerationOutput,
 } from '@parenting-assistant/contracts';
 import {
   authorizeHouseholdAction,
@@ -33,6 +35,12 @@ export type AgentContext = Readonly<{
   recentSharedEvents: readonly Readonly<Record<string, string | number | boolean>>[];
   memberPrivatePreferences: Readonly<Record<string, string | number | boolean>>;
   allowedSourceIds: readonly OpaqueId[];
+  /**
+   * A bounded window of the authenticated member's own private conversation.
+   * It is never shared with another member and is projected to a provider only
+   * after that provider has been approved for family-sensitive data.
+   */
+  recentMemberTurns?: readonly Readonly<{ request: string; reply: string }>[];
 }>;
 
 export type OrchestratorInput = Readonly<{
@@ -45,6 +53,7 @@ export type OrchestratorOptions = Readonly<{
   generationProvider: GenerationProvider;
   healthAnswersEnabled?: boolean;
   safety?: Omit<SafetyEvaluationOptions, 'healthAnswersEnabled'>;
+  signal?: AbortSignal;
 }>;
 
 export type OrchestratorResult = Readonly<{
@@ -286,6 +295,7 @@ function minimalProviderContext(context: AgentContext): Readonly<Record<string, 
     recentSharedEvents: context.recentSharedEvents.slice(-5),
     memberPrivatePreferences: context.memberPrivatePreferences,
     allowedSourceIds: context.allowedSourceIds,
+    recentMemberTurns: (context.recentMemberTurns ?? []).slice(-4),
   };
 }
 
@@ -312,6 +322,24 @@ function providerFallback(intent: AgentIntent, healthRelated: boolean): AgentDec
   });
 }
 
+function readOnlyGenerationDecision(output: ReadOnlyGenerationOutput): AgentDecision {
+  return AgentDecisionSchema.parse({
+    schemaVersion: output.schemaVersion,
+    intent: output.intent,
+    riskLevel: output.riskLevel,
+    answer: {
+      conclusion: output.answer.conclusion,
+      ...(output.answer.explanation === null ? {} : { explanation: output.answer.explanation }),
+      actions: output.answer.actions,
+      observe: output.answer.observe,
+      ...(output.answer.escalation === null ? {} : { escalation: output.answer.escalation }),
+    },
+    citations: [],
+    proposedRecords: [],
+    proposedReviewItems: [],
+  });
+}
+
 /**
  * Generation is advisory-only. All mutations in this milestone are produced
  * by deterministic, locally authorized paths above; a model cannot mint a
@@ -333,6 +361,7 @@ export async function orchestrateAssist(
   input: OrchestratorInput,
   options: OrchestratorOptions,
 ): Promise<OrchestratorResult> {
+  options.signal?.throwIfAborted();
   const requestResult = AssistRequestSchema.safeParse(input.request);
   const request = requestResult.success ? requestResult.data : input.request;
   const correlationId = request.correlationId;
@@ -343,6 +372,7 @@ export async function orchestrateAssist(
     { text: request.input.text },
     { ...options.safety, healthAnswersEnabled: options.healthAnswersEnabled ?? false },
   );
+  options.signal?.throwIfAborted();
   const safetyAudit = createSafetyAuditRecord(safetyEvaluation, request.input.text.length, {
     eventId: correlationId,
   });
@@ -420,15 +450,16 @@ export async function orchestrateAssist(
       );
     }
     const generated = await options.generationProvider.generateStructured({
-      schema: AgentDecisionSchema,
+      schema: ReadOnlyGenerationOutputSchema,
       systemInstructions: providerInstructions(),
       userInput: request.input.text,
       context: minimalProviderContext(input.context),
       classification: 'family_sensitive',
       correlationId,
       timeoutMs: 8_000,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
-    decision = generated.value;
+    decision = readOnlyGenerationDecision(generated.value);
     if (!isGeneratedDecisionAllowed(decision, intents)) {
       decision = providerFallback(intent, safetyEvaluation.isHealthRelated);
     }

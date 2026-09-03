@@ -2,7 +2,27 @@
 
 See `proposal.md` for product motivation and scope. At the time this change was authored, the repository contained only the agreed product visualization and the OpenSpec artifacts; there was no conforming application code or production data to migrate.
 
-Implementation status (2026-08-20): development now follows the TypeScript modular-monorepo design below. The executable end-to-end slice remains intentionally limited to synthetic data and a mock text channel. P1.2 extends the P1.1 durable path with migration `0008`, bounded service-wide publisher/reconciliation, explicit retained-job states, audited three-phase queue repair, cancellable PostgreSQL transactions, and bounded delivery finalization. PR #4 [CI run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) passed commit `48242e8` against PostgreSQL/pgvector and Redis services with 53 test files, 541 tests, and 0 skips; the eight recovery scenarios, persistent loop, outbox repair, PostgreSQL cancellation, and queue live tests all executed. P1.3 now implements the separate development-only persistent-synthetic composition described in §18.2, including real HTTP, API/worker `SIGKILL` and restart, an independently surviving loopback sink, duplicate suppression, `send_uncertain` no-resend behavior, and child-log disclosure scanning. P1.4 adds migration `0009` service-only webhook rejection aggregates, commit-before-401/409 behavior with fixed 503 on recorder failure/one-second timeout, Redis-independent API webhook/readiness, and a no-worker 5-warmup/25-sample nearest-rank ACK p95 assertion below 1000ms. P1.5 implements the retained local-only profile in §18.3 with checksum-locked migrations, exact synthetic seed verification, long-running API/worker/Mock channel, digest-only smoke evidence and loopback Compose; the local Docker stack reached healthy state and passed smoke/restart/smoke, while its first recorded Compose CI green is still pending. The new P1.3/P1.4 live scenarios have not yet produced a recorded PostgreSQL/Redis CI result with 0 skips, so they are implementation evidence rather than accepted task 5.2/5.8 evidence. The ACK assertion is not task 15.4's complete performance report. The first production-hardening foundation now includes a PAF2 keyring/config gate, household-scoped transaction, and runtime-role baseline preflight. This is still not a production composition: official WeChat/status lookup, real cloud calls, durable model-generation runs, RLS/grants/role bootstrap, repository-wide scoped-transaction migration, managed KMS/re-encryption/fingerprint migration, live production-role negative tests, network-partition/backup recovery, and pediatric sign-off remain absent. The earlier Python prototype is an unsupported historical artifact: it is not an architecture, contract, product-behavior, or test-oracle input; it is not connected to this slice and must not process real family data. Current requirement-level evidence and remaining gaps are tracked in `../../../docs/implementation-traceability.md`.
+Implementation status (2026-08-20): development now follows the TypeScript modular-monorepo design below. The executable end-to-end slice remains intentionally limited to synthetic data and a mock text channel. P1.2 extends the P1.1 durable path with migration `0008`, bounded service-wide publisher/reconciliation, explicit retained-job states, audited three-phase queue repair, cancellable PostgreSQL transactions, and bounded delivery finalization. PR #4 [CI run 31995209811](https://github.com/wenbapingsi/parenting-assistant/actions/runs/31995209811) passed commit `48242e8` against PostgreSQL/pgvector and Redis services with 53 test files, 541 tests, and 0 skips; the eight recovery scenarios, persistent loop, outbox repair, PostgreSQL cancellation, and queue live tests all executed. P1.3 now implements the separate development-only persistent-synthetic composition described in §18.2, including real HTTP, API/worker `SIGKILL` and restart, an independently surviving loopback sink, duplicate suppression, `send_uncertain` no-resend behavior, and child-log disclosure scanning. P1.4 adds migration `0009` service-only webhook rejection aggregates, commit-before-401/409 behavior with fixed 503 on recorder failure/one-second timeout, Redis-independent API webhook/readiness, and a no-worker 5-warmup/25-sample nearest-rank ACK p95 assertion below 1000ms. P1.5 implements the retained local-only profile in §18.3 with checksum-locked migrations, exact synthetic seed verification, long-running API/worker/Mock channel, digest-only smoke evidence and loopback Compose; the local Docker stack reached healthy state and passed smoke/restart/smoke, while its first recorded Compose CI green is still pending. On 2026-08-24 the local Docker PostgreSQL/Redis full gate executed 81 test files and 854 tests with 0 skips, including all four P1.3/P1.4 live scenarios. The branch still lacks a corresponding recorded CI run, so this is local evidence rather than accepted task 5.2/5.8 evidence. The ACK assertion is not task 15.4's complete performance report. The first production-hardening foundation now includes a PAF2 keyring/config gate, household-scoped transaction, and runtime-role baseline preflight. This is still not a production composition: official WeChat/status lookup, accepted real-provider cloud evidence or a default model-generation composition, authorized retrieval/context assembly, RLS/grants/role bootstrap, repository-wide scoped-transaction migration, managed KMS/re-encryption/fingerprint migration, live production-role negative tests, network-partition/backup recovery, and pediatric sign-off remain absent. The earlier Python prototype is an unsupported historical artifact: it is not an architecture, contract, product-behavior, or test-oracle input; it is not connected to this slice and must not process real family data. Current requirement-level evidence and remaining gaps are tracked in `../../../docs/implementation-traceability.md`.
+
+Implementation update (2026-08-24): expand migration `0010` now installs an inactive 30-policy RLS
+matrix and validates two historical composite foreign keys. Several household-known repositories now
+require scoped transactions. In the earlier status paragraph, “RLS absent” therefore means active
+`ENABLE/FORCE` enforcement, grants, roles, and production role tests remain absent; the policy
+definitions themselves now exist but confer no isolation until the later enforce checkpoint.
+
+Synthetic-generation update (2026-08-24): expand migration `0011` and the generation repository now
+provide durable run/attempt/source state, encrypted minimum request/response content, an ID-only
+generation outbox, lease fencing, bounded retries, atomic reply/receipt/finalization, and
+`calling`-expiry recovery to `call_uncertain` without a blind provider retry. A code-pinned OpenAI
+Responses adapter and worker boundary are implemented only for one reviewed public synthetic fixture.
+They are not composed into an API or default worker and have no real key, call, live quota, or cloud
+evidence. Static readiness remains false for OpenAI in development and production.
+
+OpenAI fixed-synthetic cloud-smoke update (2026-08-25): §18.4 now defines a separate test-only,
+no-database/no-channel runner and protected manual workflow. Each Environment approval creates a new
+one-call campaign bound to commit/run/attempt/kill epoch. The private repository currently lacks the
+required branch/Environment protections, so live execution is blocked; public visibility is not an
+allowed workaround. This runner does not compose or validate the durable `0011` path.
 
 The implementation has four unusual constraints:
 
@@ -351,6 +371,25 @@ Each result records provider, model/version, region, latency, token/usage metada
 
 ASR and OCR are explicitly buy/integrate rather than build capabilities for this MVP. Production transcription and image recognition SHALL use mature cloud services selected through the P0 provider matrix. Alibaba Cloud Intelligent Speech Interaction and Alibaba Cloud OCR are the preferred first adapters when their region, retention, contract, cost, and synthetic quality gates pass; selection remains configuration-driven and vendor-replaceable. The product owns safe media handling, normalization, minimum-necessary disclosure, adapter contracts, validation, confidence handling, audit, retry classification, and fallback; it does not own recognition-model training, serving, or optimization. Local PDF/DOCX native-text parsing is still allowed because it is deterministic document parsing rather than an OCR engine.
 
+Implementation checkpoint (2026-08-24): the first non-Mock generation candidate uses OpenAI
+Responses only. Its approval snapshot is code-owned and exact:
+`gpt-5.4-mini-2026-03-17`, provider `openai-responses`, policy
+`openai-responses-synthetic-only-v1`, region label `openai-default`, and retention label
+`provider_default`. The labels describe the checked adapter selection; they do not prove endpoint
+location, data residency, or a retention contract. The adapter requires `classification: synthetic`,
+strict JSON-schema output, `store: false`, no tools or streaming, bounded request/response bodies,
+AbortSignal/deadline handling, and sanitized fixed failures. It rejects other models and
+family-sensitive data before network access.
+
+This candidate cannot be activated by adding an API key. Both the transaction-only scheduler and the
+call handler require the same exact code-reviewed public synthetic fixture, and the handler rechecks
+the provider descriptor against the code constants. The output is restricted to advisory answer
+fields with no citations or mutations, then rendered, reclassified through local `evaluateSafety`
+with `healthAnswersEnabled: false`, and checked by the post-generation validator. There is no
+product runtime entrypoint, fallback provider, or default composition. The independent §18.4
+live-key profile accepts the same fixed fixture only and cannot be activated by API/worker startup;
+tasks 7.2 and 7.7 therefore remain incomplete.
+
 ### 15. Security and privacy architecture
 
 - TLS for all production traffic and private network paths where supported.
@@ -366,7 +405,7 @@ ASR and OCR are explicitly buy/integrate rather than build capabilities for this
 
 The implementation must maintain a data inventory mapping each field to classification, purpose, retention, visibility, encryption, provider exposure, and deletion behavior.
 
-Implementation checkpoint (2026-08-20): the field-protection port now has a versioned PAF2 keyring.
+Implementation checkpoints (2026-08-20 through 2026-08-24): the field-protection port now has a versioned PAF2 keyring.
 Each new envelope authenticates its serialized key ID and resolves exactly that ID; a PAF1 envelope
 can use only one explicitly configured legacy key. Deterministic fingerprints use one separately
 named stable key and do not search prior keys. Production static readiness requires the strict
@@ -375,11 +414,27 @@ also provides a household-scoped transaction that sets transaction-local `app.ho
 caller SQL, plus a fail-closed preflight that rejects privileged, owner-equivalent, or schema-creating
 runtime identities.
 
-This checkpoint does not enable or force PostgreSQL RLS, create roles, grant table privileges,
-separate runtime pools, or move repositories onto the scoped transaction. It does not integrate a
-managed KMS/secret manager, re-encrypt stored envelopes, authorize old-key removal, migrate
-fingerprints, or complete critical-health-field coverage. The policy/grant matrix, external role
-bootstrap, repository migration, and live cross-household negative suite under actual non-owner
+Expand migration `0010` validates the two historical message/member composite foreign keys and
+installs a canonical null-default-deny household helper plus 30 current-duty policies covering 22
+tenant and three service/global tables. Household-known consumer, failure, deterministic reply, and
+bound delivery repositories now require the scoped transaction port; governance and bound ingress
+set one scope and re-read tenant authority after a minimal locator step.
+
+Expand migration `0011` adds three household-scoped generation tables and three more fixed-duty
+policies. The run stores protected request/successful-response content, authority coordinates,
+attempt budget, and lease/terminal state. Attempts retain only allowlisted provider/model/version,
+region/retention labels, usage/latency/cost metrics, and fixed error codes; the source manifest is
+payload-free. Scheduling and the ID-only outbox event commit together. The provider call is outside
+database transactions; successful or fallback reply, generation terminal state, and consumer receipt
+commit together under a lease fence. Expired calls become `call_uncertain` and receive the fixed
+fallback without another call.
+
+These checkpoints do not enable or force PostgreSQL RLS, create roles, grant table privileges, or
+separate runtime pools. Mixed global locators and service-wide maintenance still need separately
+credentialed minimum-projection functions/pools, and remaining repositories are not fully migrated.
+It does not integrate a managed KMS/secret manager, re-encrypt stored envelopes, authorize old-key
+removal, migrate fingerprints, or complete critical-health-field coverage. External role bootstrap,
+exact ACLs, final RLS enforcement, and the live cross-household negative suite under actual non-owner
 production roles must be reviewed and implemented separately. Therefore this checkpoint does not
 complete any 14.x/15.x release task and does not permit real family data.
 
@@ -573,6 +628,68 @@ second smoke SHALL execute in CI before it can be marked done. Passing that job 
 persistent Web UI, official WeChat, production roles/RLS/grants, managed key custody/re-encryption,
 fingerprint migration, backup/restore, network partitions, real providers, pediatric approval or
 real-family readiness.
+
+### 18.4 Isolate the OpenAI fixed-synthetic cloud smoke as one approved call campaign
+
+The first real-provider conformance check SHALL use a fourth, test-only profile that is separate from
+the M0 walkthrough, P1.3/P1.4 persistent acceptance composition, P1.5 retained stack, `0011` durable
+generation worker, and every API/production entrypoint. It SHALL have no database, Redis, queue,
+channel, object store, listener, household coordinate, user input, or arbitrary prompt source. It MAY
+construct only the code-reviewed public fixture and exact OpenAI Responses contract pinned to
+`gpt-5.4-mini-2026-03-17`.
+
+The only live entry SHALL be a manual `workflow_dispatch` deploying to a protected
+`openai-synthetic-smoke` GitHub Environment. One Environment human approval defines one new campaign
+with a maximum of one network request. Campaign authority SHALL be bound to the expected repository,
+protected `main`, the exact commit SHA, GitHub run ID, `GITHUB_RUN_ATTEMPT=1`, and a reviewed positive
+kill epoch. A GitHub Actions rerun SHALL fail before network access. A timeout, cancellation, runner
+failure, or missing receipt after fetch begins SHALL consume the campaign and be treated as an
+uncertain upstream effect; it SHALL NOT trigger an automatic or same-campaign retry. A new request
+requires a new dispatch and a new human approval and is explicitly a different campaign, so this
+profile claims per-campaign one-call authorization rather than cross-campaign exactly-once behavior.
+
+The profile SHALL require a dedicated, non-admin OpenAI Project/service-account key. The secret SHALL
+be injected only into the final live step; checkout, dependency installation, build, repository
+checks, tests, and ordinary PR/push CI SHALL remain secret-free. The protected Environment SHALL
+require a reviewer, disallow self-review, and restrict deployment branches. Before approval, the
+reviewer SHALL attest that the Project has the exact-model allowlist, hosted tools disabled, low
+request/token rate limits, spend alert, and hard spend limit. Project/Organization retention SHALL
+remain explicitly recorded as unreviewed for family data. Neither the attestation, API key,
+`openai-default/provider_default` labels, nor request `store: false` approves endpoint residency,
+retention, or sensitive input.
+
+The fixed request SHALL use strict `AdvisoryGenerationOutput`, `store: false`, no streaming or tools,
+fixed instructions/context/schema versions, bounded serialized bytes, at most 256 output tokens, a
+30-second deadline, and a code-owned per-campaign cost ceiling. The provider transport SHALL have no
+automatic retry. Success SHALL require exact provider/model/version/attestation metadata, bounded
+usage, strict schema parsing, rendering, local `evaluateSafety` with
+`healthAnswersEnabled: false`, and the post-generation validator. Refusal, incomplete output,
+invalid schema, budget overrun, safety rejection, timeout, cancellation, or uncertain result SHALL
+fail with a fixed body-free code.
+
+Evidence SHALL bind commit, run, attempt, and kill epoch to the fixed fixture ID/provenance/review
+date/SHA-256, serialized request-body digest/byte count, and a full request-contract SHA-256. It SHALL
+also record one request, one network call, zero skips, exact model/policy/price-book IDs, integer
+token/cost metrics, latency, a hashed upstream request ID, and strict-output/local-safety success. It
+SHALL never retain the API key, Authorization header, fixture/instructions/generated text, raw
+request/response JSON, unhashed upstream ID, household/channel identity, or free-text provider error.
+A disclosure scan, Environment review record, and Project-control attestation are part of the
+evidence gate; implementation or injected-fetch tests alone are insufficient.
+
+- **WHEN** an approved protected-main dispatch has attempt 1, an armed current kill epoch, the exact
+  project-control attestation, and the dedicated secret, **THEN** it MAY make exactly one fixed
+  synthetic request and emit only the allowlisted body-free evidence.
+- **WHEN** the run is a rerun, the profile is invoked locally/through PR or push, any free input or
+  unrelated dependency/credential is present, family-data approval is asserted, or a fixed
+  coordinate differs, **THEN** it fails before network access.
+- **WHEN** the network outcome is failed, cancelled, timed out, or uncertain, **THEN** the campaign
+  ends without retry; a later call requires a separately approved new campaign.
+
+Even a recorded green campaign proves only the fixed-synthetic OpenAI adapter contract. It does not
+exercise `0011`, create a default generation composition, approve real family data, enable or enforce
+RLS, validate official WeChat, satisfy pediatric review, or complete tasks 6.8, 7.2, 7.7, 14.1,
+14.3, or any incomplete 15.x task. Operational details and evidence fields are defined in
+`../../../docs/runbooks/openai-synthetic-cloud-smoke.md`.
 
 ### 19. Deployment topology
 

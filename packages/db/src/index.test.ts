@@ -10,11 +10,16 @@ import {
   DatabaseTransactionQueryFailedError,
   MembershipRepository,
   InvalidHouseholdTransactionScopeError,
+  InvalidMemberTransactionScopeError,
   MissingHouseholdScopeError,
+  PgIsolatedPrincipalTransactionPort,
   PgTransactionPort,
   type Queryable,
   requireHouseholdScope,
+  setHouseholdScopeInTransaction,
   withHouseholdTransaction,
+  withIsolatedPrincipalTransaction,
+  withPrincipalTransaction,
   withTransaction,
   createPool,
 } from './index.js';
@@ -447,6 +452,22 @@ describe('household transaction scope', () => {
   const householdId = '00000000-0000-7000-8000-000000000001';
   const scopeSql = `SELECT set_config('app.household_id', $1, true)`;
 
+  it('supports a mixed service locator establishing one validated tenant scope', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [], rowCount: 1 });
+    const transaction = { query } as Queryable;
+
+    await expect(setHouseholdScopeInTransaction(transaction, householdId)).resolves.toBe(
+      householdId,
+    );
+    expect(query).toHaveBeenCalledWith(scopeSql, [householdId]);
+
+    query.mockClear();
+    await expect(
+      setHouseholdScopeInTransaction(transaction, '00000000-0000-4000-8000-000000000001'),
+    ).rejects.toEqual(new InvalidHouseholdTransactionScopeError());
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it('sets a parameterized transaction-local scope before exposing the queryable', async () => {
     const release = vi.fn();
     const query = vi.fn(async (sql: string, values?: readonly unknown[]) => {
@@ -623,5 +644,353 @@ describe('household transaction scope', () => {
     expect(observedScopes).toEqual([householdId, undefined, rolledBackHousehold, undefined]);
     expect(connect).toHaveBeenCalledTimes(4);
     expect(release).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('principal transaction scope', () => {
+  const householdId = '00000000-0000-7000-8000-000000000001';
+  const memberId = '00000000-0000-7000-8000-000000000011';
+  const householdScopeSql = `SELECT set_config('app.household_id', $1, true)`;
+  const memberScopeSql = `SELECT set_config('app.member_id', $1, true)`;
+
+  it('sets both parameterized scopes before business SQL and revokes the callback capability', async () => {
+    const release = vi.fn();
+    const query = vi.fn(async (sql: string, values?: readonly unknown[]) => {
+      void values;
+      return { command: sql, rows: [], rowCount: null };
+    });
+    const client = { query, release } as unknown as PoolClient;
+    const pool = { connect: vi.fn().mockResolvedValue(client) } as unknown as Pool;
+    let escaped: Queryable | undefined;
+
+    await expect(
+      new PgTransactionPort(pool).withPrincipalTransaction(
+        { householdId, memberId },
+        async (transaction) => {
+          escaped = transaction;
+          await transaction.query('SELECT principal_business_operation($1)', ['safe-value']);
+          return 'principal-scoped';
+        },
+      ),
+    ).resolves.toBe('principal-scoped');
+
+    expect(query.mock.calls).toEqual([
+      ['BEGIN', undefined],
+      [householdScopeSql, [householdId]],
+      [memberScopeSql, [memberId]],
+      ['SELECT principal_business_operation($1)', ['safe-value']],
+      ['COMMIT'],
+    ]);
+    await expect(escaped?.query('SELECT escaped_principal_query()')).rejects.toEqual(
+      new DatabaseTransactionCapabilityClosedError(),
+    );
+    expect(release).toHaveBeenCalledWith(undefined);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['whitespace', '   '],
+    ['malformed', 'not-a-member-id'],
+    ['uppercase', '00000000-0000-7000-8000-00000000000A'],
+    ['UUIDv4', '00000000-0000-4000-8000-000000000011'],
+  ])(
+    'rejects a %s member scope without acquiring a connection or echoing it',
+    async (_case, id) => {
+      const connect = vi.fn();
+      const operation = vi.fn();
+      const pool = { connect } as unknown as Pool;
+
+      const failure = await withPrincipalTransaction(
+        pool,
+        { householdId, memberId: id },
+        operation,
+      ).catch((error: unknown) => error);
+
+      expect(failure).toEqual(new InvalidMemberTransactionScopeError());
+      expect((failure as InvalidMemberTransactionScopeError).code).toBe(
+        'MEMBER_TRANSACTION_SCOPE_INVALID',
+      );
+      if (id !== '') expect((failure as Error).message).not.toContain(id);
+      expect(connect).not.toHaveBeenCalled();
+      expect(operation).not.toHaveBeenCalled();
+    },
+  );
+
+  it('validates household scope before acquiring a connection', async () => {
+    const connect = vi.fn();
+    const operation = vi.fn();
+    const pool = { connect } as unknown as Pool;
+
+    await expect(
+      withPrincipalTransaction(pool, { householdId: 'not-a-household-id', memberId }, operation),
+    ).rejects.toEqual(new InvalidHouseholdTransactionScopeError());
+    expect(connect).not.toHaveBeenCalled();
+    expect(operation).not.toHaveBeenCalled();
+  });
+
+  it('rolls back and never invokes business code when the second scope setup fails', async () => {
+    const scopeError = new Error('member scope setup failed');
+    const release = vi.fn();
+    const query = vi.fn(async (sql: string) => {
+      if (sql === memberScopeSql) throw scopeError;
+      return { command: sql, rows: [], rowCount: null };
+    });
+    const client = { query, release } as unknown as PoolClient;
+    const pool = { connect: vi.fn().mockResolvedValue(client) } as unknown as Pool;
+    const operation = vi.fn();
+
+    await expect(withPrincipalTransaction(pool, { householdId, memberId }, operation)).rejects.toBe(
+      scopeError,
+    );
+    expect(query.mock.calls).toEqual([
+      ['BEGIN', undefined],
+      [householdScopeSql, [householdId]],
+      [memberScopeSql, [memberId]],
+      ['ROLLBACK', undefined],
+    ]);
+    expect(operation).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledWith(undefined);
+  });
+
+  it('does not invoke business code when cancellation wins after both scope queries settle', async () => {
+    const abortReason = new Error('cancelled after principal scope settled');
+    const controller = new AbortController();
+    const poolEvents = new EventEmitter();
+    const release = vi.fn((error?: Error) => {
+      if (error !== undefined) queueMicrotask(() => poolEvents.emit('remove', client));
+    });
+    const query = vi.fn((sql: string) => {
+      if (sql === memberScopeSql) {
+        return new Promise<{ command: string; rows: never[]; rowCount: null }>((resolve) => {
+          resolve({ command: sql, rows: [], rowCount: null });
+          queueMicrotask(() => controller.abort(abortReason));
+        });
+      }
+      return Promise.resolve({ command: sql, rows: [], rowCount: null });
+    });
+    const client = { query, release } as unknown as PoolClient;
+    const pool = Object.assign(poolEvents, {
+      connect: vi.fn().mockResolvedValue(client),
+    }) as unknown as Pool;
+    const operation = vi.fn();
+
+    await expect(
+      withPrincipalTransaction(pool, { householdId, memberId }, operation, {
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(abortReason);
+
+    expect(operation).not.toHaveBeenCalled();
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      'BEGIN',
+      householdScopeSql,
+      memberScopeSql,
+    ]);
+    expect(release).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('revokes an escaped principal capability when active callback SQL is aborted', async () => {
+    const abortReason = new Error('cancelled active principal SQL');
+    const controller = new AbortController();
+    const poolEvents = new EventEmitter();
+    let markQueryStarted: (() => void) | undefined;
+    const queryStarted = new Promise<void>((resolve) => {
+      markQueryStarted = resolve;
+    });
+    const release = vi.fn((error?: Error) => {
+      if (error !== undefined) queueMicrotask(() => poolEvents.emit('remove', client));
+    });
+    const query = vi.fn((sql: string) => {
+      if (sql === 'SELECT waiting_principal_query()') {
+        markQueryStarted?.();
+        return new Promise(() => undefined);
+      }
+      return Promise.resolve({ command: sql, rows: [], rowCount: null });
+    });
+    const client = { query, release } as unknown as PoolClient;
+    const pool = Object.assign(poolEvents, {
+      connect: vi.fn().mockResolvedValue(client),
+    }) as unknown as Pool;
+    let escaped: Queryable | undefined;
+    const pending = withPrincipalTransaction(
+      pool,
+      { householdId, memberId },
+      async (transaction) => {
+        escaped = transaction;
+        return await transaction.query('SELECT waiting_principal_query()');
+      },
+      { signal: controller.signal },
+    );
+
+    await queryStarted;
+    const rejection = expect(pending).rejects.toBe(abortReason);
+    controller.abort(abortReason);
+    await rejection;
+    await expect(escaped?.query('SELECT escaped_after_principal_abort()')).rejects.toEqual(
+      new DatabaseTransactionCapabilityClosedError(),
+    );
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      'BEGIN',
+      householdScopeSql,
+      memberScopeSql,
+      'SELECT waiting_principal_query()',
+    ]);
+    expect(release).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('does not carry either principal setting into later pooled transactions', async () => {
+    let householdScope: string | undefined;
+    let memberScope: string | undefined;
+    const observedScopes: Array<readonly [string | undefined, string | undefined]> = [];
+    const release = vi.fn();
+    const query = vi.fn(async (sql: string, values?: readonly unknown[]) => {
+      if (sql === householdScopeSql) householdScope = values?.[0] as string | undefined;
+      if (sql === memberScopeSql) memberScope = values?.[0] as string | undefined;
+      if (sql === 'SELECT observed_principal_scope()') {
+        observedScopes.push([householdScope, memberScope]);
+      }
+      if (sql === 'COMMIT' || sql === 'ROLLBACK') {
+        householdScope = undefined;
+        memberScope = undefined;
+      }
+      return { command: sql, rows: [], rowCount: null };
+    });
+    const client = { query, release } as unknown as PoolClient;
+    const connect = vi.fn().mockResolvedValue(client);
+    const transactions = new PgTransactionPort({ connect } as unknown as Pool);
+
+    await transactions.withPrincipalTransaction({ householdId, memberId }, async (transaction) => {
+      await transaction.query('SELECT observed_principal_scope()');
+    });
+    await transactions.withTransaction(async (transaction) => {
+      await transaction.query('SELECT observed_principal_scope()');
+    });
+
+    const secondPrincipal = {
+      householdId: '00000000-0000-7000-8000-000000000002',
+      memberId: '00000000-0000-7000-8000-000000000012',
+    } as const;
+    await expect(
+      transactions.withPrincipalTransaction(secondPrincipal, async (transaction) => {
+        await transaction.query('SELECT observed_principal_scope()');
+        throw new Error('force principal rollback');
+      }),
+    ).rejects.toThrow('force principal rollback');
+    await transactions.withTransaction(async (transaction) => {
+      await transaction.query('SELECT observed_principal_scope()');
+    });
+
+    expect(observedScopes).toEqual([
+      [householdId, memberId],
+      [undefined, undefined],
+      [secondPrincipal.householdId, secondPrincipal.memberId],
+      [undefined, undefined],
+    ]);
+    expect(connect).toHaveBeenCalledTimes(4);
+    expect(release).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('isolated principal transaction scope', () => {
+  const householdId = '00000000-0000-7000-8000-000000000001';
+  const memberId = '00000000-0000-7000-8000-000000000011';
+  const householdScopeSql = `SELECT set_config('app.household_id', $1, true)`;
+  const memberScopeSql = `SELECT set_config('app.member_id', $1, true)`;
+
+  it('commits scoped business work before destroying the one-shot connection', async () => {
+    const events: string[] = [];
+    const release = vi.fn(() => {
+      events.push('RELEASE');
+    });
+    const query = vi.fn(async (sql: string, values?: readonly unknown[]) => {
+      void values;
+      events.push(sql);
+      return { command: sql, rows: [], rowCount: null };
+    });
+    const client = { query, release } as unknown as PoolClient;
+    const pool = { connect: vi.fn().mockResolvedValue(client) } as unknown as Pool;
+    const transactions = new PgIsolatedPrincipalTransactionPort(pool);
+
+    await expect(
+      transactions.withPrincipalTransaction({ householdId, memberId }, async (transaction) => {
+        await transaction.query('SELECT isolated_principal_business()');
+        return 'committed';
+      }),
+    ).resolves.toBe('committed');
+
+    expect(transactions.connectionDisposition).toBe('destroy');
+    expect(query.mock.calls).toEqual([
+      ['BEGIN', undefined],
+      [householdScopeSql, [householdId]],
+      [memberScopeSql, [memberId]],
+      ['SELECT isolated_principal_business()', undefined],
+      ['COMMIT'],
+    ]);
+    expect(events).toEqual([
+      'BEGIN',
+      householdScopeSql,
+      memberScopeSql,
+      'SELECT isolated_principal_business()',
+      'COMMIT',
+      'RELEASE',
+    ]);
+    expect(release).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('rolls back failed business work before destroying the one-shot connection', async () => {
+    const operationError = new Error('isolated principal operation failed');
+    const events: string[] = [];
+    const release = vi.fn(() => {
+      events.push('RELEASE');
+    });
+    const query = vi.fn(async (sql: string, values?: readonly unknown[]) => {
+      void values;
+      events.push(sql);
+      return { command: sql, rows: [], rowCount: null };
+    });
+    const client = { query, release } as unknown as PoolClient;
+    const pool = { connect: vi.fn().mockResolvedValue(client) } as unknown as Pool;
+
+    await expect(
+      withIsolatedPrincipalTransaction(pool, { householdId, memberId }, async (transaction) => {
+        await transaction.query('SELECT isolated_principal_failure()');
+        throw operationError;
+      }),
+    ).rejects.toBe(operationError);
+
+    expect(query.mock.calls).toEqual([
+      ['BEGIN', undefined],
+      [householdScopeSql, [householdId]],
+      [memberScopeSql, [memberId]],
+      ['SELECT isolated_principal_failure()', undefined],
+      ['ROLLBACK', undefined],
+    ]);
+    expect(events).toEqual([
+      'BEGIN',
+      householdScopeSql,
+      memberScopeSql,
+      'SELECT isolated_principal_failure()',
+      'ROLLBACK',
+      'RELEASE',
+    ]);
+    expect(release).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('rejects an invalid principal before acquiring a connection', async () => {
+    const connect = vi.fn();
+    const operation = vi.fn();
+    const pool = { connect } as unknown as Pool;
+
+    await expect(
+      withIsolatedPrincipalTransaction(
+        pool,
+        { householdId, memberId: 'not-a-member-id' },
+        operation,
+      ),
+    ).rejects.toEqual(new InvalidMemberTransactionScopeError());
+    expect(connect).not.toHaveBeenCalled();
+    expect(operation).not.toHaveBeenCalled();
   });
 });

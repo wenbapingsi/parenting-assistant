@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-08-25
+goal: Prepare a permanently fail-closed preflight control plane for a future
+  one-household local real-text pilot without accepting family data

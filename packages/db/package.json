@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./local-pilot-purge": {
+      "types": "./dist/local-pilot-purge.d.ts",
+      "default": "./dist/local-pilot-purge.js"
     }
   },
   "scripts": {
