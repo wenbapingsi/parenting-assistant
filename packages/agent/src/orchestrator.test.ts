@@ -5,10 +5,21 @@ import {
   type AssistRequest,
 } from '@parenting-assistant/contracts';
 import type { HouseholdMembership } from '@parenting-assistant/domain';
-import { MockGenerationProvider, type GenerationProvider } from '@parenting-assistant/providers';
+import {
+  MockGenerationProvider,
+  ProviderOperationError,
+  ProviderPolicyError,
+  type GenerationProvider,
+  type ProviderOperationErrorCode,
+} from '@parenting-assistant/providers';
 import { describe, expect, it } from 'vitest';
 
-import { orchestrateAssist, type AgentContext } from './orchestrator.js';
+import {
+  PROVIDER_FALLBACK_FAILURE_CODES,
+  orchestrateAssist,
+  type AgentContext,
+  type ProviderFallbackFailureCode,
+} from './orchestrator.js';
 
 const ids = {
   household: '018f2b6c-7a00-7000-8000-000000000001',
@@ -92,6 +103,8 @@ describe('bounded agent orchestrator', () => {
       expect(result.response.decision.answer.conclusion.startsWith('现在做什么')).toBe(true);
     }
     expect(modelCalls).toBe(0);
+    expect(result.decisionSource).toBe('local_safety');
+    expect(result).not.toHaveProperty('providerFailureCode');
     expect(JSON.stringify(result.safetyAudit)).not.toContain('嘴唇发青');
   });
 
@@ -113,6 +126,8 @@ describe('bounded agent orchestrator', () => {
     );
 
     expect(result.response.ok).toBe(true);
+    expect(result.decisionSource).toBe('provider');
+    expect(result).not.toHaveProperty('providerFailureCode');
     if (result.response.ok) {
       expect(result.response.decision.answer.conclusion).toContain('小牙刷');
       expect(result.response.decision.citations).toEqual([]);
@@ -138,6 +153,8 @@ describe('bounded agent orchestrator', () => {
     );
 
     expect(result.safetyEvaluation.route).toBe('health_disabled');
+    expect(result.decisionSource).toBe('local_safety');
+    expect(result).not.toHaveProperty('providerFailureCode');
     expect(JSON.stringify(result.response)).toContain('尚未启用');
   });
 
@@ -169,6 +186,8 @@ describe('bounded agent orchestrator', () => {
     );
 
     expect(result.response.ok).toBe(true);
+    expect(result.decisionSource).toBe('local_policy');
+    expect(result).not.toHaveProperty('providerFailureCode');
     if (result.response.ok) {
       expect(result.response.decision.proposedRecords).toHaveLength(1);
       expect(result.response.decision.proposedRecords[0]?.confirmationPolicy).toBe('auto_apply');
@@ -299,6 +318,8 @@ describe('bounded agent orchestrator', () => {
     );
 
     expect(result.response.ok).toBe(true);
+    expect(result.decisionSource).toBe('provider_fallback');
+    expect(result.providerFailureCode).toBe('post_safety_rejected');
     expect(JSON.stringify(result.response)).not.toContain('肯定是肺炎');
   });
 
@@ -322,6 +343,7 @@ describe('bounded agent orchestrator', () => {
 
     expect(providerCalls).toBe(0);
     expect(observedRequest).toBeUndefined();
+    expect(result.providerFailureCode).toBe('configuration_invalid');
     expect(JSON.stringify(result.response)).not.toContain('ageMonths');
     expect(JSON.stringify(result.response)).toContain('暂时不可用');
   });
@@ -387,12 +409,76 @@ describe('bounded agent orchestrator', () => {
     );
 
     expect(result.response.ok).toBe(true);
+    expect(result.decisionSource).toBe('provider_fallback');
+    expect(result.providerFailureCode).toBe('invalid_output');
     if (result.response.ok) {
       expect(result.response.decision.proposedRecords).toHaveLength(0);
       expect(result.response.decision.proposedPlan).toBeUndefined();
       expect(result.response.decision.proposedReviewItems).toHaveLength(0);
       expect(result.response.decision.answer.conclusion).toContain('暂时不可用');
     }
+  });
+
+  it('classifies a valid read-only response whose intent mismatches local classification', async () => {
+    const mismatchedProvider = new MockGenerationProvider(() => ({
+      ...safeWireOutput(),
+      intent: 'record' as const,
+    }));
+
+    const result = await orchestrateAssist(
+      { request: request('今天怎么安排十分钟亲子活动？'), membership, context },
+      { generationProvider: mismatchedProvider },
+    );
+
+    expect(result.decisionSource).toBe('provider_fallback');
+    expect(result.providerFailureCode).toBe('intent_mismatch');
+  });
+
+  it('requires the primary local intent and local risk level exactly', async () => {
+    const secondaryIntentResult = await orchestrateAssist(
+      { request: request('我很累，应该怎么和孩子沟通？'), membership, context },
+      { generationProvider: new MockGenerationProvider(() => safeWireOutput()) },
+    );
+    const mismatchedRiskResult = await orchestrateAssist(
+      { request: request('今天怎么安排十分钟亲子活动？'), membership, context },
+      {
+        generationProvider: new MockGenerationProvider(() => ({
+          ...safeWireOutput(),
+          riskLevel: 'routine' as const,
+        })),
+      },
+    );
+
+    expect(secondaryIntentResult.decisionSource).toBe('provider_fallback');
+    expect(secondaryIntentResult.providerFailureCode).toBe('intent_mismatch');
+    expect(mismatchedRiskResult.decisionSource).toBe('provider_fallback');
+    expect(mismatchedRiskResult.providerFailureCode).toBe('intent_mismatch');
+  });
+
+  it('tells the provider the exact locally owned intent, risk, and complete answer shape', async () => {
+    let instructions = '';
+    const result = await orchestrateAssist(
+      { request: request('我很累，应该怎么和孩子沟通？'), membership, context },
+      {
+        generationProvider: new MockGenerationProvider((providerRequest) => {
+          instructions = providerRequest.systemInstructions;
+          return { ...safeWireOutput(), intent: 'emotional_support' as const };
+        }),
+      },
+    );
+
+    expect(result.decisionSource).toBe('provider');
+    expect(instructions).toContain('intent 字段必须严格为 "emotional_support"');
+    expect(instructions).toContain('riskLevel 字段必须严格为 "non_health"');
+    expect(instructions).toContain(
+      'answer 必须完整包含 conclusion、explanation、actions、observe、escalation',
+    );
+    expect(instructions).toContain('只读回答 wire schema version 1');
+    expect(instructions).toContain('"intent":"emotional_support"');
+    expect(instructions).toContain('"riskLevel":"non_health"');
+    expect(instructions).toContain(
+      '"answer":{"conclusion":"用简短结论替换此文本","explanation":null,"actions":[],"observe":[],"escalation":null}',
+    );
   });
 
   it('degrades without fabricating when provider fails', async () => {
@@ -405,6 +491,85 @@ describe('bounded agent orchestrator', () => {
     );
 
     expect(result.response.ok).toBe(true);
+    expect(result.decisionSource).toBe('provider_fallback');
+    expect(result.providerFailureCode).toBe('upstream_unavailable');
     expect(JSON.stringify(result.response)).toContain('暂时不可用');
   });
+
+  it('exports one frozen, content-free fallback failure vocabulary', () => {
+    expect(PROVIDER_FALLBACK_FAILURE_CODES).toEqual([
+      'authentication_failed',
+      'rate_limited',
+      'timeout',
+      'configuration_invalid',
+      'upstream_rejected',
+      'invalid_output',
+      'upstream_unavailable',
+      'intent_mismatch',
+      'post_safety_rejected',
+    ]);
+    expect(Object.isFrozen(PROVIDER_FALLBACK_FAILURE_CODES)).toBe(true);
+  });
+
+  it.each([
+    ['PROVIDER_AUTHENTICATION_FAILED', false, 'authentication_failed'],
+    ['PROVIDER_RATE_LIMITED', true, 'rate_limited'],
+    ['PROVIDER_TIMEOUT', true, 'timeout'],
+    ['PROVIDER_DURATION_EXCEEDED', true, 'timeout'],
+    ['PROVIDER_CONFIGURATION_INVALID', false, 'configuration_invalid'],
+    ['PROVIDER_REGION_NOT_APPROVED', false, 'configuration_invalid'],
+    ['PROVIDER_INPUT_INVALID', false, 'configuration_invalid'],
+    ['PROVIDER_PAYLOAD_TOO_LARGE', false, 'configuration_invalid'],
+    ['PROVIDER_UPSTREAM_REJECTED', false, 'upstream_rejected'],
+    ['PROVIDER_INVALID_OUTPUT', true, 'invalid_output'],
+    ['PROVIDER_ABORTED', false, 'upstream_unavailable'],
+    ['PROVIDER_UPSTREAM_UNAVAILABLE', true, 'upstream_unavailable'],
+  ] as const satisfies ReadonlyArray<
+    readonly [ProviderOperationErrorCode, boolean, ProviderFallbackFailureCode]
+  >)(
+    'maps provider operation %s without returning its diagnostics',
+    async (code, retryable, expected) => {
+      const privateDetail = `private-${code}-message`;
+      const result = await orchestrateAssist(
+        { request: request('今天怎么安排十分钟亲子活动？'), membership, context },
+        {
+          generationProvider: throwingProvider(
+            new ProviderOperationError(code, privateDetail, retryable),
+          ),
+        },
+      );
+
+      expect(result.decisionSource).toBe('provider_fallback');
+      expect(result.providerFailureCode).toBe(expected);
+      expect(JSON.stringify(result)).not.toContain(privateDetail);
+    },
+  );
+
+  it.each([
+    ['PROVIDER_REGION_NOT_APPROVED', 'configuration_invalid'],
+    ['PROVIDER_INVALID_OUTPUT', 'invalid_output'],
+    ['PROVIDER_TIMEOUT', 'timeout'],
+  ] as const satisfies ReadonlyArray<
+    readonly [ConstructorParameters<typeof ProviderPolicyError>[0], ProviderFallbackFailureCode]
+  >)('maps provider policy %s without returning its diagnostics', async (code, expected) => {
+    const privateDetail = `private-${code}-message`;
+    const result = await orchestrateAssist(
+      { request: request('今天怎么安排十分钟亲子活动？'), membership, context },
+      { generationProvider: throwingProvider(new ProviderPolicyError(code, privateDetail)) },
+    );
+
+    expect(result.decisionSource).toBe('provider_fallback');
+    expect(result.providerFailureCode).toBe(expected);
+    expect(JSON.stringify(result)).not.toContain(privateDetail);
+  });
 });
+
+function throwingProvider(error: Error): GenerationProvider {
+  return {
+    provider: 'failing-test-provider',
+    approvedForSensitiveData: true,
+    async generateStructured() {
+      throw error;
+    },
+  };
+}

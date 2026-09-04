@@ -60,6 +60,7 @@ export type LocalPilotPurgeFenceMigrations = readonly [
   LocalPilotPurgeFenceMigration,
   LocalPilotPurgeFenceMigration,
   LocalPilotPurgeFenceMigration,
+  LocalPilotPurgeFenceMigration,
 ];
 
 export type LocalPilotOfflinePurgeFenceInput = Readonly<{
@@ -266,7 +267,7 @@ function normalizeInput(input: unknown): NormalizedInput {
 }
 
 function normalizeMigrations(value: unknown): LocalPilotPurgeFenceMigrations {
-  if (!Array.isArray(value) || value.length !== 3) return fail();
+  if (!Array.isArray(value) || value.length !== 4) return fail();
   const entries = value.map((entry) => {
     const candidate = exactRecord(entry, ['name', 'sha256'] as const);
     return Object.freeze({
@@ -277,27 +278,33 @@ function normalizeMigrations(value: unknown): LocalPilotPurgeFenceMigrations {
   const first = entries[0];
   const second = entries[1];
   const third = entries[2];
+  const fourth = entries[3];
   const expectedFirst = LOCAL_PILOT_MIGRATIONS[0];
   const expectedSecond = LOCAL_PILOT_MIGRATIONS[1];
   const expectedThird = LOCAL_PILOT_MIGRATIONS[2];
+  const expectedFourth = LOCAL_PILOT_MIGRATIONS[3];
   if (
     first === undefined ||
     second === undefined ||
     third === undefined ||
+    fourth === undefined ||
     expectedFirst === undefined ||
     expectedSecond === undefined ||
     expectedThird === undefined ||
+    expectedFourth === undefined ||
     first.name !== expectedFirst.name ||
     first.sha256 !== expectedFirst.sha256 ||
     second.name !== expectedSecond.name ||
     second.sha256 !== expectedSecond.sha256 ||
     third.name !== LOCAL_PILOT_PURGE_FENCE_MIGRATION_NAME ||
     third.name !== expectedThird.name ||
-    third.sha256 !== expectedThird.sha256
+    third.sha256 !== expectedThird.sha256 ||
+    fourth.name !== expectedFourth.name ||
+    fourth.sha256 !== expectedFourth.sha256
   ) {
     return fail();
   }
-  return Object.freeze([first, second, third]);
+  return Object.freeze([first, second, third, fourth]);
 }
 
 function createFence(input: NormalizedInput): LocalPilotOfflinePurgeFence {

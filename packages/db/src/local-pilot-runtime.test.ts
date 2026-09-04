@@ -119,6 +119,7 @@ import {
   LocalPilotRuntimeDatabaseError,
   LocalPilotRuntimeAttestationError,
   NodeAes256GcmKeyringFieldProtector,
+  PgLocalPilotChildProfileRepository,
   PgLocalPilotHouseholdDeletionRepository,
   PgLocalPilotTurnRepository,
 } from './index.js';
@@ -194,6 +195,7 @@ describe('exact local-pilot runtime database bundle', () => {
     expect((pgHarness.clients[0] as FakeClientView).releases[0]).toBeInstanceOf(Error);
     expect(LocalPilotRuntimeDatabaseBundle.isRuntimeInstance(bundle)).toBe(true);
     expect(bundle.turns).toBeInstanceOf(PgLocalPilotTurnRepository);
+    expect(bundle.childProfiles).toBeInstanceOf(PgLocalPilotChildProfileRepository);
     expect('deletions' in bundle).toBe(false);
     expect('pool' in bundle).toBe(false);
     expect('connect' in bundle).toBe(false);

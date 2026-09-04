@@ -6,11 +6,16 @@
 `productionReady=false`，不包含真实微信外发或生产发布授权。
 
 最新的 product-first 切片已在 `packages/local-alpha-core` 接通“任意非医疗文字 → 本地安全检查 →
-获批 `family_sensitive` provider → 严格只读结构化输出 → PAF2 加密私有 turn”的组合级链路，
-并限制为同一成员最近四轮上下文。现已提供 fresh-only 数据库初始化、两份单次 proof、
-`127.0.0.1:3444` HTTPS launcher 和可在一次短会话内连续问答的命令行客户端。可执行步骤见
+获批 `family_sensitive` provider → 严格只读结构化输出 → PAF2 加密私有 turn”的组合级链路。
+现已提供 fresh-only 数据库初始化、`127.0.0.1:3444` 同源 HTTPS Web UI、本地身份快速登录、
+会话恢复，以及 OpenAI、MiniMax、Qwen、GLM、Kimi 的本地配置、合成连接测试与显式选择。两份单次
+proof 仍保留用于高级严格登录测试；快速模式不证明 proof 持有，只适用于受监督的可信单用户机器。
+最新切片还支持夫妻手工保存一个宝宝基本档案草稿，由妻子确认后把昵称、UTC 月龄、兴趣和作息备注
+用于后续新问题；出生日期和未确认草稿不会发送给模型。动态供应商模式暂不发送旧 turn 上下文，避免
+切换后把历史文字隐式交给另一家。PDF、图片、OCR 和批量上传仍未接入。可执行步骤见
 [本地真实文字 Alpha 手册](docs/runbooks/local-real-text-alpha.md)；完整范围与仍未实现的保留、同意撤回、
-删除和 readiness 任务见 [`build-local-real-text-alpha`](openspec/changes/build-local-real-text-alpha/)。
+删除和 readiness 任务见 [`build-local-real-text-alpha`](openspec/changes/build-local-real-text-alpha/)，宝宝
+档案切片见 [`add-local-child-profile-alpha`](openspec/changes/add-local-child-profile-alpha/)。
 
 ## 权威来源
 
@@ -48,7 +53,7 @@ P1.5 新增一个可保留卷的本地合成开发栈：受 checksum 与 session
 
 第一阶段生产加固基础新增 `PAF2` 版本化字段 keyring、production-only keyring 配置门槛、transaction-local household scope 和数据库运行角色 baseline preflight。当前第二阶段 expand checkpoint 又以 `0010` 验证两个历史消息/成员复合外键，并为 22 张 tenant 表和 3 张 service/global 表安装 30 条固定 duty、默认拒绝的 RLS policy；已知 household 的消费、失败、治理、入站、确定性回复和 bound delivery 路径也开始在 tenant SQL 前建立 transaction-local scope。`0010` **没有启用/强制 RLS，也没有创建角色或授权**，所以这些 policy 当前不产生隔离效果。外部 role bootstrap、精确 grants、role-separated pools、受限全局 locator/service worker procedure、剩余 repository 迁移、最终 enforce migration、managed KMS、旧密文重加密、fingerprint migration 与真实 non-owner 角色负向测试都仍未完成，因此默认/生产入口继续禁止真实数据。这不是独立 Alpha 数据库的 RLS 状态。
 
-历史 `PA_LOCAL_REAL_TEXT_PILOT` 是独立的 fail-closed 规划 profile，仍只能运行 preflight，不会开启任何数据入口。它建立的 standalone database contract 现由 exact ordered `0001_local_pilot_rls_contract` + `0002_local_pilot_deletion_stop_use` + `0003_local_pilot_purge_restore` 组成：households、members、login proofs、member-private turns、immutable minimal deletion receipts 与 purge receipts 加 migration ledger，全表 `ENABLE/FORCE RLS`，exact attestation 固定全部 policy/function matrix，以及 migrator/issuer/maintenance/runtime 四套分离 direct 凭据。proof 只保存 keyed JTI fingerprint 与 public claims，并在 household→member authority 锁内保证并发单胜和跨重启防重放。七文件 bundle 包含与 proof/session/PAF2 字节独立的 request-ID key；exact runtime DB bundle 将 canonical DSN 绑定 runtime role 与 host/explicit-port/database，固定 `ssl:false`、session/pool bounds、startup role/catalog attestation 与 one-shot destroy，proof consumption、turns 与 stop-use 只能来自同一 bundle。独立的 `PA_LOCAL_REAL_TEXT_ALPHA` 现在复用该数据库/认证基础，并增加了可执行的 fresh bootstrap、HTTPS launcher 和交互 CLI。历史六个固定 loopback PostgreSQL 17 live 文件通过 18/18，其中原 route→PostgreSQL exact live 文件通过 2/2；删除增强后的七文件 live matrix 另通过 20/20。
+历史 `PA_LOCAL_REAL_TEXT_PILOT` 是独立的 fail-closed 规划 profile，仍只能运行 preflight，不会开启任何数据入口。它建立的 standalone database contract 现由 exact ordered `0001_local_pilot_rls_contract` + `0002_local_pilot_deletion_stop_use` + `0003_local_pilot_purge_restore` + `0004_local_pilot_child_profiles` 组成：households、members、login proofs、member-private turns、encrypted child-profile revisions、immutable minimal deletion receipts 与 purge receipts 加 migration ledger，全表 `ENABLE/FORCE RLS`，exact attestation 固定全部 policy/function matrix，以及 migrator/issuer/maintenance/runtime 四套分离 direct 凭据。proof 只保存 keyed JTI fingerprint 与 public claims，并在 household→member authority 锁内保证并发单胜和跨重启防重放。七文件 bundle 包含与 proof/session/PAF2 字节独立的 request-ID key；exact runtime DB bundle 将 canonical DSN 绑定 runtime role 与 host/explicit-port/database，固定 `ssl:false`、session/pool bounds、startup role/catalog attestation 与 one-shot destroy，proof consumption、turns 与 stop-use 只能来自同一 bundle。独立的 `PA_LOCAL_REAL_TEXT_ALPHA` 现在复用该数据库/认证基础，并增加了可执行的 fresh bootstrap、HTTPS launcher 和交互 CLI。历史六个固定 loopback PostgreSQL 17 live 文件通过 18/18，其中原 route→PostgreSQL exact live 文件通过 2/2；删除增强后的七文件 live matrix 另通过 20/20。
 
 本阶段在该未监听 factory 之外新增了一个**只允许固定公开合成语料**的本地 HTTPS candidate。它以参数为零、坐标全部 code-owned 的 `synthetic-https-index` 启动 TLS 1.3 Fastify listener；Host/Origin/Fetch Metadata、`__Host-` session、CSRF、idempotency、两个固定 synthetic principal、唯一 corpus 和固定本地回复均 fail closed。非 allowlist body 会先被 Fastify 有界接收/解析，再在 session、request-ID、reply policy、字段保护和 PostgreSQL 之前拒绝；不得声称进程从未收到这些字节。固定 HTTPS 路由现还包含 `POST /pilot/v1/household/deletion-requests`：由 PostgreSQL 以成员关系权威判定丈夫权限，成功时在同一事务将 household 设为 `deleting`/`stop_use_epoch=1`、撤销夫妻两个 member，并写入不可变、无正文的最小回执。该 authority fence 使未使用 proof、旧 session 和旧 turn 读写都失效；同一 principal-bound request ID 可在 API 重启后持久重放同一回执。
 
@@ -174,10 +179,15 @@ npm run local:smoke
 持久 Web UI，也不接受自由 smoke 文本；不要把它与上面的内存体验台或 production 部署混为一谈。
 完整操作、安全边界和故障处置见[本地持久合成开发栈手册](docs/runbooks/local-durable-development.md)。
 
-需要进行本机受监督的真实文字测试时，使用独立的 `alpha:bootstrap` → `alpha:start` →
-`alpha:ask` 路径。它使用独立的 `parenting_alpha_v1` 空数据库，不会读写开发用
-`parenting` 数据库。这不是生产系统；启动前必须完成参与者同意和 provider 处理许可确认。
-具体环境值、命令与一次性 proof 规则见
+需要进行本机受监督的真实文字测试时，先执行独立的 `alpha:bootstrap`，再用
+`alpha:doctor` → `alpha:web` 预检并启动浏览器入口；`alpha:ask` 只作为备用 CLI。它使用独立的
+`parenting_alpha_v1` 空数据库，不会读写开发用
+`parenting` 数据库。`alpha:web` 不再要求启动前设置模型 API Key；打开固定 loopback 页面后可直接
+选择丈夫/admin 或妻子身份，丈夫账号可保存、测试并选择 OpenAI、MiniMax、Qwen、GLM 或 Kimi，妻子
+账号可查看非秘密状态。夫妻都可手工保存宝宝基本档案草稿，妻子确认后才会用于后续回答；该入口不
+支持 PDF、图片或 OCR 上传。快速登录只是本机产品测试便利入口，任何能访问本机服务的人或进程都可能选择
+丈夫/admin；它不是生产认证。发送真实文字前仍必须完成参与者同意和所选 provider 处理许可确认。
+具体环境值、命令、快速登录边界与一次性 proof 高级入口见
 [本地真实文字 Alpha 手册](docs/runbooks/local-real-text-alpha.md)。
 
 P1.3/P1.4 持久合成验收不是浏览器体验入口。它要求先构建，再由 live test 自动创建隔离 schema/queue namespace、运行 API-only ACK 场景或启动 API/worker/sink、执行 `SIGKILL`/重启、检查安全聚合、p95、`send_uncertain` 和清理；不要手工把 persistent synthetic 入口接到现有数据。完整命令与证据口径见[验收手册](docs/runbooks/persistent-synthetic-http-restart.md)。

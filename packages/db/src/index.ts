@@ -5,6 +5,21 @@ import { requireHouseholdScope } from './scope.js';
 
 export { MissingHouseholdScopeError, requireHouseholdScope } from './scope.js';
 
+export {
+  LocalPilotChildProfileAuthorityError,
+  LocalPilotChildProfilePersistenceError,
+  LocalPilotChildProfileValidationError,
+  LocalPilotChildProfileVersionConflictError,
+  PgLocalPilotChildProfileRepository,
+  type ConfirmLocalPilotChildProfileDraftInput,
+  type GetLocalPilotChildProfileStateInput,
+  type LocalPilotChildProfile,
+  type LocalPilotChildProfileData,
+  type LocalPilotChildProfileState,
+  type PgLocalPilotChildProfileRepositoryOptions,
+  type SaveLocalPilotChildProfileDraftInput,
+} from './local-pilot-child-profiles.js';
+
 export interface Queryable {
   query<R extends QueryResultRow = QueryResultRow>(
     text: string,

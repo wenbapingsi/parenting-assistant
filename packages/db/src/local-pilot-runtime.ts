@@ -14,6 +14,7 @@ import {
   type LocalPilotDatabaseCoordinates,
   LocalPilotPrincipalTransactionPort,
 } from './local-pilot-database.js';
+import { PgLocalPilotChildProfileRepository } from './local-pilot-child-profiles.js';
 import {
   type LocalPilotHouseholdDeletionResult,
   PgLocalPilotHouseholdDeletionRepository,
@@ -125,6 +126,7 @@ type RuntimeCore = {
 };
 
 type RuntimeBundleState = {
+  readonly childProfiles: PgLocalPilotChildProfileRepository;
   readonly core: RuntimeCore;
   readonly deletions: PgLocalPilotHouseholdDeletionRepository;
   readonly provider: RuntimeProofConnectionProvider;
@@ -152,6 +154,10 @@ export class LocalPilotRuntimeDatabaseBundle {
 
   get turns(): PgLocalPilotTurnRepository {
     return activeBundleState(this).turns;
+  }
+
+  get childProfiles(): PgLocalPilotChildProfileRepository {
+    return activeBundleState(this).childProfiles;
   }
 
   async requestHouseholdDeletion(
@@ -265,9 +271,14 @@ export async function createLocalPilotRuntimeDatabaseBundle(
       fieldProtector: normalized.fieldProtector,
       replyPolicy: bindReplyPolicy(normalized.replyPolicy),
     });
+    const childProfiles = new PgLocalPilotChildProfileRepository({
+      transactionPort: transactions,
+      fieldProtector: normalized.fieldProtector,
+    });
     const deletions = new PgLocalPilotHouseholdDeletionRepository(transactions);
     const bundle = new LocalPilotRuntimeDatabaseBundle(CONSTRUCTION_TOKEN);
     BUNDLE_STATES.set(bundle, {
+      childProfiles,
       core,
       deletions,
       provider,

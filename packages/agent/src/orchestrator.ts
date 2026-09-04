@@ -17,7 +17,11 @@ import {
   type HouseholdMembership,
   type HouseholdPermission,
 } from '@parenting-assistant/domain';
-import { ProviderPolicyError, type GenerationProvider } from '@parenting-assistant/providers';
+import {
+  ProviderOperationError,
+  ProviderPolicyError,
+  type GenerationProvider,
+} from '@parenting-assistant/providers';
 import {
   createSafetyAuditRecord,
   evaluateSafety,
@@ -56,10 +60,34 @@ export type OrchestratorOptions = Readonly<{
   signal?: AbortSignal;
 }>;
 
+export const PROVIDER_FALLBACK_FAILURE_CODES = Object.freeze([
+  'authentication_failed',
+  'rate_limited',
+  'timeout',
+  'configuration_invalid',
+  'upstream_rejected',
+  'invalid_output',
+  'upstream_unavailable',
+  'intent_mismatch',
+  'post_safety_rejected',
+] as const);
+
+export type ProviderFallbackFailureCode = (typeof PROVIDER_FALLBACK_FAILURE_CODES)[number];
+
 export type OrchestratorResult = Readonly<{
   response: AssistResponse;
   safetyEvaluation: SafetyEvaluationResult;
   safetyAudit: SafetyAuditRecord;
+  /**
+   * A content-free product signal describing which bounded path produced the
+   * final decision. It intentionally carries no provider response metadata.
+   */
+  decisionSource: 'local_safety' | 'local_policy' | 'provider' | 'provider_fallback';
+  /**
+   * A fixed, content-free reason for a provider fallback. This is absent for
+   * every non-fallback decision and never contains an upstream error message.
+   */
+  providerFailureCode?: ProviderFallbackFailureCode;
 }>;
 
 function baseDecision(intent: AgentIntent, riskLevel: AgentDecision['riskLevel']): AgentDecision {
@@ -299,13 +327,29 @@ function minimalProviderContext(context: AgentContext): Readonly<Record<string, 
   };
 }
 
-function providerInstructions(): string {
+function providerInstructions(intent: AgentIntent, riskLevel: AgentDecision['riskLevel']): string {
+  const outputShapeExample = JSON.stringify({
+    schemaVersion: '1',
+    intent,
+    riskLevel,
+    answer: {
+      conclusion: '用简短结论替换此文本',
+      explanation: null,
+      actions: [],
+      observe: [],
+      escalation: null,
+    },
+  });
   return [
     '你是私人家庭育儿助手。先给结论，再给简短解释、行动和观察点。',
     '不得诊断、开处方、调整处方或计算个性化药物剂量。',
     '只使用给定上下文；不得引用不在 allowedSourceIds 中的来源。',
     '不得提出原始数据库、任意网络、权限修改或消息发送行动。',
-    '只返回符合 AgentDecision schema version 1 的结构化对象。',
+    `intent 字段必须严格为 ${JSON.stringify(intent)}。`,
+    `riskLevel 字段必须严格为 ${JSON.stringify(riskLevel)}。`,
+    'answer 必须完整包含 conclusion、explanation、actions、observe、escalation；没有内容时分别使用 null 或空数组。',
+    '只返回只读回答 wire schema version 1 的 JSON 对象，不要添加 AgentDecision 的引用、记录、计划或审核字段。',
+    `完整输出形状示例（必须替换结论内容）：${outputShapeExample}`,
   ].join('\n');
 }
 
@@ -347,10 +391,12 @@ function readOnlyGenerationDecision(output: ReadOnlyGenerationOutput): AgentDeci
  */
 function isGeneratedDecisionAllowed(
   decision: AgentDecision,
-  locallyClassifiedIntents: readonly AgentIntent[],
+  expectedIntent: AgentIntent,
+  expectedRiskLevel: AgentDecision['riskLevel'],
 ): boolean {
   return (
-    locallyClassifiedIntents.includes(decision.intent) &&
+    decision.intent === expectedIntent &&
+    decision.riskLevel === expectedRiskLevel &&
     decision.proposedRecords.length === 0 &&
     decision.proposedPlan === undefined &&
     decision.proposedReviewItems.length === 0
@@ -384,6 +430,7 @@ export async function orchestrateAssist(
       response: failure(correlationId, 'invalid_request', 'Request failed schema validation'),
       safetyEvaluation,
       safetyAudit,
+      decisionSource: 'local_policy',
     };
   }
 
@@ -392,6 +439,7 @@ export async function orchestrateAssist(
       response: success(correlationId, safetyDecision(intent, safetyEvaluation)),
       safetyEvaluation,
       safetyAudit,
+      decisionSource: 'local_safety',
     };
   }
 
@@ -404,6 +452,7 @@ export async function orchestrateAssist(
       ),
       safetyEvaluation,
       safetyAudit,
+      decisionSource: 'local_policy',
     };
   }
   const membership = input.membership;
@@ -412,6 +461,7 @@ export async function orchestrateAssist(
       response: failure(correlationId, 'forbidden', 'Membership does not match the request scope'),
       safetyEvaluation,
       safetyAudit,
+      decisionSource: 'local_policy',
     };
   }
   if (!intents.every((item) => hasPermission(membership, request, item))) {
@@ -423,6 +473,7 @@ export async function orchestrateAssist(
       ),
       safetyEvaluation,
       safetyAudit,
+      decisionSource: 'local_policy',
     };
   }
 
@@ -438,10 +489,13 @@ export async function orchestrateAssist(
       response: success(correlationId, deterministic),
       safetyEvaluation,
       safetyAudit,
+      decisionSource: 'local_policy',
     };
   }
 
   let decision: AgentDecision;
+  let decisionSource: OrchestratorResult['decisionSource'] = 'provider';
+  let providerFailureCode: ProviderFallbackFailureCode | undefined;
   try {
     if (!options.generationProvider.approvedForSensitiveData) {
       throw new ProviderPolicyError(
@@ -451,23 +505,27 @@ export async function orchestrateAssist(
     }
     const generated = await options.generationProvider.generateStructured({
       schema: ReadOnlyGenerationOutputSchema,
-      systemInstructions: providerInstructions(),
+      systemInstructions: providerInstructions(intent, safetyEvaluation.riskLevel),
       userInput: request.input.text,
       context: minimalProviderContext(input.context),
       classification: 'family_sensitive',
       correlationId,
+      schemaName: 'read_only_generation_output',
+      schemaVersion: '1',
+      promptTemplateVersion: '2',
       timeoutMs: 8_000,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
     decision = readOnlyGenerationDecision(generated.value);
-    if (!isGeneratedDecisionAllowed(decision, intents)) {
+    if (!isGeneratedDecisionAllowed(decision, intent, safetyEvaluation.riskLevel)) {
       decision = providerFallback(intent, safetyEvaluation.isHealthRelated);
+      decisionSource = 'provider_fallback';
+      providerFailureCode = 'intent_mismatch';
     }
   } catch (error) {
     decision = providerFallback(intent, safetyEvaluation.isHealthRelated);
-    if (!(error instanceof ProviderPolicyError)) {
-      // Provider-specific details are deliberately not returned or persisted here.
-    }
+    decisionSource = 'provider_fallback';
+    providerFailureCode = classifyProviderFallbackFailure(error);
   }
 
   const safetyValidation = validateGeneratedSafety({
@@ -483,11 +541,54 @@ export async function orchestrateAssist(
   });
   if (!safetyValidation.safe) {
     decision = providerFallback(intent, safetyEvaluation.isHealthRelated);
+    decisionSource = 'provider_fallback';
+    providerFailureCode = 'post_safety_rejected';
   }
 
   return {
     response: success(correlationId, decision),
     safetyEvaluation,
     safetyAudit,
+    decisionSource,
+    ...(decisionSource === 'provider_fallback' && providerFailureCode !== undefined
+      ? { providerFailureCode }
+      : {}),
   };
+}
+
+function classifyProviderFallbackFailure(error: unknown): ProviderFallbackFailureCode {
+  if (error instanceof ProviderPolicyError) {
+    switch (error.code) {
+      case 'PROVIDER_REGION_NOT_APPROVED':
+        return 'configuration_invalid';
+      case 'PROVIDER_INVALID_OUTPUT':
+        return 'invalid_output';
+      case 'PROVIDER_TIMEOUT':
+        return 'timeout';
+    }
+  }
+  if (error instanceof ProviderOperationError) {
+    switch (error.code) {
+      case 'PROVIDER_AUTHENTICATION_FAILED':
+        return 'authentication_failed';
+      case 'PROVIDER_RATE_LIMITED':
+        return 'rate_limited';
+      case 'PROVIDER_TIMEOUT':
+      case 'PROVIDER_DURATION_EXCEEDED':
+        return 'timeout';
+      case 'PROVIDER_CONFIGURATION_INVALID':
+      case 'PROVIDER_REGION_NOT_APPROVED':
+      case 'PROVIDER_INPUT_INVALID':
+      case 'PROVIDER_PAYLOAD_TOO_LARGE':
+        return 'configuration_invalid';
+      case 'PROVIDER_UPSTREAM_REJECTED':
+        return 'upstream_rejected';
+      case 'PROVIDER_INVALID_OUTPUT':
+        return 'invalid_output';
+      case 'PROVIDER_ABORTED':
+      case 'PROVIDER_UPSTREAM_UNAVAILABLE':
+        return 'upstream_unavailable';
+    }
+  }
+  return 'upstream_unavailable';
 }

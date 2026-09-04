@@ -1,0 +1,146 @@
+import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  upgradeLocalRealTextAlpha,
+  type LocalRealTextAlphaUpgradeDependencies,
+  type LocalRealTextAlphaUpgradeInput,
+} from './real-text-alpha-upgrade.js';
+
+const ADMIN_URL = 'postgresql://parenting:local-admin@127.0.0.1:5432/postgres';
+const RUNTIME_URL =
+  'postgresql://parenting_alpha_runtime_v1:runtime-secret@127.0.0.1:5432/parenting_alpha_v1';
+const SECRET_ROOT = join(tmpdir(), 'pa-alpha-upgrade-secret-root');
+
+describe('local real-text Alpha forward upgrade', () => {
+  it('reports only the applied migration and disposes loaded runtime material', async () => {
+    const fixture = fakeDependencies(['0004_local_pilot_child_profiles.up.sql']);
+
+    const result = await upgradeLocalRealTextAlpha(
+      { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
+      fixture.dependencies,
+    );
+
+    expect(result).toEqual({
+      status: 'ok',
+      state: 'upgraded',
+      appliedCount: 1,
+    });
+    expect(fixture.dependencies.upgradeDatabase).toHaveBeenCalledWith({
+      adminDatabaseUrl: ADMIN_URL,
+      runtimeDatabaseUrl: RUNTIME_URL,
+    });
+    expect(fixture.dispose).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('local-admin');
+    expect(serialized).not.toContain('runtime-secret');
+    expect(serialized).not.toContain(SECRET_ROOT);
+    expect(serialized).not.toContain('profile');
+  });
+
+  it('is an explicit no-op result when the exact current contract is already installed', async () => {
+    const fixture = fakeDependencies([]);
+
+    await expect(
+      upgradeLocalRealTextAlpha(
+        { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
+        fixture.dependencies,
+      ),
+    ).resolves.toEqual({ status: 'ok', state: 'current', appliedCount: 0 });
+
+    expect(fixture.dependencies.upgradeDatabase).toHaveBeenCalledOnce();
+    expect(fixture.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('rejects unsupported migration results and redacts dependency failures', async () => {
+    const unsupported = fakeDependencies([
+      '0003_local_pilot_purge_restore.up.sql',
+      '0004_local_pilot_child_profiles.up.sql',
+    ]);
+    await expect(
+      upgradeLocalRealTextAlpha(
+        { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
+        unsupported.dependencies,
+      ),
+    ).rejects.toMatchObject({ code: 'LOCAL_REAL_TEXT_ALPHA_UPGRADE_FAILED' });
+    expect(unsupported.dispose).toHaveBeenCalledOnce();
+
+    const leaked = fakeDependencies([]);
+    leaked.dependencies.upgradeDatabase.mockRejectedValueOnce(
+      new Error('postgresql://role:secret@127.0.0.1/private-profile'),
+    );
+    const failure = await upgradeLocalRealTextAlpha(
+      { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
+      leaked.dependencies,
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: 'LOCAL_REAL_TEXT_ALPHA_UPGRADE_FAILED',
+      message: 'LOCAL_REAL_TEXT_ALPHA_UPGRADE_FAILED',
+    });
+    expect(String(failure)).not.toContain('private-profile');
+    expect(leaked.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('rejects non-fixed inputs before loading secret material', async () => {
+    for (const input of [
+      { adminDatabaseUrl: ADMIN_URL.replace('127.0.0.1', 'localhost'), secretRoot: SECRET_ROOT },
+      { adminDatabaseUrl: ADMIN_URL, secretRoot: `${SECRET_ROOT}/../other` },
+      { adminDatabaseUrl: ADMIN_URL, secretRoot: `${SECRET_ROOT}/` },
+      { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT, extra: true },
+    ]) {
+      const fixture = fakeDependencies([]);
+      await expect(
+        upgradeLocalRealTextAlpha(
+          input as unknown as LocalRealTextAlphaUpgradeInput,
+          fixture.dependencies,
+        ),
+      ).rejects.toMatchObject({ code: 'LOCAL_REAL_TEXT_ALPHA_UPGRADE_FAILED' });
+      expect(fixture.dependencies.loadRuntimeConnection).not.toHaveBeenCalled();
+      expect(fixture.dependencies.upgradeDatabase).not.toHaveBeenCalled();
+    }
+  });
+
+  it('pins temporary-password retirement and exact migration/attestation primitives', async () => {
+    const source = await readFile(new URL('./real-text-alpha-upgrade.ts', import.meta.url), 'utf8');
+    const upgradeBody = functionBody(source, 'upgradeDatabaseWithTemporaryMigratorCredential');
+
+    expect(upgradeBody).toContain('applyLocalPilotSqlMigrations');
+    expect(upgradeBody).toContain('assertSupportedMigrationLedger');
+    expect(upgradeBody).toContain('attestRuntimeDatabase');
+    expect(upgradeBody).toMatch(/finally\s*\{[\s\S]*distinctRandomBase64Url32/u);
+    expect(source).not.toContain('PASSWORD NULL');
+  });
+});
+
+function fakeDependencies(applied: readonly string[]): Readonly<{
+  dependencies: LocalRealTextAlphaUpgradeDependencies & {
+    loadRuntimeConnection: ReturnType<typeof vi.fn>;
+    upgradeDatabase: ReturnType<typeof vi.fn>;
+  };
+  dispose: ReturnType<typeof vi.fn>;
+}> {
+  const dispose = vi.fn();
+  return Object.freeze({
+    dependencies: {
+      loadRuntimeConnection: vi.fn(async () => ({ databaseUrl: RUNTIME_URL, dispose })),
+      upgradeDatabase: vi.fn(async () => applied),
+    },
+    dispose,
+  });
+}
+
+function functionBody(source: string, name: string): string {
+  const match = new RegExp(`async function ${name}\\(`, 'u').exec(source);
+  if (match === null) throw new Error(`Missing function ${name}`);
+  const start = source.indexOf('{', match.index) + 1;
+  let depth = 1;
+  for (let offset = start; offset < source.length; offset += 1) {
+    if (source[offset] === '{') depth += 1;
+    if (source[offset] === '}') depth -= 1;
+    if (depth === 0) return source.slice(start, offset);
+  }
+  throw new Error(`Unterminated function ${name}`);
+}

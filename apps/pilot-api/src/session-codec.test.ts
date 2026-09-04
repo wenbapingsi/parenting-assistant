@@ -49,6 +49,38 @@ describe('HmacLocalPilotSessionCodec', () => {
     first.dispose();
   });
 
+  it('rotates session and CSRF secrets without extending the proof-authorized expiry', () => {
+    let now = new Date('2026-08-28T00:00:00.000Z');
+    let entropyByte = 1;
+    const codec = new HmacLocalPilotSessionCodec({
+      signingKey: new Uint8Array(32).fill(7),
+      audience: AUDIENCE,
+      now: () => now,
+      entropy: (bytes) => new Uint8Array(bytes).fill(entropyByte++),
+    });
+    const issued = codec.issue(PRINCIPAL);
+    const authenticated = codec.authenticate(issued.sessionToken);
+    if (authenticated === undefined) throw new Error('Expected an authenticated session');
+
+    now = new Date('2026-08-28T00:03:00.000Z');
+    const rotated = codec.rotate(authenticated);
+    const rotatedClaims = codec.authenticate(rotated.sessionToken);
+
+    expect(rotated.sessionToken).not.toBe(issued.sessionToken);
+    expect(rotated.csrfToken).not.toBe(issued.csrfToken);
+    expect(rotated.expiresAt).toBe(issued.expiresAt);
+    expect(rotatedClaims?.principal).toEqual(PRINCIPAL);
+    expect(rotatedClaims && codec.matchesCsrf(rotatedClaims, rotated.csrfToken)).toBe(true);
+    expect(rotatedClaims && codec.matchesCsrf(rotatedClaims, issued.csrfToken)).toBe(false);
+
+    now = new Date(issued.expiresAt);
+    expect(() => codec.rotate(authenticated)).toThrow('authenticated session is invalid');
+    expect(() => codec.rotate({ ...authenticated, extra: true } as never)).toThrow(
+      'session input is invalid',
+    );
+    codec.dispose();
+  });
+
   it('copies and clears its owned signing key and fails closed after disposal', () => {
     const sourceKey = new Uint8Array(32).fill(9);
     const codec = new HmacLocalPilotSessionCodec({
@@ -78,6 +110,14 @@ describe('HmacLocalPilotSessionCodec', () => {
     expect(HmacLocalPilotSessionCodec.isRuntimeInstance(codec)).toBe(false);
     expect(() => codec.authenticate(issued.sessionToken)).toThrow('closed');
     expect(() => codec.issue(PRINCIPAL)).toThrow('closed');
+    expect(() =>
+      codec.rotate({
+        principal: PRINCIPAL,
+        sessionId: 'A'.repeat(22),
+        csrfDigest: 'A'.repeat(43),
+        expiresAt: '2026-08-28T00:10:00.000Z',
+      }),
+    ).toThrow('closed');
   });
 
   it('rejects option getters, extra keys and non-plain principal claims', () => {

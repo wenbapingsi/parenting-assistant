@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 
 import { Client, Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
@@ -307,6 +308,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0001_local_pilot_rls_contract.up.sql',
             '0002_local_pilot_deletion_stop_use.up.sql',
             '0003_local_pilot_purge_restore.up.sql',
+            '0004_local_pilot_child_profiles.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -325,6 +327,46 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await migrator.connect();
         await expectDirectIdentity(migrator, migratorRole);
 
+        const installedPurgeFunction = await migrator.query<{
+          definition_is_present: boolean;
+          normalized_sha256: string;
+        }>(
+          `SELECT pg_catalog.pg_get_functiondef(routine.oid) IS NOT NULL AS definition_is_present,
+                  pg_catalog.encode(
+                    pg_catalog.sha256(
+                      pg_catalog.convert_to(
+                        pg_catalog.replace(
+                          pg_catalog.replace(
+                            pg_catalog.replace(
+                              pg_catalog.btrim(pg_catalog.regexp_replace(
+                                routine.prosrc, '[[:space:]]+', ' ', 'g'
+                              )),
+                              $1 || '.',
+                              '<schema>.'
+                            ),
+                            pg_catalog.quote_literal($2),
+                            '<maintenance>'
+                          ),
+                          pg_catalog.quote_literal(pg_catalog.pg_get_userbyid(namespace.nspowner)),
+                          '<owner>'
+                        ),
+                        'UTF8'
+                      )
+                    ),
+                    'hex'
+                  ) AS normalized_sha256
+           FROM pg_catalog.pg_proc AS routine
+           JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = routine.pronamespace
+           WHERE namespace.nspname = $1
+             AND routine.proname = 'pa_local_pilot_apply_purge_watermark'`,
+          [schemaName, maintenanceRole],
+        );
+        expect(installedPurgeFunction.rows).toEqual([
+          {
+            definition_is_present: true,
+            normalized_sha256: 'a45790628cfdd884fd2427b2beada6dfba571d827a43264ff359d48bf1f48b04',
+          },
+        ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
         const rerunPool = new Pool({
           connectionString: credentialDatabaseUrl(
@@ -423,6 +465,79 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             }),
           });
           try {
+            const profileDraft = await runtimeBundle.childProfiles.saveDraft({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              expectedVersion: 0,
+              profile: {
+                nickname: '小满',
+                birthDate: '2024-05-20',
+                interests: ['音乐', '积木'],
+                routineNotes: '午睡后喝水',
+              },
+            });
+            expect(profileDraft).toMatchObject({
+              version: 1,
+              draft: { status: 'draft', profile: { nickname: '小满' } },
+            });
+            const directProfilePool = new Pool({
+              connectionString: credentialDatabaseUrl(
+                liveDatabaseUrl,
+                databaseName,
+                runtimeRole,
+                runtimePassword,
+                schemaName,
+              ),
+              max: 1,
+            });
+            try {
+              const directProfileTransactions = new LocalPilotPrincipalTransactionPort(
+                new PgIsolatedPrincipalTransactionPort(directProfilePool),
+                coordinates,
+              );
+              const directHusbandConfirmFailure = await captureFailure(
+                directProfileTransactions.withPrincipalTransaction(
+                  { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+                  async (transaction) =>
+                    await transaction.query(
+                      `UPDATE local_pilot_child_profile_revisions
+                       SET status = 'confirmed', confirmed_by_member_id = $3,
+                           confirmed_at = statement_timestamp(),
+                           updated_at = statement_timestamp()
+                       WHERE household_id = $1 AND version = $2 AND status = 'draft'`,
+                      [HOUSEHOLD_A, 1, MEMBER_A],
+                    ),
+                ),
+              );
+              expect(directHusbandConfirmFailure).toMatchObject({ code: '42501' });
+            } finally {
+              await directProfilePool.end();
+            }
+            await expect(
+              runtimeBundle.childProfiles.getState({
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              }),
+            ).resolves.toMatchObject({ version: 1, draft: { status: 'draft' } });
+            await expect(
+              runtimeBundle.childProfiles.confirmDraft({
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+                expectedVersion: 1,
+              }),
+            ).rejects.toMatchObject({ code: 'LOCAL_PILOT_CHILD_PROFILE_AUTHORITY_UNAVAILABLE' });
+            const profileConfirmed = await runtimeBundle.childProfiles.confirmDraft({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+              expectedVersion: 1,
+            });
+            expect(profileConfirmed).toMatchObject({
+              version: 1,
+              confirmed: { status: 'confirmed', profile: { nickname: '小满' } },
+            });
+            await expect(
+              runtimeBundle.childProfiles.getConfirmed({
+                householdId: HOUSEHOLD_A,
+                memberId: MEMBER_A,
+              }),
+            ).resolves.toEqual(profileConfirmed.confirmed);
+
             const now = Date.now();
             await expect(
               runtimeBundle.consumeLoginProof({
@@ -451,6 +566,50 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         } finally {
           runtimeBundleProtector.dispose();
         }
+
+        const profileDownSql = await readFile(
+          new URL('../pilot-migrations/0004_local_pilot_child_profiles.down.sql', import.meta.url),
+          'utf8',
+        );
+        await migrator.query(
+          `SELECT
+             pg_catalog.set_config('app.local_pilot_schema', $1, false),
+             pg_catalog.set_config('app.local_pilot_runtime_role', $2, false),
+             pg_catalog.set_config('app.local_pilot_issuer_role', $3, false),
+             pg_catalog.set_config('app.local_pilot_maintenance_role', $4, false)`,
+          [schemaName, runtimeRole, issuerRole, maintenanceRole],
+        );
+        await expect(migrator.query(profileDownSql)).rejects.toEqual(expect.any(Error));
+        await migrator.query('ROLLBACK');
+        const refusedDownState = await migrator.query<{ preserved: boolean }>(
+          `SELECT pg_catalog.to_regclass('local_pilot_child_profile_revisions') IS NOT NULL
+                  AND pg_catalog.to_regprocedure(
+                    'pa_local_pilot_apply_purge_watermark(uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,timestamptz)'
+                  ) IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1 FROM schema_migrations
+                    WHERE name = '0004_local_pilot_child_profiles.up.sql'
+                  )
+                  AND (
+                    SELECT relation.relforcerowsecurity
+                    FROM pg_catalog.pg_class AS relation
+                    WHERE relation.oid =
+                      'local_pilot_child_profile_revisions'::pg_catalog.regclass
+                  ) AS preserved`,
+        );
+        expect(refusedDownState.rows).toEqual([{ preserved: true }]);
+        const retainedProfiles = await fixtureAdmin.query<{ count: string }>(
+          `SELECT count(*)::text AS count FROM local_pilot_child_profile_revisions`,
+        );
+        expect(retainedProfiles.rows).toEqual([{ count: '1' }]);
+        await expectDirectRuntimeContract(
+          liveDatabaseUrl,
+          databaseName,
+          runtimeRole,
+          runtimePassword,
+          schemaName,
+          coordinates,
+        );
 
         const roleGraphCatalogState = await readInstalledMigrationState(migrator, schemaName);
         const roleGraphAuthorityState = await readPilotAuthorityState(fixtureAdmin);
@@ -746,6 +905,54 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await migrator.query(
           `ALTER POLICY local_pilot_turns_self_select
            ON local_pilot_turns USING (${turnPolicy.rows[0]!.using_expression})`,
+        );
+        await expectDirectRuntimeContract(
+          liveDatabaseUrl,
+          databaseName,
+          runtimeRole,
+          runtimePassword,
+          schemaName,
+          coordinates,
+        );
+
+        const profilePolicy = await migrator.query<{
+          check_expression: string;
+          using_expression: string;
+        }>(
+          `SELECT pg_catalog.pg_get_expr(
+                    policy.polqual, policy.polrelid
+                  ) AS using_expression,
+                  pg_catalog.pg_get_expr(
+                    policy.polwithcheck, policy.polrelid
+                  ) AS check_expression
+           FROM pg_catalog.pg_policy AS policy
+           JOIN pg_catalog.pg_class AS relation ON relation.oid = policy.polrelid
+           WHERE relation.relnamespace = $1::pg_catalog.regnamespace
+             AND policy.polname = 'local_pilot_child_profiles_wife_confirm'`,
+          [schemaName],
+        );
+        await migrator.query(
+          `ALTER POLICY local_pilot_child_profiles_wife_confirm
+           ON local_pilot_child_profile_revisions
+           USING (${profilePolicy.rows[0]!.using_expression})
+           WITH CHECK (false)`,
+        );
+        const profilePolicyDriftFailure = await captureFailure(
+          directRuntimeContract(
+            liveDatabaseUrl,
+            databaseName,
+            runtimeRole,
+            runtimePassword,
+            schemaName,
+            coordinates,
+          ),
+        );
+        expectFixedRuntimeFailure(profilePolicyDriftFailure, secrets);
+        await migrator.query(
+          `ALTER POLICY local_pilot_child_profiles_wife_confirm
+           ON local_pilot_child_profile_revisions
+           USING (${profilePolicy.rows[0]!.using_expression})
+           WITH CHECK (${profilePolicy.rows[0]!.check_expression})`,
         );
         await expectDirectRuntimeContract(
           liveDatabaseUrl,

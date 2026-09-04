@@ -11,11 +11,13 @@ import {
 
 import {
   LocalRealTextAlphaConversation,
+  type LocalRealTextAlphaChildProfileStore,
   type LocalRealTextAlphaTurnStore,
 } from './real-text-alpha-conversation.js';
 
 export type CreateOpenAIAlphaConversationOptions = Readonly<{
   turns: LocalRealTextAlphaTurnStore;
+  childProfiles: LocalRealTextAlphaChildProfileStore;
   apiKey: string;
   model: typeof OPENAI_SYNTHETIC_APPROVED_MODEL;
   region: string;
@@ -29,6 +31,7 @@ export type CreateOpenAIAlphaConversationOptions = Readonly<{
 
 export type CreateOpenAIAlphaConversationFromConfigOptions = Readonly<{
   turns: LocalRealTextAlphaTurnStore;
+  childProfiles: LocalRealTextAlphaChildProfileStore;
   config: RuntimeConfig;
   /** Test seam only; runnable Alpha composition must omit it. */
   testOnlyFetch?: OpenAIResponsesFetch;
@@ -56,7 +59,11 @@ export function createOpenAIAlphaConversation(
     ...(options.testOnlyFetch === undefined ? {} : { testOnlyFetch: options.testOnlyFetch }),
     ...(options.testOnlyNow === undefined ? {} : { testOnlyNow: options.testOnlyNow }),
   });
-  return new LocalRealTextAlphaConversation({ turns: options.turns, generationProvider: provider });
+  return new LocalRealTextAlphaConversation({
+    turns: options.turns,
+    childProfiles: options.childProfiles,
+    generationProvider: provider,
+  });
 }
 
 /**
@@ -68,8 +75,12 @@ export function createOpenAIAlphaConversationFromConfig(
   options: CreateOpenAIAlphaConversationFromConfigOptions,
 ): LocalRealTextAlphaConversation {
   assertLocalRealTextAlphaConfiguration(options.config);
+  if (options.config.GENERATION_PROVIDER !== 'openai') {
+    throw new TypeError('OpenAI Alpha composition requires the legacy OpenAI profile');
+  }
   return createOpenAIAlphaConversation({
     turns: options.turns,
+    childProfiles: options.childProfiles,
     apiKey: options.config.OPENAI_API_KEY,
     model: options.config.OPENAI_MODEL,
     region: options.config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION,

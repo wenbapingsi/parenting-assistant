@@ -1,0 +1,390 @@
+import type { FastifyInstance } from 'fastify';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  loadConfig,
+  type LocalRealTextPilotSecretFiles,
+  type RuntimeConfig,
+} from '@parenting-assistant/config';
+
+const compositionMocks = vi.hoisted(() => {
+  type Disposable = { dispose: ReturnType<typeof vi.fn> };
+
+  const activeSecrets = new WeakSet<object>();
+  const appCloses: ReturnType<typeof vi.fn>[] = [];
+  const conversations: TestConversation[] = [];
+  const databases: TestRuntimeDatabase[] = [];
+  const hosts: TestHost[] = [];
+  const providerAdmins: TestProviderAdmin[] = [];
+  const vaults: TestVault[] = [];
+  let conversationFailure: Error | undefined;
+
+  class TestFieldProtector {
+    readonly dispose = vi.fn();
+
+    static isRuntimeInstance(value: unknown): boolean {
+      return value instanceof TestFieldProtector;
+    }
+  }
+
+  class TestRuntimeDatabase {
+    readonly dispose: ReturnType<typeof vi.fn>;
+    readonly turns = Object.freeze({
+      findExact: vi.fn(),
+      hasActiveAuthority: vi.fn(),
+      listRecent: vi.fn(),
+      storeResolved: vi.fn(),
+    });
+    readonly childProfiles = Object.freeze({
+      getConfirmed: vi.fn(async () => undefined),
+      getState: vi.fn(async () => Object.freeze({ version: 0 })),
+      saveDraft: vi.fn(),
+      confirmDraft: vi.fn(),
+    });
+
+    constructor(readonly protector: TestFieldProtector) {
+      this.dispose = vi.fn(async () => {
+        this.protector.dispose();
+      });
+      databases.push(this);
+    }
+
+    static isRuntimeInstance(value: unknown): boolean {
+      return value instanceof TestRuntimeDatabase;
+    }
+  }
+
+  class TestProofCodec implements Disposable {
+    readonly dispose = vi.fn();
+
+    static isRuntimeInstance(value: unknown): boolean {
+      return value instanceof TestProofCodec;
+    }
+  }
+
+  class TestProofConsumer implements Disposable {
+    readonly dispose: ReturnType<typeof vi.fn>;
+
+    constructor(readonly input: { codec: TestProofCodec; runtimeDatabase: TestRuntimeDatabase }) {
+      this.dispose = vi.fn(() => {
+        this.input.codec.dispose();
+      });
+    }
+
+    static isRuntimeInstance(value: unknown): boolean {
+      return value instanceof TestProofConsumer;
+    }
+  }
+
+  class TestSessionCodec implements Disposable {
+    readonly dispose = vi.fn();
+
+    static isRuntimeInstance(value: unknown): boolean {
+      return value instanceof TestSessionCodec;
+    }
+  }
+
+  class TestRequestIdDeriver implements Disposable {
+    readonly dispose = vi.fn();
+
+    static isRuntimeInstance(value: unknown): boolean {
+      return value instanceof TestRequestIdDeriver;
+    }
+  }
+
+  class TestHost {
+    readonly dispose = vi.fn(async () => undefined);
+
+    constructor() {
+      hosts.push(this);
+    }
+  }
+
+  class TestVault {
+    readonly dispose = vi.fn();
+
+    constructor() {
+      vaults.push(this);
+    }
+  }
+
+  class TestProviderAdmin {
+    readonly close: ReturnType<typeof vi.fn>;
+    #closed = false;
+
+    constructor(readonly vault: TestVault) {
+      this.close = vi.fn(async () => {
+        if (this.#closed) return;
+        this.#closed = true;
+        this.vault.dispose();
+      });
+      providerAdmins.push(this);
+    }
+
+    static isRuntimeInstance(value: unknown): boolean {
+      return value instanceof TestProviderAdmin;
+    }
+  }
+
+  class TestConversation {
+    constructor(
+      readonly options: {
+        turns: unknown;
+        childProfiles: unknown;
+        generationProvider: TestProviderAdmin;
+        includeRecentProviderContext: boolean;
+      },
+    ) {
+      if (conversationFailure !== undefined) throw conversationFailure;
+      conversations.push(this);
+    }
+  }
+
+  const createDatabase = vi.fn(async (input: { fieldProtector: TestFieldProtector }) =>
+    Promise.resolve(new TestRuntimeDatabase(input.fieldProtector)),
+  );
+  const createHost = vi.fn(() => new TestHost());
+  const createLegacyConversation = vi.fn();
+  const openVault = vi.fn(async () => Promise.resolve(new TestVault()));
+  const buildApp = vi.fn(
+    async (
+      host: TestHost,
+      input: { runtimeDatabase: TestRuntimeDatabase },
+      _conversation: TestConversation,
+      providerAdmin?: TestProviderAdmin,
+      _quickLoginEnabled?: boolean,
+    ) => {
+      void _quickLoginEnabled;
+      let closed = false;
+      const close = vi.fn(async () => {
+        if (closed) return;
+        closed = true;
+        await providerAdmin?.close();
+        await host.dispose();
+        await input.runtimeDatabase.dispose();
+      });
+      appCloses.push(close);
+      return { close } as unknown as FastifyInstance;
+    },
+  );
+
+  return {
+    TestConversation,
+    TestFieldProtector,
+    TestProofCodec,
+    TestProofConsumer,
+    TestProviderAdmin,
+    TestRequestIdDeriver,
+    TestRuntimeDatabase,
+    TestSessionCodec,
+    activeSecrets,
+    appCloses,
+    buildApp,
+    conversations,
+    createDatabase,
+    createHost,
+    createLegacyConversation,
+    databases,
+    hosts,
+    openVault,
+    providerAdmins,
+    setConversationFailure(error?: Error) {
+      conversationFailure = error;
+    },
+    vaults,
+  };
+});
+
+vi.mock('@parenting-assistant/config', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    isLocalRealTextPilotSecretFiles: (value: unknown) =>
+      typeof value === 'object' && value !== null && compositionMocks.activeSecrets.has(value),
+  };
+});
+
+vi.mock('@parenting-assistant/db', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    createLocalPilotRuntimeDatabaseBundle: compositionMocks.createDatabase,
+    LocalPilotRuntimeDatabaseBundle: compositionMocks.TestRuntimeDatabase,
+    NodeAes256GcmKeyringFieldProtector: compositionMocks.TestFieldProtector,
+  };
+});
+
+vi.mock('@parenting-assistant/local-alpha-core', () => ({
+  createOpenAIAlphaConversationFromConfig: compositionMocks.createLegacyConversation,
+  LocalRealTextAlphaConversation: compositionMocks.TestConversation,
+}));
+
+vi.mock('./login-proof.js', () => ({
+  DbBackedLocalPilotProofConsumer: compositionMocks.TestProofConsumer,
+  HmacLocalPilotLoginProofCodec: compositionMocks.TestProofCodec,
+}));
+
+vi.mock('./local-provider-admin.js', () => ({
+  LocalAlphaProviderAdmin: compositionMocks.TestProviderAdmin,
+}));
+
+vi.mock('./local-provider-vault.js', () => ({
+  openLocalAlphaProviderVault: compositionMocks.openVault,
+}));
+
+vi.mock('./real-text-alpha-app.js', () => ({
+  buildLocalPilotRealTextAlphaHttpsApp: compositionMocks.buildApp,
+}));
+
+vi.mock('./request-id-deriver.js', () => ({
+  HmacLocalPilotRequestIdDeriver: compositionMocks.TestRequestIdDeriver,
+}));
+
+vi.mock('./session-codec.js', () => ({
+  HmacLocalPilotSessionCodec: compositionMocks.TestSessionCodec,
+}));
+
+vi.mock('./synthetic-https-host.js', () => ({
+  createExactLocalPilotHttpsHost: compositionMocks.createHost,
+}));
+
+import {
+  buildExactLocalPilotRealTextAlphaHttpsApp,
+  LocalPilotRealTextAlphaHttpsCompositionError,
+} from './real-text-alpha-https-composition.js';
+
+describe('exact local real-text Alpha HTTPS composition', () => {
+  beforeEach(() => {
+    compositionMocks.appCloses.length = 0;
+    compositionMocks.conversations.length = 0;
+    compositionMocks.databases.length = 0;
+    compositionMocks.hosts.length = 0;
+    compositionMocks.providerAdmins.length = 0;
+    compositionMocks.vaults.length = 0;
+    compositionMocks.setConversationFailure();
+    compositionMocks.buildApp.mockClear();
+    compositionMocks.createDatabase.mockClear();
+    compositionMocks.createHost.mockClear();
+    compositionMocks.createLegacyConversation.mockReset();
+    compositionMocks.openVault.mockClear();
+  });
+
+  it('builds the keyless managed conversation from the derived vault and transfers ownership', async () => {
+    const config = managedConfig();
+    const secrets = fakeSecrets(config.DATABASE_URL);
+
+    const app = await buildExactLocalPilotRealTextAlphaHttpsApp({ config, secrets });
+
+    expect(compositionMocks.createLegacyConversation).not.toHaveBeenCalled();
+    expect(compositionMocks.openVault).toHaveBeenCalledTimes(1);
+    expect(compositionMocks.openVault).toHaveBeenCalledWith({
+      root: '/private/tmp/parenting-alpha-secrets-provider-vault',
+    });
+    expect(compositionMocks.providerAdmins).toHaveLength(1);
+    expect(compositionMocks.conversations).toHaveLength(1);
+
+    const providerAdmin = compositionMocks.providerAdmins[0];
+    const conversation = compositionMocks.conversations[0];
+    const database = compositionMocks.databases[0];
+    const host = compositionMocks.hosts[0];
+    const vault = compositionMocks.vaults[0];
+    expect(providerAdmin).toBeDefined();
+    expect(conversation?.options).toEqual({
+      turns: database?.turns,
+      childProfiles: database?.childProfiles,
+      generationProvider: providerAdmin,
+      includeRecentProviderContext: false,
+    });
+    expect(compositionMocks.buildApp).toHaveBeenCalledWith(
+      host,
+      expect.objectContaining({ runtimeDatabase: database }),
+      conversation,
+      providerAdmin,
+      true,
+    );
+    expect(secrets.dispose).toHaveBeenCalledTimes(1);
+    expect(providerAdmin?.close).not.toHaveBeenCalled();
+    expect(vault?.dispose).not.toHaveBeenCalled();
+
+    await Promise.all([app.close(), app.close()]);
+
+    expect(providerAdmin?.close).toHaveBeenCalledTimes(1);
+    expect(vault?.dispose).toHaveBeenCalledTimes(1);
+    expect(host?.dispose).toHaveBeenCalledTimes(1);
+    expect(database?.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the managed admin and vault when application composition fails', async () => {
+    const config = managedConfig();
+    const secrets = fakeSecrets(config.DATABASE_URL);
+    compositionMocks.buildApp.mockRejectedValueOnce(new Error('injected app failure'));
+
+    await expect(buildExactLocalPilotRealTextAlphaHttpsApp({ config, secrets })).rejects.toEqual(
+      new LocalPilotRealTextAlphaHttpsCompositionError(),
+    );
+
+    const providerAdmin = compositionMocks.providerAdmins[0];
+    const vault = compositionMocks.vaults[0];
+    const host = compositionMocks.hosts[0];
+    const database = compositionMocks.databases[0];
+    expect(providerAdmin?.close).toHaveBeenCalledTimes(1);
+    expect(vault?.dispose).toHaveBeenCalledTimes(1);
+    expect(host?.dispose).toHaveBeenCalledTimes(1);
+    expect(database?.dispose).toHaveBeenCalledTimes(1);
+    expect(secrets.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the newly created admin when conversation construction fails', async () => {
+    const config = managedConfig();
+    const secrets = fakeSecrets(config.DATABASE_URL);
+    compositionMocks.setConversationFailure(new Error('injected conversation failure'));
+
+    await expect(buildExactLocalPilotRealTextAlphaHttpsApp({ config, secrets })).rejects.toEqual(
+      new LocalPilotRealTextAlphaHttpsCompositionError(),
+    );
+
+    expect(compositionMocks.buildApp).not.toHaveBeenCalled();
+    expect(compositionMocks.providerAdmins[0]?.close).toHaveBeenCalledTimes(1);
+    expect(compositionMocks.vaults[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(compositionMocks.hosts[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(compositionMocks.databases[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(secrets.dispose).toHaveBeenCalledTimes(1);
+  });
+});
+
+function managedConfig(): RuntimeConfig {
+  return loadConfig({
+    NODE_ENV: 'development',
+    PORT: '3444',
+    PA_LOCAL_REAL_TEXT_ALPHA: 'true',
+    PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: 'true',
+    PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: '/private/tmp/parenting-alpha-secrets',
+    DATABASE_URL: 'postgresql://parenting_alpha_runtime_v1:alpha@127.0.0.1:5432/parenting_alpha_v1',
+    LOG_LEVEL: 'silent',
+    GENERATION_PROVIDER: 'local_admin',
+    GENERATION_PROVIDER_RETENTION: 'unreviewed',
+    GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'false',
+  });
+}
+
+function fakeSecrets(databaseUrl: string | undefined): LocalRealTextPilotSecretFiles {
+  if (databaseUrl === undefined) throw new Error('Expected managed Alpha database URL');
+  const secrets = {
+    databaseUrl,
+    paf2Keyring: Object.freeze({
+      activeKeyId: 'field-v1',
+      fingerprintKeyId: 'field-v1',
+      keys: Object.freeze([
+        Object.freeze({ keyId: 'field-v1', masterKey: new Uint8Array(32).fill(5) }),
+      ]),
+    }),
+    proofSigningKey: new Uint8Array(32).fill(2),
+    sessionSigningKey: new Uint8Array(32).fill(3),
+    requestIdDerivationKey: new Uint8Array(32).fill(4),
+    tlsCertificate: Buffer.from('unused-certificate'),
+    tlsPrivateKey: Buffer.from('unused-private-key'),
+    dispose: vi.fn(),
+  } as unknown as LocalRealTextPilotSecretFiles;
+  compositionMocks.activeSecrets.add(secrets);
+  return secrets;
+}

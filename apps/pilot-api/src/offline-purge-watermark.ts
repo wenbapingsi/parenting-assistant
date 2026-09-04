@@ -122,6 +122,7 @@ export type LocalPilotPurgeWatermarkMigrations = readonly [
   LocalPilotPurgeWatermarkMigration,
   LocalPilotPurgeWatermarkMigration,
   LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
 ];
 
 export type LocalPilotDeletionWatermarkReceipt = Readonly<{
@@ -605,7 +606,7 @@ function normalizePurgeReceipt(value: unknown): LocalPilotPurgeWatermarkReceipt 
 }
 
 function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations {
-  if (!Array.isArray(value) || value.length !== 3) return fail();
+  if (!Array.isArray(value) || value.length !== 4) return fail();
   const normalized = value.map((candidate) => {
     const migration = exactRecord(candidate, MIGRATION_KEYS);
     const name = exactString(migration['name']);
@@ -620,22 +621,26 @@ function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations
   const first = normalized[0];
   const second = normalized[1];
   const third = normalized[2];
+  const fourth = normalized[3];
   if (
     first === undefined ||
     second === undefined ||
     third === undefined ||
-    expected.length !== 3 ||
+    fourth === undefined ||
+    expected.length !== 4 ||
     first.name !== expected[0]?.name ||
     first.sha256 !== expected[0]?.sha256 ||
     second.name !== expected[1]?.name ||
     second.sha256 !== expected[1]?.sha256 ||
     third.name !== LOCAL_PILOT_PURGE_WATERMARK_MIGRATION_NAME ||
     third.name !== expected[2]?.name ||
-    third.sha256 !== expected[2]?.sha256
+    third.sha256 !== expected[2]?.sha256 ||
+    fourth.name !== expected[3]?.name ||
+    fourth.sha256 !== expected[3]?.sha256
   ) {
     return fail();
   }
-  return Object.freeze([first, second, third]);
+  return Object.freeze([first, second, third, fourth]);
 }
 
 function createDeletionRecord(

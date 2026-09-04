@@ -55,6 +55,7 @@ describe('local real-text Alpha client', () => {
         body: JSON.stringify({
           requestId: REQUEST_ID,
           reply: '先描述你观察到的具体行为，再给孩子一个小选择。',
+          replySource: 'provider',
           createdAt: '2026-09-03T03:00:01.000Z',
           replayed: false,
         }),
@@ -71,6 +72,7 @@ describe('local real-text Alpha client', () => {
     expect(result).toEqual({
       requestId: REQUEST_ID,
       reply: '先描述你观察到的具体行为，再给孩子一个小选择。',
+      replySource: 'provider',
       createdAt: '2026-09-03T03:00:01.000Z',
       replayed: false,
     });
@@ -94,6 +96,48 @@ describe('local real-text Alpha client', () => {
     expect(request.mock.calls[1]?.[0].headers['idempotency-key']).toMatch(/^[A-Za-z0-9_-]{43}$/u);
     expect(JSON.parse(request.mock.calls[1]?.[0].body as string)).toEqual({
       text: '孩子最近总是不愿意收玩具，怎么沟通？',
+    });
+  });
+
+  it('accepts a fixed provider failure code only on a newly generated fallback', async () => {
+    const request = vi
+      .fn<(input: RequestInput) => Promise<RequestOutput>>()
+      .mockResolvedValueOnce({
+        statusCode: 201,
+        headers: {
+          'set-cookie': [
+            '__Host-pa_pilot_session=session; Path=/; HttpOnly; Secure; SameSite=Strict',
+          ],
+        },
+        body: JSON.stringify({
+          csrfToken: 'B'.repeat(43),
+          expiresAt: '2026-09-03T03:10:00.000Z',
+        }),
+      })
+      .mockResolvedValueOnce({
+        statusCode: 201,
+        headers: {},
+        body: JSON.stringify({
+          requestId: REQUEST_ID,
+          reply: '当前智能回答暂时不可用。',
+          replySource: 'provider_fallback',
+          providerFailureCode: 'provider_response_invalid',
+          createdAt: '2026-09-03T03:00:01.000Z',
+          replayed: false,
+        }),
+      });
+
+    await expect(
+      askLocalRealTextAlpha({
+        proofFile: '/private/tmp/proofs/husband.proof',
+        secretRoot: '/private/tmp/secrets',
+        text: '测试结构化回复',
+        testOnlyLoadMaterial: async () => ({ proof: PROOF, certificate: Buffer.from('test-ca') }),
+        testOnlyRequest: request,
+      }),
+    ).resolves.toMatchObject({
+      replySource: 'provider_fallback',
+      providerFailureCode: 'provider_response_invalid',
     });
   });
 
@@ -153,6 +197,7 @@ describe('local real-text Alpha client', () => {
         body: JSON.stringify({
           requestId: REQUEST_ID,
           reply: '第一轮回答',
+          replySource: 'provider',
           createdAt: '2026-09-03T03:00:01.000Z',
           replayed: false,
         }),
@@ -163,6 +208,7 @@ describe('local real-text Alpha client', () => {
         body: JSON.stringify({
           requestId: '018f2b6c-7a00-7000-8000-222222222222',
           reply: '第二轮回答',
+          replySource: 'local_policy',
           createdAt: '2026-09-03T03:00:02.000Z',
           replayed: false,
         }),
@@ -225,6 +271,7 @@ describe('local real-text Alpha client', () => {
         body: JSON.stringify({
           requestId: REQUEST_ID,
           reply: '本地 TLS 调用成功。',
+          replySource: 'provider',
           createdAt: '2026-09-03T03:00:01.000Z',
           replayed: false,
         }),
@@ -253,6 +300,7 @@ describe('local real-text Alpha client', () => {
         minVersion: 'TLSv1.3',
         maxVersion: 'TLSv1.3',
         agent: false,
+        timeout: 35_000,
       });
     }
     expect(wire.certificateSnapshots).toEqual([

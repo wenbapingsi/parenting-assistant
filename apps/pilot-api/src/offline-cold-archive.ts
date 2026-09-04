@@ -49,6 +49,7 @@ const EXACT_MIGRATION_NAMES = [
   '0001_local_pilot_rls_contract.up.sql',
   '0002_local_pilot_deletion_stop_use.up.sql',
   '0003_local_pilot_purge_restore.up.sql',
+  '0004_local_pilot_child_profiles.up.sql',
 ] as const;
 const MIGRATION_KEYS = ['name', 'sha256'] as const;
 const MANIFEST_KEYS = [
@@ -101,6 +102,7 @@ export type LocalPilotColdArchiveMigration = Readonly<{
 }>;
 
 export type LocalPilotColdArchiveMigrations = readonly [
+  LocalPilotColdArchiveMigration,
   LocalPilotColdArchiveMigration,
   LocalPilotColdArchiveMigration,
   LocalPilotColdArchiveMigration,
@@ -943,7 +945,7 @@ function parseCompletion(
 }
 
 function parseExactMigrations(value: unknown): LocalPilotColdArchiveMigrations {
-  if (!Array.isArray(value) || value.length !== 3) return coldFail();
+  if (!Array.isArray(value) || value.length !== 4) return coldFail();
   const expected = exactMigrations();
   const result = value.map((candidate, index) => {
     if (!isExactOrderedRecord(candidate, MIGRATION_KEYS)) return coldFail();
@@ -955,12 +957,15 @@ function parseExactMigrations(value: unknown): LocalPilotColdArchiveMigrations {
   const first = result[0];
   const second = result[1];
   const third = result[2];
-  if (first === undefined || second === undefined || third === undefined) return coldFail();
-  return Object.freeze([first, second, third]);
+  const fourth = result[3];
+  if (first === undefined || second === undefined || third === undefined || fourth === undefined) {
+    return coldFail();
+  }
+  return Object.freeze([first, second, third, fourth]);
 }
 
 function exactMigrations(): LocalPilotColdArchiveMigrations {
-  if (LOCAL_PILOT_MIGRATIONS.length !== 3) return coldFail();
+  if (LOCAL_PILOT_MIGRATIONS.length !== 4) return coldFail();
   const result = LOCAL_PILOT_MIGRATIONS.map((migration, index) => {
     if (
       migration.name !== EXACT_MIGRATION_NAMES[index] ||
@@ -973,8 +978,11 @@ function exactMigrations(): LocalPilotColdArchiveMigrations {
   const first = result[0];
   const second = result[1];
   const third = result[2];
-  if (first === undefined || second === undefined || third === undefined) return coldFail();
-  return Object.freeze([first, second, third]);
+  const fourth = result[3];
+  if (first === undefined || second === undefined || third === undefined || fourth === undefined) {
+    return coldFail();
+  }
+  return Object.freeze([first, second, third, fourth]);
 }
 
 function decryptArchive(

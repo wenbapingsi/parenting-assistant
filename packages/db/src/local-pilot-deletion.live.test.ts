@@ -18,6 +18,7 @@ import {
   type LocalPilotTurnReplyPolicy,
   NodeAes256GcmKeyringFieldProtector,
   PgIsolatedPrincipalTransactionPort,
+  PgLocalPilotChildProfileRepository,
   PgLocalPilotHouseholdDeletionRepository,
   PgLocalPilotTurnRepository,
   provisionLocalPilotHousehold,
@@ -162,11 +163,12 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0001_local_pilot_rls_contract.up.sql',
             '0002_local_pilot_deletion_stop_use.up.sql',
             '0003_local_pilot_purge_restore.up.sql',
+            '0004_local_pilot_child_profiles.up.sql',
           ]);
         } finally {
           await migrationPool.end();
         }
-        const [downSql, purgeDownSql] = await Promise.all([
+        const [downSql, purgeDownSql, profileDownSql] = await Promise.all([
           readFile(
             new URL(
               '../pilot-migrations/0002_local_pilot_deletion_stop_use.down.sql',
@@ -178,9 +180,22 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             new URL('../pilot-migrations/0003_local_pilot_purge_restore.down.sql', import.meta.url),
             'utf8',
           ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0004_local_pilot_child_profiles.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
         ]);
-        await provePristineDownAndReinstall(migratorUrl, downSql, purgeDownSql, coordinates);
-        await removePristinePurgeExpansion(migratorUrl, purgeDownSql, coordinates);
+        await provePristineDownAndReinstall(
+          migratorUrl,
+          downSql,
+          purgeDownSql,
+          profileDownSql,
+          coordinates,
+        );
+        await removePristinePurgeExpansion(migratorUrl, purgeDownSql, profileDownSql, coordinates);
 
         await expectDownRefusesCatalogDrift(
           migratorUrl,
@@ -226,7 +241,10 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         try {
           await expect(
             applyLocalPilotSqlMigrations(purgeMigrationPool, coordinates),
-          ).resolves.toEqual(['0003_local_pilot_purge_restore.up.sql']);
+          ).resolves.toEqual([
+            '0003_local_pilot_purge_restore.up.sql',
+            '0004_local_pilot_child_profiles.up.sql',
+          ]);
         } finally {
           await purgeMigrationPool.end();
         }
@@ -264,6 +282,30 @@ describe.skipIf(liveDatabaseUrl === undefined)(
 
         const runtimePool = new Pool({ connectionString: runtimeUrl, max: 1 });
         const repository = repositoryFor(runtimePool, coordinates);
+        const profileProtector = new NodeAes256GcmKeyringFieldProtector({
+          activeKeyId: 'deletion-profile-live',
+          fingerprintKeyId: 'deletion-profile-live',
+          keys: [{ keyId: 'deletion-profile-live', masterKey: Buffer.alloc(32, 41) }],
+        });
+        const profileRepository = new PgLocalPilotChildProfileRepository({
+          transactionPort: new LocalPilotPrincipalTransactionPort(
+            new PgIsolatedPrincipalTransactionPort(runtimePool),
+            coordinates,
+          ),
+          fieldProtector: profileProtector,
+        });
+        await expect(
+          profileRepository.saveDraft({
+            principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+            expectedVersion: 0,
+            profile: {
+              nickname: '小满',
+              birthDate: '2024-05-20',
+              interests: ['积木'],
+              routineNotes: '',
+            },
+          }),
+        ).resolves.toMatchObject({ version: 1, draft: { status: 'draft' } });
         await expectRuntimeSelfRoleCannotInvokeDeletion(runtimePool, runtimeRole, REQUEST_ID);
         await expect(
           repository.requestHouseholdDeletion({
@@ -285,6 +327,38 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           replayed: false,
         });
         expect(new Date(created.stoppedAt).toISOString()).toBe(created.stoppedAt);
+        await expect(
+          profileRepository.getState({
+            principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+          }),
+        ).rejects.toMatchObject({ code: 'LOCAL_PILOT_CHILD_PROFILE_AUTHORITY_UNAVAILABLE' });
+        await expect(
+          profileRepository.saveDraft({
+            principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+            expectedVersion: 1,
+            profile: {
+              nickname: '小满',
+              birthDate: '2024-05-20',
+              interests: ['积木'],
+              routineNotes: '停止使用后不得写入',
+            },
+          }),
+        ).rejects.toMatchObject({ code: 'LOCAL_PILOT_CHILD_PROFILE_AUTHORITY_UNAVAILABLE' });
+        const stoppedDirectUpdate = await new LocalPilotPrincipalTransactionPort(
+          new PgIsolatedPrincipalTransactionPort(runtimePool),
+          coordinates,
+        ).withPrincipalTransaction(
+          { householdId: HOUSEHOLD, memberId: HUSBAND },
+          async (transaction) =>
+            await transaction.query(
+              `UPDATE local_pilot_child_profile_revisions
+               SET status = 'superseded', updated_at = statement_timestamp()
+               WHERE household_id = $1 AND status = 'draft'`,
+              [HOUSEHOLD],
+            ),
+        );
+        expect(stoppedDirectUpdate.rowCount).toBe(0);
+        profileProtector.dispose();
         await expect(
           repository.requestHouseholdDeletion({
             principal: { householdId: HOUSEHOLD, memberId: WIFE },
@@ -373,6 +447,11 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               `UPDATE local_pilot_deletion_requests SET stopped_at = clock_timestamp()`,
             ),
           ).rejects.toEqual(expect.any(Error));
+          const retainedProfile = await inspection.query<{ status: string }>(
+            `SELECT status FROM local_pilot_child_profile_revisions WHERE household_id = $1`,
+            [HOUSEHOLD],
+          );
+          expect(retainedProfile.rows).toEqual([{ status: 'draft' }]);
         } finally {
           await inspection.end();
         }
@@ -1039,12 +1118,19 @@ async function provePristineDownAndReinstall(
   migratorUrl: string,
   downSql: string,
   purgeDownSql: string,
+  profileDownSql: string,
   coordinates: LocalPilotDatabaseCoordinates,
 ): Promise<void> {
   const client = new Client({ connectionString: migratorUrl });
   await client.connect();
   try {
     await bindReviewedDeletionDownSession(client, coordinates);
+    await expect(client.query(profileDownSql)).resolves.toBeDefined();
+    const profileLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0004_local_pilot_child_profiles.up.sql'`,
+    );
+    expect(profileLedger.rowCount).toBe(1);
     await expect(client.query(purgeDownSql)).resolves.toBeDefined();
     const purgeLedger = await client.query(
       `DELETE FROM schema_migrations
@@ -1090,6 +1176,7 @@ async function provePristineDownAndReinstall(
     await expect(applyLocalPilotSqlMigrations(pool, coordinates)).resolves.toEqual([
       '0002_local_pilot_deletion_stop_use.up.sql',
       '0003_local_pilot_purge_restore.up.sql',
+      '0004_local_pilot_child_profiles.up.sql',
     ]);
   } finally {
     await pool.end();
@@ -1099,12 +1186,19 @@ async function provePristineDownAndReinstall(
 async function removePristinePurgeExpansion(
   migratorUrl: string,
   purgeDownSql: string,
+  profileDownSql: string,
   coordinates: LocalPilotDatabaseCoordinates,
 ): Promise<void> {
   const client = new Client({ connectionString: migratorUrl });
   await client.connect();
   try {
     await bindReviewedDeletionDownSession(client, coordinates);
+    await expect(client.query(profileDownSql)).resolves.toBeDefined();
+    const profileLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0004_local_pilot_child_profiles.up.sql'`,
+    );
+    expect(profileLedger.rowCount).toBe(1);
     await expect(client.query(purgeDownSql)).resolves.toBeDefined();
     const ledger = await client.query(
       `DELETE FROM schema_migrations

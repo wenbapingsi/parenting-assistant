@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f6f3ed" />
+    <meta
+      name="description"
+      content="育儿助手本地真实文字 Alpha，仅用于两位已同意成员的受监督本机测试。"
+    />
+    <title>本地真实文字 Alpha · 育儿助手</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div class="safety-banner" role="note" aria-label="真实数据测试提醒">
+      <span class="safety-banner__mark" aria-hidden="true">α</span>
+      <div>
+        <strong>本地受监督 Alpha · 不是医疗或紧急服务</strong>
+        <span
+          >普通文字可能发送给已复核的模型服务，并加密写入本地
+          PostgreSQL；当前没有自动短期清理或受支持的 teardown。</span
+        >
+      </div>
+    </div>
+
+    <header class="page-header">
+      <div class="page-header__copy">
+        <p class="eyebrow">PARENTING ASSISTANT · REAL TEXT ALPHA</p>
+        <h1>在浏览器里，<br />测试真实对话。</h1>
+        <p class="lede">
+          在本地快速登录模式下选择丈夫或妻子身份，建立十分钟本机会话，然后连续测试普通问答与安全分流。
+          需要验证更严格的登录链路时，仍可使用 bootstrap 生成的一次性
+          proof；请求与回复会加密写入专用本地数据库。
+        </p>
+      </div>
+      <div class="runtime-summary" aria-label="当前运行环境">
+        <span><i class="status-dot status-dot--ok" aria-hidden="true"></i>Loopback HTTPS</span>
+        <span>本地加密入库</span>
+        <span>无备份保证</span>
+        <span id="provider-state">当前模型：等待登录</span>
+        <span id="reply-state">回复来源待验证</span>
+      </div>
+    </header>
+
+    <main class="page-shell">
+      <section class="workspace" aria-label="真实文字 Alpha 工作区">
+        <aside class="control-panel surface" aria-label="本地会话控制">
+          <div class="section-heading">
+            <div>
+              <p class="section-kicker">01 · 登录</p>
+              <h2>选择本地身份</h2>
+            </div>
+            <span class="connection-state" id="connection-state">等待登录</span>
+          </div>
+
+          <div class="identity-summary" id="identity-summary" hidden>
+            <span class="avatar" id="member-avatar" aria-hidden="true">员</span>
+            <div>
+              <strong id="member-label">已登录成员</strong>
+              <small id="session-description">本页会话已建立</small>
+            </div>
+          </div>
+
+          <div class="login-methods" id="login-methods">
+            <section
+              class="quick-login-panel"
+              id="quick-login-panel"
+              aria-labelledby="quick-login-title"
+              hidden
+            >
+              <div class="quick-login-panel__heading">
+                <div>
+                  <strong id="quick-login-title">本地快速登录</strong>
+                  <small>无需选择 proof，直接建立短会话</small>
+                </div>
+                <span>LOCAL ONLY</span>
+              </div>
+              <div class="quick-login-risk" role="note">
+                <span aria-hidden="true">本</span>
+                <p>
+                  仅用于当前 127.0.0.1 本机
+                  Alpha。任何能访问本机服务的进程都可能选择丈夫管理员或妻子身份；需要验证身份凭据时请改用下方
+                  proof 登录。
+                </p>
+              </div>
+              <div class="quick-login-actions" aria-label="选择本地测试身份">
+                <button
+                  class="quick-login-button"
+                  id="quick-login-husband"
+                  type="button"
+                  data-identity="husband"
+                >
+                  <span class="quick-login-button__mark" aria-hidden="true">夫</span>
+                  <span class="quick-login-button__copy">
+                    <strong id="quick-login-husband-label">以丈夫身份进入</strong>
+                    <small>本地管理员 · 可配置模型</small>
+                  </span>
+                  <span aria-hidden="true">→</span>
+                </button>
+                <button
+                  class="quick-login-button"
+                  id="quick-login-wife"
+                  type="button"
+                  data-identity="wife"
+                >
+                  <span class="quick-login-button__mark" aria-hidden="true">妻</span>
+                  <span class="quick-login-button__copy">
+                    <strong id="quick-login-wife-label">以妻子身份进入</strong>
+                    <small>家庭成员 · 查看模型状态</small>
+                  </span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              </div>
+            </section>
+
+            <details class="proof-login-details" id="proof-login-details" open>
+              <summary>
+                <span>
+                  <strong>高级：使用一次性成员 proof</strong>
+                  <small>用于严格身份验证，或快速登录未启用的环境</small>
+                </span>
+              </summary>
+              <form class="proof-form" id="proof-form" novalidate>
+                <label class="proof-picker" for="proof-file">
+                  <span class="proof-picker__icon" aria-hidden="true">钥</span>
+                  <span class="proof-picker__copy">
+                    <strong>选择 husband.proof 或 wife.proof</strong>
+                    <small id="proof-file-description"
+                      >文件仅在登录时读取，不会上传到其他地址</small
+                    >
+                  </span>
+                  <input
+                    id="proof-file"
+                    name="proofFile"
+                    type="file"
+                    autocomplete="off"
+                    aria-describedby="proof-file-description proof-help"
+                    required
+                  />
+                </label>
+                <p class="selected-file" id="selected-file" aria-live="polite">尚未选择文件</p>
+                <button class="primary-button primary-button--wide" id="login-button" type="submit">
+                  <span>使用 proof 建立会话</span>
+                  <span aria-hidden="true">→</span>
+                </button>
+                <p class="form-help" id="proof-help">
+                  proof 只能成功使用一次。登录后 CSRF 与到期时间只保存在当前标签页的
+                  sessionStorage。
+                </p>
+              </form>
+            </details>
+          </div>
+
+          <div class="control-divider"></div>
+
+          <section class="session-card" aria-labelledby="session-card-title">
+            <div class="session-card__heading">
+              <div>
+                <p class="section-kicker">02 · 会话</p>
+                <h2 id="session-card-title">当前状态</h2>
+              </div>
+              <span class="session-time" id="session-time">未开始</span>
+            </div>
+            <dl class="session-facts">
+              <div>
+                <dt>浏览器凭据</dt>
+                <dd id="credential-state">未建立</dd>
+              </div>
+              <div>
+                <dt>最近回复</dt>
+                <dd id="last-source">尚未测试</dd>
+              </div>
+            </dl>
+            <p class="session-note" id="session-note">
+              刷新会通过 HttpOnly cookie 恢复未过期会话；主动退出会清除浏览器
+              cookie，但不会删除数据库内容。
+            </p>
+            <button
+              class="secondary-button secondary-button--wide"
+              id="logout-button"
+              type="button"
+              hidden
+            >
+              结束本次登录
+            </button>
+            <p class="session-note session-note--logout" id="logout-note" hidden>
+              只清除这个浏览器的会话凭据，不会删除已写入本地数据库的数据。
+            </p>
+          </section>
+
+          <div class="control-divider"></div>
+
+          <section class="test-guide" aria-labelledby="test-guide-title">
+            <p class="section-kicker">建议验证</p>
+            <h2 id="test-guide-title">先确认链路，再输入家庭资料</h2>
+            <ol>
+              <li>先问一条不含隐私的普通问题，确认显示“模型回复”。</li>
+              <li>再测试一条紧急描述，确认本地安全分流且没有医疗诊断。</li>
+              <li>一次只测一位成员；并行测试需使用 cookie 存储隔离的浏览器配置文件或隐私窗口。</li>
+            </ol>
+          </section>
+        </aside>
+
+        <section class="conversation-panel surface" aria-labelledby="conversation-title">
+          <div class="conversation-header">
+            <div>
+              <p class="section-kicker">03 · 对话</p>
+              <h2 id="conversation-title">成员私有对话</h2>
+              <p id="conversation-description">登录后可在同一短会话内连续提问</p>
+            </div>
+            <button class="icon-button" id="clear-view-button" type="button" disabled>
+              清空本页视图
+            </button>
+          </div>
+
+          <div class="chat-feed" id="chat-feed" aria-live="polite" aria-label="本页对话记录">
+            <div class="empty-chat" id="empty-chat">
+              <div class="empty-chat__symbol" aria-hidden="true">真</div>
+              <h3>先选择本地身份登录</h3>
+              <p>页面只展示当前标签页产生的消息；服务端仍会把请求与回复加密写入本地数据库。</p>
+            </div>
+          </div>
+
+          <form class="composer" id="message-form" aria-busy="false">
+            <div class="conversation-gate" id="conversation-gate">
+              <span class="conversation-gate__mark" aria-hidden="true">模</span>
+              <div class="conversation-gate__copy" role="status" aria-live="polite">
+                <strong id="conversation-gate-title">登录后选择模型</strong>
+                <span id="conversation-gate-description"
+                  >建立本地会话后，页面会读取已配置的模型供应商。</span
+                >
+              </div>
+              <button
+                class="secondary-button conversation-gate__action"
+                id="conversation-gate-action"
+                type="button"
+                hidden
+                disabled
+              >
+                前往模型设置
+              </button>
+            </div>
+            <div class="composer__label-row">
+              <label for="message-input">发送给育儿助手</label>
+              <span id="character-count">0 / 16000</span>
+            </div>
+            <textarea
+              id="message-input"
+              name="message"
+              rows="4"
+              maxlength="16000"
+              required
+              disabled
+              placeholder="登录后输入一条文字消息"
+            ></textarea>
+            <div class="composer__footer">
+              <p class="form-help">Enter 发送，Shift + Enter 换行。请勿用于紧急求助或医疗决策。</p>
+              <button class="primary-button" id="send-button" type="submit" disabled>
+                <span>发送</span>
+                <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          </form>
+        </section>
+      </section>
+
+      <section
+        class="child-profile-section surface"
+        id="child-profile-section"
+        aria-labelledby="child-profile-title"
+        aria-busy="false"
+        tabindex="-1"
+      >
+        <div class="section-heading section-heading--wide child-profile-section__heading">
+          <div>
+            <p class="section-kicker">04 · 宝宝资料</p>
+            <h2 id="child-profile-title">建立可确认的宝宝资料卡</h2>
+          </div>
+          <div class="child-profile-section__actions">
+            <span class="connection-state" id="child-profile-access-state">等待登录</span>
+            <button class="icon-button" id="child-profile-reload-button" type="button" disabled>
+              重新载入
+            </button>
+          </div>
+        </div>
+        <div class="child-profile-disclosure" role="note">
+          <span aria-hidden="true">宝</span>
+          <p>
+            夫妻双方都可以保存草稿；只有妻子确认后，资料才会进入后续问答上下文。资料由本机后端加密保存，
+            本页不会把资料写入 localStorage 或 sessionStorage。本阶段只支持手工录入，不支持
+            PDF、图片或 OCR；出生日期留在本机，模型只会收到本机换算出的月龄。
+          </p>
+        </div>
+        <p class="child-profile-panel-note" id="child-profile-panel-note">
+          登录后，页面会读取当前草稿与已经确认的资料版本。
+        </p>
+
+        <div class="child-profile-layout">
+          <form class="child-profile-form" id="child-profile-form" novalidate autocomplete="off">
+            <div class="child-profile-form__heading">
+              <div>
+                <strong>资料草稿</strong>
+                <small>昵称与出生日期必填；兴趣可用逗号或换行分隔。</small>
+              </div>
+              <span class="child-profile-version" id="child-profile-draft-version">尚未载入</span>
+            </div>
+
+            <div class="child-profile-fields">
+              <label class="child-profile-field">
+                <span>宝宝昵称</span>
+                <input
+                  id="child-profile-nickname"
+                  name="nickname"
+                  type="text"
+                  maxlength="64"
+                  autocomplete="off"
+                  required
+                  disabled
+                  aria-describedby="child-profile-nickname-help"
+                  placeholder="例如：小满"
+                />
+                <small id="child-profile-nickname-help">UTF-8 编码后最多 64 字节。</small>
+              </label>
+              <label class="child-profile-field">
+                <span>出生日期</span>
+                <input
+                  id="child-profile-birth-date"
+                  name="birthDate"
+                  type="date"
+                  autocomplete="off"
+                  required
+                  disabled
+                />
+              </label>
+              <label class="child-profile-field child-profile-field--wide">
+                <span>兴趣与偏好</span>
+                <textarea
+                  id="child-profile-interests"
+                  name="interests"
+                  rows="3"
+                  maxlength="972"
+                  disabled
+                  aria-describedby="child-profile-interests-help"
+                  placeholder="例如：积木，恐龙，睡前绘本"
+                ></textarea>
+                <small id="child-profile-interests-help"
+                  >最多 12 项，每项 UTF-8 编码后最多 80 字节；重复项会自动合并。</small
+                >
+              </label>
+              <label class="child-profile-field child-profile-field--wide">
+                <span>作息备注</span>
+                <textarea
+                  id="child-profile-routine-notes"
+                  name="routineNotes"
+                  rows="5"
+                  maxlength="2000"
+                  disabled
+                  aria-describedby="child-profile-routine-count"
+                  placeholder="例如：午睡通常在 13:00 左右，晚上 20:30 开始睡前流程。"
+                ></textarea>
+                <small id="child-profile-routine-count">0 / 2000 字节</small>
+              </label>
+            </div>
+
+            <p class="child-profile-form-status" id="child-profile-form-status" aria-live="polite">
+              登录后可以编辑资料草稿。
+            </p>
+            <div class="child-profile-form__actions">
+              <button class="primary-button" id="child-profile-save-button" type="submit" disabled>
+                保存草稿
+              </button>
+              <button
+                class="secondary-button"
+                id="child-profile-confirm-button"
+                type="button"
+                disabled
+              >
+                妻子确认并启用
+              </button>
+            </div>
+          </form>
+
+          <div class="child-profile-confirmed" aria-labelledby="child-profile-confirmed-title">
+            <div class="child-profile-form__heading">
+              <div>
+                <strong id="child-profile-confirmed-title">当前已启用资料</strong>
+                <small>只有这里显示的确认版本会提供给育儿助手。</small>
+              </div>
+            </div>
+            <div
+              class="child-profile-confirmed__body"
+              id="child-profile-confirmed-summary"
+              aria-live="polite"
+            >
+              <div class="child-profile-empty">
+                <strong>尚未读取资料</strong>
+                <span>登录后会显示当前已确认版本。</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section
+        class="provider-section surface"
+        id="provider-section"
+        aria-labelledby="provider-title"
+        aria-busy="false"
+        tabindex="-1"
+      >
+        <div class="section-heading section-heading--wide provider-section__heading">
+          <div>
+            <p class="section-kicker">05 · 模型设置</p>
+            <h2 id="provider-title">配置并选择模型供应商</h2>
+          </div>
+          <div class="provider-section__actions">
+            <span class="connection-state" id="provider-access-state">等待登录</span>
+            <button class="icon-button" id="refresh-providers-button" type="button" disabled>
+              刷新配置
+            </button>
+          </div>
+        </div>
+        <div class="provider-disclosure" role="note">
+          <span aria-hidden="true">钥</span>
+          <p>
+            API Key
+            只随本次保存请求发送到本机后端，保存在本地私有配置文件中；页面不会回显，也不会写入
+            localStorage 或 sessionStorage。连接测试只发送固定合成文本，不使用聊天或家庭资料。
+          </p>
+        </div>
+        <p class="provider-panel-note" id="provider-panel-note">
+          登录后，页面会读取可用供应商及当前选择。
+        </p>
+        <div class="provider-grid" id="provider-grid" aria-live="polite" aria-busy="false">
+          <div class="provider-empty">
+            <strong>模型设置尚未载入</strong>
+            <span>登录后可以配置 OpenAI、MiniMax、Qwen、GLM 和 Kimi（默认模型 Kimi K3）。</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="source-section" aria-labelledby="source-title">
+        <div class="section-heading section-heading--wide">
+          <div>
+            <p class="section-kicker">06 · 可验证结果</p>
+            <h2 id="source-title">每条回复都标明处理来源</h2>
+          </div>
+          <p>来源字段缺失时页面会明确显示“来源未确认”，不会把任意回复误判为模型调用成功。</p>
+        </div>
+        <div class="source-grid">
+          <article class="source-card source-card--provider surface">
+            <span aria-hidden="true">模</span>
+            <div><strong>模型回复</strong><small>普通非医疗文本已完成 provider 链路</small></div>
+          </article>
+          <article class="source-card source-card--safety surface">
+            <span aria-hidden="true">安</span>
+            <div>
+              <strong>本地安全回复</strong><small>紧急、医疗边界或其他本地策略直接处理</small>
+            </div>
+          </article>
+          <article class="source-card source-card--fallback surface">
+            <span aria-hidden="true">退</span>
+            <div><strong>本地回退</strong><small>provider 不可用或输出未通过校验</small></div>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer class="page-footer">
+      <p>Local Real-text Alpha · 本机单家庭 · productionReady=false</p>
+      <p id="footer-status">专用数据库无备份保证，也没有自动 retention 或受支持 teardown。</p>
+    </footer>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>
