@@ -1,4 +1,4 @@
-export const LOCAL_PILOT_OPERATION_TIMEOUT_MS = 10_000 as const;
+export const LOCAL_PILOT_OPERATION_TIMEOUT_MS = 30_000 as const;
 
 export class LocalPilotOperationCancelledError extends Error {
   readonly code = 'LOCAL_PILOT_OPERATION_CANCELLED';

@@ -1305,7 +1305,7 @@ function assertArchivePathInventory(path: string, type: 'directory' | 'file'): v
 }
 
 function parseMigrations(value: unknown): LocalPilotColdArchiveMigrations {
-  if (!Array.isArray(value) || value.length !== 3 || LOCAL_PILOT_MIGRATIONS.length !== 3) {
+  if (!Array.isArray(value) || value.length !== 4 || LOCAL_PILOT_MIGRATIONS.length !== 4) {
     return restoreFail();
   }
   const result = value.map((candidate, index) => {
@@ -1321,8 +1321,11 @@ function parseMigrations(value: unknown): LocalPilotColdArchiveMigrations {
   const first = result[0];
   const second = result[1];
   const third = result[2];
-  if (first === undefined || second === undefined || third === undefined) return restoreFail();
-  return Object.freeze([first, second, third]);
+  const fourth = result[3];
+  if (first === undefined || second === undefined || third === undefined || fourth === undefined) {
+    return restoreFail();
+  }
+  return Object.freeze([first, second, third, fourth]);
 }
 
 function exactArchivePath(value: unknown, root: boolean): string {

@@ -1,15 +1,22 @@
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import Fastify from 'fastify';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  LocalPilotChildProfileAuthorityError,
+  LocalPilotChildProfileVersionConflictError,
   LocalPilotDeletionAuthorityError,
   LocalPilotDeletionConflictError,
   LocalPilotTurnAuthorityError,
   LocalPilotTurnReplayConflictError,
   LocalPilotRuntimeDatabaseBundle,
   type LocalPilotHouseholdDeletionResult,
+  type LocalPilotChildProfileData,
+  type LocalPilotChildProfileState,
   type FindExactLocalPilotTurnInput,
   type LocalPilotLoginProofRecord,
   type LocalPilotTurn,
@@ -20,6 +27,10 @@ import {
   type StoreLocalPilotTurnInput,
 } from '@parenting-assistant/db';
 import { LocalRealTextAlphaConversation } from '@parenting-assistant/local-alpha-core';
+import {
+  ProviderOperationError,
+  type ProviderOperationErrorCode,
+} from '@parenting-assistant/providers';
 
 import { buildLocalPilotApp, type LocalPilotTurnRepositoryPort } from './app.js';
 import { createLocalPilotLocalReplyPolicy } from './local-reply-policy.js';
@@ -30,8 +41,15 @@ import {
   issueRegisteredLocalPilotLoginProof,
 } from './login-proof.js';
 import { HmacLocalPilotRequestIdDeriver } from './request-id-deriver.js';
-import { buildLocalPilotRealTextAlphaApp } from './real-text-alpha-app.js';
+import { LOCAL_ALPHA_PROVIDER_CATALOG, LocalAlphaProviderAdmin } from './local-provider-admin.js';
+import { openLocalAlphaProviderVault } from './local-provider-vault.js';
+import {
+  buildLocalPilotRealTextAlphaApp,
+  buildLocalPilotRealTextAlphaHttpsApp,
+} from './real-text-alpha-app.js';
+import { LOCAL_REAL_TEXT_ALPHA_PRINCIPALS } from './real-text-alpha-bootstrap.js';
 import { HmacLocalPilotSessionCodec, type LocalPilotPrincipal } from './session-codec.js';
+import * as httpsHostBoundary from './synthetic-https-host.js';
 
 const AUDIENCE = 'https://127.0.0.1:3443';
 const HOST = '127.0.0.1:3443';
@@ -58,6 +76,9 @@ const PROVIDER = Object.freeze({
   }),
 }) satisfies MigrationConnectionProvider;
 const APP_PROOFS = new WeakMap<object, string>();
+const PROVIDER_ADMIN_TEST_RESOURCES = new Set<
+  Readonly<{ app: Readonly<{ close(): Promise<void> }>; temporaryRoot: string }>
+>();
 
 const proofDbMocks = vi.hoisted(() => {
   const issue = vi.fn();
@@ -73,9 +94,19 @@ const proofDbMocks = vi.hoisted(() => {
   const active = new WeakSet<object>();
   class ExactTestRuntimeDatabase {
     readonly turns: unknown;
+    readonly childProfiles: unknown;
 
-    constructor(turns: unknown) {
+    constructor(
+      turns: unknown,
+      childProfiles: unknown = Object.freeze({
+        getConfirmed: vi.fn(async () => undefined),
+        getState: vi.fn(async () => Object.freeze({ version: 0 })),
+        saveDraft: vi.fn(),
+        confirmDraft: vi.fn(),
+      }),
+    ) {
       this.turns = turns;
+      this.childProfiles = childProfiles;
       active.add(this);
       Object.freeze(this);
     }
@@ -157,6 +188,17 @@ beforeEach(() => {
         memberVersion: record.memberVersion,
       };
     });
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const resource of PROVIDER_ADMIN_TEST_RESOURCES) {
+    await resource.app.close().catch(() => undefined);
+    if (await isProviderAdminTemporaryRoot(resource.temporaryRoot)) {
+      await rm(resource.temporaryRoot, { recursive: true, force: true });
+    }
+  }
+  PROVIDER_ADMIN_TEST_RESOURCES.clear();
 });
 
 describe('local pilot authentication and transport boundary', () => {
@@ -478,6 +520,203 @@ describe('local pilot private turns', () => {
 });
 
 describe('local real-text Alpha private turns', () => {
+  it('admits an exact external document navigation without widening subresources or APIs', async () => {
+    const repository = new MemoryTurns();
+    const proof = await registeredProofConsumer(PRINCIPAL, repository);
+    const sessionCodec = new HmacLocalPilotSessionCodec({
+      signingKey: new Uint8Array(32).fill(7),
+      audience: AUDIENCE,
+      now: () => new Date('2026-08-28T00:00:00.000Z'),
+      entropy: (bytes) => new Uint8Array(bytes).fill(16),
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns: repository,
+      childProfiles: proof.runtimeDatabase.childProfiles,
+      generationProvider: approvedAlphaProvider().provider,
+    });
+    const tlsApp = Fastify({ logger: false, exposeHeadRoutes: false });
+    vi.spyOn(httpsHostBoundary, 'claimExactLocalPilotHttpsHost').mockReturnValueOnce(tlsApp);
+    vi.spyOn(httpsHostBoundary, 'isExactLocalPilotTlsSocket').mockReturnValue(true);
+    const app = await buildLocalPilotRealTextAlphaHttpsApp(
+      {} as httpsHostBoundary.LocalPilotHttpsHost,
+      {
+        audience: AUDIENCE,
+        proofConsumer: proof.consumer,
+        sessionCodec,
+        requestIdDeriver: requestIdDeriver(),
+        runtimeDatabase: proof.runtimeDatabase,
+      },
+      conversation,
+    );
+
+    const document = await app.inject({
+      method: 'GET',
+      url: '/',
+      headers: {
+        host: HOST,
+        'sec-fetch-site': 'cross-site',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+      },
+    });
+    const script = await app.inject({
+      method: 'GET',
+      url: '/app.js',
+      headers: {
+        host: HOST,
+        'sec-fetch-site': 'cross-site',
+        'sec-fetch-mode': 'no-cors',
+        'sec-fetch-dest': 'script',
+      },
+    });
+    const api = await app.inject({
+      method: 'GET',
+      url: '/pilot/v1/auth/login-options',
+      headers: {
+        host: HOST,
+        'sec-fetch-site': 'cross-site',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-dest': 'empty',
+      },
+    });
+
+    expect(document.statusCode).toBe(200);
+    expect(document.headers['content-type']).toBe('text/html; charset=utf-8');
+    for (const response of [script, api]) {
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toEqual({ code: 'forbidden', message: 'Request forbidden' });
+    }
+    await app.close();
+  });
+
+  it('does not expose the browser shell from the unlistened Alpha kernel', async () => {
+    const harness = await createAlphaHarness(new MemoryTurns(), approvedAlphaProvider().provider);
+    const response = await harness.app.inject({
+      method: 'GET',
+      url: '/',
+      headers: {
+        host: HOST,
+        'sec-fetch-site': 'none',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+      },
+    });
+
+    expect(response.statusCode).toBe(403);
+    await harness.app.close();
+  });
+
+  it('advertises proof-only login and omits quick login from the unlistened Alpha kernel', async () => {
+    const harness = await createAlphaHarness(new MemoryTurns(), approvedAlphaProvider().provider);
+
+    const options = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/auth/login-options',
+      headers: transportHeaders(false),
+    });
+    const quickLogin = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/auth/local-identity-sessions',
+      headers: transportHeaders(true),
+      payload: { identity: 'husband' },
+    });
+
+    expect(options.statusCode).toBe(200);
+    expect(options.json()).toEqual({ quickLogin: false, proofLogin: true });
+    expect(quickLogin.statusCode).toBe(404);
+    expect(quickLogin.json()).toEqual({ code: 'not_found', message: 'Resource not found' });
+    expect(harness.consume).not.toHaveBeenCalled();
+    await harness.app.close();
+  });
+
+  it('recovers a browser session with fresh credentials without extending its expiry', async () => {
+    const harness = await createAlphaHarness(new MemoryTurns(), approvedAlphaProvider().provider);
+    const auth = await login(harness.app);
+    const original = credentialsFrom(auth);
+    const originalExpiresAt = auth.json<{ expiresAt: string }>().expiresAt;
+
+    const recovered = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/auth/session',
+      headers: { ...transportHeaders(false), cookie: original.cookie },
+    });
+    const recoveredBody = recovered.json<{ csrfToken: string; expiresAt: string }>();
+    const recoveredCredentials = credentialsFrom(recovered);
+
+    expect(recovered.statusCode).toBe(200);
+    expect(recoveredBody.expiresAt).toBe(originalExpiresAt);
+    expect(recoveredBody.csrfToken).not.toBe(original.csrfToken);
+    expect(recoveredCredentials.cookie).not.toBe(original.cookie);
+    expect(harness.consume).toHaveBeenCalledTimes(1);
+
+    const oldCsrf = await postTurn(
+      harness.app,
+      { cookie: recoveredCredentials.cookie, csrfToken: original.csrfToken },
+      '旧 CSRF 不得匹配轮换后的 cookie',
+    );
+    expect(oldCsrf.statusCode).toBe(403);
+    expect(
+      (await postTurn(harness.app, recoveredCredentials, '刷新后继续真实文字会话')).statusCode,
+    ).toBe(201);
+
+    const anonymous = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/auth/session',
+      headers: transportHeaders(false),
+    });
+    expect(anonymous.statusCode).toBe(401);
+    await harness.app.close();
+  });
+
+  it('clears the Alpha browser cookie only for an authenticated CSRF-protected request', async () => {
+    const harness = await createAlphaHarness(new MemoryTurns(), approvedAlphaProvider().provider);
+    const credentials = credentialsFrom(await login(harness.app));
+
+    const missingCsrf = await harness.app.inject({
+      method: 'DELETE',
+      url: '/pilot/v1/auth/session',
+      headers: { ...transportHeaders(true), cookie: credentials.cookie },
+    });
+    const missingOrigin = await harness.app.inject({
+      method: 'DELETE',
+      url: '/pilot/v1/auth/session',
+      headers: {
+        ...transportHeaders(false),
+        cookie: credentials.cookie,
+        'x-csrf-token': credentials.csrfToken,
+      },
+    });
+    const cleared = await harness.app.inject({
+      method: 'DELETE',
+      url: '/pilot/v1/auth/session',
+      headers: {
+        ...transportHeaders(true),
+        cookie: credentials.cookie,
+        'x-csrf-token': credentials.csrfToken,
+      },
+    });
+
+    expect(missingCsrf.statusCode).toBe(403);
+    expect(missingCsrf.headers['set-cookie']).toBeUndefined();
+    expect(missingOrigin.statusCode).toBe(403);
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json()).toEqual({ status: 'cookie_cleared' });
+    expect(cleared.headers['set-cookie']).toBe(
+      '__Host-pa_pilot_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; HttpOnly; Secure; SameSite=Strict',
+    );
+    expect(Object.keys(cleared.json<Record<string, unknown>>())).toEqual(['status']);
+
+    const nonAlpha = await createHarness();
+    const absent = await nonAlpha.app.inject({
+      method: 'DELETE',
+      url: '/pilot/v1/auth/session',
+      headers: transportHeaders(true),
+    });
+    expect(absent.statusCode).toBe(404);
+    await nonAlpha.app.close();
+    await harness.app.close();
+  });
+
   it('routes authenticated arbitrary text through the bound provider handler and returns the reply', async () => {
     const repository = new MemoryTurns();
     const provider = approvedAlphaProvider();
@@ -491,18 +730,24 @@ describe('local real-text Alpha private turns', () => {
     const createdBody = created.json<{
       requestId: string;
       reply: string;
+      replySource: string;
       createdAt: string;
       replayed: boolean;
     }>();
     expect(createdBody).toEqual({
       requestId: REQUEST_ID,
       reply: createdBody.reply,
+      replySource: 'provider',
       createdAt: '2026-08-28T00:00:01.000Z',
       replayed: false,
     });
     expect(createdBody.reply).toContain('先共情，再给一个很小的收纳选择');
     expect(replayed.statusCode).toBe(200);
-    expect(replayed.json()).toEqual({ ...createdBody, replayed: true });
+    expect(replayed.json()).toEqual({
+      ...createdBody,
+      replySource: 'stored_replay',
+      replayed: true,
+    });
     expect(provider.calls).toHaveLength(1);
     expect(provider.calls[0]).toMatchObject({
       classification: 'family_sensitive',
@@ -524,6 +769,84 @@ describe('local real-text Alpha private turns', () => {
     await harness.app.close();
   });
 
+  it('fails closed when the bound Alpha handler returns an unreviewed reply source', async () => {
+    const harness = await createAlphaHarness(new MemoryTurns(), approvedAlphaProvider().provider);
+    const credentials = credentialsFrom(await login(harness.app));
+    const store = vi
+      .spyOn(LocalRealTextAlphaConversation.prototype, 'store')
+      .mockResolvedValueOnce({
+        turnId: REQUEST_ID,
+        requestId: REQUEST_ID,
+        householdId: PRINCIPAL.householdId,
+        memberId: PRINCIPAL.memberId,
+        visibility: 'member_private',
+        request: '真实文字',
+        reply: '不得直接暴露',
+        createdAt: '2026-08-28T00:00:01.000Z',
+        replayed: false,
+        replySource: 'unreviewed_source',
+      } as never);
+
+    const response = await postTurn(harness.app, credentials, '真实文字');
+
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toEqual({
+      code: 'pilot_unavailable',
+      message: 'Pilot is unavailable',
+    });
+    expect(response.body).not.toContain('unreviewed_source');
+    expect(response.body).not.toContain('不得直接暴露');
+    store.mockRestore();
+    await harness.app.close();
+  });
+
+  it.each([
+    ['authentication_failed', 'provider_authentication_failed'],
+    ['rate_limited', 'provider_rate_limited'],
+    ['timeout', 'provider_timeout'],
+    ['configuration_invalid', 'provider_configuration_invalid'],
+    ['upstream_rejected', 'provider_request_rejected'],
+    ['invalid_output', 'provider_response_invalid'],
+    ['upstream_unavailable', 'provider_upstream_error'],
+    ['intent_mismatch', 'intent_mismatch'],
+    ['post_safety_rejected', 'post_safety_rejected'],
+  ] as const)(
+    'maps the content-free fallback reason %s to public code %s',
+    async (internalCode, publicCode) => {
+      const harness = await createAlphaHarness(new MemoryTurns(), approvedAlphaProvider().provider);
+      const credentials = credentialsFrom(await login(harness.app));
+      const privateDetail = `private-${internalCode}-upstream-body`;
+      const store = vi
+        .spyOn(LocalRealTextAlphaConversation.prototype, 'store')
+        .mockResolvedValueOnce({
+          turnId: REQUEST_ID,
+          requestId: REQUEST_ID,
+          householdId: PRINCIPAL.householdId,
+          memberId: PRINCIPAL.memberId,
+          visibility: 'member_private',
+          request: '真实文字',
+          reply: '当前智能回答暂时不可用，已停止本次生成；请稍后重试。',
+          createdAt: '2026-08-28T00:00:01.000Z',
+          replayed: false,
+          replySource: 'provider_fallback',
+          providerFallbackFailureCode: internalCode,
+          providerFailureDetail: privateDetail,
+        } as never);
+
+      const response = await postTurn(harness.app, credentials, '真实文字');
+
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toMatchObject({
+        replySource: 'provider_fallback',
+        providerFailureCode: publicCode,
+        replayed: false,
+      });
+      expect(response.body).not.toContain(privateDetail);
+      store.mockRestore();
+      await harness.app.close();
+    },
+  );
+
   it('rejects an Alpha conversation bound to a different database turn repository', async () => {
     const runtimeTurns = new MemoryTurns();
     const otherTurns = new MemoryTurns();
@@ -535,6 +858,7 @@ describe('local real-text Alpha private turns', () => {
     const requestId = requestIdDeriver();
     const conversation = new LocalRealTextAlphaConversation({
       turns: otherTurns,
+      childProfiles: proof.runtimeDatabase.childProfiles,
       generationProvider: approvedAlphaProvider().provider,
     });
 
@@ -555,6 +879,521 @@ describe('local real-text Alpha private turns', () => {
     requestId.dispose();
     sessionCodec.dispose();
     await proof.runtimeDatabase.dispose();
+  });
+});
+
+describe('local Alpha generation provider administration', () => {
+  it('requires an authenticated active Alpha member for the provider catalog', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+
+    const response = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/generation-providers',
+      headers: transportHeaders(false),
+    });
+
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toEqual({
+      code: 'unauthenticated',
+      message: 'Authentication required',
+    });
+  });
+
+  it('returns the five-entry redacted catalog and derives management authority server-side', async () => {
+    const husband = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const wife = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const husbandCredentials = credentialsFrom(await login(husband.app));
+    const wifeCredentials = credentialsFrom(await login(wife.app));
+
+    const husbandState = await husband.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/generation-providers',
+      headers: { ...transportHeaders(false), cookie: husbandCredentials.cookie },
+    });
+    const wifeState = await wife.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/generation-providers',
+      headers: { ...transportHeaders(false), cookie: wifeCredentials.cookie },
+    });
+
+    expect(husbandState.statusCode).toBe(200);
+    expect(wifeState.statusCode).toBe(200);
+    const husbandBody = husbandState.json<{
+      selectedProvider: string | null;
+      canManage: boolean;
+      persistence: string;
+      providers: Array<Record<string, unknown> & { id: string }>;
+    }>();
+    expect(husbandBody).toMatchObject({
+      selectedProvider: null,
+      canManage: true,
+      persistence: 'local_private_file',
+    });
+    expect(husbandBody.providers.map(({ id }) => id)).toEqual([
+      'openai',
+      'minimax',
+      'qwen',
+      'glm',
+      'kimi',
+    ]);
+    for (const provider of husbandBody.providers) {
+      expect(Object.keys(provider).sort()).toEqual([
+        'configured',
+        'defaultModel',
+        'id',
+        'label',
+        'model',
+        'modelEditable',
+        'retention',
+        'selected',
+        'workspaceId',
+        'workspaceRequired',
+      ]);
+      expect(provider).not.toHaveProperty('apiKey');
+    }
+    expect(wifeState.json()).toEqual({ ...husbandBody, canManage: false });
+  });
+
+  it('keeps provider mutation routes husband-only', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const configuration = validProviderConfiguration('minimax');
+
+    const configured = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/minimax',
+      headers,
+      payload: configuration,
+    });
+    const selected = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/generation-provider-selection',
+      headers,
+      payload: { providerId: 'minimax' },
+    });
+    const tested = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/generation-providers/minimax/test',
+      headers,
+      payload: {},
+    });
+
+    for (const response of [configured, selected, tested]) {
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toEqual({ code: 'forbidden', message: 'Request forbidden' });
+    }
+    expect(harness.providerAdmin.publicState(false).providers).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'minimax', configured: false })]),
+    );
+  });
+
+  it('requires both exact Origin and matching CSRF on every provider mutation route', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const withOriginOnly = {
+      ...transportHeaders(true),
+      cookie: credentials.cookie,
+    };
+    const withCsrfOnly = {
+      ...transportHeaders(false),
+      cookie: credentials.cookie,
+      'x-csrf-token': credentials.csrfToken,
+    };
+    const attempts = [
+      await harness.app.inject({
+        method: 'PUT',
+        url: '/pilot/v1/admin/generation-providers/minimax',
+        headers: withOriginOnly,
+        payload: validProviderConfiguration('minimax'),
+      }),
+      await harness.app.inject({
+        method: 'PUT',
+        url: '/pilot/v1/admin/generation-providers/minimax',
+        headers: withCsrfOnly,
+        payload: validProviderConfiguration('minimax'),
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/admin/generation-provider-selection',
+        headers: withOriginOnly,
+        payload: { providerId: 'minimax' },
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/admin/generation-provider-selection',
+        headers: withCsrfOnly,
+        payload: { providerId: 'minimax' },
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/admin/generation-providers/minimax/test',
+        headers: withOriginOnly,
+        payload: {},
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/admin/generation-providers/minimax/test',
+        headers: withCsrfOnly,
+        payload: {},
+      }),
+    ];
+
+    for (const response of attempts) {
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toEqual({ code: 'forbidden', message: 'Request forbidden' });
+    }
+    expect(harness.providerAdmin.publicState(true).selectedProvider).toBeNull();
+  });
+
+  it('rejects unknown providers, additional configuration fields and unconfigured selection', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+
+    const unknown = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/other',
+      headers,
+      payload: validProviderConfiguration('minimax'),
+    });
+    const additional = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/minimax',
+      headers,
+      payload: { ...validProviderConfiguration('minimax'), endpoint: 'https://example.invalid' },
+    });
+    const unapproved = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/minimax',
+      headers,
+      payload: { ...validProviderConfiguration('minimax'), approvedForFamilyData: false },
+    });
+    const unconfigured = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/generation-provider-selection',
+      headers,
+      payload: { providerId: 'glm' },
+    });
+
+    for (const response of [unknown, additional, unapproved, unconfigured]) {
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        code: 'invalid_request',
+        message: 'Request rejected',
+      });
+    }
+  });
+
+  it('configures, selects and tests one provider without ever echoing its API key', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const apiKey = 'synthetic-provider-route-token';
+    const testProvider = vi
+      .spyOn(LocalAlphaProviderAdmin.prototype, 'test')
+      .mockResolvedValue(undefined);
+
+    const configured = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/qwen',
+      headers,
+      payload: {
+        ...validProviderConfiguration('qwen'),
+        apiKey,
+        workspaceId: 'workspace-alpha-1',
+      },
+    });
+    expect(configured.statusCode).toBe(200);
+    expect(configured.body).not.toContain(apiKey);
+    const configuredBody = configured.json<ProviderAdminResponseBody>();
+    expect(configuredBody).toMatchObject({
+      selectedProvider: null,
+      canManage: true,
+    });
+    expect(configuredBody.providers.find(({ id }) => id === 'qwen')).toMatchObject({
+      id: 'qwen',
+      configured: true,
+      selected: false,
+      model: LOCAL_ALPHA_PROVIDER_CATALOG.qwen.defaultModel,
+      retention: 'none',
+      workspaceId: 'workspace-alpha-1',
+    });
+
+    const selected = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/generation-provider-selection',
+      headers,
+      payload: { providerId: 'qwen' },
+    });
+    expect(selected.statusCode).toBe(200);
+    expect(selected.body).not.toContain(apiKey);
+    const selectedBody = selected.json<ProviderAdminResponseBody>();
+    expect(selectedBody).toMatchObject({
+      selectedProvider: 'qwen',
+    });
+    expect(selectedBody.providers.find(({ id }) => id === 'qwen')).toMatchObject({
+      id: 'qwen',
+      configured: true,
+      selected: true,
+    });
+
+    const tested = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/generation-providers/qwen/test',
+      headers,
+      payload: {},
+    });
+    expect(tested.statusCode).toBe(200);
+    expect(tested.json()).toEqual({ status: 'ok' });
+    expect(tested.body).not.toContain(apiKey);
+    expect(testProvider).toHaveBeenCalledOnce();
+    expect(testProvider.mock.calls[0]?.[0]).toBe('qwen');
+    expect(testProvider.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
+
+    const readBack = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/generation-providers',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(readBack.statusCode).toBe(200);
+    expect(readBack.body).not.toContain(apiKey);
+    expect(readBack.body).not.toContain('apiKey');
+  });
+
+  it.each([
+    {
+      label: 'authentication failure',
+      providerCode: 'PROVIDER_AUTHENTICATION_FAILED',
+      retryable: false,
+      statusCode: 400,
+      code: 'provider_authentication_failed',
+      message: 'Provider authentication failed',
+    },
+    {
+      label: 'rate limit',
+      providerCode: 'PROVIDER_RATE_LIMITED',
+      retryable: true,
+      statusCode: 429,
+      code: 'provider_rate_limited',
+      message: 'Provider rate limit exceeded',
+    },
+    {
+      label: 'timeout',
+      providerCode: 'PROVIDER_TIMEOUT',
+      retryable: true,
+      statusCode: 504,
+      code: 'provider_timeout',
+      message: 'Provider connection test timed out',
+    },
+    {
+      label: 'invalid configuration',
+      providerCode: 'PROVIDER_CONFIGURATION_INVALID',
+      retryable: false,
+      statusCode: 400,
+      code: 'provider_configuration_invalid',
+      message: 'Provider configuration is invalid',
+    },
+    {
+      label: 'invalid response',
+      providerCode: 'PROVIDER_INVALID_OUTPUT',
+      retryable: true,
+      statusCode: 502,
+      code: 'provider_response_invalid',
+      message: 'Provider returned an invalid response',
+    },
+    {
+      label: 'generic upstream failure',
+      providerCode: 'PROVIDER_UPSTREAM_UNAVAILABLE',
+      retryable: true,
+      statusCode: 502,
+      code: 'provider_upstream_error',
+      message: 'Provider connection test failed',
+    },
+  ] as const satisfies ReadonlyArray<{
+    label: string;
+    providerCode: ProviderOperationErrorCode;
+    retryable: boolean;
+    statusCode: number;
+    code: string;
+    message: string;
+  }>)(
+    'maps $label to a stable redacted connection-test error',
+    async ({ providerCode, retryable, statusCode, code, message }) => {
+      const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+      const credentials = credentialsFrom(await login(harness.app));
+      const headers = providerMutationHeaders(credentials);
+      const configuration = validProviderConfiguration('minimax');
+      const configured = await harness.app.inject({
+        method: 'PUT',
+        url: '/pilot/v1/admin/generation-providers/minimax',
+        headers,
+        payload: configuration,
+      });
+      expect(configured.statusCode).toBe(200);
+      const upstreamPrivateDetail = `${configuration.apiKey}: synthetic upstream body`;
+      vi.spyOn(LocalAlphaProviderAdmin.prototype, 'test').mockRejectedValueOnce(
+        new ProviderOperationError(providerCode, upstreamPrivateDetail, retryable),
+      );
+
+      const response = await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/admin/generation-providers/minimax/test',
+        headers,
+        payload: {},
+      });
+
+      expect(response.statusCode).toBe(statusCode);
+      expect(response.json()).toEqual({ code, message });
+      expect(response.body).not.toContain(configuration.apiKey);
+      expect(response.body).not.toContain(upstreamPrivateDetail);
+    },
+  );
+
+  it('blocks private-turn generation until an administrator selects a configured provider', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+
+    const response = await postTurn(harness.app, credentials, '还没有选择模型供应商。');
+
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toEqual({
+      code: 'generation_provider_not_selected',
+      message: 'Generation provider is not selected',
+    });
+    expect(harness.repository.storeCalls).toHaveLength(0);
+  });
+});
+
+describe('local Alpha child profile', () => {
+  const profile = Object.freeze({
+    nickname: '小树',
+    birthDate: '2025-11-03',
+    interests: Object.freeze(['积木', '绘本']),
+    routineNotes: '午睡通常在 13:00 左右。',
+  });
+
+  it('persists a shared draft, lets only the wife confirm it, and returns no actor IDs', async () => {
+    const profiles = new MemoryChildProfiles();
+    const husband = await createChildProfileHarness(alphaPrincipal('husband'), profiles);
+    const wife = await createChildProfileHarness(alphaPrincipal('wife'), profiles);
+    const husbandCredentials = credentialsFrom(await login(husband.app));
+    const wifeCredentials = credentialsFrom(await login(wife.app));
+
+    const empty = await husband.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/child-profile',
+      headers: { ...transportHeaders(false), cookie: husbandCredentials.cookie },
+    });
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json()).toEqual({
+      version: 0,
+      canEdit: true,
+      canConfirm: false,
+      draft: null,
+      confirmed: null,
+    });
+
+    const saved = await husband.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 0, profile },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      version: 1,
+      canEdit: true,
+      canConfirm: false,
+      draft: { version: 1, status: 'draft', profile, confirmedAt: null },
+      confirmed: null,
+    });
+
+    const husbandConfirm = await husband.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-profile/confirm',
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(husbandConfirm.statusCode).toBe(403);
+
+    const wifeView = await wife.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/child-profile',
+      headers: { ...transportHeaders(false), cookie: wifeCredentials.cookie },
+    });
+    expect(wifeView.statusCode).toBe(200);
+    expect(wifeView.json()).toMatchObject({ version: 1, canConfirm: true, draft: { profile } });
+
+    const confirmed = await wife.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-profile/confirm',
+      headers: providerMutationHeaders(wifeCredentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(confirmed.statusCode).toBe(200);
+    expect(confirmed.json()).toMatchObject({
+      version: 1,
+      canConfirm: true,
+      draft: null,
+      confirmed: { version: 1, status: 'confirmed', profile },
+    });
+    expect(confirmed.body).not.toContain(alphaPrincipal('husband').memberId);
+    expect(confirmed.body).not.toContain(alphaPrincipal('wife').memberId);
+    expect(husband.providerCalls).toHaveLength(0);
+    expect(wife.providerCalls).toHaveLength(0);
+
+    await husband.app.close();
+    await wife.app.close();
+  });
+
+  it('requires session, CSRF, strict input, and the current optimistic version', async () => {
+    const profiles = new MemoryChildProfiles();
+    const harness = await createChildProfileHarness(alphaPrincipal('wife'), profiles);
+    const credentials = credentialsFrom(await login(harness.app));
+
+    const noSession = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/child-profile',
+      headers: transportHeaders(false),
+    });
+    const noCsrf = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers: { ...transportHeaders(true), cookie: credentials.cookie },
+      payload: { expectedVersion: 0, profile },
+    });
+    const extraField = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 0, profile: { ...profile, medicalNotes: '不应接收' } },
+    });
+    const saved = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 0, profile },
+    });
+    const stale = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 0, profile: { ...profile, nickname: '旧页面内容' } },
+    });
+
+    expect(noSession.statusCode).toBe(401);
+    expect(noCsrf.statusCode).toBe(403);
+    expect(extraField.statusCode).toBe(400);
+    expect(saved.statusCode).toBe(200);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toEqual({
+      code: 'child_profile_version_conflict',
+      message: 'Child profile changed; reload before saving',
+    });
+    expect(profiles.state.confirmed).toBeUndefined();
+    expect(profiles.state.draft?.profile.nickname).toBe('小树');
+    await harness.app.close();
   });
 });
 
@@ -715,14 +1554,16 @@ describe('pilot API structural boundary', () => {
       '@parenting-assistant/config',
       '@parenting-assistant/db',
       '@parenting-assistant/local-alpha-core',
+      '@parenting-assistant/providers',
       '@parenting-assistant/safety',
       'fastify',
       'pg',
+      'zod',
     ]);
     expect(
       `${appSource}\n${codecSource}\n${replyPolicySource}\n${loginProofSource}\n${operationSource}\n${requestIdSource}`,
     ).not.toMatch(
-      /@parenting-assistant\/(agent|channels|config|providers|queue|testkit)|node:(http|https|net|tls)|\bfetch\s*\(|\.listen\s*\(|process\.env|loadLocalRealTextPilotSecretFiles|outbox|worker|redis|bullmq/iu,
+      /@parenting-assistant\/(agent|channels|config|queue|testkit)|node:(http|https|net|tls)|\bfetch\s*\(|\.listen\s*\(|process\.env|loadLocalRealTextPilotSecretFiles|outbox|worker|redis|bullmq/iu,
     );
     expect(appSource).not.toContain('evaluateSafety');
     expect(replyPolicySource).toContain('evaluateSafety');
@@ -743,6 +1584,14 @@ describe('pilot API structural boundary', () => {
 });
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
+
+type ProviderAdminResponseBody = Readonly<{
+  selectedProvider: string | null;
+  canManage: boolean;
+  providers: ReadonlyArray<
+    Readonly<{ id: string; configured: boolean; selected: boolean; model: string }>
+  >;
+}>;
 
 async function createHarness(
   principal: LocalPilotPrincipal = PRINCIPAL,
@@ -784,14 +1633,16 @@ async function createAlphaHarness(
   >[0]['generationProvider'],
 ) {
   const proof = await registeredProofConsumer(PRINCIPAL, repository);
+  let sessionEntropyByte = 16;
   const sessionCodec = new HmacLocalPilotSessionCodec({
     signingKey: new Uint8Array(32).fill(7),
     audience: AUDIENCE,
     now: () => new Date('2026-08-28T00:00:00.000Z'),
-    entropy: (bytes) => new Uint8Array(bytes).fill(bytes),
+    entropy: (bytes) => new Uint8Array(bytes).fill(sessionEntropyByte++),
   });
   const conversation = new LocalRealTextAlphaConversation({
     turns: repository,
+    childProfiles: proof.runtimeDatabase.childProfiles,
     generationProvider,
   });
   const app = await buildLocalPilotRealTextAlphaApp(
@@ -805,7 +1656,125 @@ async function createAlphaHarness(
     conversation,
   );
   APP_PROOFS.set(app, proof.proof);
-  return { app, repository, conversation };
+  return {
+    app,
+    proof: proof.proof,
+    consume: proofDbMocks.consume,
+    repository,
+    conversation,
+  };
+}
+
+async function createChildProfileHarness(
+  principal: LocalPilotPrincipal,
+  profiles: MemoryChildProfiles,
+) {
+  const repository = new MemoryTurns();
+  const proof = await registeredProofConsumer(principal, repository, profiles);
+  const sessionCodec = new HmacLocalPilotSessionCodec({
+    signingKey: new Uint8Array(32).fill(7),
+    audience: AUDIENCE,
+    now: () => new Date('2026-08-28T00:00:00.000Z'),
+    entropy: (bytes) => new Uint8Array(bytes).fill(principal.memberId.endsWith('62') ? 26 : 27),
+  });
+  const provider = approvedAlphaProvider();
+  const conversation = new LocalRealTextAlphaConversation({
+    turns: repository,
+    childProfiles: profiles,
+    generationProvider: provider.provider,
+    now: () => new Date('2026-08-28T00:00:00.000Z'),
+  });
+  const app = await buildLocalPilotRealTextAlphaApp(
+    {
+      audience: AUDIENCE,
+      proofConsumer: proof.consumer,
+      sessionCodec,
+      requestIdDeriver: requestIdDeriver(),
+      runtimeDatabase: proof.runtimeDatabase,
+    },
+    conversation,
+  );
+  APP_PROOFS.set(app, proof.proof);
+  return { app, profiles, providerCalls: provider.calls };
+}
+
+async function createProviderAdminHarness(principal: LocalPilotPrincipal) {
+  const temporaryRoot = await realpath(await mkdtemp(join(tmpdir(), 'pa-provider-admin-routes-')));
+  const repository = new MemoryTurns();
+  let providerAdmin: LocalAlphaProviderAdmin | undefined;
+  try {
+    const proof = await registeredProofConsumer(principal, repository);
+    const sessionCodec = new HmacLocalPilotSessionCodec({
+      signingKey: new Uint8Array(32).fill(7),
+      audience: AUDIENCE,
+      now: () => new Date('2026-08-28T00:00:00.000Z'),
+      entropy: (bytes) => new Uint8Array(bytes).fill(24),
+    });
+    const vault = await openLocalAlphaProviderVault({ root: join(temporaryRoot, 'vault') });
+    providerAdmin = new LocalAlphaProviderAdmin(vault);
+    const conversation = new LocalRealTextAlphaConversation({
+      turns: repository,
+      childProfiles: proof.runtimeDatabase.childProfiles,
+      generationProvider: providerAdmin,
+      includeRecentProviderContext: false,
+    });
+    const app = await buildLocalPilotRealTextAlphaApp(
+      {
+        audience: AUDIENCE,
+        proofConsumer: proof.consumer,
+        sessionCodec,
+        requestIdDeriver: requestIdDeriver(),
+        runtimeDatabase: proof.runtimeDatabase,
+      },
+      conversation,
+      providerAdmin,
+    );
+    APP_PROOFS.set(app, proof.proof);
+    PROVIDER_ADMIN_TEST_RESOURCES.add({ app, temporaryRoot });
+    return { app, providerAdmin, repository, conversation };
+  } catch (error) {
+    await providerAdmin?.close().catch(() => undefined);
+    if (await isProviderAdminTemporaryRoot(temporaryRoot)) {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+    throw error;
+  }
+}
+
+async function isProviderAdminTemporaryRoot(path: string): Promise<boolean> {
+  return (
+    dirname(path) === (await realpath(tmpdir())) &&
+    basename(path).startsWith('pa-provider-admin-routes-')
+  );
+}
+
+function alphaPrincipal(member: 'husband' | 'wife'): LocalPilotPrincipal {
+  return Object.freeze({
+    householdId: LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId,
+    memberId:
+      member === 'husband'
+        ? LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
+        : LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId,
+  });
+}
+
+function validProviderConfiguration(providerId: keyof typeof LOCAL_ALPHA_PROVIDER_CATALOG) {
+  return Object.freeze({
+    apiKey: `sk-${providerId}-local-test`,
+    model: LOCAL_ALPHA_PROVIDER_CATALOG[providerId].defaultModel,
+    retention: 'none' as const,
+    approvedForFamilyData: true as const,
+  });
+}
+
+function providerMutationHeaders(
+  credentials: Readonly<{ cookie: string; csrfToken: string }>,
+): Record<string, string> {
+  return {
+    ...transportHeaders(true),
+    cookie: credentials.cookie,
+    'x-csrf-token': credentials.csrfToken,
+  };
 }
 
 function approvedAlphaProvider() {
@@ -851,6 +1820,80 @@ function approvedAlphaProvider() {
     },
   };
   return { provider, calls };
+}
+
+class MemoryChildProfiles {
+  state: LocalPilotChildProfileState = Object.freeze({ version: 0 });
+
+  async getState(
+    _input: Readonly<{ principal: LocalPilotPrincipal }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildProfileState> {
+    signal?.throwIfAborted();
+    return this.state;
+  }
+
+  async getConfirmed(
+    _principal: LocalPilotPrincipal,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildProfileState['confirmed']> {
+    signal?.throwIfAborted();
+    return this.state.confirmed;
+  }
+
+  async saveDraft(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      expectedVersion: number;
+      profile: LocalPilotChildProfileData;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildProfileState> {
+    signal?.throwIfAborted();
+    if (input.expectedVersion !== this.state.version) {
+      throw new LocalPilotChildProfileVersionConflictError();
+    }
+    const version = this.state.version + 1;
+    const draft = Object.freeze({
+      version,
+      status: 'draft' as const,
+      profile: Object.freeze({
+        nickname: input.profile.nickname,
+        birthDate: input.profile.birthDate,
+        interests: Object.freeze([...input.profile.interests]),
+        routineNotes: input.profile.routineNotes,
+      }),
+      updatedAt: '2026-08-28T00:00:01.000Z',
+    });
+    this.state = Object.freeze({
+      version,
+      draft,
+      ...(this.state.confirmed === undefined ? {} : { confirmed: this.state.confirmed }),
+    });
+    return this.state;
+  }
+
+  async confirmDraft(
+    input: Readonly<{ principal: LocalPilotPrincipal; expectedVersion: number }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildProfileState> {
+    signal?.throwIfAborted();
+    if (input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {
+      throw new LocalPilotChildProfileAuthorityError();
+    }
+    const draft = this.state.draft;
+    if (input.expectedVersion !== this.state.version || draft === undefined) {
+      throw new LocalPilotChildProfileVersionConflictError();
+    }
+    const confirmed = Object.freeze({
+      ...draft,
+      status: 'confirmed' as const,
+      updatedAt: '2026-08-28T00:00:02.000Z',
+      confirmedAt: '2026-08-28T00:00:02.000Z',
+    });
+    this.state = Object.freeze({ version: this.state.version, confirmed });
+    return this.state;
+  }
 }
 
 class MemoryTurns implements LocalPilotTurnRepositoryPort {
@@ -1026,6 +2069,7 @@ async function login(app: Harness['app']) {
 async function registeredProofConsumer(
   principal: LocalPilotPrincipal,
   turns: LocalPilotTurnRepositoryPort,
+  childProfiles = new MemoryChildProfiles(),
 ): Promise<
   Readonly<{
     consumer: DbBackedLocalPilotProofConsumer;
@@ -1051,7 +2095,7 @@ async function registeredProofConsumer(
     codec.dispose();
     throw new Error('Expected a registered test proof');
   }
-  const runtimeDatabase = testRuntimeDatabase(turns);
+  const runtimeDatabase = testRuntimeDatabase(turns, childProfiles);
   return Object.freeze({
     consumer: new DbBackedLocalPilotProofConsumer({
       codec,
@@ -1062,12 +2106,16 @@ async function registeredProofConsumer(
   });
 }
 
-function testRuntimeDatabase(turns: LocalPilotTurnRepositoryPort): LocalPilotRuntimeDatabaseBundle {
+function testRuntimeDatabase(
+  turns: LocalPilotTurnRepositoryPort,
+  childProfiles = new MemoryChildProfiles(),
+): LocalPilotRuntimeDatabaseBundle {
   return new (
     LocalPilotRuntimeDatabaseBundle as unknown as new (
       turns: LocalPilotTurnRepositoryPort,
+      childProfiles: MemoryChildProfiles,
     ) => LocalPilotRuntimeDatabaseBundle
-  )(turns);
+  )(turns, childProfiles);
 }
 
 function sessionCookie(value: string | string[] | undefined): string {

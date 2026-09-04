@@ -139,6 +139,7 @@ export const RuntimeConfigSchema = z
     PA_LOCAL_DURABLE: booleanString,
     PA_LOCAL_REAL_TEXT_PILOT: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA: booleanString,
+    PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: z.string().trim().min(1).max(1_024).optional(),
     PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: optionalIdentifier,
     PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION: z.string().trim().min(1).max(128).optional(),
@@ -185,7 +186,9 @@ export const RuntimeConfigSchema = z
     VOICE_ENABLED: booleanString,
     OCR_ENABLED: booleanString,
     WEB_RETRIEVAL_ENABLED: booleanString,
-    GENERATION_PROVIDER: z.enum(['mock', 'openai', 'minimax', 'glm']).default('mock'),
+    GENERATION_PROVIDER: z
+      .enum(['mock', 'openai', 'minimax', 'qwen', 'glm', 'kimi', 'local_admin'])
+      .default('mock'),
     GENERATION_PROVIDER_RETENTION: z
       .enum(['unreviewed', 'none', 'contractual'])
       .default('unreviewed'),
@@ -208,6 +211,13 @@ export const RuntimeConfigSchema = z
     ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA: booleanString,
   })
   .superRefine((config, context) => {
+    if (config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN && !config.PA_LOCAL_REAL_TEXT_ALPHA) {
+      context.addIssue({
+        code: 'custom',
+        path: ['PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN'],
+        message: 'Quick login is available only inside the local real-text Alpha profile',
+      });
+    }
     if (
       config.PA_LOCAL_REAL_TEXT_PILOT &&
       [
@@ -444,7 +454,7 @@ export const LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE = Object.freeze({
     runtimeRole: 'parenting_alpha_runtime_v1' as const,
     schemaName: 'local_real_text_alpha_v1' as const,
   }),
-  shutdownDeadlineMs: 8_000 as const,
+  shutdownDeadlineMs: 35_000 as const,
   productionReady: false as const,
 });
 
@@ -581,27 +591,45 @@ const LOCAL_DURABLE_DEPENDENCIES = Object.freeze({
   }),
 });
 
-export type LocalRealTextAlphaRuntimeConfig = RuntimeConfig &
+type LocalRealTextAlphaRuntimeConfigBase = RuntimeConfig &
   Readonly<{
     NODE_ENV: 'development';
     PA_LOCAL_REAL_TEXT_ALPHA: true;
+    PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: boolean;
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: string;
-    PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: typeof LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID;
-    PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION: string;
     DATABASE_URL: string;
     LOG_LEVEL: 'silent';
-    GENERATION_PROVIDER: 'openai';
-    GENERATION_PROVIDER_RETENTION: 'none' | 'contractual';
-    GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: true;
-    OPENAI_API_KEY: string;
-    OPENAI_MODEL: typeof LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL;
     PORT: typeof LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.listen.port;
   }>;
 
+export type LocalRealTextAlphaRuntimeConfig = LocalRealTextAlphaRuntimeConfigBase &
+  (
+    | Readonly<{
+        GENERATION_PROVIDER: 'openai';
+        GENERATION_PROVIDER_RETENTION: 'none' | 'contractual';
+        GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: true;
+        OPENAI_API_KEY: string;
+        OPENAI_MODEL: typeof LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL;
+        PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: typeof LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID;
+        PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION: string;
+      }>
+    | Readonly<{
+        GENERATION_PROVIDER: 'local_admin';
+        GENERATION_PROVIDER_RETENTION: 'unreviewed';
+        GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: false;
+        OPENAI_API_KEY?: undefined;
+        OPENAI_MODEL?: undefined;
+        PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID?: undefined;
+        PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION?: undefined;
+      }>
+  );
+
 /**
- * Hard gate for the deliberately narrow local real-text Alpha. It authorizes
- * one reviewed OpenAI data-handling coordinate, not the default application or
- * any production, channel, media, retrieval, proactive, or health capability.
+ * Hard gate for the deliberately narrow local real-text Alpha. The legacy
+ * startup-bound OpenAI profile remains valid, while `local_admin` defers the
+ * reviewed provider coordinate to the owner-only runtime vault. Neither mode
+ * authorizes production, channel, media, retrieval, proactive, or health
+ * capability.
  */
 export function assertLocalRealTextAlphaConfiguration(
   config: RuntimeConfig,
@@ -610,6 +638,25 @@ export function assertLocalRealTextAlphaConfiguration(
     throw new LocalRealTextAlphaConfigurationError('LOCAL_REAL_TEXT_ALPHA_DISABLED');
   }
   const highRiskFeatureEnabled = Object.values(publicFeatureFlags(config)).some(Boolean);
+  const legacyOpenAIReady =
+    config.GENERATION_PROVIDER === 'openai' &&
+    config.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA &&
+    (config.GENERATION_PROVIDER_RETENTION === 'none' ||
+      config.GENERATION_PROVIDER_RETENTION === 'contractual') &&
+    config.OPENAI_API_KEY !== undefined &&
+    config.OPENAI_API_KEY.length <= 8_192 &&
+    config.OPENAI_MODEL === LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL &&
+    config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID ===
+      LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID &&
+    isConcreteProviderRegion(config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION);
+  const localAdminReady =
+    config.GENERATION_PROVIDER === 'local_admin' &&
+    !config.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA &&
+    config.GENERATION_PROVIDER_RETENTION === 'unreviewed' &&
+    config.OPENAI_API_KEY === undefined &&
+    config.OPENAI_MODEL === undefined &&
+    config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID === undefined &&
+    config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION === undefined;
   if (
     config.NODE_ENV !== 'development' ||
     config.PA_LOCAL_DEMO ||
@@ -623,16 +670,7 @@ export function assertLocalRealTextAlphaConfiguration(
     config.LOG_LEVEL !== 'silent' ||
     config.WECHAT_ADAPTER !== 'mock' ||
     config.WECHAT_PRODUCTION_VERIFIED ||
-    config.GENERATION_PROVIDER !== 'openai' ||
-    !config.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA ||
-    (config.GENERATION_PROVIDER_RETENTION !== 'none' &&
-      config.GENERATION_PROVIDER_RETENTION !== 'contractual') ||
-    config.OPENAI_API_KEY === undefined ||
-    config.OPENAI_API_KEY.length > 8_192 ||
-    config.OPENAI_MODEL !== LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL ||
-    config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID !==
-      LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID ||
-    !isConcreteProviderRegion(config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION) ||
+    (!legacyOpenAIReady && !localAdminReady) ||
     config.ASR_PROVIDER !== 'mock' ||
     config.OCR_PROVIDER !== 'mock' ||
     config.ALIYUN_ASR_APPROVED_FOR_FAMILY_DATA ||

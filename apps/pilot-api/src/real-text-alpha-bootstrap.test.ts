@@ -202,6 +202,18 @@ describe('local real-text Alpha bootstrap', () => {
     expect(cleanup.indexOf('DROP DATABASE')).toBeLessThan(cleanup.indexOf('createdRoles].reverse'));
     expect(cleanup).not.toContain('.catch(() =>');
   });
+
+  it('pins named-curve EC encoding for browser-compatible TLS handshakes', async () => {
+    const source = await readFile(
+      new URL('./real-text-alpha-bootstrap.ts', import.meta.url),
+      'utf8',
+    );
+    const tlsGenerator = functionBody(source, 'writeTlsPair');
+
+    expect(tlsGenerator).toMatch(
+      /'ec_paramgen_curve:P-256',\s*'-pkeyopt',\s*'ec_param_enc:named_curve'/u,
+    );
+  });
 });
 
 function fakeDependencies(

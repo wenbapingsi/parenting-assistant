@@ -1,5 +1,6 @@
 import {
   LocalPilotTurnAuthorityError,
+  LocalPilotTurnPersistenceError,
   LocalPilotTurnReplayConflictError,
   LocalPilotTurnValidationError,
   type FindExactLocalPilotTurnInput,
@@ -30,6 +31,8 @@ import {
   LOCAL_REAL_TEXT_ALPHA_RECENT_TURN_LIMIT,
   LocalRealTextAlphaConfigurationError,
   LocalRealTextAlphaConversation,
+  type LocalRealTextAlphaChildProfile,
+  type LocalRealTextAlphaChildProfileStore,
   type LocalRealTextAlphaTurnStore,
 } from './real-text-alpha-conversation.js';
 
@@ -141,12 +144,28 @@ class MemoryAlphaTurns implements LocalRealTextAlphaTurnStore {
   }
 }
 
+class MemoryAlphaChildProfiles implements LocalRealTextAlphaChildProfileStore {
+  readonly calls: LocalPilotTurnPrincipal[] = [];
+
+  constructor(readonly snapshot?: LocalRealTextAlphaChildProfile) {}
+
+  async getConfirmed(
+    principal: LocalPilotTurnPrincipal,
+  ): Promise<LocalRealTextAlphaChildProfile | undefined> {
+    this.calls.push(principal);
+    return this.snapshot;
+  }
+}
+
+const EMPTY_CHILD_PROFILES = new MemoryAlphaChildProfiles();
+
 describe('product-first local real-text alpha core conversation', () => {
   it('accepts arbitrary non-health text and sends it as family-sensitive input', async () => {
     const turns = new MemoryAlphaTurns();
     const provider = new ApprovedTestProvider();
     const conversation = new LocalRealTextAlphaConversation({
       turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
       generationProvider: provider,
     });
 
@@ -158,9 +177,115 @@ describe('product-first local real-text alpha core conversation', () => {
 
     expect(result.request).toBe('今天下雨，怎么安排一个简单的亲子游戏？');
     expect(result.reply).toContain('搭积木');
+    expect(result.replySource).toBe('provider');
     expect(provider.calls).toHaveLength(1);
     expect(provider.calls[0]?.classification).toBe('family_sensitive');
     expect(provider.calls[0]?.userInput).toBe(result.request);
+  });
+
+  it('projects only confirmed child facts and derives age in UTC calendar months', async () => {
+    const turns = new MemoryAlphaTurns();
+    const childProfiles = new MemoryAlphaChildProfiles({
+      version: 3,
+      status: 'confirmed',
+      profile: {
+        nickname: '豆豆',
+        birthDate: '2024-03-15',
+        interests: ['积木', '绘本'],
+        routineNotes: '通常在午饭后午睡。',
+      },
+      updatedAt: '2026-09-01T01:00:00.000Z',
+      confirmedAt: '2026-09-01T02:00:00.000Z',
+    });
+    const provider = new ApprovedTestProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles,
+      generationProvider: provider,
+      now: () => new Date('2026-09-14T23:59:59.000Z'),
+    });
+
+    await conversation.store({
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '今天怎么安排亲子阅读？',
+    });
+
+    expect(provider.calls[0]?.context['confirmedChildFacts']).toEqual({
+      nickname: '豆豆',
+      ageMonths: 29,
+      interests: '积木、绘本',
+      routineNotes: '通常在午饭后午睡。',
+    });
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain('2024-03-15');
+    expect(childProfiles.calls).toEqual([PRINCIPAL]);
+    expect(LocalRealTextAlphaConversation.isBoundToChildProfiles(conversation, childProfiles)).toBe(
+      true,
+    );
+  });
+
+  it('keeps draft-only child data out of provider context', async () => {
+    const turns = new MemoryAlphaTurns();
+    const childProfiles = new MemoryAlphaChildProfiles({
+      version: 1,
+      status: 'draft',
+      profile: {
+        nickname: '尚未确认的昵称',
+        birthDate: '2024-03-15',
+        interests: ['尚未确认的兴趣'],
+        routineNotes: '尚未确认的作息',
+      },
+      updatedAt: '2026-09-01T01:00:00.000Z',
+    });
+    const provider = new ApprovedTestProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles,
+      generationProvider: provider,
+      now: () => new Date('2026-09-14T00:00:00.000Z'),
+    });
+
+    await conversation.store({
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '今天怎么安排亲子阅读？',
+    });
+
+    expect(provider.calls[0]?.context['confirmedChildFacts']).toEqual({});
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain('尚未确认');
+  });
+
+  it('fails closed before provider disclosure when a confirmed birth date is not usable', async () => {
+    const turns = new MemoryAlphaTurns();
+    const childProfiles = new MemoryAlphaChildProfiles({
+      version: 1,
+      status: 'confirmed',
+      profile: {
+        nickname: '豆豆',
+        birthDate: '2027-01-01',
+        interests: [],
+        routineNotes: '',
+      },
+      updatedAt: '2026-09-01T01:00:00.000Z',
+      confirmedAt: '2026-09-01T02:00:00.000Z',
+    });
+    const provider = new ApprovedTestProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles,
+      generationProvider: provider,
+      now: () => new Date('2026-09-14T00:00:00.000Z'),
+    });
+
+    await expect(
+      conversation.store({
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '今天怎么安排亲子阅读？',
+      }),
+    ).rejects.toBeInstanceOf(LocalPilotTurnPersistenceError);
+    expect(provider.calls).toHaveLength(0);
+    expect(turns.turns).toHaveLength(0);
   });
 
   it('rejects a request that cannot fit the encrypted envelope before provider disclosure', async () => {
@@ -168,6 +293,7 @@ describe('product-first local real-text alpha core conversation', () => {
     const provider = new ApprovedTestProvider();
     const conversation = new LocalRealTextAlphaConversation({
       turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
       generationProvider: provider,
     });
 
@@ -195,6 +321,7 @@ describe('product-first local real-text alpha core conversation', () => {
     const provider = new ApprovedTestProvider();
     const conversation = new LocalRealTextAlphaConversation({
       turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
       generationProvider: provider,
     });
     const expectedContext = turns.turns
@@ -210,11 +337,54 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(provider.calls[0]?.context['recentMemberTurns']).toEqual(expectedContext);
   });
 
+  it('can suppress persisted context for a runtime-selectable provider', async () => {
+    const turns = new MemoryAlphaTurns();
+    await turns.storeResolved({
+      principal: PRINCIPAL,
+      requestId: '018f2b6c-7a00-7000-8000-444444444400',
+      request: '只应该留在旧供应商里的问题',
+      reply: '只应该留在旧供应商里的回复',
+    });
+    const childProfiles = new MemoryAlphaChildProfiles({
+      version: 1,
+      status: 'confirmed',
+      profile: {
+        nickname: '豆豆',
+        birthDate: '2024-03-15',
+        interests: ['积木'],
+        routineNotes: '',
+      },
+      updatedAt: '2026-09-01T01:00:00.000Z',
+      confirmedAt: '2026-09-01T02:00:00.000Z',
+    });
+    const provider = new ApprovedTestProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles,
+      generationProvider: provider,
+      includeRecentProviderContext: false,
+      now: () => new Date('2026-09-15T00:00:00.000Z'),
+    });
+
+    await conversation.store({
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '这是切换后的新问题',
+    });
+
+    expect(provider.calls[0]?.context['recentMemberTurns']).toEqual([]);
+    expect(provider.calls[0]?.context['confirmedChildFacts']).toMatchObject({
+      nickname: '豆豆',
+      ageMonths: 30,
+    });
+  });
+
   it('short-circuits health questions without disclosing them to the provider', async () => {
     const turns = new MemoryAlphaTurns();
     const provider = new ApprovedTestProvider();
     const conversation = new LocalRealTextAlphaConversation({
       turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
       generationProvider: provider,
     });
 
@@ -226,6 +396,7 @@ describe('product-first local real-text alpha core conversation', () => {
 
     expect(provider.calls).toHaveLength(0);
     expect(result.reply).toContain('尚未启用');
+    expect(result.replySource).toBe('local_safety');
   });
 
   it('persists a fixed safe fallback when the provider fails', async () => {
@@ -233,6 +404,7 @@ describe('product-first local real-text alpha core conversation', () => {
     const provider = new ApprovedTestProvider(true);
     const conversation = new LocalRealTextAlphaConversation({
       turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
       generationProvider: provider,
     });
 
@@ -244,6 +416,8 @@ describe('product-first local real-text alpha core conversation', () => {
 
     expect(provider.calls).toHaveLength(1);
     expect(result.reply).toContain('暂时不可用');
+    expect(result.replySource).toBe('provider_fallback');
+    expect(result.providerFallbackFailureCode).toBe('upstream_unavailable');
     expect(result.reply).not.toContain('private upstream detail');
   });
 
@@ -261,6 +435,7 @@ describe('product-first local real-text alpha core conversation', () => {
     });
     const conversation = new LocalRealTextAlphaConversation({
       turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
       generationProvider: provider,
     });
 
@@ -279,6 +454,7 @@ describe('product-first local real-text alpha core conversation', () => {
     const provider = new ApprovedTestProvider();
     const conversation = new LocalRealTextAlphaConversation({
       turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
       generationProvider: provider,
     });
     const input = { principal: PRINCIPAL, requestId: REQUEST_ID, request: '怎么安排亲子游戏？' };
@@ -288,14 +464,20 @@ describe('product-first local real-text alpha core conversation', () => {
 
     expect(first.replayed).toBe(false);
     expect(replay).toMatchObject({ reply: first.reply, replayed: true });
+    expect(first.replySource).toBe('provider');
+    expect(replay.replySource).toBe('stored_replay');
+    expect(first).not.toHaveProperty('providerFallbackFailureCode');
+    expect(replay).not.toHaveProperty('providerFallbackFailureCode');
     expect(provider.calls).toHaveLength(1);
   });
 
   it('rejects inactive authority and conflicting input before provider work', async () => {
     const turns = new MemoryAlphaTurns();
+    const childProfiles = new MemoryAlphaChildProfiles();
     const provider = new ApprovedTestProvider();
     const conversation = new LocalRealTextAlphaConversation({
       turns,
+      childProfiles,
       generationProvider: provider,
     });
     turns.active = false;
@@ -308,6 +490,7 @@ describe('product-first local real-text alpha core conversation', () => {
       }),
     ).rejects.toBeInstanceOf(LocalPilotTurnAuthorityError);
     expect(provider.calls).toHaveLength(0);
+    expect(childProfiles.calls).toHaveLength(0);
 
     turns.active = true;
     await turns.storeResolved({
@@ -344,7 +527,25 @@ describe('product-first local real-text alpha core conversation', () => {
       },
     };
     expect(
-      () => new LocalRealTextAlphaConversation({ turns, generationProvider: unapproved }),
+      () =>
+        new LocalRealTextAlphaConversation({
+          turns,
+          childProfiles: EMPTY_CHILD_PROFILES,
+          generationProvider: unapproved,
+        }),
+    ).toThrow(LocalRealTextAlphaConfigurationError);
+  });
+
+  it('requires an explicit child-profile read port at composition time', () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedTestProvider();
+
+    expect(
+      () =>
+        new LocalRealTextAlphaConversation({
+          turns,
+          generationProvider: provider,
+        } as never),
     ).toThrow(LocalRealTextAlphaConfigurationError);
   });
 
@@ -393,6 +594,7 @@ describe('product-first local real-text alpha core conversation', () => {
     });
     const conversation = createOpenAIAlphaConversationFromConfig({
       turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
       config,
       testOnlyFetch: fetcher,
       testOnlyNow: () => 1_000,

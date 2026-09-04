@@ -36,6 +36,7 @@ describe('runtime config', () => {
     expect(config.PA_LOCAL_DURABLE).toBe(false);
     expect(config.PA_LOCAL_REAL_TEXT_PILOT).toBe(false);
     expect(config.PA_LOCAL_REAL_TEXT_ALPHA).toBe(false);
+    expect(config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN).toBe(false);
     expect(config.PA_OPENAI_SYNTHETIC_SMOKE).toBe(false);
     expect(config.PA_PERSISTENT_SYNTHETIC).toBe(false);
     expect(publicFeatureFlags(config)).toEqual({
@@ -196,6 +197,69 @@ describe('runtime config', () => {
       });
     },
   );
+
+  it('allows quick login only inside an explicitly enabled local real-text Alpha', () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'development',
+        PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: 'true',
+      }),
+    ).toThrow('Quick login is available only inside the local real-text Alpha profile');
+
+    const config = localRealTextAlphaConfig({ PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: 'true' });
+
+    expect(config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN).toBe(true);
+    expect(() => assertLocalRealTextAlphaConfiguration(config)).not.toThrow();
+  });
+
+  it('accepts keyless local provider administration for the browser Alpha', () => {
+    const config = localRealTextAlphaConfig({
+      GENERATION_PROVIDER: 'local_admin',
+      GENERATION_PROVIDER_RETENTION: 'unreviewed',
+      GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'false',
+      OPENAI_API_KEY: undefined,
+      OPENAI_MODEL: undefined,
+      PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: undefined,
+      PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION: undefined,
+    });
+
+    expect(() => assertLocalRealTextAlphaConfiguration(config)).not.toThrow();
+    expect(config).toMatchObject({
+      PA_LOCAL_REAL_TEXT_ALPHA: true,
+      GENERATION_PROVIDER: 'local_admin',
+      GENERATION_PROVIDER_RETENTION: 'unreviewed',
+      GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: false,
+    });
+    expect(config.OPENAI_API_KEY).toBeUndefined();
+  });
+
+  it('rejects legacy provider coordinates leaking into local provider administration', () => {
+    const managed = {
+      GENERATION_PROVIDER: 'local_admin',
+      GENERATION_PROVIDER_RETENTION: 'unreviewed',
+      GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'false',
+      OPENAI_API_KEY: undefined,
+      OPENAI_MODEL: undefined,
+      PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: undefined,
+      PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION: undefined,
+    } as const;
+
+    for (const contamination of [
+      { OPENAI_API_KEY: 'must-not-be-inherited' },
+      { OPENAI_MODEL: LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL },
+      { PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION: 'eu-west-1' },
+      {
+        PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID:
+          LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID,
+      },
+    ]) {
+      expect(() =>
+        assertLocalRealTextAlphaConfiguration(
+          localRealTextAlphaConfig({ ...managed, ...contamination }),
+        ),
+      ).toThrow('LOCAL_REAL_TEXT_ALPHA_UNSAFE_CONFIGURATION');
+    }
+  });
 
   it('fails closed for a disabled local real-text Alpha', () => {
     expect(() =>

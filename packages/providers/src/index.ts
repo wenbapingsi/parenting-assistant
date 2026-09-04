@@ -2,6 +2,7 @@ import type { z } from 'zod';
 
 export * from './aliyun-nls.js';
 export * from './aliyun-ocr.js';
+export * from './mainland-openai-compatible.js';
 export * from './media.js';
 export * from './openai-responses.js';
 export * from './provider-errors.js';

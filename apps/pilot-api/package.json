@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc -b",
     "bootstrap:real-text-alpha": "node dist/real-text-alpha-bootstrap-index.js",
+    "reissue:real-text-alpha-proof": "node dist/real-text-alpha-proof-reissue-index.js",
     "start:real-text-alpha-client": "node dist/real-text-alpha-client-index.js",
     "start:real-text-alpha-https": "node dist/real-text-alpha-https-index.js",
     "start:synthetic-https": "node dist/synthetic-https-index.js",
@@ -18,9 +19,11 @@
     "@parenting-assistant/config": "0.1.0",
     "@parenting-assistant/db": "0.1.0",
     "@parenting-assistant/local-alpha-core": "0.1.0",
+    "@parenting-assistant/providers": "0.1.0",
     "@parenting-assistant/safety": "0.1.0",
     "fastify": "^5.10.0",
-    "pg": "^8.0.0"
+    "pg": "^8.0.0",
+    "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/pg": "^8.0.0"

@@ -35,6 +35,7 @@ const EXPECTED_MIGRATIONS = Object.freeze([
   '0001_local_pilot_rls_contract.up.sql',
   '0002_local_pilot_deletion_stop_use.up.sql',
   '0003_local_pilot_purge_restore.up.sql',
+  '0004_local_pilot_child_profiles.up.sql',
 ] as const);
 const PROOF_FILES = Object.freeze(['husband.proof', 'wife.proof'] as const);
 const TARGET_BASENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u;
@@ -620,6 +621,8 @@ async function writeTlsPair(root: string): Promise<void> {
       'ec',
       '-pkeyopt',
       'ec_paramgen_curve:P-256',
+      '-pkeyopt',
+      'ec_param_enc:named_curve',
       '-nodes',
       '-sha256',
       '-subj',

@@ -7,6 +7,8 @@ import {
   buildLocalPilotRealTextAlphaKernel,
   type BuildLocalPilotAppOptions,
 } from './app.js';
+import { LocalAlphaProviderAdmin } from './local-provider-admin.js';
+import { registerLocalPilotRealTextAlphaWeb } from './real-text-alpha-web.js';
 import type { LocalPilotHttpsHost } from './synthetic-https-host.js';
 
 export class LocalPilotRealTextAlphaAppCompositionError extends Error {
@@ -27,15 +29,23 @@ export class LocalPilotRealTextAlphaAppCompositionError extends Error {
 export async function buildLocalPilotRealTextAlphaApp(
   options: BuildLocalPilotAppOptions,
   conversation: LocalRealTextAlphaConversation,
+  providerAdmin?: LocalAlphaProviderAdmin,
 ): Promise<FastifyInstance> {
   try {
     if (
       !LocalRealTextAlphaConversation.isRuntimeInstance(conversation) ||
-      !LocalRealTextAlphaConversation.isBoundTo(conversation, options.runtimeDatabase.turns)
+      !LocalRealTextAlphaConversation.isBoundTo(conversation, options.runtimeDatabase.turns) ||
+      !LocalRealTextAlphaConversation.isBoundToChildProfiles(
+        conversation,
+        options.runtimeDatabase.childProfiles,
+      ) ||
+      (providerAdmin !== undefined &&
+        (!LocalAlphaProviderAdmin.isRuntimeInstance(providerAdmin) ||
+          !LocalRealTextAlphaConversation.isBoundToGenerationProvider(conversation, providerAdmin)))
     ) {
       throw new LocalPilotRealTextAlphaAppCompositionError();
     }
-    return await buildLocalPilotRealTextAlphaKernel(options, conversation);
+    return await buildLocalPilotRealTextAlphaKernel(options, conversation, providerAdmin);
   } catch (error) {
     if (error instanceof LocalPilotRealTextAlphaAppCompositionError) throw error;
     throw new LocalPilotRealTextAlphaAppCompositionError();
@@ -47,17 +57,48 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
   host: LocalPilotHttpsHost,
   options: BuildLocalPilotAppOptions,
   conversation: LocalRealTextAlphaConversation,
+  providerAdmin?: LocalAlphaProviderAdmin,
+  quickLoginEnabled = false,
 ): Promise<FastifyInstance> {
+  let app: FastifyInstance | undefined;
   try {
     if (
       !LocalRealTextAlphaConversation.isRuntimeInstance(conversation) ||
-      !LocalRealTextAlphaConversation.isBoundTo(conversation, options.runtimeDatabase.turns)
+      !LocalRealTextAlphaConversation.isBoundTo(conversation, options.runtimeDatabase.turns) ||
+      !LocalRealTextAlphaConversation.isBoundToChildProfiles(
+        conversation,
+        options.runtimeDatabase.childProfiles,
+      ) ||
+      (providerAdmin !== undefined &&
+        (!LocalAlphaProviderAdmin.isRuntimeInstance(providerAdmin) ||
+          !LocalRealTextAlphaConversation.isBoundToGenerationProvider(
+            conversation,
+            providerAdmin,
+          ))) ||
+      typeof quickLoginEnabled !== 'boolean'
     ) {
       throw new LocalPilotRealTextAlphaAppCompositionError();
     }
-    return await buildLocalPilotRealTextAlphaHttpsKernel(host, options, conversation);
+    app = await buildLocalPilotRealTextAlphaHttpsKernel(
+      host,
+      options,
+      conversation,
+      providerAdmin,
+      quickLoginEnabled,
+    );
+    await registerLocalPilotRealTextAlphaWeb(app);
+    return app;
   } catch (error) {
+    await closeAfterCompositionFailure(app);
     if (error instanceof LocalPilotRealTextAlphaAppCompositionError) throw error;
     throw new LocalPilotRealTextAlphaAppCompositionError();
+  }
+}
+
+async function closeAfterCompositionFailure(app: FastifyInstance | undefined): Promise<void> {
+  try {
+    await app?.close();
+  } catch {
+    // Preserve the fixed composition failure.
   }
 }

@@ -10,7 +10,7 @@ const PROFILE = LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE;
 const PROOF_MAX_BYTES = 2_048;
 const CERTIFICATE_MAX_BYTES = 131_072;
 const RESPONSE_MAX_BYTES = 64 * 1_024;
-const REQUEST_TIMEOUT_MS = 20_000;
+const REQUEST_TIMEOUT_MS = 35_000;
 const CSRF_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 const UUID_V7_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
@@ -28,8 +28,19 @@ export class LocalRealTextAlphaClientError extends Error {
 export type LocalRealTextAlphaClientResult = Readonly<{
   requestId: string;
   reply: string;
+  replySource: 'local_safety' | 'local_policy' | 'provider' | 'provider_fallback' | 'stored_replay';
   createdAt: string;
   replayed: boolean;
+  providerFailureCode?:
+    | 'provider_authentication_failed'
+    | 'provider_rate_limited'
+    | 'provider_timeout'
+    | 'provider_configuration_invalid'
+    | 'provider_request_rejected'
+    | 'provider_response_invalid'
+    | 'provider_upstream_error'
+    | 'intent_mismatch'
+    | 'post_safety_rejected';
 }>;
 
 type ClientMaterial = Readonly<{ proof: string; certificate: Buffer }>;
@@ -328,26 +339,75 @@ function validSessionResponse(
 
 function validTurnResponse(response: JsonResponse): LocalRealTextAlphaClientResult {
   if (response.statusCode !== 200 && response.statusCode !== 201) fail();
-  const decoded = parseObject(response.body, ['requestId', 'reply', 'createdAt', 'replayed']);
+  const decoded = parseObject(
+    response.body,
+    ['requestId', 'reply', 'replySource', 'createdAt', 'replayed'],
+    ['providerFailureCode'],
+  );
   const requestId = decoded['requestId'];
   const reply = decoded['reply'];
+  const replySource = decoded['replySource'];
   const createdAt = decoded['createdAt'];
   const replayed = decoded['replayed'];
+  const providerFailureCode = decoded['providerFailureCode'];
   if (
     typeof requestId !== 'string' ||
     !UUID_V7_PATTERN.test(requestId) ||
     typeof reply !== 'string' ||
     reply.length < 1 ||
+    !isReplySource(replySource) ||
     typeof createdAt !== 'string' ||
     !Number.isFinite(Date.parse(createdAt)) ||
-    typeof replayed !== 'boolean'
+    typeof replayed !== 'boolean' ||
+    replayed !== (replySource === 'stored_replay') ||
+    (providerFailureCode !== undefined &&
+      (replySource !== 'provider_fallback' ||
+        replayed ||
+        !isProviderFailureCode(providerFailureCode)))
   ) {
     fail();
   }
-  return Object.freeze({ requestId, reply, createdAt, replayed });
+  return Object.freeze({
+    requestId,
+    reply,
+    replySource,
+    createdAt,
+    replayed,
+    ...(providerFailureCode === undefined ? {} : { providerFailureCode }),
+  });
 }
 
-function parseObject(value: string, exactKeys: readonly string[]): Record<string, unknown> {
+function isReplySource(value: unknown): value is LocalRealTextAlphaClientResult['replySource'] {
+  return (
+    value === 'local_safety' ||
+    value === 'local_policy' ||
+    value === 'provider' ||
+    value === 'provider_fallback' ||
+    value === 'stored_replay'
+  );
+}
+
+function isProviderFailureCode(
+  value: unknown,
+): value is NonNullable<LocalRealTextAlphaClientResult['providerFailureCode']> {
+  return (
+    value === 'provider_authentication_failed' ||
+    value === 'provider_rate_limited' ||
+    value === 'provider_timeout' ||
+    value === 'provider_configuration_invalid' ||
+    value === 'provider_request_rejected' ||
+    value === 'provider_response_invalid' ||
+    value === 'provider_upstream_error' ||
+    value === 'intent_mismatch' ||
+    value === 'post_safety_rejected'
+  );
+}
+
+function parseObject(
+  value: string,
+  exactKeys: readonly string[],
+  optionalKeys: readonly string[] = [],
+): Record<string, unknown> {
   let decoded: unknown;
   try {
     decoded = JSON.parse(value) as unknown;
@@ -356,7 +416,12 @@ function parseObject(value: string, exactKeys: readonly string[]): Record<string
   }
   if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) fail();
   const keys = Object.keys(decoded);
-  if (keys.length !== exactKeys.length || keys.some((key) => !exactKeys.includes(key))) fail();
+  if (
+    exactKeys.some((key) => !keys.includes(key)) ||
+    keys.some((key) => !exactKeys.includes(key) && !optionalKeys.includes(key))
+  ) {
+    fail();
+  }
   return decoded as Record<string, unknown>;
 }
 

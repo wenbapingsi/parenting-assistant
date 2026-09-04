@@ -34,6 +34,7 @@ const IMAGE_ID = `sha256:${'c'.repeat(64)}`;
 const NONCE = 'a'.repeat(64);
 const RECEIPT_SHA256 = 'b'.repeat(64);
 const MIGRATION_3_SHA256 = '6c63f364bef7d01fac39650d0c43b46ed910a71b32c36fac818157778df6d432';
+const MIGRATION_4_SHA256 = '886235c4eba3d00cde7a35aa05aec7d66b43b71d99f14d5c301503a25b66f97e';
 const REQUEST_ID = '00000000-0000-7000-8000-000000000099';
 const STOPPED_AT = '2026-09-01T01:02:03.004Z';
 const UID = process.geteuid?.() ?? process.getuid?.() ?? 0;
@@ -50,6 +51,10 @@ const MIGRATIONS: LocalPilotPurgeFenceMigrations = Object.freeze([
   Object.freeze({
     name: '0003_local_pilot_purge_restore.up.sql',
     sha256: MIGRATION_3_SHA256,
+  }),
+  Object.freeze({
+    name: '0004_local_pilot_child_profiles.up.sql',
+    sha256: MIGRATION_4_SHA256,
   }),
 ]);
 const INPUT: LocalPilotOfflinePurgeFenceInput = Object.freeze({
@@ -71,7 +76,9 @@ const CANONICAL =
   '{"name":"0002_local_pilot_deletion_stop_use.up.sql",' +
   '"sha256":"c40e9f5e091bedeed9a722e32ab48b8b7d9c941e7662217c5ef2985532b7d3ae"},' +
   '{"name":"0003_local_pilot_purge_restore.up.sql",' +
-  `"sha256":"${MIGRATION_3_SHA256}"}],` +
+  `"sha256":"${MIGRATION_3_SHA256}"},` +
+  '{"name":"0004_local_pilot_child_profiles.up.sql",' +
+  `"sha256":"${MIGRATION_4_SHA256}"}],` +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -96,16 +103,16 @@ describe('offline purge target-state fence contract', () => {
     expect(Object.isFrozen(createLocalPilotOfflinePurgeFence(INPUT).principals)).toBe(true);
   });
 
-  it('requires exact 0001+0002+caller-supplied 0003 evidence', () => {
+  it('requires exact 0001 through 0004 evidence', () => {
     for (const migrations of [
-      INPUT.migrations.slice(0, 2),
-      [...INPUT.migrations, INPUT.migrations[2]],
+      INPUT.migrations.slice(0, 3),
+      [...INPUT.migrations, INPUT.migrations[3]],
       INPUT.migrations.toReversed(),
       INPUT.migrations.map((entry, index) =>
-        index === 2 ? { ...entry, name: '0003_unknown.up.sql' } : entry,
+        index === 3 ? { ...entry, name: '0004_unknown.up.sql' } : entry,
       ),
       INPUT.migrations.map((entry, index) =>
-        index === 2 ? { ...entry, sha256: 'not-ready' } : entry,
+        index === 3 ? { ...entry, sha256: 'not-ready' } : entry,
       ),
       INPUT.migrations.map((entry, index) =>
         index === 1 ? { ...entry, sha256: 'e'.repeat(64) } : entry,

@@ -27,6 +27,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0001_local_pilot_rls_contract.up.sql',
   '0002_local_pilot_deletion_stop_use.up.sql',
   '0003_local_pilot_purge_restore.up.sql',
+  '0004_local_pilot_child_profiles.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -35,6 +36,60 @@ const ONE_SHOT_PROVISIONING_CONNECTION = new Error(
 );
 
 const EXPECTED_COLUMNS = Object.freeze([
+  ['local_pilot_child_profile_revisions', '1', 'household_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_child_profile_revisions', '2', 'version', 'integer', 'true', null, '', ''],
+  ['local_pilot_child_profile_revisions', '3', 'status', 'text', 'true', null, '', ''],
+  ['local_pilot_child_profile_revisions', '4', 'profile_ciphertext', 'bytea', 'true', null, '', ''],
+  [
+    'local_pilot_child_profile_revisions',
+    '5',
+    'created_by_member_id',
+    'uuid',
+    'true',
+    null,
+    '',
+    '',
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    '6',
+    'confirmed_by_member_id',
+    'uuid',
+    'false',
+    null,
+    '',
+    '',
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    '7',
+    'created_at',
+    'timestamp with time zone',
+    'true',
+    'statement_timestamp()',
+    '',
+    '',
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    '8',
+    'updated_at',
+    'timestamp with time zone',
+    'true',
+    'statement_timestamp()',
+    '',
+    '',
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    '9',
+    'confirmed_at',
+    'timestamp with time zone',
+    'false',
+    null,
+    '',
+    '',
+  ],
   ['local_pilot_deletion_requests', '1', 'request_id', 'uuid', 'true', null, '', ''],
   ['local_pilot_deletion_requests', '2', 'household_id', 'uuid', 'true', null, '', ''],
   ['local_pilot_deletion_requests', '3', 'requested_by_member_id', 'uuid', 'true', null, '', ''],
@@ -188,6 +243,87 @@ const EXPECTED_COLUMNS = Object.freeze([
 ] as const);
 
 const EXPECTED_CONSTRAINTS = Object.freeze([
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_ciphertext_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (octet_length(profile_ciphertext) >= 1 AND octet_length(profile_ciphertext) <= 16384)',
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_confirmation_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (status = 'confirmed'::text AND confirmed_by_member_id IS NOT NULL AND confirmed_at IS NOT NULL OR (status = ANY (ARRAY['draft'::text, 'superseded'::text])) AND confirmed_by_member_id IS NULL AND confirmed_at IS NULL)",
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_confirmer_fk',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id, confirmed_by_member_id) REFERENCES local_pilot_members(household_id, id)',
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_creator_fk',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id, created_by_member_id) REFERENCES local_pilot_members(household_id, id)',
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_household_id_fkey',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id) REFERENCES local_pilot_households(id)',
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_pkey',
+    'p',
+    'false',
+    'false',
+    'true',
+    'PRIMARY KEY (household_id, version)',
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_status_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (status = ANY (ARRAY['draft'::text, 'confirmed'::text, 'superseded'::text]))",
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_time_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (created_at <= updated_at AND (confirmed_at IS NULL OR created_at <= confirmed_at AND confirmed_at <= updated_at))',
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_version_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (version >= 1 AND version <= 2147483647)',
+  ],
   [
     'local_pilot_deletion_requests',
     'local_pilot_deletion_requests_actor_fk',
@@ -633,6 +769,54 @@ const EXPECTED_CONSTRAINTS = Object.freeze([
 
 const EXPECTED_INDEXES = Object.freeze([
   [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_one_confirmed_idx',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    "CREATE UNIQUE INDEX local_pilot_child_profile_revisions_one_confirmed_idx ON <schema>.local_pilot_child_profile_revisions USING btree (household_id) WHERE (status = 'confirmed'::text)",
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_one_draft_idx',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    "CREATE UNIQUE INDEX local_pilot_child_profile_revisions_one_draft_idx ON <schema>.local_pilot_child_profile_revisions USING btree (household_id) WHERE (status = 'draft'::text)",
+  ],
+  [
+    'local_pilot_child_profile_revisions',
+    'local_pilot_child_profile_revisions_pkey',
+    'p',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_child_profile_revisions_pkey ON <schema>.local_pilot_child_profile_revisions USING btree (household_id, version)',
+  ],
+  [
     'local_pilot_deletion_requests',
     'local_pilot_deletion_requests_household_unique',
     'p',
@@ -846,11 +1030,22 @@ const isDeletionCatalogEntry = (entry: readonly unknown[]): boolean =>
   entry[0] === 'local_pilot_deletion_requests';
 const isPurgeCatalogEntry = (entry: readonly unknown[]): boolean =>
   entry[0] === 'local_pilot_purge_receipts';
-const STOP_USE_EXPECTED_COLUMNS = Object.freeze(EXPECTED_COLUMNS.filter(notPurgeCatalogEntry));
-const STOP_USE_EXPECTED_CONSTRAINTS = Object.freeze(
-  EXPECTED_CONSTRAINTS.filter(notPurgeCatalogEntry),
+const isChildProfileCatalogEntry = (entry: readonly unknown[]): boolean =>
+  entry[0] === 'local_pilot_child_profile_revisions';
+const PURGE_EXPECTED_COLUMNS = Object.freeze(EXPECTED_COLUMNS.filter(notChildProfileCatalogEntry));
+const PURGE_EXPECTED_CONSTRAINTS = Object.freeze(
+  EXPECTED_CONSTRAINTS.filter(notChildProfileCatalogEntry),
 );
-const STOP_USE_EXPECTED_INDEXES = Object.freeze(EXPECTED_INDEXES.filter(notPurgeCatalogEntry));
+const PURGE_EXPECTED_INDEXES = Object.freeze(EXPECTED_INDEXES.filter(notChildProfileCatalogEntry));
+const STOP_USE_EXPECTED_COLUMNS = Object.freeze(
+  PURGE_EXPECTED_COLUMNS.filter(notPurgeCatalogEntry),
+);
+const STOP_USE_EXPECTED_CONSTRAINTS = Object.freeze(
+  PURGE_EXPECTED_CONSTRAINTS.filter(notPurgeCatalogEntry),
+);
+const STOP_USE_EXPECTED_INDEXES = Object.freeze(
+  PURGE_EXPECTED_INDEXES.filter(notPurgeCatalogEntry),
+);
 const LEGACY_EXPECTED_COLUMNS = Object.freeze(
   STOP_USE_EXPECTED_COLUMNS.filter(notDeletionCatalogEntry),
 );
@@ -867,6 +1062,10 @@ function notDeletionCatalogEntry(entry: readonly unknown[]): boolean {
 
 function notPurgeCatalogEntry(entry: readonly unknown[]): boolean {
   return !isPurgeCatalogEntry(entry);
+}
+
+function notChildProfileCatalogEntry(entry: readonly unknown[]): boolean {
+  return !isChildProfileCatalogEntry(entry);
 }
 
 export type LocalPilotDatabaseCoordinates = Readonly<{
@@ -992,7 +1191,8 @@ export async function provisionLocalPilotHousehold(
          local_pilot_login_proofs,
          local_pilot_turns,
          local_pilot_deletion_requests,
-         local_pilot_purge_receipts
+         local_pilot_purge_receipts,
+         local_pilot_child_profile_revisions
        IN ACCESS EXCLUSIVE MODE`,
     );
     await assertInstalledSchemaContract(client, normalizedCoordinates);
@@ -1395,6 +1595,7 @@ async function setPilotForceRls(client: MigrationClient, force: boolean): Promis
     'local_pilot_turns',
     'local_pilot_deletion_requests',
     'local_pilot_purge_receipts',
+    'local_pilot_child_profile_revisions',
   ] as const) {
     const altered = await client.query(`ALTER TABLE ${relation} ${action} ROW LEVEL SECURITY`);
     if (altered.command !== 'ALTER') throw UNSAFE_CONNECTION;
@@ -1410,6 +1611,7 @@ async function assertEmptyPilotAuthority(client: MigrationClient): Promise<void>
        AND NOT EXISTS (SELECT 1 FROM local_pilot_turns LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM local_pilot_deletion_requests LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM local_pilot_purge_receipts LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_child_profile_revisions LIMIT 1)
        AS empty_boundary`,
   );
   if (empty.rows.length !== 1 || empty.rows[0]?.empty_boundary !== true) {
@@ -1453,6 +1655,7 @@ async function assertExactProvisionedAuthority(
        AND NOT EXISTS (SELECT 1 FROM local_pilot_turns LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM local_pilot_deletion_requests LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM local_pilot_purge_receipts LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_child_profile_revisions LIMIT 1)
        AS exact_authority`,
     [descriptor.householdId, descriptor.husbandMemberId, descriptor.wifeMemberId],
   );
@@ -1550,6 +1753,15 @@ async function bindMigrationSession(
     throw UNSAFE_CONNECTION;
   }
   if (state.empty_schema_ok || state.ledger_only_schema_ok) return;
+
+  const current = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'profile'),
+  );
+  if (current.rows.length === 1 && current.rows[0]?.contract_ok === true) {
+    await assertExactPilotMigrationLedger(client);
+    return;
+  }
 
   const installed = await client.query<{ contract_ok: boolean }>(
     runtimeAttestationSql(),
@@ -2165,25 +2377,32 @@ function ownerOnlySchemaAclSql(schemaOid: string, ownerOid: string): string {
 function runtimeAttestationValues(
   coordinates: LocalPilotDatabaseCoordinates,
   requireRuntimeIdentity: boolean,
-  contractVersion: 'legacy' | 'stop-use' | 'purge' = 'purge',
+  contractVersion: 'legacy' | 'stop-use' | 'purge' | 'profile' = 'profile',
 ): readonly unknown[] {
   const hasStopUse = contractVersion !== 'legacy';
-  const hasPurge = contractVersion === 'purge';
-  const expectedColumns = hasPurge
+  const hasPurge = contractVersion === 'purge' || contractVersion === 'profile';
+  const hasProfiles = contractVersion === 'profile';
+  const expectedColumns = hasProfiles
     ? EXPECTED_COLUMNS
-    : hasStopUse
-      ? STOP_USE_EXPECTED_COLUMNS
-      : LEGACY_EXPECTED_COLUMNS;
-  const expectedConstraints = hasPurge
+    : hasPurge
+      ? PURGE_EXPECTED_COLUMNS
+      : hasStopUse
+        ? STOP_USE_EXPECTED_COLUMNS
+        : LEGACY_EXPECTED_COLUMNS;
+  const expectedConstraints = hasProfiles
     ? EXPECTED_CONSTRAINTS
-    : hasStopUse
-      ? STOP_USE_EXPECTED_CONSTRAINTS
-      : LEGACY_EXPECTED_CONSTRAINTS;
-  const expectedIndexes = hasPurge
+    : hasPurge
+      ? PURGE_EXPECTED_CONSTRAINTS
+      : hasStopUse
+        ? STOP_USE_EXPECTED_CONSTRAINTS
+        : LEGACY_EXPECTED_CONSTRAINTS;
+  const expectedIndexes = hasProfiles
     ? EXPECTED_INDEXES
-    : hasStopUse
-      ? STOP_USE_EXPECTED_INDEXES
-      : LEGACY_EXPECTED_INDEXES;
+    : hasPurge
+      ? PURGE_EXPECTED_INDEXES
+      : hasStopUse
+        ? STOP_USE_EXPECTED_INDEXES
+        : LEGACY_EXPECTED_INDEXES;
   return [
     coordinates.runtimeRole,
     coordinates.schemaName,
@@ -2207,8 +2426,15 @@ function runtimeAttestationValues(
     expectedValidateStopUseTransitionBody(),
     coordinates.maintenanceRole,
     hasPurge,
-    expectedApplyPurgeWatermarkFunctionBodySha256(),
+    expectedApplyPurgeWatermarkFunctionBodySha256(hasProfiles),
     expectedRejectPurgeReceiptMutationBody(),
+    hasProfiles,
+    expectedChildProfileSelectPolicyExpression(coordinates.runtimeRole),
+    expectedChildProfileInsertPolicyExpression(coordinates.runtimeRole),
+    expectedChildProfileDraftSupersedeUsingExpression(coordinates.runtimeRole),
+    expectedChildProfileDraftSupersedeCheckExpression(coordinates.runtimeRole),
+    expectedChildProfileWifeConfirmUsingExpression(coordinates.runtimeRole),
+    expectedChildProfileWifeConfirmCheckExpression(coordinates.runtimeRole),
   ];
 }
 
@@ -2399,8 +2625,10 @@ function expectedRejectDeletionReceiptMutationBody(): string {
   `);
 }
 
-function expectedApplyPurgeWatermarkFunctionBodySha256(): string {
-  return '6ce4e4b80531568cdfe15d86d720a7bee40eacd27320870931b4fa58a9937485';
+function expectedApplyPurgeWatermarkFunctionBodySha256(hasProfiles: boolean): string {
+  return hasProfiles
+    ? 'a45790628cfdd884fd2427b2beada6dfba571d827a43264ff359d48bf1f48b04'
+    : '6ce4e4b80531568cdfe15d86d720a7bee40eacd27320870931b4fa58a9937485';
 }
 
 function expectedRejectPurgeReceiptMutationBody(): string {
@@ -2444,6 +2672,30 @@ function expectedMemberPolicyExpression(runtimeRole: string): string {
 
 function expectedTurnPolicyExpression(runtimeRole: string): string {
   return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (member_id = pa_local_pilot_current_member_id()) AND (visibility = 'member_private'::text) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_turns.household_id) AND (household.status = 'active'::text)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_turns.household_id) AND (member.id = local_pilot_turns.member_id) AND (member.status = 'active'::text)))))`;
+}
+
+function expectedChildProfileSelectPolicyExpression(runtimeRole: string): string {
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))))`;
+}
+
+function expectedChildProfileInsertPolicyExpression(runtimeRole: string): string {
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (created_by_member_id = pa_local_pilot_current_member_id()) AND (status = 'draft'::text) AND (confirmed_by_member_id IS NULL) AND (confirmed_at IS NULL) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = local_pilot_child_profile_revisions.created_by_member_id) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))))`;
+}
+
+function expectedChildProfileDraftSupersedeUsingExpression(runtimeRole: string): string {
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (status = 'draft'::text) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))))`;
+}
+
+function expectedChildProfileDraftSupersedeCheckExpression(runtimeRole: string): string {
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (status = 'superseded'::text) AND (confirmed_by_member_id IS NULL) AND (confirmed_at IS NULL) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))))`;
+}
+
+function expectedChildProfileWifeConfirmUsingExpression(runtimeRole: string): string {
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (status = ANY (ARRAY['draft'::text, 'confirmed'::text])) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.relationship = 'wife'::text) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))))`;
+}
+
+function expectedChildProfileWifeConfirmCheckExpression(runtimeRole: string): string {
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.relationship = 'wife'::text) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))) AND (((status = 'superseded'::text) AND (confirmed_by_member_id IS NULL) AND (confirmed_at IS NULL)) OR ((status = 'confirmed'::text) AND (confirmed_by_member_id = pa_local_pilot_current_member_id()) AND (confirmed_at IS NOT NULL))))`;
 }
 
 function expectedMigratorHouseholdProvisionExpression(): string {
@@ -2624,13 +2876,14 @@ function runtimeAttestationSql(): string {
               WHERE type_row.typowner = maintenance.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $22::boolean THEN 20 WHEN $17::boolean THEN 17 ELSE 14 END
+              SELECT count(*) = CASE WHEN $25::boolean THEN 24 WHEN $22::boolean THEN 20 WHEN $17::boolean THEN 17 ELSE 14 END
                      AND bool_and(relation.relowner = schema.nspowner)
                      AND bool_and(relation.relpersistence = 'p')
                      AND count(*) FILTER (
                        WHERE relation.relkind IN ('r', 'p')
                          AND relation.relname = ANY(ARRAY[
                            'schema_migrations',
+                           'local_pilot_child_profile_revisions',
                            'local_pilot_deletion_requests',
                            'local_pilot_households',
                            'local_pilot_login_proofs',
@@ -2640,11 +2893,15 @@ function runtimeAttestationSql(): string {
                          ]::text[])
                          AND ($17::boolean OR relation.relname <> 'local_pilot_deletion_requests')
                          AND ($22::boolean OR relation.relname <> 'local_pilot_purge_receipts')
-                     ) = CASE WHEN $22::boolean THEN 7 WHEN $17::boolean THEN 6 ELSE 5 END
+                         AND ($25::boolean OR relation.relname <> 'local_pilot_child_profile_revisions')
+                     ) = CASE WHEN $25::boolean THEN 8 WHEN $22::boolean THEN 7 WHEN $17::boolean THEN 6 ELSE 5 END
                      AND count(*) FILTER (
                        WHERE relation.relkind = 'i'
                          AND relation.relname = ANY(ARRAY[
                            'schema_migrations_pkey',
+                           'local_pilot_child_profile_revisions_pkey',
+                           'local_pilot_child_profile_revisions_one_draft_idx',
+                           'local_pilot_child_profile_revisions_one_confirmed_idx',
                            'local_pilot_deletion_requests_pkey',
                            'local_pilot_deletion_requests_household_unique',
                            'local_pilot_households_pkey',
@@ -2672,15 +2929,25 @@ function runtimeAttestationSql(): string {
                              'local_pilot_purge_receipts_household_unique'
                            )
                          )
-                     ) = CASE WHEN $22::boolean THEN 13 WHEN $17::boolean THEN 11 ELSE 9 END
+                         AND (
+                           $25::boolean
+                           OR relation.relname NOT IN (
+                             'local_pilot_child_profile_revisions_pkey',
+                             'local_pilot_child_profile_revisions_one_draft_idx',
+                             'local_pilot_child_profile_revisions_one_confirmed_idx'
+                           )
+                         )
+                     ) = CASE WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 13 WHEN $17::boolean THEN 11 ELSE 9 END
               FROM pg_catalog.pg_class AS relation
               WHERE relation.relnamespace = schema.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $22::boolean THEN 14 WHEN $17::boolean THEN 12 ELSE 10 END
+              SELECT count(*) = CASE WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 14 WHEN $17::boolean THEN 12 ELSE 10 END
                      AND bool_and(type_row.typowner = schema.nspowner)
                      AND bool_and(type_row.typname = ANY(ARRAY[
                        'schema_migrations', '_schema_migrations',
+                       'local_pilot_child_profile_revisions',
+                       '_local_pilot_child_profile_revisions',
                        'local_pilot_deletion_requests', '_local_pilot_deletion_requests',
                        'local_pilot_households', '_local_pilot_households',
                        'local_pilot_login_proofs', '_local_pilot_login_proofs',
@@ -2698,6 +2965,13 @@ function runtimeAttestationSql(): string {
                        $22::boolean
                        OR type_row.typname NOT IN (
                          'local_pilot_purge_receipts', '_local_pilot_purge_receipts'
+                       )
+                     )
+                     AND bool_and(
+                       $25::boolean
+                       OR type_row.typname NOT IN (
+                         'local_pilot_child_profile_revisions',
+                         '_local_pilot_child_profile_revisions'
                        )
                      )
               FROM pg_catalog.pg_type AS type_row
@@ -2833,7 +3107,7 @@ function runtimeAttestationSql(): string {
               WHERE table_relation.relnamespace = schema.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
+              SELECT count(*) = CASE WHEN $25::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
                      AND bool_and(relation.relrowsecurity)
                      AND bool_and(relation.relforcerowsecurity)
                      AND bool_and(relation.relowner = schema.nspowner)
@@ -2841,6 +3115,7 @@ function runtimeAttestationSql(): string {
               WHERE relation.relnamespace = schema.oid
                 AND relation.relname IN (
                   'local_pilot_households',
+                  'local_pilot_child_profile_revisions',
                   'local_pilot_deletion_requests',
                   'local_pilot_login_proofs',
                   'local_pilot_members',
@@ -2849,6 +3124,7 @@ function runtimeAttestationSql(): string {
                 )
                 AND ($17::boolean OR relation.relname <> 'local_pilot_deletion_requests')
                 AND ($22::boolean OR relation.relname <> 'local_pilot_purge_receipts')
+                AND ($25::boolean OR relation.relname <> 'local_pilot_child_profile_revisions')
             )
             AND (
               SELECT count(*) = CASE WHEN $22::boolean THEN 9 WHEN $17::boolean THEN 7 ELSE 4 END
@@ -3141,7 +3417,7 @@ function runtimeAttestationSql(): string {
                  OR parent_relation.relnamespace = schema.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $22::boolean THEN 35 WHEN $17::boolean THEN 21 ELSE 15 END
+              SELECT count(*) = CASE WHEN $25::boolean THEN 41 WHEN $22::boolean THEN 35 WHEN $17::boolean THEN 21 ELSE 15 END
                      AND bool_and(policy.polpermissive)
                      AND bool_and(
                        policy.polroles = ARRAY[role.oid]::oid[]
@@ -3378,6 +3654,111 @@ function runtimeAttestationSql(): string {
                          )) = $5
                      ) = 1
                      AND (
+                       NOT $25::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname IN (
+                           'local_pilot_child_profiles_household_select',
+                           'local_pilot_child_profiles_household_insert',
+                           'local_pilot_child_profiles_draft_supersede',
+                           'local_pilot_child_profiles_wife_confirm',
+                           'local_pilot_child_profiles_purge_function_select',
+                           'local_pilot_child_profiles_purge_function_delete'
+                         )
+                           AND relation.relname = 'local_pilot_child_profile_revisions'
+                           AND (
+                             (
+                               policy.polroles = ARRAY[role.oid]::oid[]
+                               AND (
+                                 (policy.polname = 'local_pilot_child_profiles_household_select'
+                                   AND policy.polcmd = 'r')
+                                 OR (policy.polname = 'local_pilot_child_profiles_household_insert'
+                                   AND policy.polcmd = 'a')
+                                 OR (policy.polname IN (
+                                       'local_pilot_child_profiles_draft_supersede',
+                                       'local_pilot_child_profiles_wife_confirm'
+                                     ) AND policy.polcmd = 'w')
+                               )
+                             )
+                             OR (
+                               policy.polroles = ARRAY[schema.nspowner]::oid[]
+                               AND (
+                                 (policy.polname =
+                                      'local_pilot_child_profiles_purge_function_select'
+                                   AND policy.polcmd = 'r')
+                                 OR (policy.polname =
+                                      'local_pilot_child_profiles_purge_function_delete'
+                                   AND policy.polcmd = 'd')
+                               )
+                             )
+                           )
+                       ) = 6
+                     )
+                     AND (
+                       NOT $25::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname =
+                                 'local_pilot_child_profiles_household_select'
+                           AND policy.polcmd = 'r'
+                           AND relation.relname = 'local_pilot_child_profile_revisions'
+                           AND policy.polroles = ARRAY[role.oid]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = $26
+                           AND policy.polwithcheck IS NULL
+                       ) = 1
+                     )
+                     AND (
+                       NOT $25::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname =
+                                 'local_pilot_child_profiles_household_insert'
+                           AND policy.polcmd = 'a'
+                           AND relation.relname = 'local_pilot_child_profile_revisions'
+                           AND policy.polroles = ARRAY[role.oid]::oid[]
+                           AND policy.polqual IS NULL
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = $27
+                       ) = 1
+                     )
+                     AND (
+                       NOT $25::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname =
+                                 'local_pilot_child_profiles_draft_supersede'
+                           AND policy.polcmd = 'w'
+                           AND relation.relname = 'local_pilot_child_profile_revisions'
+                           AND policy.polroles = ARRAY[role.oid]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = $28
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = $29
+                       ) = 1
+                     )
+                     AND (
+                       NOT $25::boolean
+                       OR count(*) FILTER (
+                         WHERE policy.polname = 'local_pilot_child_profiles_wife_confirm'
+                           AND policy.polcmd = 'w'
+                           AND relation.relname = 'local_pilot_child_profile_revisions'
+                           AND policy.polroles = ARRAY[role.oid]::oid[]
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polqual, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = $30
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                             pg_catalog.pg_get_expr(policy.polwithcheck, policy.polrelid),
+                             '[[:space:]]+', ' ', 'g'
+                           )) = $31
+                       ) = 1
+                     )
+                     AND (
                        NOT $17::boolean
                        OR count(*) FILTER (
                          WHERE policy.polname =
@@ -3508,7 +3889,9 @@ function runtimeAttestationSql(): string {
                            'local_pilot_login_proofs_purge_function_select',
                            'local_pilot_login_proofs_purge_function_delete',
                            'local_pilot_turns_purge_function_select',
-                           'local_pilot_turns_purge_function_delete'
+                           'local_pilot_turns_purge_function_delete',
+                           'local_pilot_child_profiles_purge_function_select',
+                           'local_pilot_child_profiles_purge_function_delete'
                          )
                            AND policy.polroles = ARRAY[schema.nspowner]::oid[]
                            AND pg_catalog.btrim(pg_catalog.regexp_replace(
@@ -3535,6 +3918,10 @@ function runtimeAttestationSql(): string {
                                  AND relation.relname = 'local_pilot_login_proofs')
                                OR (policy.polname = 'local_pilot_turns_purge_function_select'
                                  AND relation.relname = 'local_pilot_turns')
+                               OR (policy.polname =
+                                     'local_pilot_child_profiles_purge_function_select'
+                                 AND relation.relname =
+                                     'local_pilot_child_profile_revisions')
                              ))
                              OR (policy.polcmd = 'd' AND (
                                (policy.polname =
@@ -3542,9 +3929,13 @@ function runtimeAttestationSql(): string {
                                  AND relation.relname = 'local_pilot_login_proofs')
                                OR (policy.polname = 'local_pilot_turns_purge_function_delete'
                                  AND relation.relname = 'local_pilot_turns')
+                               OR (policy.polname =
+                                     'local_pilot_child_profiles_purge_function_delete'
+                                 AND relation.relname =
+                                     'local_pilot_child_profile_revisions')
                              ))
                            )
-                       ) = 8
+                       ) = CASE WHEN $25::boolean THEN 10 ELSE 8 END
                      )
                      AND (
                        NOT $22::boolean
@@ -3667,14 +4058,15 @@ function runtimeAttestationSql(): string {
               WHERE relation.relnamespace = schema.oid
             )
             AND (
-              SELECT count(*) = 3
+              SELECT count(*) = CASE WHEN $25::boolean THEN 4 ELSE 3 END
                      AND bool_and(privilege.grantee = role.oid)
                      AND bool_and(privilege.privilege_type = 'SELECT')
                      AND bool_and(NOT privilege.is_grantable)
                      AND bool_and(relation.relname IN (
                        'local_pilot_households',
                        'local_pilot_members',
-                       'local_pilot_turns'
+                       'local_pilot_turns',
+                       'local_pilot_child_profile_revisions'
                      ))
               FROM pg_catalog.pg_class AS relation
               CROSS JOIN LATERAL pg_catalog.aclexplode(relation.relacl) AS privilege
@@ -3682,7 +4074,7 @@ function runtimeAttestationSql(): string {
                 AND privilege.grantee <> relation.relowner
             )
             AND (
-              SELECT count(*) = 8
+              SELECT count(*) = CASE WHEN $25::boolean THEN 17 ELSE 8 END
                      AND bool_and(privilege.grantee = role.oid)
                      AND bool_and(NOT privilege.is_grantable)
                      AND bool_and(
@@ -3698,6 +4090,24 @@ function runtimeAttestationSql(): string {
                            'request_ciphertext', 'reply_ciphertext'
                          )
                          AND privilege.privilege_type = 'INSERT'
+                       )
+                       OR (
+                         relation.relname = 'local_pilot_child_profile_revisions'
+                         AND (
+                           (
+                             attribute.attname IN (
+                               'household_id', 'version', 'status', 'profile_ciphertext',
+                               'created_by_member_id'
+                             )
+                             AND privilege.privilege_type = 'INSERT'
+                           )
+                           OR (
+                             attribute.attname IN (
+                               'status', 'confirmed_by_member_id', 'updated_at', 'confirmed_at'
+                             )
+                             AND privilege.privilege_type = 'UPDATE'
+                           )
+                         )
                        )
                      )
               FROM pg_catalog.pg_class AS relation

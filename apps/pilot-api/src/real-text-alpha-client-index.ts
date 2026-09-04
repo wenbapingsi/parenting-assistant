@@ -22,7 +22,11 @@ try {
   while (text.trim().length > 0) {
     const result = await client?.ask(text);
     if (result === undefined) throw new Error('Client is unavailable');
-    process.stdout.write(`\n${result.reply}\n\n`);
+    const diagnostic =
+      result.providerFailureCode === undefined
+        ? ''
+        : `\n诊断码：${result.providerFailureCode}（请在 Web UI 模型设置中检查对应供应商）`;
+    process.stdout.write(`\n${result.reply}${diagnostic}\n\n`);
     text = await input.question('继续输入下一条文字（直接回车退出）：');
   }
 } catch {

@@ -52,6 +52,25 @@ describe('local real-text Alpha HTTPS service', () => {
     expect(harness.close).toHaveBeenCalledTimes(1);
   });
 
+  it('starts the browser-managed profile without an environment provider credential', async () => {
+    const config = alphaConfig({
+      GENERATION_PROVIDER: 'local_admin',
+      GENERATION_PROVIDER_RETENTION: 'unreviewed',
+      GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'false',
+      OPENAI_API_KEY: undefined,
+      OPENAI_MODEL: undefined,
+      PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: undefined,
+      PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION: undefined,
+    });
+
+    const service = await startLocalPilotRealTextAlphaHttpsService({ config });
+
+    expect(config.OPENAI_API_KEY).toBeUndefined();
+    expect(serviceMocks.build).toHaveBeenCalledWith({ config, secrets: harness.secrets });
+    expect(harness.listen).toHaveBeenCalledTimes(1);
+    await service.close();
+  });
+
   it('fails before reading secrets or listening when the Alpha gate is unsafe', async () => {
     const config = alphaConfig({ PORT: '3443' });
 

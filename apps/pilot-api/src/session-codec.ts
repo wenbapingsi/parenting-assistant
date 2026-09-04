@@ -30,6 +30,7 @@ export type LocalPilotAuthenticatedSession = Readonly<{
 
 export interface LocalPilotSessionCodec {
   issue(principal: LocalPilotPrincipal): LocalPilotIssuedSession;
+  rotate(session: LocalPilotAuthenticatedSession): LocalPilotIssuedSession;
   authenticate(sessionToken: string): LocalPilotAuthenticatedSession | undefined;
   matchesCsrf(session: LocalPilotAuthenticatedSession, csrfToken: string): boolean;
   dispose?(): void;
@@ -111,7 +112,34 @@ export class HmacLocalPilotSessionCodec implements LocalPilotSessionCodec {
     this.#assertActive();
     const principal = validPrincipal(principalInput);
     const issuedAtMs = validNow(this.#now());
-    const expiresAtMs = issuedAtMs + this.#ttlMs;
+    return this.#issue(principal, issuedAtMs, issuedAtMs + this.#ttlMs);
+  }
+
+  /**
+   * Replaces the browser-held session ID and CSRF secret without extending the
+   * proof-authorized session lifetime. The old stateless token remains bounded
+   * by the same original expiry.
+   */
+  rotate(sessionInput: LocalPilotAuthenticatedSession): LocalPilotIssuedSession {
+    this.#assertActive();
+    const session = validAuthenticatedSession(sessionInput);
+    const issuedAtMs = validNow(this.#now());
+    const expiresAtMs = Date.parse(session.expiresAt);
+    if (
+      !Number.isSafeInteger(expiresAtMs) ||
+      expiresAtMs <= issuedAtMs ||
+      expiresAtMs - issuedAtMs > SESSION_TTL_MAX_MS
+    ) {
+      throw new Error('Local pilot authenticated session is invalid');
+    }
+    return this.#issue(session.principal, issuedAtMs, expiresAtMs);
+  }
+
+  #issue(
+    principal: LocalPilotPrincipal,
+    issuedAtMs: number,
+    expiresAtMs: number,
+  ): LocalPilotIssuedSession {
     const sessionId = canonicalEntropy(this.#entropy(16), 16);
     const csrfToken = canonicalEntropy(this.#entropy(32), 32);
     const csrfDigest = sha256Base64Url(csrfToken);
@@ -275,6 +303,41 @@ function validPrincipal(value: LocalPilotPrincipal): LocalPilotPrincipal {
     throw new TypeError('Local pilot principal is invalid');
   }
   return Object.freeze({ householdId, memberId });
+}
+
+function validAuthenticatedSession(
+  value: LocalPilotAuthenticatedSession,
+): LocalPilotAuthenticatedSession {
+  const candidate = exactPlainDataRecord(value, [
+    'principal',
+    'sessionId',
+    'csrfDigest',
+    'expiresAt',
+  ]);
+  const principal = validPrincipal(candidate['principal'] as LocalPilotPrincipal);
+  const sessionId = candidate['sessionId'];
+  const csrfDigest = candidate['csrfDigest'];
+  const expiresAt = candidate['expiresAt'];
+  if (
+    !Object.hasOwn(candidate, 'principal') ||
+    !Object.hasOwn(candidate, 'sessionId') ||
+    !Object.hasOwn(candidate, 'csrfDigest') ||
+    !Object.hasOwn(candidate, 'expiresAt') ||
+    typeof sessionId !== 'string' ||
+    !BASE64URL_16_PATTERN.test(sessionId) ||
+    typeof csrfDigest !== 'string' ||
+    !BASE64URL_32_PATTERN.test(csrfDigest) ||
+    typeof expiresAt !== 'string' ||
+    !isCanonicalIsoInstant(expiresAt)
+  ) {
+    throw new TypeError('Local pilot authenticated session is invalid');
+  }
+  return Object.freeze({ principal, sessionId, csrfDigest, expiresAt });
+}
+
+function isCanonicalIsoInstant(value: string): boolean {
+  const milliseconds = Date.parse(value);
+  return Number.isSafeInteger(milliseconds) && new Date(milliseconds).toISOString() === value;
 }
 
 function validAudience(value: string): string {

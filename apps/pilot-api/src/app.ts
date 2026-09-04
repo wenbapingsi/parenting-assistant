@@ -1,8 +1,17 @@
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, {
+  LogController,
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+} from 'fastify';
 
 import {
+  LocalPilotChildProfileAuthorityError,
+  LocalPilotChildProfilePersistenceError,
+  LocalPilotChildProfileValidationError,
+  LocalPilotChildProfileVersionConflictError,
   LocalPilotDeletionAuthorityError,
   LocalPilotDeletionConflictError,
   LocalPilotDeletionPersistenceError,
@@ -12,13 +21,27 @@ import {
   LocalPilotTurnPersistenceError,
   LocalPilotTurnReplayConflictError,
   LocalPilotTurnValidationError,
+  type LocalPilotChildProfile as LocalPilotChildProfileSnapshot,
   type LocalPilotHouseholdDeletionResult,
+  type LocalPilotChildProfileData,
+  type LocalPilotChildProfileState,
   type FindExactLocalPilotTurnInput,
   type LocalPilotTurn,
   type StoredLocalPilotTurn,
   type StoreLocalPilotTurnInput,
 } from '@parenting-assistant/db';
+import type { LocalRealTextAlphaProviderFallbackFailureCode } from '@parenting-assistant/local-alpha-core';
+import { ProviderOperationError } from '@parenting-assistant/providers';
 
+import { LOCAL_REAL_TEXT_ALPHA_PRINCIPALS } from './real-text-alpha-bootstrap.js';
+import {
+  LocalAlphaProviderAdmin,
+  type ConfigureLocalAlphaProviderInput,
+} from './local-provider-admin.js';
+import {
+  LOCAL_ALPHA_GENERATION_PROVIDERS,
+  type LocalAlphaGenerationProvider,
+} from './local-provider-vault.js';
 import {
   HmacLocalPilotRequestIdDeriver,
   type LocalPilotRequestIdDeriver,
@@ -29,6 +52,11 @@ import {
 } from './login-proof.js';
 import { LocalPilotOperationCancelledError, beginLocalPilotOperation } from './operation-signal.js';
 import { LOCAL_PILOT_FIXED_UNAVAILABLE_REPLY } from './local-reply-policy.js';
+import {
+  isExactLocalRealTextAlphaWebFetch,
+  localRealTextAlphaWebResource,
+  type LocalRealTextAlphaWebResource,
+} from './browser-shell-boundary.js';
 import {
   HmacLocalPilotSessionCodec,
   type LocalPilotAuthenticatedSession,
@@ -55,6 +83,31 @@ const SESSION_COOKIE_NAME = '__Host-pa_pilot_session';
 const HOUSEHOLD_DELETION_CONFIRMATION = 'DELETE_HOUSEHOLD' as const;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 const UUID_V7_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const REAL_TEXT_ALPHA_REPLY_SOURCES = new Set([
+  'local_safety',
+  'local_policy',
+  'provider',
+  'provider_fallback',
+  'stored_replay',
+] as const);
+
+type LocalRealTextAlphaReplySource =
+  'local_safety' | 'local_policy' | 'provider' | 'provider_fallback' | 'stored_replay';
+
+const PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL = Object.freeze({
+  authentication_failed: 'provider_authentication_failed',
+  rate_limited: 'provider_rate_limited',
+  timeout: 'provider_timeout',
+  configuration_invalid: 'provider_configuration_invalid',
+  upstream_rejected: 'provider_request_rejected',
+  invalid_output: 'provider_response_invalid',
+  upstream_unavailable: 'provider_upstream_error',
+  intent_mismatch: 'intent_mismatch',
+  post_safety_rejected: 'post_safety_rejected',
+} as const satisfies Readonly<Record<LocalRealTextAlphaProviderFallbackFailureCode, string>>);
+
+type PublicProviderFailureCode =
+  (typeof PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL)[keyof typeof PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL];
 
 export interface LocalPilotTurnRepositoryPort {
   store(input: StoreLocalPilotTurnInput, signal?: AbortSignal): Promise<StoredLocalPilotTurn>;
@@ -102,6 +155,7 @@ export async function buildLocalPilotApp(
 export async function buildLocalPilotRealTextAlphaKernel(
   options: BuildLocalPilotAppOptions,
   turns: LocalPilotTurnRepositoryPort,
+  providerAdmin?: LocalAlphaProviderAdmin,
 ): Promise<FastifyInstance> {
   const app = Fastify({
     logger: false,
@@ -112,7 +166,13 @@ export async function buildLocalPilotRealTextAlphaKernel(
     trustProxy: false,
     exposeHeadRoutes: false,
   });
-  return await registerLocalPilotApp(app, options, 'real_text_alpha_unlistened', turns);
+  return await registerLocalPilotApp(
+    app,
+    options,
+    'real_text_alpha_unlistened',
+    turns,
+    providerAdmin,
+  );
 }
 
 /** Registers the Alpha routes onto a TLS host that has not been claimed. */
@@ -120,10 +180,19 @@ export async function buildLocalPilotRealTextAlphaHttpsKernel(
   host: LocalPilotHttpsHost,
   options: BuildLocalPilotAppOptions,
   turns: LocalPilotTurnRepositoryPort,
+  providerAdmin?: LocalAlphaProviderAdmin,
+  quickLoginEnabled = false,
 ): Promise<FastifyInstance> {
   const app = claimExactLocalPilotHttpsHost(host);
   if (app === undefined) throw new TypeError('Local pilot real-text Alpha HTTPS host is invalid');
-  return await registerLocalPilotApp(app, options, 'real_text_alpha_https', turns);
+  return await registerLocalPilotApp(
+    app,
+    options,
+    'real_text_alpha_https',
+    turns,
+    providerAdmin,
+    quickLoginEnabled,
+  );
 }
 
 /** Composes routes only onto the one-shot exact TLS host created from the active bundle. */
@@ -143,10 +212,24 @@ async function registerLocalPilotApp(
   options: BuildLocalPilotAppOptions,
   mode: LocalPilotAppMode,
   turnHandler?: LocalPilotTurnRepositoryPort,
+  providerAdmin?: LocalAlphaProviderAdmin,
+  quickLoginEnabled = false,
 ): Promise<FastifyInstance> {
   const composition = validComposition(options, turnHandler);
   const syntheticHttps = mode === 'synthetic_https';
   const realTextAlpha = mode === 'real_text_alpha_unlistened' || mode === 'real_text_alpha_https';
+  if (
+    typeof quickLoginEnabled !== 'boolean' ||
+    (quickLoginEnabled && mode !== 'real_text_alpha_https')
+  ) {
+    throw new TypeError('Local quick login composition is invalid');
+  }
+  if (
+    providerAdmin !== undefined &&
+    (!realTextAlpha || !LocalAlphaProviderAdmin.isRuntimeInstance(providerAdmin))
+  ) {
+    throw new TypeError('Local provider administration composition is invalid');
+  }
   const listenedHttps = syntheticHttps || mode === 'real_text_alpha_https';
   const expectedHost = composition.audience.slice('https://'.length);
   const expectedPort = Number(
@@ -158,6 +241,11 @@ async function registerLocalPilotApp(
     if (compositionDisposed) return;
     compositionDisposed = true;
     let failed = false;
+    try {
+      await providerAdmin?.close();
+    } catch {
+      failed = true;
+    }
     try {
       composition.proofConsumer.dispose();
     } catch {
@@ -211,7 +299,12 @@ async function registerLocalPilotApp(
     if (listenedHttps && !isExactLocalPilotTlsSocket(request.raw.socket, expectedPort)) {
       throw new PilotApiError(403, 'forbidden', 'Request forbidden');
     }
-    requireExactTransportBoundary(request, expectedHost, composition.audience);
+    requireExactTransportBoundary(
+      request,
+      expectedHost,
+      composition.audience,
+      mode === 'real_text_alpha_https',
+    );
   });
   app.addHook('onSend', async (_request, reply, payload) => {
     reply.header('cache-control', 'no-store');
@@ -279,29 +372,124 @@ async function registerLocalPilotApp(
           // Never mint a session for a principal outside the fixed spouse pair.
           throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
         }
-        let issued;
-        try {
-          operation.signal.throwIfAborted();
-          const normalizedPrincipal = validPrincipal(principal);
-          issued = validIssuedSession(
-            composition.sessionCodec.issue(normalizedPrincipal),
-            normalizedPrincipal,
-            composition.sessionCodec,
-          );
-          operation.signal.throwIfAborted();
-        } catch {
-          throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
-        }
-        reply.header(
-          'set-cookie',
-          `${SESSION_COOKIE_NAME}=${issued.sessionToken}; Path=/; Expires=${new Date(issued.expiresAt).toUTCString()}; HttpOnly; Secure; SameSite=Strict`,
-        );
+        const issued = issueLocalPilotSession(composition, principal, operation.signal);
+        setSessionCookie(reply, issued);
         return reply.status(201).send({ csrfToken: issued.csrfToken, expiresAt: issued.expiresAt });
       } finally {
         operation.dispose();
       }
     },
   );
+
+  if (realTextAlpha) {
+    app.get(
+      '/pilot/v1/auth/login-options',
+      {
+        schema: {
+          response: {
+            200: loginOptionsResponseSchema,
+            ...errorResponseSchemas,
+          },
+        },
+      },
+      async () => ({ quickLogin: quickLoginEnabled, proofLogin: true as const }),
+    );
+
+    if (quickLoginEnabled) {
+      app.post(
+        '/pilot/v1/auth/local-identity-sessions',
+        {
+          schema: {
+            body: strictObjectSchema(['identity'], {
+              identity: { type: 'string', enum: ['husband', 'wife'] },
+            }),
+            response: {
+              201: sessionResponseSchema,
+              ...errorResponseSchemas,
+            },
+          },
+        },
+        async (request, reply) => {
+          const operation = beginLocalPilotOperation(request.raw, reply.raw);
+          try {
+            const identity = requiredLocalIdentity(request);
+            const principal = localIdentityPrincipal(identity);
+            await requireActiveAlphaPrincipal(composition, principal, operation.signal);
+            const issued = issueLocalPilotSession(composition, principal, operation.signal);
+            setSessionCookie(reply, issued);
+            return reply
+              .status(201)
+              .send({ csrfToken: issued.csrfToken, expiresAt: issued.expiresAt });
+          } finally {
+            operation.dispose();
+          }
+        },
+      );
+    }
+
+    app.get(
+      '/pilot/v1/auth/session',
+      {
+        schema: {
+          response: {
+            200: sessionResponseSchema,
+            ...errorResponseSchemas,
+          },
+        },
+      },
+      async (request, reply) => {
+        const operation = beginLocalPilotOperation(request.raw, reply.raw);
+        try {
+          const session = requireSession(request, composition.sessionCodec);
+          let issued: LocalPilotIssuedSession;
+          try {
+            operation.signal.throwIfAborted();
+            issued = validIssuedSession(
+              composition.sessionCodec.rotate(session),
+              session.principal,
+              composition.sessionCodec,
+            );
+            operation.signal.throwIfAborted();
+          } catch {
+            throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
+          }
+          setSessionCookie(reply, issued);
+          return { csrfToken: issued.csrfToken, expiresAt: issued.expiresAt };
+        } finally {
+          operation.dispose();
+        }
+      },
+    );
+
+    app.delete(
+      '/pilot/v1/auth/session',
+      {
+        schema: {
+          response: {
+            200: sessionCookieClearedResponseSchema,
+            ...errorResponseSchemas,
+          },
+        },
+      },
+      async (request, reply) => {
+        const operation = beginLocalPilotOperation(request.raw, reply.raw);
+        try {
+          const session = requireSession(request, composition.sessionCodec);
+          requireCsrf(request, composition.sessionCodec, session);
+          operation.signal.throwIfAborted();
+          clearSessionCookie(reply);
+          return { status: 'cookie_cleared' as const };
+        } finally {
+          operation.dispose();
+        }
+      },
+    );
+
+    if (providerAdmin !== undefined) {
+      registerLocalAlphaProviderAdminRoutes(app, composition, providerAdmin);
+    }
+    registerLocalAlphaChildProfileRoutes(app, composition);
+  }
 
   app.post(
     '/pilot/v1/private-turns',
@@ -335,6 +523,13 @@ async function registerLocalPilotApp(
         const session = requireSession(request, composition.sessionCodec);
         requireSyntheticPrincipal(session.principal, syntheticHttps);
         requireCsrf(request, composition.sessionCodec, session);
+        if (providerAdmin !== undefined && !(await providerAdmin.readyForGeneration())) {
+          throw new PilotApiError(
+            503,
+            'generation_provider_not_selected',
+            'Generation provider is not selected',
+          );
+        }
         const idempotencyKey = requiredCanonicalIdempotencyKey(request);
         const text = requiredBodyString(request, 'text', 1, 16_000);
 
@@ -358,12 +553,22 @@ async function registerLocalPilotApp(
           },
           operation.signal,
         );
-        assertStoredTurn(stored, session.principal, requestId, syntheticHttps);
+        const replySource = assertStoredTurn(
+          stored,
+          session.principal,
+          requestId,
+          syntheticHttps,
+          realTextAlpha,
+        );
+        const providerFailureCode = realTextAlpha
+          ? providerFailureCodeForStoredTurn(stored, replySource)
+          : undefined;
         const response = {
           requestId: stored.requestId,
           createdAt: stored.createdAt,
           replayed: stored.replayed,
-          ...(realTextAlpha ? { reply: stored.reply } : {}),
+          ...(realTextAlpha ? { reply: stored.reply, replySource } : {}),
+          ...(providerFailureCode === undefined ? {} : { providerFailureCode }),
         };
         return reply.status(stored.replayed ? 200 : 201).send(response);
       } finally {
@@ -423,10 +628,7 @@ async function registerLocalPilotApp(
           operation.signal,
         );
         assertDeletionReceipt(receipt, session.principal, requestId);
-        reply.header(
-          'set-cookie',
-          `${SESSION_COOKIE_NAME}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; HttpOnly; Secure; SameSite=Strict`,
-        );
+        clearSessionCookie(reply);
         return reply.status(receipt.replayed ? 200 : 201).send({
           requestId: receipt.requestId,
           status: receipt.status,
@@ -501,9 +703,404 @@ async function registerLocalPilotApp(
   return app;
 }
 
+function registerLocalAlphaChildProfileRoutes(
+  app: FastifyInstance,
+  composition: ValidLocalPilotAppComposition,
+): void {
+  app.get(
+    '/pilot/v1/child-profile',
+    {
+      schema: {
+        response: { 200: childProfileStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const state = await composition.runtimeDatabase.childProfiles.getState(
+          { principal: session.principal },
+          operation.signal,
+        );
+        return publicChildProfileState(state, session.principal);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.put(
+    '/pilot/v1/child-profile/draft',
+    {
+      schema: {
+        body: childProfileDraftBodySchema,
+        response: { 200: childProfileStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredChildProfileDraft(request);
+        const state = await composition.runtimeDatabase.childProfiles.saveDraft(
+          { principal: session.principal, ...input },
+          operation.signal,
+        );
+        return publicChildProfileState(state, session.principal);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/child-profile/confirm',
+    {
+      schema: {
+        body: childProfileConfirmBodySchema,
+        response: { 200: childProfileStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        if (!isChildProfileConfirmer(session.principal)) {
+          throw new PilotApiError(403, 'forbidden', 'Request forbidden');
+        }
+        const state = await composition.runtimeDatabase.childProfiles.confirmDraft(
+          {
+            principal: session.principal,
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+          },
+          operation.signal,
+        );
+        return publicChildProfileState(state, session.principal);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+}
+
+function registerLocalAlphaProviderAdminRoutes(
+  app: FastifyInstance,
+  composition: ValidLocalPilotAppComposition,
+  providerAdmin: LocalAlphaProviderAdmin,
+): void {
+  app.get(
+    '/pilot/v1/admin/generation-providers',
+    {
+      schema: {
+        response: { 200: providerAdminStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        return providerAdmin.publicState(isProviderAdministrator(session.principal));
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.put(
+    '/pilot/v1/admin/generation-providers/:providerId',
+    {
+      schema: {
+        params: providerIdParamsSchema,
+        body: providerConfigurationBodySchema,
+        response: { 200: providerAdminStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        const providerId = requiredProviderId(request);
+        const workspaceId = optionalBodyString(request, 'workspaceId', 1, 63);
+        const configuration: ConfigureLocalAlphaProviderInput = Object.freeze({
+          providerId,
+          apiKey: requiredBodyString(request, 'apiKey', 1, 4_096),
+          model: requiredBodyString(request, 'model', 1, 256),
+          ...(workspaceId === undefined ? {} : { workspaceId }),
+          retention: requiredProviderRetention(request),
+          approvedForFamilyData: requiredBodyTrue(request, 'approvedForFamilyData'),
+        });
+        try {
+          await providerAdmin.configure(configuration);
+        } catch (error) {
+          throw mapProviderConfigurationError(error);
+        }
+        return providerAdmin.publicState(true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/generation-provider-selection',
+    {
+      schema: {
+        body: providerSelectionBodySchema,
+        response: { 200: providerAdminStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        const providerId = requiredBodyProviderId(request, 'providerId');
+        try {
+          await providerAdmin.select(providerId);
+        } catch (error) {
+          throw mapProviderConfigurationError(error);
+        }
+        return providerAdmin.publicState(true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/generation-providers/:providerId/test',
+    {
+      schema: {
+        params: providerIdParamsSchema,
+        body: emptyBodySchema,
+        response: { 200: providerTestResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        try {
+          await providerAdmin.test(requiredProviderId(request), operation.signal);
+        } catch (error) {
+          throw mapProviderTestError(error);
+        }
+        return { status: 'ok' as const };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+}
+
+async function requireActiveAlphaMember(
+  composition: ValidLocalPilotAppComposition,
+  session: LocalPilotAuthenticatedSession,
+  signal: AbortSignal,
+): Promise<void> {
+  await requireActiveAlphaPrincipal(composition, session.principal, signal);
+}
+
+async function requireActiveAlphaPrincipal(
+  composition: ValidLocalPilotAppComposition,
+  principal: LocalPilotPrincipal,
+  signal: AbortSignal,
+): Promise<void> {
+  if (
+    principal.householdId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId ||
+    (principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId &&
+      principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId)
+  ) {
+    throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
+  }
+  try {
+    signal.throwIfAborted();
+    if (!(await composition.runtimeDatabase.turns.hasActiveAuthority(principal, signal))) {
+      throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
+    }
+    signal.throwIfAborted();
+  } catch (error) {
+    if (error instanceof PilotApiError) throw error;
+    throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
+  }
+}
+
+function requiredLocalIdentity(request: FastifyRequest): 'husband' | 'wife' {
+  const identity = requiredBodyString(request, 'identity', 4, 7);
+  if (identity !== 'husband' && identity !== 'wife') {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return identity;
+}
+
+function localIdentityPrincipal(identity: 'husband' | 'wife'): LocalPilotPrincipal {
+  return Object.freeze({
+    householdId: LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId,
+    memberId:
+      identity === 'husband'
+        ? LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
+        : LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId,
+  });
+}
+
+function issueLocalPilotSession(
+  composition: ValidLocalPilotAppComposition,
+  principal: LocalPilotPrincipal,
+  signal: AbortSignal,
+): LocalPilotIssuedSession {
+  try {
+    signal.throwIfAborted();
+    const normalizedPrincipal = validPrincipal(principal);
+    const issued = validIssuedSession(
+      composition.sessionCodec.issue(normalizedPrincipal),
+      normalizedPrincipal,
+      composition.sessionCodec,
+    );
+    signal.throwIfAborted();
+    return issued;
+  } catch {
+    throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
+  }
+}
+
+async function requireProviderAdministrator(
+  composition: ValidLocalPilotAppComposition,
+  session: LocalPilotAuthenticatedSession,
+  signal: AbortSignal,
+): Promise<void> {
+  await requireActiveAlphaMember(composition, session, signal);
+  if (!isProviderAdministrator(session.principal)) {
+    throw new PilotApiError(403, 'forbidden', 'Request forbidden');
+  }
+}
+
+function isProviderAdministrator(principal: LocalPilotPrincipal): boolean {
+  return (
+    principal.householdId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId &&
+    principal.memberId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
+  );
+}
+
+function isChildProfileConfirmer(principal: LocalPilotPrincipal): boolean {
+  return (
+    principal.householdId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId &&
+    principal.memberId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId
+  );
+}
+
+function requiredProviderId(request: FastifyRequest): LocalAlphaGenerationProvider {
+  return validLocalAlphaProviderId(requestParameter(request, 'providerId'));
+}
+
+function requiredBodyProviderId(
+  request: FastifyRequest,
+  key: string,
+): LocalAlphaGenerationProvider {
+  return validLocalAlphaProviderId(requiredBodyString(request, key, 3, 16));
+}
+
+function validLocalAlphaProviderId(value: string): LocalAlphaGenerationProvider {
+  if (!LOCAL_ALPHA_GENERATION_PROVIDERS.includes(value as LocalAlphaGenerationProvider)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return value as LocalAlphaGenerationProvider;
+}
+
+function requiredProviderRetention(request: FastifyRequest): 'none' | 'contractual' {
+  const value = requiredBodyString(request, 'retention', 4, 11);
+  if (value !== 'none' && value !== 'contractual') {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return value;
+}
+
+function requiredBodyTrue(request: FastifyRequest, key: string): true {
+  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  if ((request.body as Record<string, unknown>)[key] !== true) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return true;
+}
+
+function optionalBodyString(
+  request: FastifyRequest,
+  key: string,
+  minimum: number,
+  maximum: number,
+): string | undefined {
+  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const body = request.body as Record<string, unknown>;
+  if (!Object.hasOwn(body, key)) return undefined;
+  const value = body[key];
+  if (typeof value !== 'string' || value.length < minimum || value.length > maximum) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return value;
+}
+
+function mapProviderConfigurationError(error: unknown): PilotApiError {
+  if (error instanceof ProviderOperationError && error.code === 'PROVIDER_CONFIGURATION_INVALID') {
+    return new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
+}
+
+/**
+ * Converts provider diagnostics into a small, stable local vocabulary. Never
+ * reuse an upstream message here: it can contain request bodies, credentials,
+ * provider request IDs, or other details that do not belong in the browser.
+ */
+function mapProviderTestError(error: unknown): PilotApiError {
+  if (!(error instanceof ProviderOperationError)) {
+    return new PilotApiError(502, 'provider_upstream_error', 'Provider connection test failed');
+  }
+  switch (error.code) {
+    case 'PROVIDER_AUTHENTICATION_FAILED':
+      return new PilotApiError(
+        400,
+        'provider_authentication_failed',
+        'Provider authentication failed',
+      );
+    case 'PROVIDER_RATE_LIMITED':
+      return new PilotApiError(429, 'provider_rate_limited', 'Provider rate limit exceeded');
+    case 'PROVIDER_TIMEOUT':
+      return new PilotApiError(504, 'provider_timeout', 'Provider connection test timed out');
+    case 'PROVIDER_CONFIGURATION_INVALID':
+    case 'PROVIDER_REGION_NOT_APPROVED':
+      return new PilotApiError(
+        400,
+        'provider_configuration_invalid',
+        'Provider configuration is invalid',
+      );
+    case 'PROVIDER_INVALID_OUTPUT':
+      return new PilotApiError(
+        502,
+        'provider_response_invalid',
+        'Provider returned an invalid response',
+      );
+    default:
+      return new PilotApiError(502, 'provider_upstream_error', 'Provider connection test failed');
+  }
+}
+
 class PilotApiError extends Error {
   constructor(
-    readonly statusCode: 400 | 401 | 403 | 404 | 409 | 503,
+    readonly statusCode: 400 | 401 | 403 | 404 | 409 | 429 | 502 | 503 | 504,
     readonly code: string,
     readonly safeMessage: string,
   ) {
@@ -513,7 +1110,7 @@ class PilotApiError extends Error {
 }
 
 function mapError(error: unknown): Readonly<{
-  statusCode: 400 | 401 | 403 | 404 | 409 | 429 | 500 | 503;
+  statusCode: 400 | 401 | 403 | 404 | 409 | 429 | 500 | 502 | 503 | 504;
   payload: Readonly<{ code: string; message: string }>;
 }> {
   if (error instanceof PilotApiError) {
@@ -524,6 +1121,30 @@ function mapError(error: unknown): Readonly<{
   }
   if (error instanceof LocalPilotTurnReplayConflictError) {
     return { statusCode: 409, payload: { code: 'conflict', message: 'Request conflicts' } };
+  }
+  if (error instanceof LocalPilotChildProfileVersionConflictError) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'child_profile_version_conflict',
+        message: 'Child profile changed; reload before saving',
+      },
+    };
+  }
+  if (error instanceof LocalPilotChildProfileValidationError) {
+    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
+  }
+  if (error instanceof LocalPilotChildProfileAuthorityError) {
+    return {
+      statusCode: 401,
+      payload: { code: 'unauthenticated', message: 'Authentication required' },
+    };
+  }
+  if (error instanceof LocalPilotChildProfilePersistenceError) {
+    return {
+      statusCode: 503,
+      payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
+    };
   }
   if (error instanceof LocalPilotDeletionConflictError) {
     return { statusCode: 409, payload: { code: 'conflict', message: 'Request conflicts' } };
@@ -574,9 +1195,17 @@ function requireExactTransportBoundary(
   request: FastifyRequest,
   expectedHost: string,
   expectedOrigin: string,
+  realTextAlpha: boolean,
 ): void {
   if (!hasExactSingleRawHeader(request, 'host', expectedHost)) {
     throw new PilotApiError(403, 'forbidden', 'Request forbidden');
+  }
+  const webResource = realTextAlpha
+    ? localRealTextAlphaWebResource(request.method, request.url)
+    : undefined;
+  if (webResource !== undefined) {
+    requireExactWebTransportBoundary(request, webResource);
+    return;
   }
   if (
     !hasExactSingleRawHeader(request, 'sec-fetch-site', 'same-origin') ||
@@ -586,13 +1215,43 @@ function requireExactTransportBoundary(
     throw new PilotApiError(403, 'forbidden', 'Request forbidden');
   }
   const origins = rawHeaderValues(request, 'origin');
-  if (request.method === 'POST') {
+  if (request.method === 'POST' || request.method === 'PUT' || request.method === 'DELETE') {
     if (origins.length !== 1 || origins[0] !== expectedOrigin) {
       throw new PilotApiError(403, 'forbidden', 'Request forbidden');
     }
   } else if (origins.length > 1 || (origins.length === 1 && origins[0] !== expectedOrigin)) {
     throw new PilotApiError(403, 'forbidden', 'Request forbidden');
   }
+}
+
+function requireExactWebTransportBoundary(
+  request: FastifyRequest,
+  resource: LocalRealTextAlphaWebResource,
+): void {
+  if (
+    !isExactLocalRealTextAlphaWebFetch(resource, {
+      origins: rawHeaderValues(request, 'origin'),
+      sites: rawHeaderValues(request, 'sec-fetch-site'),
+      modes: rawHeaderValues(request, 'sec-fetch-mode'),
+      destinations: rawHeaderValues(request, 'sec-fetch-dest'),
+    })
+  ) {
+    throw new PilotApiError(403, 'forbidden', 'Request forbidden');
+  }
+}
+
+function setSessionCookie(reply: FastifyReply, issued: LocalPilotIssuedSession): void {
+  reply.header(
+    'set-cookie',
+    `${SESSION_COOKIE_NAME}=${issued.sessionToken}; Path=/; Expires=${new Date(issued.expiresAt).toUTCString()}; HttpOnly; Secure; SameSite=Strict`,
+  );
+}
+
+function clearSessionCookie(reply: FastifyReply): void {
+  reply.header(
+    'set-cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; HttpOnly; Secure; SameSite=Strict`,
+  );
 }
 
 function hasExactSingleRawHeader(request: FastifyRequest, name: string, value: string): boolean {
@@ -692,6 +1351,132 @@ function requiredBodyString(
     throw new PilotApiError(400, 'invalid_request', 'Request rejected');
   }
   return value;
+}
+
+function requiredBodyInteger(
+  request: FastifyRequest,
+  key: string,
+  minimum: number,
+  maximum: number,
+): number {
+  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const value = (request.body as Record<string, unknown>)[key];
+  if (!Number.isSafeInteger(value) || (value as number) < minimum || (value as number) > maximum) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return value as number;
+}
+
+function requiredChildProfileDraft(
+  request: FastifyRequest,
+): Readonly<{ expectedVersion: number; profile: LocalPilotChildProfileData }> {
+  const expectedVersion = requiredBodyInteger(request, 'expectedVersion', 0, 2_147_483_647);
+  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const profile = (request.body as Record<string, unknown>)['profile'];
+  const candidate = exactPlainDataRecord(profile, [
+    'nickname',
+    'birthDate',
+    'interests',
+    'routineNotes',
+  ]);
+  const nickname = candidate['nickname'];
+  const birthDate = candidate['birthDate'];
+  const interests = candidate['interests'];
+  const routineNotes = candidate['routineNotes'];
+  const normalizedInterests = Array.isArray(interests)
+    ? interests.filter((value): value is string => typeof value === 'string')
+    : [];
+  if (
+    typeof nickname !== 'string' ||
+    typeof birthDate !== 'string' ||
+    !Array.isArray(interests) ||
+    normalizedInterests.length !== interests.length ||
+    typeof routineNotes !== 'string'
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    expectedVersion,
+    profile: Object.freeze({
+      nickname,
+      birthDate,
+      interests: Object.freeze(normalizedInterests),
+      routineNotes,
+    }),
+  });
+}
+
+function publicChildProfileState(
+  state: LocalPilotChildProfileState,
+  principal: LocalPilotPrincipal,
+): Readonly<{
+  version: number;
+  canEdit: true;
+  canConfirm: boolean;
+  draft: ReturnType<typeof publicChildProfileSnapshot> | null;
+  confirmed: ReturnType<typeof publicChildProfileSnapshot> | null;
+}> {
+  if (!Number.isSafeInteger(state.version) || state.version < 0) {
+    throw new LocalPilotChildProfilePersistenceError();
+  }
+  return Object.freeze({
+    version: state.version,
+    canEdit: true as const,
+    canConfirm: isChildProfileConfirmer(principal),
+    draft: state.draft === undefined ? null : publicChildProfileSnapshot(state.draft),
+    confirmed: state.confirmed === undefined ? null : publicChildProfileSnapshot(state.confirmed),
+  });
+}
+
+function publicChildProfileSnapshot(snapshot: LocalPilotChildProfileSnapshot): Readonly<{
+  version: number;
+  status: 'draft' | 'confirmed';
+  profile: LocalPilotChildProfileData;
+  updatedAt: string;
+  confirmedAt: string | null;
+}> {
+  if (
+    !Number.isSafeInteger(snapshot.version) ||
+    snapshot.version < 1 ||
+    (snapshot.status !== 'draft' && snapshot.status !== 'confirmed') ||
+    typeof snapshot.updatedAt !== 'string' ||
+    !isCanonicalIsoInstant(snapshot.updatedAt) ||
+    (snapshot.confirmedAt !== undefined &&
+      (typeof snapshot.confirmedAt !== 'string' || !isCanonicalIsoInstant(snapshot.confirmedAt)))
+  ) {
+    throw new LocalPilotChildProfilePersistenceError();
+  }
+  const profile = snapshot.profile;
+  const normalizedInterests = Array.isArray(profile.interests)
+    ? profile.interests.filter((value): value is string => typeof value === 'string')
+    : [];
+  if (
+    typeof profile !== 'object' ||
+    profile === null ||
+    typeof profile.nickname !== 'string' ||
+    typeof profile.birthDate !== 'string' ||
+    !Array.isArray(profile.interests) ||
+    normalizedInterests.length !== profile.interests.length ||
+    typeof profile.routineNotes !== 'string'
+  ) {
+    throw new LocalPilotChildProfilePersistenceError();
+  }
+  return Object.freeze({
+    version: snapshot.version,
+    status: snapshot.status,
+    profile: Object.freeze({
+      nickname: profile.nickname,
+      birthDate: profile.birthDate,
+      interests: Object.freeze(normalizedInterests),
+      routineNotes: profile.routineNotes,
+    }),
+    updatedAt: snapshot.updatedAt,
+    confirmedAt: snapshot.confirmedAt ?? null,
+  });
 }
 
 function isExactHouseholdDeletionBody(value: unknown): boolean {
@@ -919,7 +1704,13 @@ function assertStoredTurn(
   principal: LocalPilotPrincipal,
   requestId: string,
   syntheticHttps = false,
-): void {
+  realTextAlpha = false,
+): LocalRealTextAlphaReplySource | undefined {
+  const candidateReplySource = (turn as StoredLocalPilotTurn & { replySource?: unknown })
+    .replySource;
+  const replySource = isLocalRealTextAlphaReplySource(candidateReplySource)
+    ? candidateReplySource
+    : undefined;
   if (
     turn.requestId !== requestId ||
     turn.householdId !== principal.householdId ||
@@ -927,12 +1718,45 @@ function assertStoredTurn(
     turn.visibility !== 'member_private' ||
     typeof turn.createdAt !== 'string' ||
     typeof turn.replayed !== 'boolean' ||
+    (realTextAlpha &&
+      (typeof turn.reply !== 'string' ||
+        replySource === undefined ||
+        (turn.replayed && replySource !== 'stored_replay') ||
+        (!turn.replayed && replySource === 'stored_replay'))) ||
     (syntheticHttps &&
       (turn.request !== LOCAL_PILOT_SYNTHETIC_TURN_CORPUS_TEXT ||
         turn.reply !== LOCAL_PILOT_FIXED_UNAVAILABLE_REPLY))
   ) {
     throw new LocalPilotTurnPersistenceError();
   }
+  return replySource;
+}
+
+function isLocalRealTextAlphaReplySource(value: unknown): value is LocalRealTextAlphaReplySource {
+  return (
+    typeof value === 'string' &&
+    REAL_TEXT_ALPHA_REPLY_SOURCES.has(value as LocalRealTextAlphaReplySource)
+  );
+}
+
+function providerFailureCodeForStoredTurn(
+  turn: StoredLocalPilotTurn,
+  replySource: LocalRealTextAlphaReplySource | undefined,
+): PublicProviderFailureCode | undefined {
+  const candidate = (turn as StoredLocalPilotTurn & { providerFallbackFailureCode?: unknown })
+    .providerFallbackFailureCode;
+  if (candidate === undefined) return undefined;
+  if (
+    turn.replayed ||
+    replySource !== 'provider_fallback' ||
+    typeof candidate !== 'string' ||
+    !Object.hasOwn(PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL, candidate)
+  ) {
+    throw new LocalPilotTurnPersistenceError();
+  }
+  return PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL[
+    candidate as keyof typeof PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL
+  ];
 }
 
 function assertPulledTurn(
@@ -1017,13 +1841,154 @@ const errorResponseSchemas = {
   409: errorResponseSchema,
   429: errorResponseSchema,
   500: errorResponseSchema,
+  502: errorResponseSchema,
   503: errorResponseSchema,
+  504: errorResponseSchema,
 } as const;
 
 const sessionResponseSchema = strictObjectSchema(['csrfToken', 'expiresAt'], {
   csrfToken: { type: 'string' },
   expiresAt: { type: 'string' },
 });
+
+const loginOptionsResponseSchema = strictObjectSchema(['quickLogin', 'proofLogin'], {
+  quickLogin: { type: 'boolean' },
+  proofLogin: { type: 'boolean', const: true },
+});
+
+const sessionCookieClearedResponseSchema = strictObjectSchema(['status'], {
+  status: { type: 'string', const: 'cookie_cleared' },
+});
+
+const providerIdSchema = {
+  type: 'string',
+  enum: [...LOCAL_ALPHA_GENERATION_PROVIDERS],
+} as const;
+
+const providerIdParamsSchema = strictObjectSchema(['providerId'], {
+  providerId: providerIdSchema,
+});
+
+const providerConfigurationBodySchema = strictObjectSchema(
+  ['apiKey', 'model', 'retention', 'approvedForFamilyData'],
+  {
+    apiKey: { type: 'string', minLength: 1, maxLength: 4_096, pattern: '^[!-~]+$' },
+    model: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$',
+    },
+    workspaceId: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 63,
+      pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$',
+    },
+    retention: { type: 'string', enum: ['none', 'contractual'] },
+    approvedForFamilyData: { type: 'boolean', const: true },
+  },
+);
+
+const providerSelectionBodySchema = strictObjectSchema(['providerId'], {
+  providerId: providerIdSchema,
+});
+
+const emptyBodySchema = strictObjectSchema([], {});
+
+const providerAdminEntryResponseSchema = strictObjectSchema(
+  [
+    'id',
+    'label',
+    'configured',
+    'selected',
+    'model',
+    'defaultModel',
+    'modelEditable',
+    'workspaceRequired',
+    'retention',
+    'workspaceId',
+  ],
+  {
+    id: providerIdSchema,
+    label: { type: 'string' },
+    configured: { type: 'boolean' },
+    selected: { type: 'boolean' },
+    model: { type: 'string' },
+    defaultModel: { type: 'string' },
+    modelEditable: { type: 'boolean' },
+    workspaceRequired: { type: 'boolean' },
+    retention: {
+      anyOf: [{ type: 'string', enum: ['none', 'contractual'] }, { type: 'null' }],
+    },
+    workspaceId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  },
+);
+
+const providerAdminStateResponseSchema = strictObjectSchema(
+  ['selectedProvider', 'canManage', 'persistence', 'providers'],
+  {
+    selectedProvider: { anyOf: [providerIdSchema, { type: 'null' }] },
+    canManage: { type: 'boolean' },
+    persistence: { type: 'string', const: 'local_private_file' },
+    providers: {
+      type: 'array',
+      minItems: LOCAL_ALPHA_GENERATION_PROVIDERS.length,
+      maxItems: LOCAL_ALPHA_GENERATION_PROVIDERS.length,
+      items: providerAdminEntryResponseSchema,
+    },
+  },
+);
+
+const providerTestResponseSchema = strictObjectSchema(['status'], {
+  status: { type: 'string', const: 'ok' },
+});
+
+const childProfileDataSchema = strictObjectSchema(
+  ['nickname', 'birthDate', 'interests', 'routineNotes'],
+  {
+    nickname: { type: 'string', minLength: 1, maxLength: 64 },
+    birthDate: { type: 'string', minLength: 10, maxLength: 10, pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    interests: {
+      type: 'array',
+      maxItems: 12,
+      uniqueItems: true,
+      items: { type: 'string', minLength: 1, maxLength: 80 },
+    },
+    routineNotes: { type: 'string', maxLength: 2_000 },
+  },
+);
+
+const childProfileDraftBodySchema = strictObjectSchema(['expectedVersion', 'profile'], {
+  expectedVersion: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
+  profile: childProfileDataSchema,
+});
+
+const childProfileConfirmBodySchema = strictObjectSchema(['expectedVersion'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+});
+
+const childProfileSnapshotResponseSchema = strictObjectSchema(
+  ['version', 'status', 'profile', 'updatedAt', 'confirmedAt'],
+  {
+    version: { type: 'integer', minimum: 1 },
+    status: { type: 'string', enum: ['draft', 'confirmed'] },
+    profile: childProfileDataSchema,
+    updatedAt: { type: 'string' },
+    confirmedAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  },
+);
+
+const childProfileStateResponseSchema = strictObjectSchema(
+  ['version', 'canEdit', 'canConfirm', 'draft', 'confirmed'],
+  {
+    version: { type: 'integer', minimum: 0 },
+    canEdit: { type: 'boolean' },
+    canConfirm: { type: 'boolean' },
+    draft: { anyOf: [childProfileSnapshotResponseSchema, { type: 'null' }] },
+    confirmed: { anyOf: [childProfileSnapshotResponseSchema, { type: 'null' }] },
+  },
+);
 
 const storedTurnResponseSchema = strictObjectSchema(['requestId', 'createdAt', 'replayed'], {
   requestId: { type: 'string' },
@@ -1032,10 +1997,18 @@ const storedTurnResponseSchema = strictObjectSchema(['requestId', 'createdAt', '
 });
 
 const realTextAlphaStoredTurnResponseSchema = strictObjectSchema(
-  ['requestId', 'reply', 'createdAt', 'replayed'],
+  ['requestId', 'reply', 'replySource', 'createdAt', 'replayed'],
   {
     requestId: { type: 'string' },
     reply: { type: 'string' },
+    replySource: {
+      type: 'string',
+      enum: ['local_safety', 'local_policy', 'provider', 'provider_fallback', 'stored_replay'],
+    },
+    providerFailureCode: {
+      type: 'string',
+      enum: Object.values(PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL),
+    },
     createdAt: { type: 'string' },
     replayed: { type: 'boolean' },
   },

@@ -12,13 +12,18 @@ import {
   LocalPilotRuntimeDatabaseBundle,
   NodeAes256GcmKeyringFieldProtector,
 } from '@parenting-assistant/db';
-import { createOpenAIAlphaConversationFromConfig } from '@parenting-assistant/local-alpha-core';
+import {
+  createOpenAIAlphaConversationFromConfig,
+  LocalRealTextAlphaConversation,
+} from '@parenting-assistant/local-alpha-core';
 
 import { DbBackedLocalPilotProofConsumer, HmacLocalPilotLoginProofCodec } from './login-proof.js';
 import {
   createLocalPilotLocalReplyPolicy,
   LocalPilotLocalReplyPolicy,
 } from './local-reply-policy.js';
+import { LocalAlphaProviderAdmin } from './local-provider-admin.js';
+import { openLocalAlphaProviderVault } from './local-provider-vault.js';
 import { buildLocalPilotRealTextAlphaHttpsApp } from './real-text-alpha-app.js';
 import { HmacLocalPilotRequestIdDeriver } from './request-id-deriver.js';
 import { HmacLocalPilotSessionCodec } from './session-codec.js';
@@ -46,10 +51,10 @@ export type BuildExactLocalPilotRealTextAlphaHttpsAppOptions = Readonly<{
 }>;
 
 /**
- * Composes one approved provider with the authenticated loopback HTTPS and the
- * exact PAF2 PostgreSQL repository. The environment DSN and secret-file DSN
- * must be byte-identical so the configuration gate describes the connection
- * that is actually used.
+ * Composes authenticated loopback HTTPS with the exact PAF2 PostgreSQL
+ * repository. The normal browser profile opens a separate local provider vault
+ * and resolves its selected provider per request; the legacy environment-bound
+ * OpenAI mode remains available for compatibility.
  */
 export async function buildExactLocalPilotRealTextAlphaHttpsApp(
   options: BuildExactLocalPilotRealTextAlphaHttpsAppOptions,
@@ -68,6 +73,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
   let sessionCodec: HmacLocalPilotSessionCodec | undefined;
   let requestIdDeriver: HmacLocalPilotRequestIdDeriver | undefined;
   let runtimeDatabase: LocalPilotRuntimeDatabaseBundle | undefined;
+  let providerAdmin: LocalAlphaProviderAdmin | undefined;
 
   try {
     assertLocalRealTextAlphaConfiguration(options.config);
@@ -120,10 +126,21 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
     proofConsumer = new DbBackedLocalPilotProofConsumer({ codec: proofCodec, runtimeDatabase });
     if (!DbBackedLocalPilotProofConsumer.isRuntimeInstance(proofConsumer)) fail();
 
-    const conversation = createOpenAIAlphaConversationFromConfig({
-      turns: runtimeDatabase.turns,
-      config: options.config,
-    });
+    const providerComposition =
+      options.config.GENERATION_PROVIDER === 'local_admin'
+        ? await createProviderAdminConversation(
+            runtimeDatabase,
+            `${options.config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT}-provider-vault`,
+          )
+        : Object.freeze({
+            conversation: createOpenAIAlphaConversationFromConfig({
+              turns: runtimeDatabase.turns,
+              childProfiles: runtimeDatabase.childProfiles,
+              config: options.config,
+            }),
+            providerAdmin: undefined,
+          });
+    providerAdmin = providerComposition.providerAdmin;
     const app = await buildLocalPilotRealTextAlphaHttpsApp(
       host,
       {
@@ -133,7 +150,9 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
         requestIdDeriver,
         runtimeDatabase,
       },
-      conversation,
+      providerComposition.conversation,
+      providerAdmin,
+      options.config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN,
     );
 
     host = undefined;
@@ -143,6 +162,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
     sessionCodec = undefined;
     requestIdDeriver = undefined;
     runtimeDatabase = undefined;
+    providerAdmin = undefined;
     return app;
   } catch {
     await disposePartial({
@@ -153,6 +173,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
       sessionCodec,
       requestIdDeriver,
       runtimeDatabase,
+      providerAdmin,
     });
     throw new LocalPilotRealTextAlphaHttpsCompositionError();
   } finally {
@@ -186,7 +207,13 @@ async function disposePartial(input: {
   sessionCodec: HmacLocalPilotSessionCodec | undefined;
   requestIdDeriver: HmacLocalPilotRequestIdDeriver | undefined;
   runtimeDatabase: LocalPilotRuntimeDatabaseBundle | undefined;
+  providerAdmin: LocalAlphaProviderAdmin | undefined;
 }): Promise<void> {
+  try {
+    await input.providerAdmin?.close();
+  } catch {
+    // Continue clearing independently owned capabilities.
+  }
   try {
     await input.host?.dispose();
   } catch {
@@ -223,6 +250,33 @@ async function disposePartial(input: {
     input.fieldProtector?.dispose();
   } catch {
     // The public boundary emits only the fixed composition error.
+  }
+}
+
+async function createProviderAdminConversation(
+  runtimeDatabase: LocalPilotRuntimeDatabaseBundle,
+  vaultRoot: string,
+): Promise<
+  Readonly<{
+    conversation: LocalRealTextAlphaConversation;
+    providerAdmin: LocalAlphaProviderAdmin;
+  }>
+> {
+  const vault = await openLocalAlphaProviderVault({ root: vaultRoot });
+  let providerAdmin: LocalAlphaProviderAdmin | undefined;
+  try {
+    providerAdmin = new LocalAlphaProviderAdmin(vault);
+    const conversation = new LocalRealTextAlphaConversation({
+      turns: runtimeDatabase.turns,
+      childProfiles: runtimeDatabase.childProfiles,
+      generationProvider: providerAdmin,
+      includeRecentProviderContext: false,
+    });
+    return Object.freeze({ conversation, providerAdmin });
+  } catch (error) {
+    if (providerAdmin !== undefined) await providerAdmin.close().catch(() => undefined);
+    else vault.dispose();
+    throw error;
   }
 }
 
