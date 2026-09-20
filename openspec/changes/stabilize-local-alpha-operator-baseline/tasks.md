@@ -22,5 +22,5 @@
       secret/safety checks
 - [x] 3.3 Exercise managed status/up/logs/restart/stop against the real loopback listener, then leave the
       managed Web UI running
-- [ ] 3.4 Commit the complete local Alpha baseline, push the feature branch and open a PR without claiming
+- [x] 3.4 Commit the complete local Alpha baseline, push the feature branch and open a PR without claiming
       that the separate health-context routing/provenance blocker is fixed
