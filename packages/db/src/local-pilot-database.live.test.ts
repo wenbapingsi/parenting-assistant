@@ -372,7 +372,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: 'ea1b6d1cd6bdf11b212495750e9a48438acb312127eb571524d392381675fb8e',
+            normalized_sha256: '4535f67b711a80d83d81dfbb070cdc2d3b1605ec1151cbab24c0cddb1e1b4a47',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
