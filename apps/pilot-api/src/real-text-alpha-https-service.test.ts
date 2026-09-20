@@ -110,6 +110,8 @@ function alphaConfig(overrides: NodeJS.ProcessEnv = {}) {
     GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'true',
     OPENAI_API_KEY: 'test-only-alpha-key',
     OPENAI_MODEL: LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL,
+    OCR_ENABLED: 'true',
+    OCR_PROVIDER: 'local',
     ...overrides,
   });
 }

@@ -1305,7 +1305,7 @@ function assertArchivePathInventory(path: string, type: 'directory' | 'file'): v
 }
 
 function parseMigrations(value: unknown): LocalPilotColdArchiveMigrations {
-  if (!Array.isArray(value) || value.length !== 4 || LOCAL_PILOT_MIGRATIONS.length !== 4) {
+  if (!Array.isArray(value) || value.length !== 10 || LOCAL_PILOT_MIGRATIONS.length !== 10) {
     return restoreFail();
   }
   const result = value.map((candidate, index) => {
@@ -1322,10 +1322,27 @@ function parseMigrations(value: unknown): LocalPilotColdArchiveMigrations {
   const second = result[1];
   const third = result[2];
   const fourth = result[3];
-  if (first === undefined || second === undefined || third === undefined || fourth === undefined) {
+  const fifth = result[4];
+  const sixth = result[5];
+  const seventh = result[6];
+  const eighth = result[7];
+  const ninth = result[8];
+  const tenth = result[9];
+  if (
+    first === undefined ||
+    second === undefined ||
+    third === undefined ||
+    fourth === undefined ||
+    fifth === undefined ||
+    sixth === undefined ||
+    seventh === undefined ||
+    eighth === undefined ||
+    ninth === undefined ||
+    tenth === undefined
+  ) {
     return restoreFail();
   }
-  return Object.freeze([first, second, third, fourth]);
+  return Object.freeze([first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth]);
 }
 
 function exactArchivePath(value: unknown, root: boolean): string {

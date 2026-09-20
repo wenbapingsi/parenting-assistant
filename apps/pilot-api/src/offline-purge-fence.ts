@@ -61,6 +61,12 @@ export type LocalPilotPurgeFenceMigrations = readonly [
   LocalPilotPurgeFenceMigration,
   LocalPilotPurgeFenceMigration,
   LocalPilotPurgeFenceMigration,
+  LocalPilotPurgeFenceMigration,
+  LocalPilotPurgeFenceMigration,
+  LocalPilotPurgeFenceMigration,
+  LocalPilotPurgeFenceMigration,
+  LocalPilotPurgeFenceMigration,
+  LocalPilotPurgeFenceMigration,
 ];
 
 export type LocalPilotOfflinePurgeFenceInput = Readonly<{
@@ -267,7 +273,7 @@ function normalizeInput(input: unknown): NormalizedInput {
 }
 
 function normalizeMigrations(value: unknown): LocalPilotPurgeFenceMigrations {
-  if (!Array.isArray(value) || value.length !== 4) return fail();
+  if (!Array.isArray(value) || value.length !== 10) return fail();
   const entries = value.map((entry) => {
     const candidate = exactRecord(entry, ['name', 'sha256'] as const);
     return Object.freeze({
@@ -279,19 +285,43 @@ function normalizeMigrations(value: unknown): LocalPilotPurgeFenceMigrations {
   const second = entries[1];
   const third = entries[2];
   const fourth = entries[3];
+  const fifth = entries[4];
+  const sixth = entries[5];
+  const seventh = entries[6];
+  const eighth = entries[7];
+  const ninth = entries[8];
+  const tenth = entries[9];
   const expectedFirst = LOCAL_PILOT_MIGRATIONS[0];
   const expectedSecond = LOCAL_PILOT_MIGRATIONS[1];
   const expectedThird = LOCAL_PILOT_MIGRATIONS[2];
   const expectedFourth = LOCAL_PILOT_MIGRATIONS[3];
+  const expectedFifth = LOCAL_PILOT_MIGRATIONS[4];
+  const expectedSixth = LOCAL_PILOT_MIGRATIONS[5];
+  const expectedSeventh = LOCAL_PILOT_MIGRATIONS[6];
+  const expectedEighth = LOCAL_PILOT_MIGRATIONS[7];
+  const expectedNinth = LOCAL_PILOT_MIGRATIONS[8];
+  const expectedTenth = LOCAL_PILOT_MIGRATIONS[9];
   if (
     first === undefined ||
     second === undefined ||
     third === undefined ||
     fourth === undefined ||
+    fifth === undefined ||
+    sixth === undefined ||
+    seventh === undefined ||
+    eighth === undefined ||
+    ninth === undefined ||
+    tenth === undefined ||
     expectedFirst === undefined ||
     expectedSecond === undefined ||
     expectedThird === undefined ||
     expectedFourth === undefined ||
+    expectedFifth === undefined ||
+    expectedSixth === undefined ||
+    expectedSeventh === undefined ||
+    expectedEighth === undefined ||
+    expectedNinth === undefined ||
+    expectedTenth === undefined ||
     first.name !== expectedFirst.name ||
     first.sha256 !== expectedFirst.sha256 ||
     second.name !== expectedSecond.name ||
@@ -300,11 +330,23 @@ function normalizeMigrations(value: unknown): LocalPilotPurgeFenceMigrations {
     third.name !== expectedThird.name ||
     third.sha256 !== expectedThird.sha256 ||
     fourth.name !== expectedFourth.name ||
-    fourth.sha256 !== expectedFourth.sha256
+    fourth.sha256 !== expectedFourth.sha256 ||
+    fifth.name !== expectedFifth.name ||
+    fifth.sha256 !== expectedFifth.sha256 ||
+    sixth.name !== expectedSixth.name ||
+    sixth.sha256 !== expectedSixth.sha256 ||
+    seventh.name !== expectedSeventh.name ||
+    seventh.sha256 !== expectedSeventh.sha256 ||
+    eighth.name !== expectedEighth.name ||
+    eighth.sha256 !== expectedEighth.sha256 ||
+    ninth.name !== expectedNinth.name ||
+    ninth.sha256 !== expectedNinth.sha256 ||
+    tenth.name !== expectedTenth.name ||
+    tenth.sha256 !== expectedTenth.sha256
   ) {
     return fail();
   }
-  return Object.freeze([first, second, third, fourth]);
+  return Object.freeze([first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth]);
 }
 
 function createFence(input: NormalizedInput): LocalPilotOfflinePurgeFence {

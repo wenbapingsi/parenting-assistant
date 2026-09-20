@@ -35,6 +35,12 @@ const NONCE = 'a'.repeat(64);
 const RECEIPT_SHA256 = 'b'.repeat(64);
 const MIGRATION_3_SHA256 = '6c63f364bef7d01fac39650d0c43b46ed910a71b32c36fac818157778df6d432';
 const MIGRATION_4_SHA256 = '886235c4eba3d00cde7a35aa05aec7d66b43b71d99f14d5c301503a25b66f97e';
+const MIGRATION_5_SHA256 = '3a5e6552e35ee9ed90492c1f197b6c999e21dbc13ba5a154d48f42109a641b82';
+const MIGRATION_6_SHA256 = '57704b9f370eed2e7cc346cf525885851a2ae7825ac995cabeb9dfa36078e477';
+const MIGRATION_7_SHA256 = '745a16e1f442638f7125b8185524a4e9c6fd859e5dbfca73c3add99310736f90';
+const MIGRATION_8_SHA256 = '9b063a519220abf8101d6fc42ce836f0426d74f9ffa85ed3692e3d91e754b7d8';
+const MIGRATION_9_SHA256 = '250fd7cec19525bd6db3c9a710ff3f4cb02b4fdba4c747c2447a0b8175bd69c0';
+const MIGRATION_10_SHA256 = '2da44825a429f45969c16d63310cfa22f4bc650d51085e85f5c764efce0fc633';
 const REQUEST_ID = '00000000-0000-7000-8000-000000000099';
 const STOPPED_AT = '2026-09-01T01:02:03.004Z';
 const UID = process.geteuid?.() ?? process.getuid?.() ?? 0;
@@ -55,6 +61,30 @@ const MIGRATIONS: LocalPilotPurgeFenceMigrations = Object.freeze([
   Object.freeze({
     name: '0004_local_pilot_child_profiles.up.sql',
     sha256: MIGRATION_4_SHA256,
+  }),
+  Object.freeze({
+    name: '0005_local_pilot_conversations.up.sql',
+    sha256: MIGRATION_5_SHA256,
+  }),
+  Object.freeze({
+    name: '0006_local_pilot_child_profile_lifecycle.up.sql',
+    sha256: MIGRATION_6_SHA256,
+  }),
+  Object.freeze({
+    name: '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+    sha256: MIGRATION_7_SHA256,
+  }),
+  Object.freeze({
+    name: '0008_local_pilot_asq3_reports.up.sql',
+    sha256: MIGRATION_8_SHA256,
+  }),
+  Object.freeze({
+    name: '0009_local_pilot_asq3_guided_workflow.up.sql',
+    sha256: MIGRATION_9_SHA256,
+  }),
+  Object.freeze({
+    name: '0010_local_pilot_structured_document_kinds.up.sql',
+    sha256: MIGRATION_10_SHA256,
   }),
 ]);
 const INPUT: LocalPilotOfflinePurgeFenceInput = Object.freeze({
@@ -78,7 +108,19 @@ const CANONICAL =
   '{"name":"0003_local_pilot_purge_restore.up.sql",' +
   `"sha256":"${MIGRATION_3_SHA256}"},` +
   '{"name":"0004_local_pilot_child_profiles.up.sql",' +
-  `"sha256":"${MIGRATION_4_SHA256}"}],` +
+  `"sha256":"${MIGRATION_4_SHA256}"},` +
+  '{"name":"0005_local_pilot_conversations.up.sql",' +
+  `"sha256":"${MIGRATION_5_SHA256}"},` +
+  '{"name":"0006_local_pilot_child_profile_lifecycle.up.sql",' +
+  `"sha256":"${MIGRATION_6_SHA256}"},` +
+  '{"name":"0007_local_pilot_conversation_row_lock_privilege.up.sql",' +
+  `"sha256":"${MIGRATION_7_SHA256}"},` +
+  '{"name":"0008_local_pilot_asq3_reports.up.sql",' +
+  `"sha256":"${MIGRATION_8_SHA256}"},` +
+  '{"name":"0009_local_pilot_asq3_guided_workflow.up.sql",' +
+  `"sha256":"${MIGRATION_9_SHA256}"},` +
+  '{"name":"0010_local_pilot_structured_document_kinds.up.sql",' +
+  `"sha256":"${MIGRATION_10_SHA256}"}],` +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -103,7 +145,7 @@ describe('offline purge target-state fence contract', () => {
     expect(Object.isFrozen(createLocalPilotOfflinePurgeFence(INPUT).principals)).toBe(true);
   });
 
-  it('requires exact 0001 through 0004 evidence', () => {
+  it('requires exact 0001 through 0010 evidence', () => {
     for (const migrations of [
       INPUT.migrations.slice(0, 3),
       [...INPUT.migrations, INPUT.migrations[3]],

@@ -104,15 +104,15 @@ describe('local real-text Alpha browser assets', () => {
     ]) {
       expect(html).toContain(`id="${id}"`);
     }
-    expect(html).toContain('夫妻双方都可以保存草稿；只有妻子确认后');
+    expect(html).toContain('夫妻双方都可以保存基础资料和 ASQ-3 报告草稿；只有妻子确认后');
     expect(html).toContain('只有这里显示的确认版本会提供给育儿助手');
-    expect(html).toContain('本页不会把资料写入 localStorage 或 sessionStorage');
-    expect(html).toContain('本阶段只支持手工录入，不支持');
-    expect(html).toContain('出生日期留在本机，模型只会收到本机换算出的月龄');
+    expect(html).toContain('本页不会把内容写入 localStorage 或 sessionStorage');
+    expect(html).toMatch(/ASQ-3\s+数据仍需对照原报告人工核对/u);
+    expect(html).toContain('基础资料中的出生日期不会发送给模型');
     expect(html).toContain('aria-describedby="child-profile-nickname-help"');
     expect(html).toContain('aria-describedby="child-profile-interests-help"');
     expect(html).toContain('aria-describedby="child-profile-routine-count"');
-    expect(html.match(/type="file"/gu)).toHaveLength(1);
+    expect(html.match(/type="file"/gu)).toHaveLength(3);
 
     expect(script).toContain("requestJson('/pilot/v1/child-profile', { method: 'GET' })");
     expect(script).toContain("requestJson('/pilot/v1/child-profile/draft'");
@@ -137,6 +137,386 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).not.toMatch(
       /(?:localStorage|sessionStorage)[\s\S]{0,120}childProfile|childProfile[\s\S]{0,120}(?:localStorage|sessionStorage)/u,
     );
+  });
+
+  it('supports reviewed ASQ-3 reports, transient OCR suggestions and a longitudinal matrix', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+
+    for (const id of [
+      'child-profile-tablist',
+      'child-profile-tab-basic',
+      'child-profile-tab-asq',
+      'child-profile-panel-basic',
+      'child-profile-panel-asq',
+      'asq-report-form',
+      'asq-source-file',
+      'asq-ocr-engine',
+      'asq-ocr-button',
+      'asq-ocr-status',
+      'asq-ocr-result',
+      'asq-ocr-summary',
+      'asq-ocr-issues',
+      'asq-detected-document-type',
+      'asq-document-parser-outcome',
+      'asq-suggested-storage-target',
+      'asq-semantic-engine',
+      'asq-field-mappings',
+      'asq-source-preview',
+      'asq-source-pdf-preview',
+      'asq-source-image-preview',
+      'asq-preview-close-button',
+      'asq-stage',
+      'asq-assessment-date',
+      'asq-score-communication',
+      'asq-score-gross-motor',
+      'asq-score-fine-motor',
+      'asq-score-problem-solving',
+      'asq-score-personal-social',
+      'asq-result-communication',
+      'asq-result-gross-motor',
+      'asq-result-fine-motor',
+      'asq-result-problem-solving',
+      'asq-result-personal-social',
+      'asq-reviewed-against-source',
+      'asq-save-button',
+      'asq-report-list',
+      'asq-trend-container',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('role="tabpanel"');
+    expect(html).toContain('aria-controls="child-profile-panel-asq"');
+    expect(html).toContain('accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"');
+    expect(html).toContain('最大 8 MiB');
+    expect(html).toContain('选择和预览不会自动启动 OCR');
+    expect(html).toMatch(/OCR\s+与模型建议可能有误/u);
+    expect(html).toContain('识别、理解并预填');
+    expect(html).toContain('资料解析方式与对话模型分别选择');
+    expect(html).toContain('只有选择云端文档解析并逐次确认后');
+    expect(html).toContain('选择这份报告的解析方式');
+    expect(html).toContain('本地 Docling（PDF/图片，实验）');
+    expect(html).toContain('提取版面、表格与文字');
+    expect(html).toContain('原件不离开本机');
+    expect(html).toContain('Qwen3.5-OCR 云端解析');
+    expect(html).toContain('切换不会改变对话模型，也不会开始上传或识别');
+    const asqFormStart = html.indexOf('id="asq-report-form"');
+    const parserSelector = html.indexOf('id="document-parser-settings"');
+    const asqOcrStart = html.indexOf('class="asq-ocr"');
+    const asqFormEnd = html.indexOf('</form>', asqFormStart);
+    expect(asqFormStart).toBeGreaterThanOrEqual(0);
+    expect(parserSelector).toBeGreaterThan(asqFormStart);
+    expect(parserSelector).toBeLessThan(asqOcrStart);
+    expect(asqOcrStart).toBeLessThan(asqFormEnd);
+    expect(html).toContain('type="application/pdf"');
+    expect(html).toContain('alt="ASQ-3 报告原件预览"');
+    expect(html).toContain('同一阶段可以重复评测，不会覆盖以前的报告');
+    expect(html).toContain('不同阶段题目不同');
+    for (const result of ['on_schedule', 'above_cutoff', 'monitoring', 'below_cutoff']) {
+      expect(html).toContain(`value="${result}"`);
+      expect(script).toContain(result);
+    }
+    const stageSelect = html.slice(
+      html.indexOf('id="asq-stage"'),
+      html.indexOf('</select>', html.indexOf('id="asq-stage"')),
+    );
+    expect(stageSelect.match(/<option value="\d+">/gu)).toHaveLength(21);
+
+    expect(script).toContain("requestJson('/pilot/v1/asq3-reports', { method: 'GET' })");
+    expect(script).toContain("method: editingReport === null ? 'POST' : 'PATCH'");
+    expect(script).toContain('expectedVersion: editingReport.version');
+    expect(script).toContain('clientState.asqFormSourceFile');
+    expect(script).toContain("createElement('button', 'secondary-button', '编辑草稿')");
+    expect(script).toContain("createElement('button', 'secondary-button', '预览原件')");
+    expect(script).toContain('async function fetchAsqSourceBlob(report, signal)');
+    expect(script).toContain('new globalThis.File([blob], report.source.fileName');
+    expect(script).toContain('clientState.asqRetainedSourceFile = sourceFile');
+    expect(script).toContain('asqDomainControls[key].score.value');
+    expect(script).toContain('asqDomainControls[key].result.value');
+    expect(script).toContain('globalThis.URL.createObjectURL(source)');
+    expect(script).toContain('globalThis.URL.revokeObjectURL(clientState.asqPreviewObjectUrl)');
+    expect(script).toContain(
+      "globalThis.addEventListener('pagehide', clearAsqTransientBrowserState)",
+    );
+    expect(script).toContain('elements.asqPdfPreview.data = objectUrl');
+    expect(script).toContain('elements.asqImagePreview.src = objectUrl');
+    expect(script).toContain('elements.asqReviewedAgainstSource.checked = false');
+    expect(script).toContain("method: action === 'discard' ? 'DELETE' : 'POST'");
+    expect(script).toContain('/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/confirm');
+    expect(script).toContain('/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/draft');
+    expect(script).toContain('/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/deactivate');
+    expect(script).toContain('/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/source');
+    expect(script).toContain('dataBase64');
+    expect(script).toContain('reviewedAgainstSource: true');
+    expect(script).toContain('expectedVersion: report.version');
+    expect(script).toContain('randomIdempotencyKey()');
+    expect(script).toContain('clientState.asqRetry?.file === formValue.file');
+    expect(script).toContain("formValue.file === undefined\n      ? '正在保留已有原件并保存修改…'");
+    expect(script).toContain('...(formValue.file === undefined');
+    expect(script).toContain("? '重试保存'");
+    expect(script).toContain(".filter(({ status }) => status === 'confirmed')");
+    expect(script).toContain("createElement('table', 'asq-trend-table')");
+    expect(script).toContain("typeof payload.canDeactivate !== 'boolean'");
+    expect(script).toContain('value.sizeBytes > ASQ_SOURCE_MAX_BYTES');
+    expect(script).toContain('generation !== clientState.asqRequestGeneration');
+    expect(script).toContain('function currentLocalDateString(date = new Date())');
+    expect(script).toContain('value <= currentLocalDateString()');
+    expect(script).toContain('!validAsqAssessmentDate(value.assessmentDate)');
+    expect(script).toContain('!validAsqAssessmentDate(assessmentDate)');
+    expect(script).toContain('elements.asqAssessmentDate.max = currentLocalDateString()');
+    expect(script).not.toContain('elements.asqAssessmentDate.max = currentUtcDateString()');
+    expect(script).toContain("code === 'asq3_report_capacity_reached'");
+    expect(script).toContain(
+      'ASQ-3 报告最多保留 256 份，请先整理已有报告；放弃草稿或停用报告仍算保留历史，不会释放名额。',
+    );
+
+    const localDateFunction = script.slice(
+      script.indexOf('function currentLocalDateString'),
+      script.indexOf('function utf8ByteLength'),
+    );
+    const localDate: unknown = new Script(`${localDateFunction}\ncurrentLocalDateString({
+      getFullYear: () => 2026,
+      getMonth: () => 8,
+      getDate: () => 8,
+    });`).runInNewContext();
+    expect(localDate).toBe('2026-09-08');
+    const resetHandler = script.slice(
+      script.indexOf('function resetAsqEntryForm'),
+      script.indexOf('function handleAsqReset'),
+    );
+    const clearReports = script.slice(
+      script.indexOf('function clearAsqReports'),
+      script.indexOf('function updateAsqControlAvailability'),
+    );
+    const clearSession = script.slice(
+      script.indexOf('function clearSession'),
+      script.indexOf('async function handleLogout'),
+    );
+    expect(resetHandler).toContain('revokeAsqPreview()');
+    expect(clearReports).toContain('resetAsqEntryForm()');
+    expect(clearSession).toContain('clearAsqReports()');
+    const editHandler = script.slice(
+      script.indexOf('async function handleAsqEdit'),
+      script.indexOf('async function handleAsqConfirm'),
+    );
+    expect(editHandler).not.toContain('clientState.asqFormSourceFile = sourceFile');
+    expect(resetHandler).toContain('clientState.asqRetainedSourceFile = undefined');
+
+    expect(script).toContain("requestJson('/pilot/v1/asq3-reports/ocr/status'");
+    expect(script).toContain("requestJson('/pilot/v1/asq3-reports/ocr-preview'");
+    expect(script).toContain('const OCR_REQUEST_TIMEOUT_MS = 150_000');
+    expect(script).toContain('timeoutMs: OCR_REQUEST_TIMEOUT_MS');
+    expect(script).toContain('value.provider.execution');
+    expect(script).toContain("value.status === 'suggested'");
+    expect(script).toContain('extraction.documentParsing.selectedParser !== plan.selectedParser');
+    expect(script).toContain('cloudDisclosureConsent: consent.cloudDisclosureConsent');
+    expect(script).toContain('semanticAnalysisConsent: consent.semanticAnalysisConsent');
+    expect(script).toContain('semanticAnalysisConsent: semantic.available');
+    expect(script).toContain(
+      'semanticAnalysisConsent: semantic.available && (!cloudSemantic || approved)',
+    );
+    expect(script.match(/await loadAsqOcrStatus\(\);/gu)).toHaveLength(3);
+    expect(script).toContain('value.recognizedTextLeavesDevice');
+    expect(script).toContain("ASQ_DOCUMENT_TYPES = new Set(['asq3_report', 'unknown'])");
+    expect(script).toContain("storageTarget !== 'asq3_report_draft'");
+    expect(script).toContain("extraction.routing.documentType !== 'asq3_report'");
+    expect(script).toContain("extraction.semanticModel.status === 'applied'");
+    expect(script).toContain('mapping.literalVerified');
+    expect(script).toContain('asqFieldMappingSourcePresentations');
+    expect(script).toContain("document_parser: '结构化文档解析'");
+    expect(script).toContain('elements.asqDetectedDocumentType');
+    expect(script).toContain('elements.asqSuggestedStorageTarget');
+    expect(script).toContain('elements.asqSemanticEngine');
+    expect(script).toContain('elements.asqFieldMappings.replaceChildren');
+    expect(script).toContain("parser.selectedParser === 'qwen_ocr'");
+    expect(script).toContain("parser.selectedParser === 'docling_local'");
+    expect(script).toContain("expectedParser: 'local_pipeline'");
+    expect(script).toContain("extraction.documentParsing.status === 'fallback'");
+    expect(script).toContain('已自动回退本地 OCR');
+    const documentParserFailurePresentationSource = script.slice(
+      script.indexOf('const asqDocumentParserFailurePresentations'),
+      script.indexOf('const elements = Object.freeze'),
+    );
+    const documentParserFailureLabelSource = script.slice(
+      script.indexOf('function asqDocumentParserFailureLabel'),
+      script.indexOf('function asqDocumentParsingResultLabel'),
+    );
+    const parserFailureLabel = (
+      failureCode: unknown,
+      selectedParser: 'qwen_ocr' | 'docling_local' = 'qwen_ocr',
+    ): unknown =>
+      new Script(`${documentParserFailurePresentationSource}\n${documentParserFailureLabelSource}
+        asqDocumentParserFailureLabel(${JSON.stringify(failureCode)}, ${JSON.stringify(
+          selectedParser,
+        )});`).runInNewContext();
+    for (const [failureCode, expectedLabel] of [
+      ['PROVIDER_REGION_NOT_APPROVED', '当前 Qwen 配置尚未获准处理家庭资料'],
+      ['PROVIDER_INPUT_INVALID', '上传文件未通过云端解析校验'],
+      ['PROVIDER_AUTHENTICATION_FAILED', '认证失败，请检查 API Key 或模型权限'],
+      ['PROVIDER_RATE_LIMITED', '请求被限流或账户额度不足'],
+      ['PROVIDER_TIMEOUT', '云端解析超时'],
+      ['PROVIDER_UPSTREAM_REJECTED', '云服务拒绝了本次请求'],
+      ['PROVIDER_INVALID_OUTPUT', '云端返回内容不符合结构要求'],
+      ['PROVIDER_CONFIGURATION_INVALID', 'Qwen OCR 配置无效'],
+      ['PROVIDER_UPSTREAM_UNAVAILABLE', '云服务暂时不可用'],
+      ['PROVIDER_PAYLOAD_TOO_LARGE', '文件超过云端解析大小限制'],
+      ['PROVIDER_CAPABILITY_UNAVAILABLE', '云端文档解析能力当前不可用'],
+      ['DOCUMENT_PARSER_NOT_CONSENTED', '未授权发送原件到云端'],
+      ['PROVIDER_LOCAL_EXECUTION_FAILED', '本地 Docling 服务未就绪或解析失败'],
+    ]) {
+      expect(parserFailureLabel(failureCode)).toBe(expectedLabel);
+    }
+    expect(parserFailureLabel('UNTRUSTED_UPSTREAM_DETAIL')).toBe('云端解析失败');
+    expect(parserFailureLabel(null)).toBe('云端解析失败');
+    for (const [failureCode, expectedLabel] of [
+      ['PROVIDER_CONFIGURATION_INVALID', '本地 Docling 尚未完成配置'],
+      ['PROVIDER_CAPABILITY_UNAVAILABLE', '本地 Docling 暂不支持该文件'],
+      ['PROVIDER_LOCAL_EXECUTION_FAILED', '本地 Docling 服务未就绪或解析失败'],
+      ['PROVIDER_TIMEOUT', '本地 Docling 解析超时'],
+      ['PROVIDER_INVALID_OUTPUT', '本地 Docling 返回内容不符合结构要求'],
+    ]) {
+      expect(parserFailureLabel(failureCode, 'docling_local')).toBe(expectedLabel);
+    }
+    expect(parserFailureLabel('UNTRUSTED_UPSTREAM_DETAIL', 'docling_local')).toBe(
+      '本地 Docling 解析失败',
+    );
+    expect(script).toMatch(
+      /asqDocumentParserFailureLabel\(\s*extraction\.documentParsing\.failureCode,\s*extraction\.documentParsing\.selectedParser,?\s*\)/u,
+    );
+    expect(script).toContain('`${processingLabel}；本地 OCR 已完成`');
+    expect(script).toContain('本次确认只对这一次分析有效');
+    expect(script).toContain("plan.mimeType === 'application/pdf'");
+    expect(script).toContain('这份 PDF 原件直接发送');
+    expect(script).toContain('识别出的有界文字发送给');
+    expect(script).toContain('分析原报告的近义评估项并匹配 ASQ-3 字段');
+    expect(script).toContain('全部结果只用于预填，不会自动保存');
+    expect(script).toContain('正在等待 Qwen3.5-OCR 原生解析 PDF，随后由当前所选模型做近义字段匹配');
+    expect(script).toContain('正在等待本地 Docling 提取版面、表格与文字');
+    expect(script).toContain('已自动回退基础本地 OCR');
+    expect(script).toContain('选择“取消”仍会仅使用本地 OCR 规则匹配');
+    expect(script).toContain("control.value !== ''");
+    expect(script).toContain("control.classList.add('is-ocr-suggested')");
+    expect(script).toContain('elements.asqReviewedAgainstSource.checked = false');
+    expect(script).toContain('generation !== clientState.asqOcrRequestGeneration');
+    expect(script).not.toContain('.words');
+    expect(script).not.toContain('evidenceLineIds');
+    expect(script).not.toContain('modelConfidence');
+
+    const documentPlanningFunctions = script.slice(
+      script.indexOf('function asqCapabilitiesSupport'),
+      script.indexOf('function updateAsqOcrGuidance'),
+    );
+    const pdfPlan: unknown = new Script(`
+      function normalizedAsqSourceMimeType() { return 'application/pdf'; }
+      ${documentPlanningFunctions}
+      asqDocumentParsingPlan({
+        documentParsing: {
+          selectedParser: 'qwen_ocr',
+          available: true,
+          supportedMimeTypes: ['application/pdf', 'image/jpeg', 'image/png'],
+          maxInputBytes: ${String(8 * 1_024 * 1_024)},
+          sourceLeavesDevice: true,
+          execution: 'cloud',
+          label: 'Qwen OCR 文档解析'
+        }
+      }, { size: 1024 });
+    `).runInNewContext();
+    expect(pdfPlan).toMatchObject({
+      selectedParser: 'qwen_ocr',
+      expectedParser: 'qwen_ocr',
+      mimeType: 'application/pdf',
+      plannedFallback: false,
+      sourceLeavesDevice: true,
+    });
+
+    const doclingPlan: unknown = new Script(`
+      function normalizedAsqSourceMimeType() { return 'application/pdf'; }
+      ${documentPlanningFunctions}
+      asqDocumentParsingPlan({
+        documentParsing: {
+          selectedParser: 'docling_local',
+          available: true,
+          supportedMimeTypes: ['application/pdf', 'image/jpeg', 'image/png'],
+          maxInputBytes: ${String(8 * 1_024 * 1_024)},
+          sourceLeavesDevice: false,
+          execution: 'local',
+          label: '本地 Docling（PDF/图片，实验）'
+        }
+      }, { size: 1024 });
+    `).runInNewContext();
+    expect(doclingPlan).toMatchObject({
+      selectedParser: 'docling_local',
+      expectedParser: 'docling_local',
+      mimeType: 'application/pdf',
+      plannedFallback: false,
+      sourceLeavesDevice: false,
+      execution: 'local',
+    });
+
+    const ocrHandler = script.slice(
+      script.indexOf('async function handleAsqOcr'),
+      script.indexOf('function revokeAsqPreview'),
+    );
+    expect(ocrHandler.indexOf('const plan = asqDocumentParsingPlan(provider, file)')).toBeLessThan(
+      ocrHandler.indexOf('dataBase64 = await asqFileToBase64(file)'),
+    );
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,120}asq|asq[\s\S]{0,120}(?:localStorage|sessionStorage)/iu,
+    );
+    expect(styles).toContain('.child-record-tabs');
+    expect(styles).toContain('.asq-domain-row');
+    expect(styles).toContain('.asq-source-preview');
+    expect(styles).toContain('.asq-ocr-result');
+    expect(styles).toContain('.asq-understanding-route');
+    expect(styles).toContain('.asq-field-mapping');
+    expect(styles).toContain('.document-parser-settings');
+    expect(styles).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
+    expect(styles).toContain('.is-ocr-suggested');
+    expect(styles).toContain('.asq-trend-table');
+  });
+
+  it('provides a persisted child health-exam lifecycle with schema preview and model-context disclosure', async () => {
+    const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
+
+    for (const id of [
+      'child-profile-tab-health',
+      'child-profile-panel-health',
+      'health-exam-source-file',
+      'health-exam-parser-select',
+      'health-exam-analyze-button',
+      'health-exam-date',
+      'health-exam-age-months',
+      'health-exam-height',
+      'health-exam-weight',
+      'health-exam-head-circumference',
+      'health-exam-teeth-count',
+      'health-exam-assessment',
+      'health-exam-follow-up-date',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('child-health-exam/v1');
+    expect(html).toContain('妻子确认的最新一份记录会向后续问答提供最小测量上下文');
+    expect(html).toContain('id="health-exam-save-button"');
+    expect(html).toContain('id="health-exam-report-list"');
+    expect(script).toContain("requestJson('/pilot/v1/health-exams'");
+    expect(script).toContain('handleHealthExamSave');
+    expect(html).toContain('本地 Docling 更适合带表格的 PDF');
+    expect(html).toContain('保存不会自动确认');
+    expect(script).toMatch(
+      /requestJson\('\/pilot\/v1\/health-exams\/processing\/status',\s*\{\s*method: 'GET',?\s*\}\)/u,
+    );
+    expect(script).toContain("requestJson('/pilot/v1/health-exams/preview'");
+    expect(script).toContain('semanticAnalysisConsent: semanticConsent');
+    expect(script).toContain("control.value !== ''");
+    expect(script).toContain("candidate.status !== 'suggested'");
+    expect(script).toContain('clearHealthExamTransientBrowserState');
+    expect(script).not.toContain('localStorage.setItem');
   });
 
   it('presents allowlisted provider fallbacks without replaying their idempotency key', async () => {
@@ -169,14 +549,36 @@ describe('local real-text Alpha browser assets', () => {
   });
 
   it('supports five-provider administration, selection and synthetic connection tests', async () => {
-    const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
 
     expect(html).toContain('配置并选择模型供应商');
+    for (const id of [
+      'document-parser-settings',
+      'document-parser-select',
+      'document-parser-save-button',
+      'document-parser-status',
+      'document-parser-docling-state',
+      'document-parser-docling-status',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('选择这份报告的解析方式');
+    expect(html).toContain('实验性的本地 Docling');
+    expect(html).toContain('开始解析时检查本地服务');
+    expect(html).toMatch(/Qwen3\.5-OCR\s+会在每次确认后接收原件/u);
+    expect(html).toContain('id="document-parser-local-status"');
+    expect(html).toContain('id="document-parser-qwen-status"');
+    expect(html).toContain('查看或配置 Qwen API Key');
     for (const label of ['OpenAI', 'MiniMax', 'Qwen', 'GLM', 'Kimi K3']) {
       expect(`${html}\n${script}`).toContain(label);
     }
     expect(script).toContain("'/pilot/v1/admin/generation-providers'");
     expect(script).toContain("'/pilot/v1/admin/generation-provider-selection'");
+    expect(script).toContain("'/pilot/v1/admin/document-parser-selection'");
     expect(script).toContain(
       '`/pilot/v1/admin/generation-providers/${encodeURIComponent(provider.id)}`',
     );
@@ -186,6 +588,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain("method: 'PUT'");
     expect(script).toContain("method: 'POST'");
     expect(script).toContain('body: JSON.stringify({ providerId: provider.id })');
+    expect(script).toContain('body: JSON.stringify({ parserId: parser.id })');
     expect(script).toContain('body: JSON.stringify({})');
     expect(script).toContain("'x-csrf-token': csrfToken");
     expect(script).toContain('selectedProvider() === undefined');
@@ -200,6 +603,21 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain("provider.modelEditable ? '模型名称' : '模型名称（固定）'");
     expect(script).toContain('modelInput.value = provider.model || provider.defaultModel');
     expect(script).toContain('modelEditable: value.modelEditable');
+    expect(script).toContain(
+      "DOCUMENT_PARSER_IDS = new Set(['local_pipeline', 'docling_local', 'qwen_ocr'])",
+    );
+    expect(script).toContain(
+      'selectedDocumentParser: documentParserSettings.selectedDocumentParser',
+    );
+    expect(script).toContain('function renderDocumentParserCatalog(parsers)');
+    expect(script).toContain("candidate.id === 'qwen'");
+    expect(script).toContain("parser?.id === 'docling_local'");
+    expect(script).toContain('识别时会再次确认原件外发');
+    expect(script).toContain('!clientState.providerCanManage');
+    expect(script).toContain('PDF、JPG、PNG 原件只在逐次确认后发送');
+    expect(script).toContain('识别文字可继续交给当前所选模型匹配近义评估项');
+    expect(script).toContain('用本地 Docling 解析并预填');
+    expect(styles).toContain('.document-parser-settings.is-cloud-selected');
     for (const code of [
       'provider_authentication_failed',
       'provider_rate_limited',
@@ -210,6 +628,48 @@ describe('local real-text Alpha browser assets', () => {
     ]) {
       expect(script).toContain(code);
     }
+  });
+
+  it('binds at most one confirmed ASQ-3 report and shows generation-request use per turn', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+
+    for (const id of [
+      'conversation-asq-binding',
+      'conversation-asq-report',
+      'conversation-asq-report-state',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('ASQ-3 报告上下文（可选 0/1 份）');
+    expect(script).toContain(".filter(({ status }) => status === 'confirmed')");
+    expect(script).toContain('clientState.newConversationAsq3Report');
+    expect(script).toContain('? { asq3Report: requestedAsq3Report }');
+    expect(script).toContain('targetConversationId === null && requestedAsq3Report !== null');
+    expect(script).toContain('sameAsq3ReportReference(clientState.retry.asq3Report');
+    expect(script).toContain('conversation.asq3Report === null');
+    expect(script).toContain('elements.conversationAsqReport.disabled = true');
+    expect(script).toContain("!['disclosed', 'not_disclosed'].includes(value.disclosure)");
+    expect(script).toContain("context.disclosure === 'disclosed'");
+    expect(script).toContain(
+      "ASQ-3 v${context.version} ${disclosed ? '已带入生成请求' : '未带入生成请求'}",
+    );
+    expect(script).toContain("normalized.code === 'asq3_report_binding_unavailable'");
+    expect(script).toContain('clientState.conversationAsqBindingUnavailable = true');
+    expect(script).toContain('当前对话保留历史但现为只读');
+    expect(script).toContain('clientState.newConversationAsq3Report = null');
+    expect(styles).toContain('.conversation-asq-binding');
+    expect(styles).toContain('.asq-disclosure-badge.is-not-disclosed');
+
+    const turnHandler = script.slice(
+      script.indexOf('async function handleTurn'),
+      script.indexOf('async function handleConversationDelete'),
+    );
+    expect(turnHandler).toContain('targetConversationId === null');
+    expect(turnHandler).toContain('{ asq3Report: requestedAsq3Report }');
   });
 
   it('explains the conversation gate and reserves progress cursors for real busy state', async () => {

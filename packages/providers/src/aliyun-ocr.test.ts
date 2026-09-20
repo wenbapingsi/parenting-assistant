@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ALIYUN_OCR_CAPABILITIES,
   AliyunOcrProvider,
   AliyunOcrSdkClient,
   DEFAULT_ALIYUN_OCR_ENDPOINT,
@@ -33,6 +34,18 @@ function ocrProvider(client: AliyunOcrClient, approvedForSensitiveData = true): 
 }
 
 describe('Aliyun OCR provider', () => {
+  it('advertises a credentialed, cloud, single-image boundary without PDF support', () => {
+    expect(ALIYUN_OCR_CAPABILITIES).toEqual({
+      execution: 'cloud',
+      supportedMimeTypes: ['image/jpeg', 'image/png', 'image/bmp'],
+      maxInputBytes: MAX_OCR_IMAGE_BYTES,
+      maxPages: 1,
+      coordinateSpace: 'pixel-top-left',
+      requiresCredentials: true,
+      sourceLeavesDevice: true,
+    });
+  });
+
   it('parses content, word coordinates, probability, and request metadata', async () => {
     const client: AliyunOcrClient = {
       recognizeGeneral: vi.fn(async () => ({
@@ -148,6 +161,19 @@ describe('Aliyun OCR provider', () => {
       }),
     ).resolves.toMatchObject({ text: 'ok' });
     expect(client.recognizeGeneral).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects PDF locally without disclosing bytes to Aliyun', async () => {
+    const client: AliyunOcrClient = { recognizeGeneral: vi.fn() };
+
+    await expect(
+      ocrProvider(client).recognize({
+        ...ocrRequest,
+        image: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]),
+        mimeType: 'application/pdf',
+      }),
+    ).rejects.toMatchObject({ code: 'PROVIDER_CAPABILITY_UNAVAILABLE', retryable: false });
+    expect(client.recognizeGeneral).not.toHaveBeenCalled();
   });
 
   it('bounds timed-out SDK-facing operations and signals cancellation', async () => {

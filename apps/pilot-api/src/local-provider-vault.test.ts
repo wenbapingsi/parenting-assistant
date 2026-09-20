@@ -18,6 +18,7 @@ import { inspect } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
   LOCAL_ALPHA_PROVIDER_VAULT_BASENAME,
   LOCAL_ALPHA_PROVIDER_VAULT_ERROR_CODE,
   openLocalAlphaProviderVault,
@@ -38,7 +39,12 @@ describe('local Alpha provider vault', () => {
     const { root } = await paths();
     const vault = await openLocalAlphaProviderVault({ root });
 
-    expect(vault.snapshot()).toEqual({ version: 1, selectedProvider: null, providers: {} });
+    expect(vault.snapshot()).toEqual({
+      version: 1,
+      selectedProvider: null,
+      selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+      providers: {},
+    });
     expect((await lstat(root)).mode & 0o7777).toBe(0o700);
     expect(await readdir(root)).toEqual([]);
 
@@ -51,6 +57,7 @@ describe('local Alpha provider vault', () => {
     expect(JSON.parse(await readFile(providerFile, 'utf8'))).toMatchObject({
       version: 1,
       selectedProvider: 'qwen',
+      selectedDocumentParser: 'qwen_ocr',
       providers: {
         qwen: {
           apiKey: API_KEY,
@@ -74,6 +81,7 @@ describe('local Alpha provider vault', () => {
     expect(restarted.snapshot()).toEqual({
       version: 1,
       selectedProvider: 'qwen',
+      selectedDocumentParser: 'qwen_ocr',
       providers: {
         qwen: {
           apiKeyConfigured: true,
@@ -85,10 +93,59 @@ describe('local Alpha provider vault', () => {
       },
     });
     const credential = restarted.load();
+    expect(credential.configurationId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+    );
     const apiKey = credential.copyApiKey();
     expect(Buffer.from(apiKey).toString('utf8')).toBe(API_KEY);
     apiKey.fill(0);
     credential.dispose();
+    restarted.dispose();
+  });
+
+  it('keeps configuration identity across key rotation and changes it with binding policy', async () => {
+    const { root } = await paths();
+    const first = await openLocalAlphaProviderVault({ root });
+    await first.replace(replacement());
+    const before = first.load();
+    const firstConfigurationId = before.configurationId;
+    before.dispose();
+    first.dispose();
+
+    const restarted = await openLocalAlphaProviderVault({ root });
+    const recovered = restarted.load();
+    expect(recovered.configurationId).toBe(firstConfigurationId);
+    recovered.dispose();
+    await restarted.replace({
+      version: 1,
+      selectedProvider: 'qwen',
+      selectedDocumentParser: 'qwen_ocr',
+      providers: {
+        qwen: {
+          ...replacement().providers.qwen!,
+          apiKey: Buffer.from('rotated-local-provider-key'),
+        },
+      },
+    });
+    const rotated = restarted.load();
+    expect(rotated.configurationId).toBe(firstConfigurationId);
+    expect(rotated.configurationId).not.toContain(API_KEY);
+    rotated.dispose();
+    await restarted.replace({
+      version: 1,
+      selectedProvider: 'qwen',
+      selectedDocumentParser: 'qwen_ocr',
+      providers: {
+        qwen: {
+          ...replacement().providers.qwen!,
+          apiKey: Buffer.from('rotated-local-provider-key'),
+          retention: 'contractual',
+        },
+      },
+    });
+    const changedPolicy = restarted.load();
+    expect(changedPolicy.configurationId).not.toBe(firstConfigurationId);
+    changedPolicy.dispose();
     restarted.dispose();
   });
 
@@ -147,6 +204,64 @@ describe('local Alpha provider vault', () => {
     expect(explicit.provider).toBe('minimax');
     selected.dispose();
     explicit.dispose();
+    vault.dispose();
+  });
+
+  it('keeps chat and document-parser selections independent across restart', async () => {
+    const { root } = await paths();
+    const first = await openLocalAlphaProviderVault({ root });
+    await first.replace({
+      version: 1,
+      selectedProvider: 'minimax',
+      selectedDocumentParser: 'qwen_ocr',
+      providers: {
+        minimax: provider('minimax-key', 'MiniMax-M2.1'),
+        qwen: {
+          ...provider('qwen-ocr-key', 'qwen-plus'),
+          approvedForFamilyData: true,
+        },
+      },
+    });
+    first.dispose();
+
+    const restarted = await openLocalAlphaProviderVault({ root });
+    expect(restarted.snapshot()).toMatchObject({
+      selectedProvider: 'minimax',
+      selectedDocumentParser: 'qwen_ocr',
+    });
+    const chatCredential = restarted.load();
+    expect(chatCredential.provider).toBe('minimax');
+    chatCredential.dispose();
+    const qwenCredential = restarted.load('qwen');
+    const qwenApiKey = qwenCredential.copyApiKey();
+    expect(Buffer.from(qwenApiKey).toString('utf8')).toBe('qwen-ocr-key');
+    qwenApiKey.fill(0);
+    qwenCredential.dispose();
+    restarted.dispose();
+  });
+
+  it('treats a canonical legacy version-1 vault as the local document pipeline', async () => {
+    const { root } = await existingRoot();
+    const providerFile = join(root, LOCAL_ALPHA_PROVIDER_VAULT_BASENAME);
+    await writeFile(providerFile, '{"version":1,"selectedProvider":null,"providers":{}}\n', {
+      mode: 0o600,
+    });
+
+    const vault = await openLocalAlphaProviderVault({ root });
+    expect(vault.snapshot()).toEqual({
+      version: 1,
+      selectedProvider: null,
+      selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+      providers: {},
+    });
+
+    await vault.replace({ version: 1, selectedProvider: null, providers: {} });
+    expect(JSON.parse(await readFile(providerFile, 'utf8'))).toEqual({
+      version: 1,
+      selectedProvider: null,
+      selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+      providers: {},
+    });
     vault.dispose();
   });
 
@@ -218,6 +333,9 @@ describe('local Alpha provider vault', () => {
       '{not-json}\n',
       '{"version":2,"selectedProvider":null,"providers":{}}\n',
       '{"providers":{},"selectedProvider":null,"version":1}\n',
+      '{"version":1,"selectedProvider":null,"selectedDocumentParser":"unknown","providers":{}}\n',
+      '{"version":1,"selectedProvider":null,"selectedDocumentParser":"qwen_ocr","providers":{}}\n',
+      '{"selectedDocumentParser":"local_pipeline","version":1,"selectedProvider":null,"providers":{}}\n',
       `${'x'.repeat(32_769)}`,
     ];
 
@@ -295,6 +413,30 @@ describe('local Alpha provider vault', () => {
       { version: 1, selectedProvider: 'glm', providers: {} },
       {
         version: 1,
+        selectedProvider: null,
+        selectedDocumentParser: 'qwen_ocr',
+        providers: {},
+      },
+      {
+        version: 1,
+        selectedProvider: null,
+        selectedDocumentParser: 'qwen_ocr',
+        providers: { qwen: provider(API_KEY, 'qwen-plus') },
+      },
+      {
+        version: 1,
+        selectedProvider: null,
+        selectedDocumentParser: 'unknown',
+        providers: {},
+      },
+      {
+        version: 1,
+        selectedProvider: null,
+        selectedDocumentParser: undefined,
+        providers: {},
+      },
+      {
+        version: 1,
         selectedProvider: 'qwen',
         providers: { qwen: { ...provider(API_KEY, 'qwen-plus'), extra: true } },
       },
@@ -323,7 +465,12 @@ describe('local Alpha provider vault', () => {
         vault.replace(input as LocalAlphaProviderVaultReplacement),
       ).rejects.toMatchObject({ code: LOCAL_ALPHA_PROVIDER_VAULT_ERROR_CODE });
     }
-    expect(vault.snapshot()).toEqual({ version: 1, selectedProvider: null, providers: {} });
+    expect(vault.snapshot()).toEqual({
+      version: 1,
+      selectedProvider: null,
+      selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+      providers: {},
+    });
     expect(() => vault.load()).toThrowError(LOCAL_ALPHA_PROVIDER_VAULT_ERROR_CODE);
     vault.dispose();
   });
@@ -345,6 +492,7 @@ function replacement(): LocalAlphaProviderVaultReplacement {
   return {
     version: 1,
     selectedProvider: 'qwen',
+    selectedDocumentParser: 'qwen_ocr',
     providers: {
       qwen: {
         apiKey: Buffer.from(API_KEY),

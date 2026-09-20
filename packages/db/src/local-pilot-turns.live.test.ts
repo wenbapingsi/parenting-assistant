@@ -49,6 +49,9 @@ const REVOKE_BLOCKED_TURN = '00000000-0000-7000-8000-000000000102';
 const REVOKE_REPOSITORY_FIRST_TURN = '00000000-0000-7000-8000-000000000103';
 const DELETE_REPOSITORY_FIRST_TURN = '00000000-0000-7000-8000-000000000104';
 const DELETE_BLOCKED_TURN = '00000000-0000-7000-8000-000000000105';
+const PROVIDER_PROFILE_TURN = '00000000-0000-7000-8000-000000000106';
+const FORBIDDEN_CONVERSATION_ID = '00000000-0000-7000-8000-000000000107';
+const PROVIDER_CONFIGURATION = '00000000-0000-8000-8000-000000000201';
 const REQUEST = '真实数据入口仍未启用；这只是隔离数据库中的 live 测试文字。';
 const REPLY = '本地固定回复已生成，没有调用模型、渠道、队列或网络。';
 
@@ -110,6 +113,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
       let runtimePool: Pool | undefined;
       let authorityMutator: Client | undefined;
       let pause: PausingReplyPolicy | undefined;
+      let revealPause: PausingRevealProtector | undefined;
 
       try {
         await admin.connect();
@@ -183,6 +187,12 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0002_local_pilot_deletion_stop_use.up.sql',
             '0003_local_pilot_purge_restore.up.sql',
             '0004_local_pilot_child_profiles.up.sql',
+            '0005_local_pilot_conversations.up.sql',
+            '0006_local_pilot_child_profile_lifecycle.up.sql',
+            '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+            '0008_local_pilot_asq3_reports.up.sql',
+            '0009_local_pilot_asq3_guided_workflow.up.sql',
+            '0010_local_pilot_structured_document_kinds.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -553,9 +563,218 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await expect(deletionHiddenFind).resolves.toBeUndefined();
         expect(authorityCountingProtector.operationCount).toBe(beforeDeletionWins);
         expect(authorityReplyPolicy.callCount).toBe(0);
+
+        const providerTurn = await initialRepository.storeResolved({
+          principal: { householdId: HOUSEHOLD, memberId: WIFE },
+          requestId: PROVIDER_PROFILE_TURN,
+          request: 'provider child profile provenance fixture',
+          reply: 'provider child profile provenance reply',
+          newConversation: {
+            conversationId: PROVIDER_PROFILE_TURN,
+            providerId: 'qwen',
+            providerConfigurationId: PROVIDER_CONFIGURATION,
+            model: 'qwen-plus',
+          },
+          replySource: 'provider',
+          providerMetadata: {
+            provider: 'qwen',
+            model: 'qwen-plus',
+            version: '2026-09',
+            region: 'cn-beijing',
+            retention: 'contractual',
+            latencyMs: 25,
+            correlationId: PROVIDER_PROFILE_TURN,
+          },
+          childProfileVersionUsed: 1,
+        });
+        expect(providerTurn).toMatchObject({
+          requestId: PROVIDER_PROFILE_TURN,
+          replySource: 'provider',
+          childProfileVersionUsed: 1,
+          replayed: false,
+        });
+
+        const wifePrincipal = { householdId: HOUSEHOLD, memberId: WIFE } as const;
+        await expect(
+          initialRepository.listConversations({ principal: wifePrincipal, limit: 20 }),
+        ).resolves.toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              conversationId: PROVIDER_PROFILE_TURN,
+              providerId: 'qwen',
+              model: 'qwen-plus',
+              turnCount: 1,
+            }),
+          ]),
+        );
+        await expect(
+          initialRepository.getConversation({
+            principal: wifePrincipal,
+            conversationId: PROVIDER_PROFILE_TURN,
+          }),
+        ).resolves.toMatchObject({
+          conversationId: PROVIDER_PROFILE_TURN,
+          providerId: 'qwen',
+          model: 'qwen-plus',
+          turnCount: 1,
+        });
+        await expect(
+          initialRepository.getConversationFirstTurn({
+            principal: wifePrincipal,
+            conversationId: PROVIDER_PROFILE_TURN,
+          }),
+        ).resolves.toMatchObject({
+          turnId: providerTurn.turnId,
+          requestId: PROVIDER_PROFILE_TURN,
+          conversationId: PROVIDER_PROFILE_TURN,
+        });
+        await expect(
+          initialRepository.listConversationTurns({
+            principal: wifePrincipal,
+            conversationId: PROVIDER_PROFILE_TURN,
+            limit: 4,
+          }),
+        ).resolves.toEqual([
+          expect.objectContaining({
+            turnId: providerTurn.turnId,
+            requestId: PROVIDER_PROFILE_TURN,
+          }),
+        ]);
+        await expect(
+          initialRepository.listConversationContextTurns({
+            principal: wifePrincipal,
+            conversationId: PROVIDER_PROFILE_TURN,
+            limit: 4,
+          }),
+        ).resolves.toEqual([
+          expect.objectContaining({
+            turnId: providerTurn.turnId,
+            requestId: PROVIDER_PROFILE_TURN,
+          }),
+        ]);
+
+        const conversationUpdatePrivileges = await principalTransactions.withPrincipalTransaction(
+          wifePrincipal,
+          async (transaction) =>
+            await transaction.query<{
+              id: boolean;
+              model: boolean;
+              provider_id: boolean;
+              created_at: boolean;
+            }>(
+              `SELECT
+                 pg_catalog.has_column_privilege(
+                   current_user, 'local_pilot_conversations', 'id', 'UPDATE'
+                 ) AS id,
+                 pg_catalog.has_column_privilege(
+                   current_user, 'local_pilot_conversations', 'model', 'UPDATE'
+                 ) AS model,
+                 pg_catalog.has_column_privilege(
+                   current_user, 'local_pilot_conversations', 'provider_id', 'UPDATE'
+                 ) AS provider_id,
+                 pg_catalog.has_column_privilege(
+                   current_user, 'local_pilot_conversations', 'created_at', 'UPDATE'
+                 ) AS created_at`,
+            ),
+        );
+        expect(conversationUpdatePrivileges.rows).toEqual([
+          { id: true, model: false, provider_id: false, created_at: false },
+        ]);
+
+        for (const statement of [
+          `UPDATE local_pilot_conversations SET model = 'forbidden-model' WHERE id = $1`,
+          `UPDATE local_pilot_conversations SET provider_id = 'glm' WHERE id = $1`,
+          `UPDATE local_pilot_conversations SET created_at = statement_timestamp() WHERE id = $1`,
+        ]) {
+          await expect(
+            principalTransactions.withPrincipalTransaction(wifePrincipal, async (transaction) => {
+              await transaction.query(statement, [PROVIDER_PROFILE_TURN]);
+            }),
+          ).rejects.toMatchObject({ code: '42501' });
+        }
+        await expect(
+          principalTransactions.withPrincipalTransaction(wifePrincipal, async (transaction) => {
+            await transaction.query(`UPDATE local_pilot_conversations SET id = id WHERE id = $1`, [
+              PROVIDER_PROFILE_TURN,
+            ]);
+          }),
+        ).rejects.toMatchObject({ code: '42501' });
+        await expect(
+          principalTransactions.withPrincipalTransaction(wifePrincipal, async (transaction) => {
+            await transaction.query(`UPDATE local_pilot_conversations SET id = $1 WHERE id = $2`, [
+              FORBIDDEN_CONVERSATION_ID,
+              PROVIDER_PROFILE_TURN,
+            ]);
+          }),
+        ).rejects.toMatchObject({ code: '42501' });
+        const conversationIdentity = await fixtureAdmin.query<{ id: string }>(
+          `SELECT id FROM local_pilot_conversations
+           WHERE id = ANY($1::uuid[])
+           ORDER BY id`,
+          [[PROVIDER_PROFILE_TURN, FORBIDDEN_CONVERSATION_ID]],
+        );
+        expect(conversationIdentity.rows).toEqual([{ id: PROVIDER_PROFILE_TURN }]);
+
+        revealPause = new PausingRevealProtector(initialProtector);
+        const lockingReadRepository = new PgLocalPilotTurnRepository({
+          transactionPort: principalTransactions,
+          fieldProtector: revealPause,
+          replyPolicy: fixedReplyPolicy('unused locking-read reply'),
+        });
+        const lockingRead = lockingReadRepository.getConversationFirstTurn({
+          principal: wifePrincipal,
+          conversationId: PROVIDER_PROFILE_TURN,
+        });
+        await Promise.race([
+          revealPause.reached,
+          lockingRead.then(
+            () => {
+              throw new Error('locking read completed before field reveal');
+            },
+            (error: unknown) => {
+              throw error;
+            },
+          ),
+        ]);
+        await authorityMutator.query('BEGIN');
+        const blockedConversationUpdate = authorityMutator.query(
+          `UPDATE local_pilot_conversations
+           SET model = 'temporarily-blocked-model'
+           WHERE id = $1`,
+          [PROVIDER_PROFILE_TURN],
+        );
+        try {
+          await expectBlockedByRepositoryLock(fixtureAdmin, mutatorApplicationName);
+          revealPause.release();
+          await expect(lockingRead).resolves.toMatchObject({ turnId: providerTurn.turnId });
+          await expect(blockedConversationUpdate).resolves.toMatchObject({ rowCount: 1 });
+        } finally {
+          revealPause.release();
+          await lockingRead.catch(() => undefined);
+          await blockedConversationUpdate.catch(() => undefined);
+          await authorityMutator.query('ROLLBACK').catch(() => undefined);
+        }
+
+        const persistedProfileVersion = await fixtureAdmin.query<{
+          child_profile_version_used: number | null;
+        }>(
+          `SELECT child_profile_version_used
+           FROM local_pilot_turns WHERE id = $1`,
+          [providerTurn.turnId],
+        );
+        expect(persistedProfileVersion.rows).toEqual([{ child_profile_version_used: 1 }]);
+        await expect(
+          fixtureAdmin.query(
+            `UPDATE local_pilot_turns
+             SET child_profile_version_used = 1
+             WHERE id = $1`,
+            [stored.turnId],
+          ),
+        ).rejects.toMatchObject({ code: '23514' });
         expect(runtimePool.totalCount).toBe(0);
       } finally {
         pause?.release();
+        revealPause?.release();
         if (authorityMutator !== undefined) {
           await authorityMutator.end().catch(() => undefined);
         }
@@ -608,6 +827,43 @@ class CountingProtector implements FieldProtector {
   keyedFingerprint(plaintext: string, purpose: string): Promise<string> {
     this.fingerprintCount += 1;
     return this.delegate.keyedFingerprint(plaintext, purpose);
+  }
+}
+
+class PausingRevealProtector implements FieldProtector {
+  readonly reached: Promise<void>;
+  readonly #release: Promise<void>;
+  #markReached!: () => void;
+  #resume!: () => void;
+  #released = false;
+
+  constructor(private readonly delegate: FieldProtector) {
+    this.reached = new Promise((resolve) => {
+      this.#markReached = resolve;
+    });
+    this.#release = new Promise((resolve) => {
+      this.#resume = resolve;
+    });
+  }
+
+  protectString(plaintext: string, context: FieldProtectionContext): Promise<Uint8Array> {
+    return this.delegate.protectString(plaintext, context);
+  }
+
+  async revealString(ciphertext: Uint8Array, context: FieldProtectionContext): Promise<string> {
+    this.#markReached();
+    await this.#release;
+    return await this.delegate.revealString(ciphertext, context);
+  }
+
+  keyedFingerprint(plaintext: string, purpose: string): Promise<string> {
+    return this.delegate.keyedFingerprint(plaintext, purpose);
+  }
+
+  release(): void {
+    if (this.#released) return;
+    this.#released = true;
+    this.#resume();
   }
 }
 

@@ -20,13 +20,58 @@ const INPUT_KEYS = ['adminDatabaseUrl', 'secretRoot'] as const;
 const DATABASE_IDENTIFIER = /^[a-z][a-z0-9_]{0,62}$/u;
 const BASE64URL_32 = /^[A-Za-z0-9_-]{43}$/u;
 const UPGRADE_ADVISORY_LOCK = 'parenting-assistant.local-real-text-alpha-upgrade.v1';
-const PREVIOUS_MIGRATIONS = Object.freeze([
+const BASE_MIGRATIONS = Object.freeze([
   '0001_local_pilot_rls_contract.up.sql',
   '0002_local_pilot_deletion_stop_use.up.sql',
   '0003_local_pilot_purge_restore.up.sql',
 ] as const);
-const CURRENT_MIGRATION = '0004_local_pilot_child_profiles.up.sql' as const;
-const CURRENT_MIGRATIONS = Object.freeze([...PREVIOUS_MIGRATIONS, CURRENT_MIGRATION] as const);
+const CHILD_PROFILE_MIGRATION = '0004_local_pilot_child_profiles.up.sql' as const;
+const CONVERSATION_MIGRATION = '0005_local_pilot_conversations.up.sql' as const;
+const CHILD_PROFILE_LIFECYCLE_MIGRATION =
+  '0006_local_pilot_child_profile_lifecycle.up.sql' as const;
+const CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION =
+  '0007_local_pilot_conversation_row_lock_privilege.up.sql' as const;
+const ASQ3_REPORTS_MIGRATION = '0008_local_pilot_asq3_reports.up.sql' as const;
+const ASQ3_GUIDED_WORKFLOW_MIGRATION = '0009_local_pilot_asq3_guided_workflow.up.sql' as const;
+const STRUCTURED_DOCUMENT_KINDS_MIGRATION =
+  '0010_local_pilot_structured_document_kinds.up.sql' as const;
+const CHILD_PROFILE_MIGRATIONS = Object.freeze([
+  ...BASE_MIGRATIONS,
+  CHILD_PROFILE_MIGRATION,
+] as const);
+const CONVERSATION_MIGRATIONS = Object.freeze([
+  ...CHILD_PROFILE_MIGRATIONS,
+  CONVERSATION_MIGRATION,
+] as const);
+const CHILD_PROFILE_LIFECYCLE_MIGRATIONS = Object.freeze([
+  ...CONVERSATION_MIGRATIONS,
+  CHILD_PROFILE_LIFECYCLE_MIGRATION,
+] as const);
+const CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATIONS = Object.freeze([
+  ...CHILD_PROFILE_LIFECYCLE_MIGRATIONS,
+  CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION,
+] as const);
+const ASQ3_REPORTS_MIGRATIONS = Object.freeze([
+  ...CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATIONS,
+  ASQ3_REPORTS_MIGRATION,
+] as const);
+const ASQ3_GUIDED_WORKFLOW_MIGRATIONS = Object.freeze([
+  ...ASQ3_REPORTS_MIGRATIONS,
+  ASQ3_GUIDED_WORKFLOW_MIGRATION,
+] as const);
+const CURRENT_MIGRATIONS = Object.freeze([
+  ...ASQ3_GUIDED_WORKFLOW_MIGRATIONS,
+  STRUCTURED_DOCUMENT_KINDS_MIGRATION,
+] as const);
+const UPGRADEABLE_MIGRATIONS = Object.freeze([
+  CHILD_PROFILE_MIGRATION,
+  CONVERSATION_MIGRATION,
+  CHILD_PROFILE_LIFECYCLE_MIGRATION,
+  CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION,
+  ASQ3_REPORTS_MIGRATION,
+  ASQ3_GUIDED_WORKFLOW_MIGRATION,
+  STRUCTURED_DOCUMENT_KINDS_MIGRATION,
+] as const);
 const COORDINATES = Object.freeze({
   issuerRole: PROFILE.coordinates.issuerRole,
   maintenanceRole: PROFILE.coordinates.maintenanceRole,
@@ -45,7 +90,7 @@ export type LocalRealTextAlphaUpgradeInput = Readonly<{
 export type LocalRealTextAlphaUpgradeResult = Readonly<{
   status: 'ok';
   state: 'upgraded' | 'current';
-  appliedCount: 0 | 1;
+  appliedCount: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 }>;
 
 type OwnedRuntimeConnection = Readonly<{
@@ -78,10 +123,9 @@ const DEFAULT_DEPENDENCIES = Object.freeze({
 }) satisfies LocalRealTextAlphaUpgradeDependencies;
 
 /**
- * Advances an existing fixed local Alpha installation from migration 0003 to
- * 0004. Re-running against the exact 0004 contract is an attested no-op. The
- * result contains no database URL, credential, secret-root path, or family
- * profile data.
+ * Advances an existing fixed local Alpha installation from migration 0003 through 0009 to 0010.
+ * Re-running against the exact 0010 contract is an attested no-op. The result contains no database
+ * URL, credential, secret-root path, or family profile data.
  */
 export async function upgradeLocalRealTextAlpha(
   input: LocalRealTextAlphaUpgradeInput,
@@ -102,7 +146,7 @@ export async function upgradeLocalRealTextAlpha(
       return Object.freeze({
         status: 'ok' as const,
         state: applied.length === 0 ? ('current' as const) : ('upgraded' as const),
-        appliedCount: applied.length as 0 | 1,
+        appliedCount: applied.length as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7,
       });
     } finally {
       runtime.dispose();
@@ -142,7 +186,7 @@ async function upgradeDatabaseWithTemporaryMigratorCredential(
       if (lock.rows.length !== 1 || lock.rows[0]?.locked !== true) invalid();
       lockHeld = true;
 
-      const startedCurrent = await assertSupportedMigrationLedger(admin);
+      const expectedMigrations = await assertSupportedMigrationLedger(admin);
       temporaryPassword = randomBase64Url32();
       // Treat a failed ALTER response as an ambiguous server outcome. Cleanup
       // must still try to retire this value before releasing the admin lock.
@@ -161,11 +205,7 @@ async function upgradeDatabaseWithTemporaryMigratorCredential(
       migrationPool = undefined;
       await poolToClose.end();
 
-      if (
-        (startedCurrent && migrationResult.length !== 0) ||
-        (!startedCurrent &&
-          (migrationResult.length !== 1 || migrationResult[0] !== CURRENT_MIGRATION))
-      ) {
+      if (!exactStringArray(migrationResult, expectedMigrations)) {
         invalid();
       }
 
@@ -241,15 +281,65 @@ async function assertAdminBoundary(client: Client): Promise<void> {
   if (result.rows.length !== 1 || result.rows[0]?.boundary_ok !== true) invalid();
 }
 
-async function assertSupportedMigrationLedger(admin: Client): Promise<boolean> {
+async function assertSupportedMigrationLedger(admin: Client): Promise<readonly string[]> {
   const result = await admin.query<{ name: unknown } & QueryResultRow>(
     `SELECT name
      FROM "${PROFILE.coordinates.schemaName}".schema_migrations
      ORDER BY name ASC`,
   );
   const names = result.rows.map((row) => row.name);
-  if (exactStringArray(names, CURRENT_MIGRATIONS)) return true;
-  if (exactStringArray(names, PREVIOUS_MIGRATIONS)) return false;
+  if (exactStringArray(names, CURRENT_MIGRATIONS)) return Object.freeze([]);
+  if (exactStringArray(names, ASQ3_GUIDED_WORKFLOW_MIGRATIONS)) {
+    return Object.freeze([STRUCTURED_DOCUMENT_KINDS_MIGRATION]);
+  }
+  if (exactStringArray(names, ASQ3_REPORTS_MIGRATIONS)) {
+    return Object.freeze([ASQ3_GUIDED_WORKFLOW_MIGRATION, STRUCTURED_DOCUMENT_KINDS_MIGRATION]);
+  }
+  if (exactStringArray(names, CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATIONS)) {
+    return Object.freeze([
+      ASQ3_REPORTS_MIGRATION,
+      ASQ3_GUIDED_WORKFLOW_MIGRATION,
+      STRUCTURED_DOCUMENT_KINDS_MIGRATION,
+    ]);
+  }
+  if (exactStringArray(names, CHILD_PROFILE_LIFECYCLE_MIGRATIONS)) {
+    return Object.freeze([
+      CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION,
+      ASQ3_REPORTS_MIGRATION,
+      ASQ3_GUIDED_WORKFLOW_MIGRATION,
+      STRUCTURED_DOCUMENT_KINDS_MIGRATION,
+    ]);
+  }
+  if (exactStringArray(names, CONVERSATION_MIGRATIONS)) {
+    return Object.freeze([
+      CHILD_PROFILE_LIFECYCLE_MIGRATION,
+      CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION,
+      ASQ3_REPORTS_MIGRATION,
+      ASQ3_GUIDED_WORKFLOW_MIGRATION,
+      STRUCTURED_DOCUMENT_KINDS_MIGRATION,
+    ]);
+  }
+  if (exactStringArray(names, CHILD_PROFILE_MIGRATIONS)) {
+    return Object.freeze([
+      CONVERSATION_MIGRATION,
+      CHILD_PROFILE_LIFECYCLE_MIGRATION,
+      CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION,
+      ASQ3_REPORTS_MIGRATION,
+      ASQ3_GUIDED_WORKFLOW_MIGRATION,
+      STRUCTURED_DOCUMENT_KINDS_MIGRATION,
+    ]);
+  }
+  if (exactStringArray(names, BASE_MIGRATIONS)) {
+    return Object.freeze([
+      CHILD_PROFILE_MIGRATION,
+      CONVERSATION_MIGRATION,
+      CHILD_PROFILE_LIFECYCLE_MIGRATION,
+      CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION,
+      ASQ3_REPORTS_MIGRATION,
+      ASQ3_GUIDED_WORKFLOW_MIGRATION,
+      STRUCTURED_DOCUMENT_KINDS_MIGRATION,
+    ]);
+  }
   invalid();
 }
 
@@ -356,13 +446,21 @@ function normalizeRuntimeDatabaseUrl(value: unknown): string {
 
 function normalizeAppliedMigrations(
   value: readonly string[],
-): readonly (typeof CURRENT_MIGRATION)[] {
+): readonly (
+  | typeof CHILD_PROFILE_MIGRATION
+  | typeof CONVERSATION_MIGRATION
+  | typeof CHILD_PROFILE_LIFECYCLE_MIGRATION
+  | typeof CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION
+  | typeof ASQ3_REPORTS_MIGRATION
+  | typeof ASQ3_GUIDED_WORKFLOW_MIGRATION
+  | typeof STRUCTURED_DOCUMENT_KINDS_MIGRATION
+)[] {
   if (!Array.isArray(value)) invalid();
   if (value.length === 0) return Object.freeze([]);
-  if (value.length === 1 && value[0] === CURRENT_MIGRATION) {
-    return Object.freeze([CURRENT_MIGRATION]);
-  }
-  invalid();
+  if (value.length > UPGRADEABLE_MIGRATIONS.length) invalid();
+  const expected = UPGRADEABLE_MIGRATIONS.slice(UPGRADEABLE_MIGRATIONS.length - value.length);
+  if (!exactStringArray(value, expected)) invalid();
+  return Object.freeze(expected);
 }
 
 function exactDependencies(value: unknown): LocalRealTextAlphaUpgradeDependencies {

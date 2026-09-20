@@ -130,6 +130,12 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0002_local_pilot_deletion_stop_use.up.sql',
             '0003_local_pilot_purge_restore.up.sql',
             '0004_local_pilot_child_profiles.up.sql',
+            '0005_local_pilot_conversations.up.sql',
+            '0006_local_pilot_child_profile_lifecycle.up.sql',
+            '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+            '0008_local_pilot_asq3_reports.up.sql',
+            '0009_local_pilot_asq3_guided_workflow.up.sql',
+            '0010_local_pilot_structured_document_kinds.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {

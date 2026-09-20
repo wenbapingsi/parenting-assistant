@@ -17,7 +17,7 @@ const SECRET_ROOT = join(tmpdir(), 'pa-alpha-upgrade-secret-root');
 
 describe('local real-text Alpha forward upgrade', () => {
   it('reports only the applied migration and disposes loaded runtime material', async () => {
-    const fixture = fakeDependencies(['0004_local_pilot_child_profiles.up.sql']);
+    const fixture = fakeDependencies(['0010_local_pilot_structured_document_kinds.up.sql']);
 
     const result = await upgradeLocalRealTextAlpha(
       { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
@@ -39,6 +39,26 @@ describe('local real-text Alpha forward upgrade', () => {
     expect(serialized).not.toContain('runtime-secret');
     expect(serialized).not.toContain(SECRET_ROOT);
     expect(serialized).not.toContain('profile');
+  });
+
+  it('can advance an exact 0003 installation through all later migrations', async () => {
+    const fixture = fakeDependencies([
+      '0004_local_pilot_child_profiles.up.sql',
+      '0005_local_pilot_conversations.up.sql',
+      '0006_local_pilot_child_profile_lifecycle.up.sql',
+      '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+      '0008_local_pilot_asq3_reports.up.sql',
+      '0009_local_pilot_asq3_guided_workflow.up.sql',
+      '0010_local_pilot_structured_document_kinds.up.sql',
+    ]);
+
+    await expect(
+      upgradeLocalRealTextAlpha(
+        { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
+        fixture.dependencies,
+      ),
+    ).resolves.toEqual({ status: 'ok', state: 'upgraded', appliedCount: 7 });
+    expect(fixture.dispose).toHaveBeenCalledOnce();
   });
 
   it('is an explicit no-op result when the exact current contract is already installed', async () => {

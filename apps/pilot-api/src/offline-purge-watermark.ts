@@ -123,6 +123,12 @@ export type LocalPilotPurgeWatermarkMigrations = readonly [
   LocalPilotPurgeWatermarkMigration,
   LocalPilotPurgeWatermarkMigration,
   LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
 ];
 
 export type LocalPilotDeletionWatermarkReceipt = Readonly<{
@@ -606,7 +612,7 @@ function normalizePurgeReceipt(value: unknown): LocalPilotPurgeWatermarkReceipt 
 }
 
 function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations {
-  if (!Array.isArray(value) || value.length !== 4) return fail();
+  if (!Array.isArray(value) || value.length !== 10) return fail();
   const normalized = value.map((candidate) => {
     const migration = exactRecord(candidate, MIGRATION_KEYS);
     const name = exactString(migration['name']);
@@ -622,12 +628,24 @@ function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations
   const second = normalized[1];
   const third = normalized[2];
   const fourth = normalized[3];
+  const fifth = normalized[4];
+  const sixth = normalized[5];
+  const seventh = normalized[6];
+  const eighth = normalized[7];
+  const ninth = normalized[8];
+  const tenth = normalized[9];
   if (
     first === undefined ||
     second === undefined ||
     third === undefined ||
     fourth === undefined ||
-    expected.length !== 4 ||
+    fifth === undefined ||
+    sixth === undefined ||
+    seventh === undefined ||
+    eighth === undefined ||
+    ninth === undefined ||
+    tenth === undefined ||
+    expected.length !== 10 ||
     first.name !== expected[0]?.name ||
     first.sha256 !== expected[0]?.sha256 ||
     second.name !== expected[1]?.name ||
@@ -636,11 +654,23 @@ function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations
     third.name !== expected[2]?.name ||
     third.sha256 !== expected[2]?.sha256 ||
     fourth.name !== expected[3]?.name ||
-    fourth.sha256 !== expected[3]?.sha256
+    fourth.sha256 !== expected[3]?.sha256 ||
+    fifth.name !== expected[4]?.name ||
+    fifth.sha256 !== expected[4]?.sha256 ||
+    sixth.name !== expected[5]?.name ||
+    sixth.sha256 !== expected[5]?.sha256 ||
+    seventh.name !== expected[6]?.name ||
+    seventh.sha256 !== expected[6]?.sha256 ||
+    eighth.name !== expected[7]?.name ||
+    eighth.sha256 !== expected[7]?.sha256 ||
+    ninth.name !== expected[8]?.name ||
+    ninth.sha256 !== expected[8]?.sha256 ||
+    tenth.name !== expected[9]?.name ||
+    tenth.sha256 !== expected[9]?.sha256
   ) {
     return fail();
   }
-  return Object.freeze([first, second, third, fourth]);
+  return Object.freeze([first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth]);
 }
 
 function createDeletionRecord(

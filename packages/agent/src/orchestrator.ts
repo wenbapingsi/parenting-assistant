@@ -21,6 +21,7 @@ import {
   ProviderOperationError,
   ProviderPolicyError,
   type GenerationProvider,
+  type ProviderMetadata,
 } from '@parenting-assistant/providers';
 import {
   createSafetyAuditRecord,
@@ -34,11 +35,41 @@ import {
 import { classifyAgentIntents, primaryIntent, requiresModel } from './intents.js';
 import { renderAgentDecision } from './render.js';
 
+export type AgentAsq3ResultZone = 'on_schedule' | 'above_cutoff' | 'monitoring' | 'below_cutoff';
+
+export type AgentSelectedAsq3Report = Readonly<{
+  questionnaireIntervalMonths: number;
+  assessmentDate: string;
+  domains: Readonly<
+    Record<
+      'communication' | 'grossMotor' | 'fineMotor' | 'problemSolving' | 'personalSocial',
+      Readonly<{ score: number; result: AgentAsq3ResultZone }>
+    >
+  >;
+  /** Retained for local orchestration only; provider projection deliberately omits it. */
+  notes: string;
+}>;
+
+export type AgentLatestConfirmedHealthExam = Readonly<{
+  examDate: string;
+  ageMonths: number;
+  measurements: Readonly<{
+    heightCm: number;
+    weightKg: number;
+    headCircumferenceCm?: number;
+    teethCount?: number;
+  }>;
+}>;
+
 export type AgentContext = Readonly<{
   confirmedChildFacts: Readonly<Record<string, string | number | boolean>>;
   recentSharedEvents: readonly Readonly<Record<string, string | number | boolean>>[];
   memberPrivatePreferences: Readonly<Record<string, string | number | boolean>>;
   allowedSourceIds: readonly OpaqueId[];
+  /** One exact, confirmed ASQ-3 report selected by the authenticated member. */
+  selectedAsq3Report?: AgentSelectedAsq3Report;
+  /** Latest confirmed health-exam measurements; conclusions and source files are never projected. */
+  latestConfirmedHealthExam?: AgentLatestConfirmedHealthExam;
   /**
    * A bounded window of the authenticated member's own private conversation.
    * It is never shared with another member and is projected to a provider only
@@ -88,6 +119,12 @@ export type OrchestratorResult = Readonly<{
    * every non-fallback decision and never contains an upstream error message.
    */
   providerFailureCode?: ProviderFallbackFailureCode;
+  /**
+   * Sanitized provider execution metadata. Present only when an outbound
+   * generation returned successfully, including output later rejected by the
+   * intent or post-generation safety gates.
+   */
+  providerMetadata?: ProviderMetadata;
 }>;
 
 function baseDecision(intent: AgentIntent, riskLevel: AgentDecision['riskLevel']): AgentDecision {
@@ -324,10 +361,53 @@ function minimalProviderContext(context: AgentContext): Readonly<Record<string, 
     memberPrivatePreferences: context.memberPrivatePreferences,
     allowedSourceIds: context.allowedSourceIds,
     recentMemberTurns: (context.recentMemberTurns ?? []).slice(-4),
+    ...(context.selectedAsq3Report === undefined
+      ? {}
+      : {
+          selectedAsq3Report: {
+            questionnaireIntervalMonths: context.selectedAsq3Report.questionnaireIntervalMonths,
+            assessmentDate: context.selectedAsq3Report.assessmentDate,
+            domains: {
+              communication: {
+                score: context.selectedAsq3Report.domains.communication.score,
+                result: context.selectedAsq3Report.domains.communication.result,
+              },
+              grossMotor: {
+                score: context.selectedAsq3Report.domains.grossMotor.score,
+                result: context.selectedAsq3Report.domains.grossMotor.result,
+              },
+              fineMotor: {
+                score: context.selectedAsq3Report.domains.fineMotor.score,
+                result: context.selectedAsq3Report.domains.fineMotor.result,
+              },
+              problemSolving: {
+                score: context.selectedAsq3Report.domains.problemSolving.score,
+                result: context.selectedAsq3Report.domains.problemSolving.result,
+              },
+              personalSocial: {
+                score: context.selectedAsq3Report.domains.personalSocial.score,
+                result: context.selectedAsq3Report.domains.personalSocial.result,
+              },
+            },
+          },
+        }),
+    ...(context.latestConfirmedHealthExam === undefined
+      ? {}
+      : {
+          latestConfirmedHealthExam: {
+            examDate: context.latestConfirmedHealthExam.examDate,
+            ageMonths: context.latestConfirmedHealthExam.ageMonths,
+            measurements: context.latestConfirmedHealthExam.measurements,
+          },
+        }),
   };
 }
 
-function providerInstructions(intent: AgentIntent, riskLevel: AgentDecision['riskLevel']): string {
+function providerInstructions(
+  intent: AgentIntent,
+  riskLevel: AgentDecision['riskLevel'],
+  hasSelectedAsq3Report: boolean,
+): string {
   const outputShapeExample = JSON.stringify({
     schemaVersion: '1',
     intent,
@@ -344,6 +424,13 @@ function providerInstructions(intent: AgentIntent, riskLevel: AgentDecision['ris
     '你是私人家庭育儿助手。先给结论，再给简短解释、行动和观察点。',
     '不得诊断、开处方、调整处方或计算个性化药物剂量。',
     '只使用给定上下文；不得引用不在 allowedSourceIds 中的来源。',
+    ...(hasSelectedAsq3Report
+      ? [
+          'selectedAsq3Report 是家长人工核对的单份 ASQ-3 筛查结果；ASQ-3 是筛查工具，不是诊断。',
+          '只能使用 selectedAsq3Report 中给定的阶段、评测日期和五个领域的分数/分区；不得重算、改写或补全分区。',
+          '当前只提供一份报告；不得推断跨阶段成长趋势，不得声称看到未提供的报告或原始文件。',
+        ]
+      : []),
     '不得提出原始数据库、任意网络、权限修改或消息发送行动。',
     `intent 字段必须严格为 ${JSON.stringify(intent)}。`,
     `riskLevel 字段必须严格为 ${JSON.stringify(riskLevel)}。`,
@@ -496,6 +583,7 @@ export async function orchestrateAssist(
   let decision: AgentDecision;
   let decisionSource: OrchestratorResult['decisionSource'] = 'provider';
   let providerFailureCode: ProviderFallbackFailureCode | undefined;
+  let providerMetadata: ProviderMetadata | undefined;
   try {
     if (!options.generationProvider.approvedForSensitiveData) {
       throw new ProviderPolicyError(
@@ -505,17 +593,22 @@ export async function orchestrateAssist(
     }
     const generated = await options.generationProvider.generateStructured({
       schema: ReadOnlyGenerationOutputSchema,
-      systemInstructions: providerInstructions(intent, safetyEvaluation.riskLevel),
+      systemInstructions: providerInstructions(
+        intent,
+        safetyEvaluation.riskLevel,
+        input.context.selectedAsq3Report !== undefined,
+      ),
       userInput: request.input.text,
       context: minimalProviderContext(input.context),
       classification: 'family_sensitive',
       correlationId,
       schemaName: 'read_only_generation_output',
       schemaVersion: '1',
-      promptTemplateVersion: '2',
+      promptTemplateVersion: input.context.selectedAsq3Report === undefined ? '2' : '3',
       timeoutMs: 8_000,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
+    providerMetadata = generated.metadata;
     decision = readOnlyGenerationDecision(generated.value);
     if (!isGeneratedDecisionAllowed(decision, intent, safetyEvaluation.riskLevel)) {
       decision = providerFallback(intent, safetyEvaluation.isHealthRelated);
@@ -553,6 +646,7 @@ export async function orchestrateAssist(
     ...(decisionSource === 'provider_fallback' && providerFailureCode !== undefined
       ? { providerFailureCode }
       : {}),
+    ...(providerMetadata === undefined ? {} : { providerMetadata }),
   };
 }
 

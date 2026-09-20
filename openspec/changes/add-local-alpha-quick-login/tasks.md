@@ -16,7 +16,7 @@
 - [x] 3.1 Test configuration rejection, exact composition wiring, route schemas, authority failure,
       both identities, and unchanged proof login
 - [x] 3.2 Update the local runbook and repository overview for the quick path and its trust tradeoff
-- [ ] 3.3 Run repository checks and exercise quick login over the real loopback TLS listener
+- [x] 3.3 Run repository checks and exercise quick login over the real loopback TLS listener
 - [x] 3.4 Keep all status and documentation explicit that `productionReady=false`
 - [x] 3.5 Allow exact external top-level navigation to the public document while retaining
       same-origin subresource/API and Origin/CSRF mutation boundaries

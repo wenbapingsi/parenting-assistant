@@ -27,7 +27,19 @@ const RECEIPT =
   '{"name":"0003_local_pilot_purge_restore.up.sql",' +
   '"sha256":"6c63f364bef7d01fac39650d0c43b46ed910a71b32c36fac818157778df6d432"},' +
   '{"name":"0004_local_pilot_child_profiles.up.sql",' +
-  '"sha256":"886235c4eba3d00cde7a35aa05aec7d66b43b71d99f14d5c301503a25b66f97e"}],' +
+  '"sha256":"886235c4eba3d00cde7a35aa05aec7d66b43b71d99f14d5c301503a25b66f97e"},' +
+  '{"name":"0005_local_pilot_conversations.up.sql",' +
+  '"sha256":"3a5e6552e35ee9ed90492c1f197b6c999e21dbc13ba5a154d48f42109a641b82"},' +
+  '{"name":"0006_local_pilot_child_profile_lifecycle.up.sql",' +
+  '"sha256":"57704b9f370eed2e7cc346cf525885851a2ae7825ac995cabeb9dfa36078e477"},' +
+  '{"name":"0007_local_pilot_conversation_row_lock_privilege.up.sql",' +
+  '"sha256":"745a16e1f442638f7125b8185524a4e9c6fd859e5dbfca73c3add99310736f90"},' +
+  '{"name":"0008_local_pilot_asq3_reports.up.sql",' +
+  '"sha256":"9b063a519220abf8101d6fc42ce836f0426d74f9ffa85ed3692e3d91e754b7d8"},' +
+  '{"name":"0009_local_pilot_asq3_guided_workflow.up.sql",' +
+  '"sha256":"250fd7cec19525bd6db3c9a710ff3f4cb02b4fdba4c747c2447a0b8175bd69c0"},' +
+  '{"name":"0010_local_pilot_structured_document_kinds.up.sql",' +
+  '"sha256":"2da44825a429f45969c16d63310cfa22f4bc650d51085e85f5c764efce0fc633"}],' +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -50,7 +62,7 @@ describe('offline synthetic initialization contract', () => {
     expect(receipt).toBe(RECEIPT);
     expect(parseLocalPilotOfflineReceipt(receipt, IMAGE_ID, NONCE)).toEqual(JSON.parse(RECEIPT));
     expect(localPilotReceiptSha256(receipt)).toBe(
-      '90dd11b330ef9565a72035b04367e4740a0db566176efb76fd4a6bf93a1668a3',
+      'ba4a76e9dfda3ac1d5c2c07afe9d963db12ef114a9fd8e5400183c0ac1855199',
     );
   });
 
@@ -70,7 +82,19 @@ describe('offline synthetic initialization contract', () => {
         '{"name":"0003_local_pilot_purge_restore.up.sql",' +
         '"sha256":"6c63f364bef7d01fac39650d0c43b46ed910a71b32c36fac818157778df6d432"},' +
         '{"name":"0004_local_pilot_child_profiles.up.sql",' +
-        '"sha256":"886235c4eba3d00cde7a35aa05aec7d66b43b71d99f14d5c301503a25b66f97e"}],' +
+        '"sha256":"886235c4eba3d00cde7a35aa05aec7d66b43b71d99f14d5c301503a25b66f97e"},' +
+        '{"name":"0005_local_pilot_conversations.up.sql",' +
+        '"sha256":"3a5e6552e35ee9ed90492c1f197b6c999e21dbc13ba5a154d48f42109a641b82"},' +
+        '{"name":"0006_local_pilot_child_profile_lifecycle.up.sql",' +
+        '"sha256":"57704b9f370eed2e7cc346cf525885851a2ae7825ac995cabeb9dfa36078e477"},' +
+        '{"name":"0007_local_pilot_conversation_row_lock_privilege.up.sql",' +
+        '"sha256":"745a16e1f442638f7125b8185524a4e9c6fd859e5dbfca73c3add99310736f90"},' +
+        '{"name":"0008_local_pilot_asq3_reports.up.sql",' +
+        '"sha256":"9b063a519220abf8101d6fc42ce836f0426d74f9ffa85ed3692e3d91e754b7d8"},' +
+        '{"name":"0009_local_pilot_asq3_guided_workflow.up.sql",' +
+        '"sha256":"250fd7cec19525bd6db3c9a710ff3f4cb02b4fdba4c747c2447a0b8175bd69c0"},' +
+        '{"name":"0010_local_pilot_structured_document_kinds.up.sql",' +
+        '"sha256":"2da44825a429f45969c16d63310cfa22f4bc650d51085e85f5c764efce0fc633"}],' +
         `"receiptSha256":"${DIGEST}",` +
         '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
         '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +

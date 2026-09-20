@@ -86,7 +86,7 @@ infra/
 
 **Alternative considered:** NestJS. It provides stronger framework structure but adds reflection/DI conventions and more framework surface than this single-family modular monolith needs. The module boundaries defined here must be preserved even if a future implementation chooses NestJS.
 
-**Alternative considered:** Python-first backend. Python is attractive for document/ML tooling, but a single TypeScript product stack reduces operational and contract duplication. OCR and parsing remain provider adapters; a later Python worker may be introduced behind the same job contract if local ML quality requires it.
+**Alternative considered:** Python-first backend. Python is attractive for document/ML tooling, but a single TypeScript product stack reduces operational and contract duplication. OCR and parsing remain provider adapters; a Python worker or local sidecar may be introduced behind the same typed contract if local ML quality requires it. The supervised-Alpha Docling experiment uses that extension point: Docling owns only local document normalization, while TypeScript retains admission, authorization, business schemas, routing, review, and persistence.
 
 ### 2. Use PostgreSQL as the source of truth, Redis for ephemeral coordination, and object storage for immutable files
 
@@ -212,12 +212,30 @@ flowchart LR
   U[Upload or URL] --> V[Validate, hash, malware/limit check]
   V --> O[Store immutable original]
   O --> P[Parse native text / OCR]
-  P --> T[Classify child vs parenting]
+  P --> D[Normalize RawDocument]
+  D --> T[Classify child vs parenting]
   T --> X[Typed extraction]
   X --> C[Confidence, duplicate and conflict checks]
   C --> R[Review items]
   R -->|Approved| F[Child facts or knowledge version]
 ```
+
+`RawDocument` is the provider-neutral boundary between document recognition/layout and business
+understanding. It preserves ordered pages, text roles, table rows/cells, page-qualified locations and
+only upstream-supported confidence; it contains no form, command or persistence destination. Business
+classification and typed extraction consume a separately versioned schema and retain evidence back to
+RawDocument nodes. Provider-native payloads do not cross this boundary.
+
+The supervised local Alpha first added an app-internal, transient compatibility bridge for synthetic
+RawDocument-to-ASQ contract verification, then composed it into the exact loopback ASQ-3 preview. A
+later reviewed slice adds `local-business-schema-registry-v1` and a separate
+`child-health-exam/v1` mapper: Docling or local OCR evidence may feed a health-exam Web preview and an
+optional separately consented semantic synonym pass. Preview remains repository-free and
+empty-field-only. A following lifecycle slice adds a separate human-review action that protects the
+source and corrected fields, supports wife confirmation/retained history, and exposes only the latest
+confirmed exam date/age/measurements to new generation requests. OCR and model output still cannot
+write or confirm a record. This is the first durable second-document-type Business Schema, not a
+generic inbox or production health-record workflow.
 
 Each stage is idempotent and versioned by parser/extractor configuration. Child extraction produces typed fact candidates and timeline events. Parenting extraction produces candidate principles and method cards. OCR cannot directly confirm a critical fact. Web import stores a time-stamped snapshot and does not re-fetch during every answer.
 
@@ -364,12 +382,26 @@ interface GenerationProvider {
 interface EmbeddingProvider { embed(texts: string[]): Promise<number[][]>; }
 interface SpeechProvider { transcribe(input: PrivateObjectRef): Promise<Transcript>; }
 interface OcrProvider { extract(input: PrivateObjectRef): Promise<OcrDocument>; }
+interface RawDocumentProvider { parse(input: AdmittedDocument): Promise<RawDocument>; }
 interface WebRetrievalProvider { searchApproved(query: ApprovedQuery): Promise<WebEvidence[]>; }
 ```
 
 Each result records provider, model/version, region, latency, token/usage metadata, retention configuration, and correlation ID without storing secrets or hidden reasoning. Real family data can only use providers approved in the deployed region. Mock providers are mandatory for tests and local development. Provider fallback is configured per operation and never changes a safety decision from conservative to permissive.
 
 ASR and OCR are explicitly buy/integrate rather than build capabilities for this MVP. Production transcription and image recognition SHALL use mature cloud services selected through the P0 provider matrix. Alibaba Cloud Intelligent Speech Interaction and Alibaba Cloud OCR are the preferred first adapters when their region, retention, contract, cost, and synthetic quality gates pass; selection remains configuration-driven and vendor-replaceable. The product owns safe media handling, normalization, minimum-necessary disclosure, adapter contracts, validation, confidence handling, audit, retry classification, and fallback; it does not own recognition-model training, serving, or optimization. Local PDF/DOCX native-text parsing is still allowed because it is deterministic document parsing rather than an OCR engine.
+
+One explicit exception exists for the default-off, `productionReady=false`, supervised local Alpha:
+a separately started, digest-pinned Docling Serve CPU v1.32.0 process may run local OCR/layout for the
+ASQ-3 or health-exam preview and normalize output to `RawDocument v1`. The TypeScript adapter sends inline bytes only
+to fixed host loopback `127.0.0.1:5002` (container port `5001`), gives the sidecar no database/provider
+credentials or host report mount, and keeps parsing output transient. Only the exact Alpha Web parser
+selector exposes it; failure invokes local Vision once, not Qwen or another cloud. Recognized evidence
+reaches the selected generation provider only after separate per-request consent. The actual pinned
+non-PII canary passed on 2026-09-11, proving minimum interoperability but not family-document quality.
+This exception cannot enter default/production composition, complete the production OCR task, or
+prove representative extraction quality or the P2 exit gate. The later health lifecycle reuses its
+transient output but persists only after a separate source-review acknowledgement; Docling itself has
+no repository authority.
 
 Implementation checkpoint (2026-08-24): the first non-Mock generation candidate uses OpenAI
 Responses only. Its approval snapshot is code-owned and exact:

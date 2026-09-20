@@ -26,7 +26,7 @@
       that draft values and birth date do not reach provider context
 - [x] 3.3 Bind the same runtime profile repository into legacy OpenAI and dynamic provider composition,
       preserving the no-prior-turn-text rule
-- [ ] 3.4 Exercise a provider-backed test proving a newly confirmed profile affects a later new turn
+- [x] 3.4 Exercise a provider-backed test proving a newly confirmed profile affects a later new turn
       without relying on model wording as the privacy assertion
 
 ## 4. Verification and handoff (`local-child-profile-alpha`, `local-real-text-alpha`)

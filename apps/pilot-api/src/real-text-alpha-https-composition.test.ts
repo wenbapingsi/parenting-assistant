@@ -17,6 +17,10 @@ const compositionMocks = vi.hoisted(() => {
   const hosts: TestHost[] = [];
   const providerAdmins: TestProviderAdmin[] = [];
   const vaults: TestVault[] = [];
+  const ocrProvider = Object.freeze({
+    provider: 'test-local-ocr',
+    capabilities: Object.freeze({ execution: 'local' as const }),
+  });
   let conversationFailure: Error | undefined;
 
   class TestFieldProtector {
@@ -40,6 +44,9 @@ const compositionMocks = vi.hoisted(() => {
       getState: vi.fn(async () => Object.freeze({ version: 0 })),
       saveDraft: vi.fn(),
       confirmDraft: vi.fn(),
+    });
+    readonly asq3Reports = Object.freeze({
+      getConfirmedExact: vi.fn(async () => undefined),
     });
 
     constructor(readonly protector: TestFieldProtector) {
@@ -131,6 +138,7 @@ const compositionMocks = vi.hoisted(() => {
       readonly options: {
         turns: unknown;
         childProfiles: unknown;
+        asq3Reports: unknown;
         generationProvider: TestProviderAdmin;
         includeRecentProviderContext: boolean;
       },
@@ -187,6 +195,7 @@ const compositionMocks = vi.hoisted(() => {
     databases,
     hosts,
     openVault,
+    ocrProvider,
     providerAdmins,
     setConversationFailure(error?: Error) {
       conversationFailure = error;
@@ -230,6 +239,11 @@ vi.mock('./local-provider-admin.js', () => ({
 
 vi.mock('./local-provider-vault.js', () => ({
   openLocalAlphaProviderVault: compositionMocks.openVault,
+}));
+
+vi.mock('./local-ocr-provider.js', () => ({
+  createLocalRealTextAlphaLocalOcrProvider: vi.fn(() => compositionMocks.ocrProvider),
+  createLocalRealTextAlphaOcrProvider: vi.fn(() => compositionMocks.ocrProvider),
 }));
 
 vi.mock('./real-text-alpha-app.js', () => ({
@@ -292,6 +306,7 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     expect(conversation?.options).toEqual({
       turns: database?.turns,
       childProfiles: database?.childProfiles,
+      asq3Reports: database?.asq3Reports,
       generationProvider: providerAdmin,
       includeRecentProviderContext: false,
     });
@@ -301,6 +316,12 @@ describe('exact local real-text Alpha HTTPS composition', () => {
       conversation,
       providerAdmin,
       true,
+      compositionMocks.ocrProvider,
+      compositionMocks.ocrProvider,
+      expect.objectContaining({
+        provider: 'docling-serve',
+        endpoint: 'http://127.0.0.1:5002/v1/convert/file',
+      }),
     );
     expect(secrets.dispose).toHaveBeenCalledTimes(1);
     expect(providerAdmin?.close).not.toHaveBeenCalled();
@@ -364,6 +385,8 @@ function managedConfig(): RuntimeConfig {
     GENERATION_PROVIDER: 'local_admin',
     GENERATION_PROVIDER_RETENTION: 'unreviewed',
     GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'false',
+    OCR_ENABLED: 'true',
+    OCR_PROVIDER: 'local',
   });
 }
 

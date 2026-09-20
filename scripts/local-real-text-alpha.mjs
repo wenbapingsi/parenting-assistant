@@ -1,6 +1,11 @@
+import { Buffer } from 'node:buffer';
 import { spawn, spawnSync } from 'node:child_process';
-import { createServer } from 'node:net';
+import { chmod, lstat, mkdir, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { createConnection, createServer } from 'node:net';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import process from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, URL } from 'node:url';
 
 const REQUIRED_NODE_MAJOR = 24;
@@ -13,6 +18,19 @@ const ALPHA_SCHEMA_NAME = 'local_real_text_alpha_v1';
 const ALPHA_ISSUER_ROLE = 'parenting_alpha_issuer_v1';
 const ALPHA_MAINTENANCE_ROLE = 'parenting_alpha_maintenance_v1';
 const ALPHA_RUNTIME_ROLE = 'parenting_alpha_runtime_v1';
+const ALPHA_MANAGED_ENTRYPOINT = 'apps/pilot-api/dist/real-text-alpha-https-index.js';
+const ALPHA_MANAGED_STATE_SCHEMA = 'local-alpha-web-process-v1';
+const ALPHA_MANAGED_STATE_FILE = 'web-process.json';
+const ALPHA_MANAGED_LOG_FILE = 'web.log';
+const ALPHA_MANAGED_START_TIMEOUT_MS = 10_000;
+const ALPHA_MANAGED_STOP_TIMEOUT_MS = 10_000;
+const ALPHA_MANAGED_POLL_MS = 100;
+const ALPHA_MANAGED_LOG_TAIL_BYTES = 64 * 1024;
+const DEFAULT_ALPHA_SECRET_ROOT = join(
+  homedir(),
+  '.parenting-assistant-alpha-private',
+  'alpha-secrets',
+);
 
 const INERT_RUNTIME_ENVIRONMENT = Object.freeze({
   NODE_ENV: 'development',
@@ -32,17 +50,26 @@ const INERT_RUNTIME_ENVIRONMENT = Object.freeze({
   GENERATION_PROVIDER_RETENTION: 'unreviewed',
   GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'false',
   ASR_PROVIDER: 'mock',
-  OCR_PROVIDER: 'mock',
+  OCR_PROVIDER: 'local',
   ALIYUN_ASR_APPROVED_FOR_FAMILY_DATA: 'false',
   ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA: 'false',
   HEALTH_ANSWERS_ENABLED: 'false',
   PROACTIVE_MESSAGES_ENABLED: 'false',
   VOICE_ENABLED: 'false',
-  OCR_ENABLED: 'false',
+  OCR_ENABLED: 'true',
   WEB_RETRIEVAL_ENABLED: 'false',
 });
 
 const OFFLINE_ADMIN_ENVIRONMENT = Object.freeze(['PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL']);
+
+const OCR_CLOUD_ENVIRONMENT = Object.freeze([
+  'ALIBABA_CLOUD_ACCESS_KEY_ID',
+  'ALIBABA_CLOUD_ACCESS_KEY_SECRET',
+  'ALIBABA_CLOUD_SECURITY_TOKEN',
+  'ALIYUN_OCR_ENDPOINT',
+  'ALIYUN_OCR_RETENTION',
+  'ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA',
+]);
 
 const UNUSED_SECRET_ENVIRONMENT = Object.freeze([
   'PA_LOCAL_DURABLE_SINK_TOKEN',
@@ -100,12 +127,26 @@ export function buildLocalRealTextAlphaRuntimeEnvironment(
   const runtimeEnvironment = {
     ...sourceEnvironment,
     ...INERT_RUNTIME_ENVIRONMENT,
+    OCR_PROVIDER: input.ocrProvider,
+    ...(input.ocrProvider === 'aliyun'
+      ? Object.fromEntries(
+          OCR_CLOUD_ENVIRONMENT.flatMap((name) =>
+            sourceEnvironment[name] === undefined ? [] : [[name, sourceEnvironment[name]]],
+          ),
+        )
+      : {}),
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: input.secretRoot,
     DATABASE_URL: databaseUrl,
   };
-  for (const name of [...OFFLINE_ADMIN_ENVIRONMENT, ...UNUSED_SECRET_ENVIRONMENT]) {
+  const unusedSecrets =
+    input.ocrProvider === 'local'
+      ? UNUSED_SECRET_ENVIRONMENT
+      : UNUSED_SECRET_ENVIRONMENT.filter((name) => !OCR_CLOUD_ENVIRONMENT.includes(name));
+  const localOcrEnvironment = input.ocrProvider === 'local' ? OCR_CLOUD_ENVIRONMENT : [];
+  for (const name of [...OFFLINE_ADMIN_ENVIRONMENT, ...unusedSecrets, ...localOcrEnvironment]) {
     delete runtimeEnvironment[name];
   }
+  delete runtimeEnvironment.PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER;
   return runtimeEnvironment;
 }
 
@@ -203,11 +244,106 @@ export async function runLocalRealTextAlphaCommand(
   return await dependencies.start(prepared.environment);
 }
 
+/**
+ * Manages the optional detached local process without changing the historical
+ * foreground `alpha:web` command. State contains only process metadata and is
+ * kept in a private sibling directory so the exact secret bundle stays sealed.
+ */
+export async function runLocalRealTextAlphaManagedCommand(
+  command,
+  sourceEnvironment = process.env,
+  dependencies = defaultDependencies(),
+  output = process.stdout,
+) {
+  if (!['up', 'status', 'restart', 'stop', 'logs'].includes(command)) {
+    throw new LocalRealTextAlphaRunnerError(
+      'ALPHA_COMMAND_INVALID',
+      '后台服务仅支持 up、status、restart、stop 或 logs。',
+    );
+  }
+
+  const input = requiredOperatorInput(sourceEnvironment);
+  if (command === 'status') {
+    writeManagedStatus(output, await dependencies.managedStatus(input.secretRoot));
+    return 0;
+  }
+  if (command === 'logs') {
+    const logs = await dependencies.managedLogs(input.secretRoot);
+    output.write(logs.length === 0 ? '本地 Alpha 暂无后台日志。\n' : logs);
+    if (logs.length > 0 && !logs.endsWith('\n')) output.write('\n');
+    return 0;
+  }
+
+  let status = await dependencies.managedStatus(input.secretRoot);
+  if (command === 'stop') {
+    if (status.state === 'stopped') {
+      output.write('本地 Alpha 后台服务已停止。\n');
+      return 0;
+    }
+    if (status.state === 'unmanaged') {
+      fail(
+        'ALPHA_SERVICE_UNMANAGED',
+        '3444 端口正在由非后台管理入口占用；请先在原 alpha:web 终端按 Ctrl+C。',
+      );
+    }
+    if (status.state === 'conflict') {
+      fail(
+        'ALPHA_SERVICE_STATE_CONFLICT',
+        '后台状态对应的进程身份不匹配；为避免终止其他进程，已拒绝停止。',
+      );
+    }
+    await dependencies.stopManaged(input.secretRoot);
+    output.write('本地 Alpha 后台服务已停止；数据库和日志均保留。\n');
+    return 0;
+  }
+
+  if (status.state === 'unmanaged') {
+    fail(
+      'ALPHA_SERVICE_UNMANAGED',
+      '3444 端口正在由非后台管理入口占用；请先在原 alpha:web 终端按 Ctrl+C。',
+    );
+  }
+  if (status.state === 'conflict') {
+    fail('ALPHA_SERVICE_STATE_CONFLICT', '后台状态对应的进程身份不匹配；请人工核对进程后再操作。');
+  }
+  if (command === 'up' && (status.state === 'running' || status.state === 'starting')) {
+    writeManagedStatus(output, status);
+    return 0;
+  }
+  if (command === 'restart' && (status.state === 'running' || status.state === 'starting')) {
+    await dependencies.stopManaged(input.secretRoot);
+    status = Object.freeze({ state: 'stopped' });
+  }
+  if (status.state === 'stale') {
+    await dependencies.clearManagedState(input.secretRoot);
+  }
+
+  const prepared = await prepareLocalRealTextAlphaRuntime(sourceEnvironment, dependencies);
+  writeDoctorSuccess(output, prepared);
+  const started = await dependencies.startManaged(prepared.environment, input.secretRoot);
+  output.write(`\n本地 Alpha 后台服务已启动（PID ${started.pid}）。\n`);
+  output.write(`Web UI：${prepared.audience}\n`);
+  output.write(
+    '可使用 alpha:web:status、alpha:web:logs、alpha:web:restart 和 alpha:web:stop 管理。\n',
+  );
+  return 0;
+}
+
 function requiredOperatorInput(environment) {
   if (typeof environment !== 'object' || environment === null) {
     fail('ALPHA_ENVIRONMENT_INVALID', '运行环境无效。');
   }
-  const secretRoot = requiredValue(environment, 'PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT');
+  const secretRoot =
+    environment['PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT'] === undefined
+      ? DEFAULT_ALPHA_SECRET_ROOT
+      : requiredValue(environment, 'PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT');
+  const ocrProvider = environment['PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER'] ?? 'local';
+  if (ocrProvider !== 'local' && ocrProvider !== 'aliyun') {
+    fail(
+      'ALPHA_OCR_PROVIDER_INVALID',
+      'PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER 仅支持 local 或 aliyun。',
+    );
+  }
   if (
     !secretRoot.startsWith('/') ||
     secretRoot === '/' ||
@@ -221,7 +357,7 @@ function requiredOperatorInput(environment) {
     );
   }
 
-  return Object.freeze({ secretRoot });
+  return Object.freeze({ secretRoot, ocrProvider });
 }
 
 function requiredValue(environment, name) {
@@ -276,6 +412,11 @@ function writeDoctorSuccess(output, prepared) {
   output.write('本地真实文字 Alpha 检查通过：\n');
   output.write(`- Node.js ${prepared.versions.node} / npm ${prepared.versions.npm}\n`);
   output.write('- provider 后台已启用；API key 将由登录后的本地 Web UI 写入私有 vault\n');
+  output.write(
+    prepared.environment.OCR_PROVIDER === 'local'
+      ? '- OCR 使用本机 macOS Vision；报告内容不会因 OCR 离开电脑\n'
+      : '- OCR 使用已显式配置并批准的阿里云服务\n',
+  );
   output.write('- 本地快速登录已启用；Web UI 可直接选择丈夫或妻子身份\n');
   output.write('- 私有 runtime bundle 的文件、权限和证书有效\n');
   output.write('- PostgreSQL runtime 身份与当前数据库契约有效\n');
@@ -291,6 +432,11 @@ function defaultDependencies() {
     checkDatabase: checkDatabase,
     checkPort: checkPort,
     start: startService,
+    managedStatus: inspectManagedService,
+    managedLogs: readManagedLogs,
+    startManaged: startManagedService,
+    stopManaged: stopManagedService,
+    clearManagedState: clearManagedState,
   });
 }
 
@@ -416,6 +562,357 @@ async function startService(environment) {
   });
 }
 
+function managedPaths(secretRoot) {
+  const root = `${secretRoot}.runtime`;
+  return Object.freeze({
+    root,
+    state: join(root, ALPHA_MANAGED_STATE_FILE),
+    log: join(root, ALPHA_MANAGED_LOG_FILE),
+  });
+}
+
+async function ensureManagedRoot(secretRoot) {
+  const paths = managedPaths(secretRoot);
+  try {
+    await mkdir(paths.root, { mode: 0o700 });
+  } catch (error) {
+    if (!isFileError(error, 'EEXIST')) throw safeManagedFilesystemError();
+  }
+  let metadata;
+  try {
+    metadata = await lstat(paths.root);
+    if (
+      !metadata.isDirectory() ||
+      metadata.isSymbolicLink() ||
+      (metadata.mode & 0o777) !== 0o700 ||
+      (typeof process.getuid === 'function' && metadata.uid !== process.getuid()) ||
+      (await realpath(paths.root)) !== paths.root
+    ) {
+      throw new Error('invalid managed root');
+    }
+  } catch {
+    throw safeManagedFilesystemError();
+  }
+  return paths;
+}
+
+async function inspectManagedService(secretRoot) {
+  const paths = await ensureManagedRoot(secretRoot);
+  const state = await readManagedState(paths.state);
+  const portListening = await canConnect(ALPHA_HOST, ALPHA_PORT);
+  if (state === undefined) {
+    return Object.freeze({ state: portListening ? 'unmanaged' : 'stopped' });
+  }
+  if (!isProcessAlive(state.pid)) {
+    return Object.freeze({ state: 'stale', pid: state.pid, startedAt: state.startedAt });
+  }
+  if (!isExpectedManagedProcess(state)) {
+    return Object.freeze({ state: 'conflict', pid: state.pid, startedAt: state.startedAt });
+  }
+  return Object.freeze({
+    state: portListening ? 'running' : 'starting',
+    pid: state.pid,
+    startedAt: state.startedAt,
+  });
+}
+
+async function startManagedService(environment, secretRoot) {
+  const paths = await ensureManagedRoot(secretRoot);
+  const existing = await inspectManagedService(secretRoot);
+  if (existing.state === 'running' || existing.state === 'starting') {
+    return Object.freeze({ pid: existing.pid });
+  }
+  if (existing.state === 'unmanaged' || existing.state === 'conflict') {
+    fail('ALPHA_SERVICE_STATE_CONFLICT', '无法安全创建后台服务。');
+  }
+  if (existing.state === 'stale') await removeManagedStateFile(paths.state);
+
+  const projectRoot = await realpath(process.cwd());
+  const entrypoint = join(projectRoot, ALPHA_MANAGED_ENTRYPOINT);
+  const logHandle = await openManagedLog(paths.log);
+  let child;
+  try {
+    await logHandle.write(`\n[${new Date().toISOString()}] local Alpha managed start\n`);
+    child = spawn(process.execPath, [entrypoint], {
+      cwd: projectRoot,
+      env: environment,
+      detached: true,
+      stdio: ['ignore', logHandle.fd, logHandle.fd],
+    });
+    if (child.pid === undefined || !Number.isSafeInteger(child.pid) || child.pid <= 1) {
+      throw new Error('missing managed pid');
+    }
+    const state = Object.freeze({
+      schemaVersion: ALPHA_MANAGED_STATE_SCHEMA,
+      pid: child.pid,
+      startedAt: new Date().toISOString(),
+      projectRoot,
+      entrypoint,
+      nodeExecutable: process.execPath,
+    });
+    await writeManagedState(paths.state, state);
+    child.unref();
+    await waitForManagedPort(state, true, ALPHA_MANAGED_START_TIMEOUT_MS);
+    return Object.freeze({ pid: state.pid });
+  } catch {
+    if (child?.pid !== undefined && isProcessAlive(child.pid)) {
+      try {
+        process.kill(child.pid, 'SIGTERM');
+      } catch {
+        // The child already exited; cleanup below remains exact and bounded.
+      }
+    }
+    await removeManagedStateFile(paths.state).catch(() => undefined);
+    throw new LocalRealTextAlphaRunnerError(
+      'ALPHA_SERVICE_START_FAILED',
+      '后台服务未能在固定端口启动；请运行 alpha:web:logs 查看无密钥日志。',
+    );
+  } finally {
+    await logHandle.close().catch(() => undefined);
+  }
+}
+
+async function stopManagedService(secretRoot) {
+  const paths = await ensureManagedRoot(secretRoot);
+  const state = await readManagedState(paths.state);
+  if (state === undefined) return;
+  if (!isProcessAlive(state.pid)) {
+    await removeManagedStateFile(paths.state);
+    return;
+  }
+  if (!isExpectedManagedProcess(state)) {
+    fail(
+      'ALPHA_SERVICE_STATE_CONFLICT',
+      '后台状态对应的进程身份不匹配；为避免终止其他进程，已拒绝停止。',
+    );
+  }
+  try {
+    process.kill(state.pid, 'SIGTERM');
+  } catch {
+    fail('ALPHA_SERVICE_STOP_FAILED', '无法向后台服务发送正常停止信号。');
+  }
+  try {
+    await waitForManagedPort(state, false, ALPHA_MANAGED_STOP_TIMEOUT_MS);
+  } catch {
+    if (isProcessAlive(state.pid)) {
+      fail(
+        'ALPHA_SERVICE_STOP_TIMEOUT',
+        '后台服务未在超时内正常退出；未使用强制终止，请人工检查。',
+      );
+    }
+    fail('ALPHA_SERVICE_STOP_FAILED', '后台进程已退出，但固定端口仍被占用；请人工检查。');
+  }
+  if (isProcessAlive(state.pid)) {
+    fail('ALPHA_SERVICE_STOP_TIMEOUT', '后台服务未在超时内正常退出；未使用强制终止，请人工检查。');
+  }
+  await removeManagedStateFile(paths.state);
+}
+
+async function clearManagedState(secretRoot) {
+  const paths = await ensureManagedRoot(secretRoot);
+  const state = await readManagedState(paths.state);
+  if (state === undefined) return;
+  if (isProcessAlive(state.pid)) {
+    fail('ALPHA_SERVICE_STATE_CONFLICT', '仍有进程使用后台状态，拒绝清理。');
+  }
+  await removeManagedStateFile(paths.state);
+}
+
+async function readManagedLogs(secretRoot) {
+  const paths = await ensureManagedRoot(secretRoot);
+  let metadata;
+  try {
+    metadata = await privateRegularFileMetadata(paths.log);
+  } catch (error) {
+    if (isFileError(error, 'ENOENT')) return '';
+    throw error;
+  }
+  const handle = await open(paths.log, 'r');
+  try {
+    const length = Math.min(metadata.size, ALPHA_MANAGED_LOG_TAIL_BYTES);
+    const buffer = Buffer.alloc(length);
+    await handle.read(buffer, 0, length, Math.max(0, metadata.size - length));
+    const text = buffer.toString('utf8');
+    const lines = text.split('\n');
+    return lines.slice(-201).join('\n');
+  } finally {
+    await handle.close();
+  }
+}
+
+async function openManagedLog(path) {
+  try {
+    await privateRegularFileMetadata(path);
+  } catch (error) {
+    if (!isFileError(error, 'ENOENT')) throw error;
+  }
+  const handle = await open(path, 'a', 0o600);
+  await chmod(path, 0o600);
+  await privateRegularFileMetadata(path);
+  return handle;
+}
+
+async function writeManagedState(path, state) {
+  try {
+    await writeFile(path, `${JSON.stringify(state)}\n`, {
+      encoding: 'utf8',
+      flag: 'wx',
+      mode: 0o600,
+    });
+    await chmod(path, 0o600);
+    await privateRegularFileMetadata(path);
+  } catch {
+    throw safeManagedFilesystemError();
+  }
+}
+
+async function readManagedState(path) {
+  let metadata;
+  try {
+    metadata = await privateRegularFileMetadata(path);
+  } catch (error) {
+    if (isFileError(error, 'ENOENT')) return undefined;
+    throw error;
+  }
+  if (metadata.size <= 0 || metadata.size > 4_096) throw safeManagedFilesystemError();
+  let parsed;
+  try {
+    parsed = JSON.parse(await readFile(path, 'utf8'));
+  } catch {
+    throw safeManagedFilesystemError();
+  }
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    Array.isArray(parsed) ||
+    Object.keys(parsed).sort().join('\n') !==
+      ['entrypoint', 'nodeExecutable', 'pid', 'projectRoot', 'schemaVersion', 'startedAt']
+        .sort()
+        .join('\n') ||
+    parsed.schemaVersion !== ALPHA_MANAGED_STATE_SCHEMA ||
+    !Number.isSafeInteger(parsed.pid) ||
+    parsed.pid <= 1 ||
+    typeof parsed.startedAt !== 'string' ||
+    !Number.isFinite(Date.parse(parsed.startedAt)) ||
+    typeof parsed.projectRoot !== 'string' ||
+    typeof parsed.entrypoint !== 'string' ||
+    parsed.entrypoint !== join(parsed.projectRoot, ALPHA_MANAGED_ENTRYPOINT) ||
+    typeof parsed.nodeExecutable !== 'string' ||
+    parsed.nodeExecutable.length === 0
+  ) {
+    throw safeManagedFilesystemError();
+  }
+  return Object.freeze({ ...parsed });
+}
+
+async function privateRegularFileMetadata(path) {
+  let metadata;
+  try {
+    metadata = await lstat(path);
+  } catch (error) {
+    if (isFileError(error, 'ENOENT')) throw error;
+    throw safeManagedFilesystemError();
+  }
+  if (
+    !metadata.isFile() ||
+    metadata.isSymbolicLink() ||
+    (metadata.mode & 0o777) !== 0o600 ||
+    (typeof process.getuid === 'function' && metadata.uid !== process.getuid())
+  ) {
+    throw safeManagedFilesystemError();
+  }
+  return metadata;
+}
+
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return isFileError(error, 'EPERM');
+  }
+}
+
+function isExpectedManagedProcess(state) {
+  const result = spawnSync('ps', ['-p', String(state.pid), '-o', 'command='], {
+    encoding: 'utf8',
+    timeout: 2_000,
+  });
+  if (result.status !== 0 || typeof result.stdout !== 'string') return false;
+  const command = result.stdout.trim();
+  return command.includes(state.nodeExecutable) && command.includes(state.entrypoint);
+}
+
+async function waitForManagedPort(state, shouldListen, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const alive = isProcessAlive(state.pid);
+    const listening = await canConnect(ALPHA_HOST, ALPHA_PORT);
+    if (shouldListen && alive && listening && isExpectedManagedProcess(state)) return;
+    if (!shouldListen && !alive && !listening) return;
+    if (shouldListen && !alive) break;
+    await delay(ALPHA_MANAGED_POLL_MS);
+  }
+  throw new Error('managed service transition timed out');
+}
+
+async function canConnect(host, port) {
+  return await new Promise((resolve) => {
+    const socket = createConnection({ host, port });
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(300, () => finish(false));
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
+async function removeManagedStateFile(path) {
+  await privateRegularFileMetadata(path);
+  await unlink(path);
+}
+
+function writeManagedStatus(output, status) {
+  if (status.state === 'running') {
+    output.write(`本地 Alpha 后台服务正在运行（PID ${status.pid}）。\n`);
+    output.write(`Web UI：${ALPHA_AUDIENCE}\n`);
+    return;
+  }
+  if (status.state === 'starting') {
+    output.write(`本地 Alpha 后台服务正在启动（PID ${status.pid}）。\n`);
+    return;
+  }
+  if (status.state === 'unmanaged') {
+    output.write('3444 端口正在运行 Alpha，但它不是由 alpha:web:up 管理的后台进程。\n');
+    return;
+  }
+  if (status.state === 'stale') {
+    output.write('本地 Alpha 后台状态已过期；下次 up/restart 会安全清理后重新启动。\n');
+    return;
+  }
+  if (status.state === 'conflict') {
+    output.write('本地 Alpha 后台状态与现有进程不匹配；不会自动终止任何进程。\n');
+    return;
+  }
+  output.write('本地 Alpha 后台服务已停止。\n');
+}
+
+function safeManagedFilesystemError() {
+  return new LocalRealTextAlphaRunnerError(
+    'ALPHA_SERVICE_STATE_INVALID',
+    '后台运行目录或状态文件不符合私有文件要求；未继续操作。',
+  );
+}
+
+function isFileError(error, code) {
+  return typeof error === 'object' && error !== null && error.code === code;
+}
+
 function fail(code, message) {
   throw new LocalRealTextAlphaRunnerError(code, message);
 }
@@ -423,9 +920,15 @@ function fail(code, message) {
 async function main() {
   try {
     if (process.argv.length !== 3) {
-      fail('ALPHA_COMMAND_INVALID', '用法：node scripts/local-real-text-alpha.mjs doctor|web');
+      fail(
+        'ALPHA_COMMAND_INVALID',
+        '用法：node scripts/local-real-text-alpha.mjs doctor|web|up|status|restart|stop|logs',
+      );
     }
-    process.exitCode = await runLocalRealTextAlphaCommand(process.argv[2]);
+    const command = process.argv[2];
+    process.exitCode = ['doctor', 'web'].includes(command)
+      ? await runLocalRealTextAlphaCommand(command)
+      : await runLocalRealTextAlphaManagedCommand(command);
   } catch (error) {
     const safeError =
       error instanceof LocalRealTextAlphaRunnerError

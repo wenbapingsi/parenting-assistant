@@ -105,6 +105,7 @@ describe('bounded agent orchestrator', () => {
     expect(modelCalls).toBe(0);
     expect(result.decisionSource).toBe('local_safety');
     expect(result).not.toHaveProperty('providerFailureCode');
+    expect(result).not.toHaveProperty('providerMetadata');
     expect(JSON.stringify(result.safetyAudit)).not.toContain('嘴唇发青');
   });
 
@@ -128,6 +129,11 @@ describe('bounded agent orchestrator', () => {
     expect(result.response.ok).toBe(true);
     expect(result.decisionSource).toBe('provider');
     expect(result).not.toHaveProperty('providerFailureCode');
+    expect(result.providerMetadata).toMatchObject({
+      provider: 'mock',
+      model: 'deterministic-fixture',
+      correlationId: ids.correlation,
+    });
     if (result.response.ok) {
       expect(result.response.decision.answer.conclusion).toContain('小牙刷');
       expect(result.response.decision.citations).toEqual([]);
@@ -320,6 +326,7 @@ describe('bounded agent orchestrator', () => {
     expect(result.response.ok).toBe(true);
     expect(result.decisionSource).toBe('provider_fallback');
     expect(result.providerFailureCode).toBe('post_safety_rejected');
+    expect(result.providerMetadata).toMatchObject({ provider: 'mock' });
     expect(JSON.stringify(result.response)).not.toContain('肯定是肺炎');
   });
 
@@ -369,6 +376,50 @@ describe('bounded agent orchestrator', () => {
     );
 
     expect(observedContext?.['recentMemberTurns']).toEqual(recentMemberTurns.slice(-4));
+  });
+
+  it('projects one reviewed ASQ-3 report without local notes, identifiers, or source data', async () => {
+    let observedContext: Readonly<Record<string, unknown>> | undefined;
+    let observedInstructions = '';
+    let observedPromptVersion = '';
+    const contextProvider = new MockGenerationProvider((providerRequest) => {
+      observedContext = providerRequest.context;
+      observedInstructions = providerRequest.systemInstructions;
+      observedPromptVersion = providerRequest.promptTemplateVersion ?? '';
+      return safeWireOutput();
+    });
+    const selectedAsq3Report = {
+      questionnaireIntervalMonths: 24,
+      assessmentDate: '2026-08-31',
+      domains: {
+        communication: { score: 45, result: 'on_schedule' as const },
+        grossMotor: { score: 35, result: 'monitoring' as const },
+        fineMotor: { score: 50, result: 'on_schedule' as const },
+        problemSolving: { score: 30, result: 'below_cutoff' as const },
+        personalSocial: { score: 40, result: 'monitoring' as const },
+      },
+      notes: '只留在本地的家长备注',
+    };
+
+    await orchestrateAssist(
+      {
+        request: request('请帮我理解这份评测。'),
+        membership,
+        context: { ...context, selectedAsq3Report },
+      },
+      { generationProvider: contextProvider },
+    );
+
+    expect(observedContext?.['selectedAsq3Report']).toEqual({
+      questionnaireIntervalMonths: 24,
+      assessmentDate: '2026-08-31',
+      domains: selectedAsq3Report.domains,
+    });
+    expect(JSON.stringify(observedContext)).not.toContain('只留在本地的家长备注');
+    expect(observedInstructions).toContain('ASQ-3 是筛查工具，不是诊断');
+    expect(observedInstructions).toContain('不得重算、改写或补全分区');
+    expect(observedInstructions).toContain('不得推断跨阶段成长趋势');
+    expect(observedPromptVersion).toBe('3');
   });
 
   it('rejects model-injected write proposals for a read-only consultation', async () => {
@@ -432,6 +483,7 @@ describe('bounded agent orchestrator', () => {
 
     expect(result.decisionSource).toBe('provider_fallback');
     expect(result.providerFailureCode).toBe('intent_mismatch');
+    expect(result.providerMetadata).toMatchObject({ provider: 'mock' });
   });
 
   it('requires the primary local intent and local risk level exactly', async () => {

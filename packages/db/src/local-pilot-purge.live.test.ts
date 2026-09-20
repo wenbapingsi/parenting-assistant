@@ -38,6 +38,7 @@ const PURGE_REQUEST_ID = '00000000-0000-7000-8000-000000000712';
 const RESTORE_DELETION_REQUEST_ID = '00000000-0000-7000-8000-000000000721';
 const RESTORE_PURGE_REQUEST_ID = '00000000-0000-7000-8000-000000000722';
 const TURN_ID = '00000000-0000-7000-8000-000000000731';
+const ASQ_REPORT_ID = '00000000-0000-7000-8000-000000000732';
 const FINGERPRINT = 'a'.repeat(64);
 const REQUEST_FINGERPRINT = 'b'.repeat(64);
 
@@ -49,7 +50,10 @@ describe.skipIf(liveDatabaseUrl === undefined)(
       await withPilotDatabase(liveDatabaseUrl, 'normal', async (pilot) => {
         await provisionFixture(pilot);
         await seedPayload(pilot.migratorUrl, 1);
-        expect(await observeState(pilot.migratorUrl)).toMatchObject({ profile_count: 1 });
+        expect(await observeState(pilot.migratorUrl)).toMatchObject({
+          profile_count: 1,
+          asq_report_count: 1,
+        });
 
         const runtimePool = new Pool({ connectionString: pilot.runtimeUrl, max: 1 });
         let stoppedAt: string;
@@ -94,6 +98,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           purge_count: 1,
           proof_count: 0,
           profile_count: 0,
+          asq_report_count: 0,
           turn_count: 0,
         });
         await expectImmutableTruncatesRejected(pilot.migratorUrl);
@@ -108,6 +113,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(afterConflict).toMatchObject({
           proof_count: 1,
           profile_count: 1,
+          asq_report_count: 1,
           turn_count: 1,
           purge_count: 1,
         });
@@ -119,6 +125,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           household_status: 'deleted',
           proof_count: 0,
           profile_count: 0,
+          asq_report_count: 0,
           turn_count: 0,
           purge_count: 1,
         });
@@ -293,7 +300,16 @@ describe.skipIf(liveDatabaseUrl === undefined)(
     it('allows pristine 0003 down but removes no payload or authority evidence', async () => {
       if (liveDatabaseUrl === undefined) throw new Error('live URL disappeared');
       await withPilotDatabase(liveDatabaseUrl, 'down', async (pilot) => {
-        const [sql, profileSql] = await Promise.all([
+        const [
+          sql,
+          profileSql,
+          conversationSql,
+          lifecycleSql,
+          rowLockSql,
+          asq3Sql,
+          guidedWorkflowSql,
+          structuredDocumentSql,
+        ] = await Promise.all([
           readFile(
             new URL('../pilot-migrations/0003_local_pilot_purge_restore.down.sql', import.meta.url),
             'utf8',
@@ -305,11 +321,83 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             ),
             'utf8',
           ),
+          readFile(
+            new URL('../pilot-migrations/0005_local_pilot_conversations.down.sql', import.meta.url),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0006_local_pilot_child_profile_lifecycle.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0007_local_pilot_conversation_row_lock_privilege.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL('../pilot-migrations/0008_local_pilot_asq3_reports.down.sql', import.meta.url),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0009_local_pilot_asq3_guided_workflow.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0010_local_pilot_structured_document_kinds.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
         ]);
         const client = new Client({ connectionString: pilot.migratorUrl });
         await client.connect();
         try {
           await bindDownSession(client, pilot.coordinates);
+          await expect(client.query(structuredDocumentSql)).resolves.toBeDefined();
+          const structuredDocumentLedger = await client.query(
+            `DELETE FROM schema_migrations
+             WHERE name = '0010_local_pilot_structured_document_kinds.up.sql'`,
+          );
+          expect(structuredDocumentLedger.rowCount).toBe(1);
+          await expect(client.query(guidedWorkflowSql)).resolves.toBeDefined();
+          const guidedWorkflowLedger = await client.query(
+            `DELETE FROM schema_migrations
+             WHERE name = '0009_local_pilot_asq3_guided_workflow.up.sql'`,
+          );
+          expect(guidedWorkflowLedger.rowCount).toBe(1);
+          await expect(client.query(asq3Sql)).resolves.toBeDefined();
+          const asq3Ledger = await client.query(
+            `DELETE FROM schema_migrations
+             WHERE name = '0008_local_pilot_asq3_reports.up.sql'`,
+          );
+          expect(asq3Ledger.rowCount).toBe(1);
+          await expect(client.query(rowLockSql)).resolves.toBeDefined();
+          const rowLockLedger = await client.query(
+            `DELETE FROM schema_migrations
+             WHERE name = '0007_local_pilot_conversation_row_lock_privilege.up.sql'`,
+          );
+          expect(rowLockLedger.rowCount).toBe(1);
+          await expect(client.query(lifecycleSql)).resolves.toBeDefined();
+          const lifecycleLedger = await client.query(
+            `DELETE FROM schema_migrations
+             WHERE name = '0006_local_pilot_child_profile_lifecycle.up.sql'`,
+          );
+          expect(lifecycleLedger.rowCount).toBe(1);
+          await expect(client.query(conversationSql)).resolves.toBeDefined();
+          const conversationLedger = await client.query(
+            `DELETE FROM schema_migrations
+             WHERE name = '0005_local_pilot_conversations.up.sql'`,
+          );
+          expect(conversationLedger.rowCount).toBe(1);
           await expect(client.query(profileSql)).resolves.toBeDefined();
           const profileLedger = await client.query(
             `DELETE FROM schema_migrations
@@ -447,6 +535,12 @@ async function withPilotDatabase(
         '0002_local_pilot_deletion_stop_use.up.sql',
         '0003_local_pilot_purge_restore.up.sql',
         '0004_local_pilot_child_profiles.up.sql',
+        '0005_local_pilot_conversations.up.sql',
+        '0006_local_pilot_child_profile_lifecycle.up.sql',
+        '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+        '0008_local_pilot_asq3_reports.up.sql',
+        '0009_local_pilot_asq3_guided_workflow.up.sql',
+        '0010_local_pilot_structured_document_kinds.up.sql',
       ]);
     } finally {
       await migrationPool.end();
@@ -597,15 +691,17 @@ async function seedPayload(migratorUrl: string, memberVersion: 1 | 2): Promise<v
     await client.query('BEGIN');
     transactionOpen = true;
     await client.query(
-      `LOCK TABLE local_pilot_login_proofs, local_pilot_turns,
-         local_pilot_child_profile_revisions
+      `LOCK TABLE local_pilot_login_proofs, local_pilot_conversations, local_pilot_turns,
+         local_pilot_child_profile_revisions, local_pilot_asq3_reports
        IN ACCESS EXCLUSIVE MODE`,
     );
     await client.query('ALTER TABLE local_pilot_login_proofs NO FORCE ROW LEVEL SECURITY');
+    await client.query('ALTER TABLE local_pilot_conversations NO FORCE ROW LEVEL SECURITY');
     await client.query('ALTER TABLE local_pilot_turns NO FORCE ROW LEVEL SECURITY');
     await client.query(
       'ALTER TABLE local_pilot_child_profile_revisions NO FORCE ROW LEVEL SECURITY',
     );
+    await client.query('ALTER TABLE local_pilot_asq3_reports NO FORCE ROW LEVEL SECURITY');
     await client.query(
       `INSERT INTO local_pilot_login_proofs
          (jti_fingerprint, household_id, member_id, member_version, purpose,
@@ -618,10 +714,16 @@ async function seedPayload(migratorUrl: string, memberVersion: 1 | 2): Promise<v
       [FINGERPRINT, HOUSEHOLD_ID, HUSBAND_ID, memberVersion],
     );
     await client.query(
+      `INSERT INTO local_pilot_conversations
+         (id, household_id, member_id, provider_id, provider_configuration_id, model)
+       VALUES ($1, $2, $3, 'legacy', NULL, 'legacy')`,
+      [TURN_ID, HOUSEHOLD_ID, HUSBAND_ID],
+    );
+    await client.query(
       `INSERT INTO local_pilot_turns
          (id, household_id, member_id, visibility, request_fingerprint,
-          request_ciphertext, reply_ciphertext)
-       VALUES ($1, $2, $3, 'member_private', $4, $5, $6)`,
+          request_ciphertext, reply_ciphertext, conversation_id, reply_source)
+       VALUES ($1, $2, $3, 'member_private', $4, $5, $6, $1, 'legacy')`,
       [
         TURN_ID,
         HOUSEHOLD_ID,
@@ -648,9 +750,29 @@ async function seedPayload(migratorUrl: string, memberVersion: 1 | 2): Promise<v
         HUSBAND_ID,
       ],
     );
+    const sourceCiphertext = Buffer.alloc(43, 0x41);
+    sourceCiphertext.write('PASQ1', 0, 'ascii');
+    sourceCiphertext[5] = 1;
+    await client.query(
+      `INSERT INTO local_pilot_asq3_reports
+         (household_id, id, version, status, report_ciphertext,
+          source_media_type, source_byte_size, source_fingerprint,
+          source_ciphertext, created_by_member_id)
+       VALUES ($1, $2, 1, 'draft', $3, 'image/png', 8, $4, $5, $6)`,
+      [
+        HOUSEHOLD_ID,
+        ASQ_REPORT_ID,
+        Buffer.from('fixed-public-synthetic-asq3-report'),
+        'c'.repeat(64),
+        sourceCiphertext,
+        HUSBAND_ID,
+      ],
+    );
     await client.query('ALTER TABLE local_pilot_login_proofs FORCE ROW LEVEL SECURITY');
     await client.query('ALTER TABLE local_pilot_turns FORCE ROW LEVEL SECURITY');
+    await client.query('ALTER TABLE local_pilot_conversations FORCE ROW LEVEL SECURITY');
     await client.query('ALTER TABLE local_pilot_child_profile_revisions FORCE ROW LEVEL SECURITY');
+    await client.query('ALTER TABLE local_pilot_asq3_reports FORCE ROW LEVEL SECURITY');
     await client.query('COMMIT');
     transactionOpen = false;
   } finally {
@@ -669,6 +791,7 @@ type StateRow = Readonly<{
   purge_count: number;
   proof_count: number;
   profile_count: number;
+  asq_report_count: number;
   turn_count: number;
   deletion_request_id: string | null;
   purge_request_id: string | null;
@@ -677,7 +800,11 @@ type StateRow = Readonly<{
   purged_at: Date | null;
 }>;
 
-async function observeState(migratorUrl: string, profilesExpected = true): Promise<StateRow> {
+async function observeState(
+  migratorUrl: string,
+  profilesExpected = true,
+  asqReportsExpected = true,
+): Promise<StateRow> {
   const client = new Client({ connectionString: migratorUrl });
   await client.connect();
   let transactionOpen = false;
@@ -689,6 +816,7 @@ async function observeState(migratorUrl: string, profilesExpected = true): Promi
          local_pilot_login_proofs, local_pilot_turns,
          local_pilot_deletion_requests, local_pilot_purge_receipts
          ${profilesExpected ? ', local_pilot_child_profile_revisions' : ''}
+         ${asqReportsExpected ? ', local_pilot_asq3_reports' : ''}
        IN ACCESS EXCLUSIVE MODE`,
     );
     for (const relation of [
@@ -699,6 +827,7 @@ async function observeState(migratorUrl: string, profilesExpected = true): Promi
       'local_pilot_deletion_requests',
       'local_pilot_purge_receipts',
       ...(profilesExpected ? ['local_pilot_child_profile_revisions'] : []),
+      ...(asqReportsExpected ? ['local_pilot_asq3_reports'] : []),
     ]) {
       await client.query(`ALTER TABLE ${relation} NO FORCE ROW LEVEL SECURITY`);
     }
@@ -720,6 +849,11 @@ async function observeState(migratorUrl: string, profilesExpected = true): Promi
              ? '(SELECT count(*)::integer FROM local_pilot_child_profile_revisions)'
              : '0::integer'
          } AS profile_count,
+         ${
+           asqReportsExpected
+             ? '(SELECT count(*)::integer FROM local_pilot_asq3_reports)'
+             : '0::integer'
+         } AS asq_report_count,
          (SELECT count(*)::integer FROM local_pilot_turns) AS turn_count,
          (SELECT request_id::text FROM local_pilot_deletion_requests) AS deletion_request_id,
          (SELECT purge_request_id::text FROM local_pilot_purge_receipts) AS purge_request_id,
@@ -873,7 +1007,16 @@ async function expectRawWrongActorRejected(
 }
 
 async function expectPurgedDownRefused(pilot: PilotHarness): Promise<void> {
-  const [sql, profileSql] = await Promise.all([
+  const [
+    sql,
+    profileSql,
+    conversationSql,
+    lifecycleSql,
+    rowLockSql,
+    asq3Sql,
+    guidedWorkflowSql,
+    structuredDocumentSql,
+  ] = await Promise.all([
     readFile(
       new URL('../pilot-migrations/0003_local_pilot_purge_restore.down.sql', import.meta.url),
       'utf8',
@@ -882,11 +1025,83 @@ async function expectPurgedDownRefused(pilot: PilotHarness): Promise<void> {
       new URL('../pilot-migrations/0004_local_pilot_child_profiles.down.sql', import.meta.url),
       'utf8',
     ),
+    readFile(
+      new URL('../pilot-migrations/0005_local_pilot_conversations.down.sql', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL(
+        '../pilot-migrations/0006_local_pilot_child_profile_lifecycle.down.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    readFile(
+      new URL(
+        '../pilot-migrations/0007_local_pilot_conversation_row_lock_privilege.down.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    readFile(
+      new URL('../pilot-migrations/0008_local_pilot_asq3_reports.down.sql', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL(
+        '../pilot-migrations/0009_local_pilot_asq3_guided_workflow.down.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    readFile(
+      new URL(
+        '../pilot-migrations/0010_local_pilot_structured_document_kinds.down.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
   ]);
   const client = new Client({ connectionString: pilot.migratorUrl });
   await client.connect();
   try {
     await bindDownSession(client, pilot.coordinates);
+    await expect(client.query(structuredDocumentSql)).resolves.toBeDefined();
+    const structuredDocumentLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0010_local_pilot_structured_document_kinds.up.sql'`,
+    );
+    expect(structuredDocumentLedger.rowCount).toBe(1);
+    await expect(client.query(guidedWorkflowSql)).resolves.toBeDefined();
+    const guidedWorkflowLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0009_local_pilot_asq3_guided_workflow.up.sql'`,
+    );
+    expect(guidedWorkflowLedger.rowCount).toBe(1);
+    await expect(client.query(asq3Sql)).resolves.toBeDefined();
+    const asq3Ledger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0008_local_pilot_asq3_reports.up.sql'`,
+    );
+    expect(asq3Ledger.rowCount).toBe(1);
+    await expect(client.query(rowLockSql)).resolves.toBeDefined();
+    const rowLockLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0007_local_pilot_conversation_row_lock_privilege.up.sql'`,
+    );
+    expect(rowLockLedger.rowCount).toBe(1);
+    await expect(client.query(lifecycleSql)).resolves.toBeDefined();
+    const lifecycleLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0006_local_pilot_child_profile_lifecycle.up.sql'`,
+    );
+    expect(lifecycleLedger.rowCount).toBe(1);
+    await expect(client.query(conversationSql)).resolves.toBeDefined();
+    const conversationLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0005_local_pilot_conversations.up.sql'`,
+    );
+    expect(conversationLedger.rowCount).toBe(1);
     await expect(client.query(profileSql)).resolves.toBeDefined();
     const profileLedger = await client.query(
       `DELETE FROM schema_migrations
@@ -898,7 +1113,7 @@ async function expectPurgedDownRefused(pilot: PilotHarness): Promise<void> {
   } finally {
     await client.end();
   }
-  expect(await observeState(pilot.migratorUrl, false)).toMatchObject({
+  expect(await observeState(pilot.migratorUrl, false, false)).toMatchObject({
     household_status: 'deleted',
     purge_count: 1,
     proof_count: 0,

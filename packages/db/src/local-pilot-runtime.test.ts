@@ -119,7 +119,9 @@ import {
   LocalPilotRuntimeDatabaseError,
   LocalPilotRuntimeAttestationError,
   NodeAes256GcmKeyringFieldProtector,
+  PgLocalPilotAsq3ReportRepository,
   PgLocalPilotChildProfileRepository,
+  PgLocalPilotHealthExamRepository,
   PgLocalPilotHouseholdDeletionRepository,
   PgLocalPilotTurnRepository,
 } from './index.js';
@@ -196,6 +198,8 @@ describe('exact local-pilot runtime database bundle', () => {
     expect(LocalPilotRuntimeDatabaseBundle.isRuntimeInstance(bundle)).toBe(true);
     expect(bundle.turns).toBeInstanceOf(PgLocalPilotTurnRepository);
     expect(bundle.childProfiles).toBeInstanceOf(PgLocalPilotChildProfileRepository);
+    expect(bundle.asq3Reports).toBeInstanceOf(PgLocalPilotAsq3ReportRepository);
+    expect(bundle.healthExams).toBeInstanceOf(PgLocalPilotHealthExamRepository);
     expect('deletions' in bundle).toBe(false);
     expect('pool' in bundle).toBe(false);
     expect('connect' in bundle).toBe(false);

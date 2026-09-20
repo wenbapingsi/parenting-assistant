@@ -406,7 +406,7 @@ function normalizeDeletionReceipt(value: unknown): LocalPilotDeletionWatermarkRe
 }
 
 function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations {
-  if (!Array.isArray(value) || !Object.isFrozen(value) || value.length !== 4) return fail();
+  if (!Array.isArray(value) || !Object.isFrozen(value) || value.length !== 10) return fail();
   for (const [index, candidate] of value.entries()) {
     if (!Object.isFrozen(candidate)) return fail();
     const migration = exactRecord(candidate, MIGRATION_KEYS);

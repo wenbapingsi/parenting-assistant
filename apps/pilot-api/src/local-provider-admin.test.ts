@@ -11,20 +11,26 @@ import {
   MINIMAX_CHAT_COMPLETIONS_ENDPOINT,
   OPENAI_SYNTHETIC_APPROVED_MODEL,
   ProviderOperationError,
+  type DocumentParsingRequest,
   type GenerationRequest,
 } from '@parenting-assistant/providers';
 
 import {
+  LOCAL_ALPHA_DOCLING_MODEL,
   LOCAL_ALPHA_PROVIDER_CATALOG,
   LOCAL_ALPHA_KIMI_MAX_OUTPUT_TOKENS,
   LOCAL_ALPHA_MINIMAX_MAX_OUTPUT_TOKENS,
   LOCAL_ALPHA_PROVIDER_REQUEST_TIMEOUT_MS,
+  LOCAL_ALPHA_QWEN_OCR_MODEL,
   LocalAlphaProviderAdmin,
   type ConfigureLocalAlphaProviderInput,
 } from './local-provider-admin.js';
 import {
+  LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+  LOCAL_ALPHA_DOCUMENT_PARSERS,
   LOCAL_ALPHA_GENERATION_PROVIDERS,
   openLocalAlphaProviderVault,
+  type LocalAlphaDocumentParser,
   type LocalAlphaGenerationProvider,
   type LocalAlphaProviderVault,
   type LocalAlphaProviderVaultReplacement,
@@ -65,6 +71,7 @@ describe('local Alpha provider administration', () => {
 
     expect(state).toMatchObject({
       selectedProvider: null,
+      selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
       canManage: false,
       persistence: 'local_private_file',
     });
@@ -86,6 +93,39 @@ describe('local Alpha provider administration', () => {
       true,
       true,
     ]);
+    expect(state.documentParsers).toEqual([
+      {
+        id: 'local_pipeline',
+        label: '本地 OCR + 语义理解',
+        selected: true,
+        available: true,
+        providerId: null,
+        model: null,
+        execution: 'local',
+        sourceLeavesDevice: false,
+      },
+      {
+        id: 'docling_local',
+        label: '本地 Docling 文档解析',
+        selected: false,
+        available: true,
+        providerId: 'docling',
+        model: LOCAL_ALPHA_DOCLING_MODEL,
+        execution: 'local',
+        sourceLeavesDevice: false,
+      },
+      {
+        id: 'qwen_ocr',
+        label: 'Qwen OCR 文档解析',
+        selected: false,
+        available: false,
+        providerId: 'qwen',
+        model: LOCAL_ALPHA_QWEN_OCR_MODEL,
+        execution: 'cloud',
+        sourceLeavesDevice: true,
+      },
+    ]);
+    expect(state.documentParsers.map(({ id }) => id)).toEqual(LOCAL_ALPHA_DOCUMENT_PARSERS);
     expect(JSON.stringify(state)).not.toContain('apiKey');
     expect(JSON.stringify(state)).not.toContain(API_KEY);
   });
@@ -123,6 +163,8 @@ describe('local Alpha provider administration', () => {
         return {
           version: 1,
           selectedProvider: replacement.selectedProvider,
+          selectedDocumentParser:
+            replacement.selectedDocumentParser ?? LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
           providers: {
             minimax: {
               apiKeyConfigured: true,
@@ -138,10 +180,20 @@ describe('local Alpha provider administration', () => {
       load() {
         throw new Error('No previous credentials');
       },
-      snapshot: () => ({ version: 1, selectedProvider: null, providers: {} }),
+      snapshot: () => ({
+        version: 1,
+        selectedProvider: null,
+        selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+        providers: {},
+      }),
       replace,
       dispose: vi.fn(),
-      toJSON: () => ({ version: 1, selectedProvider: null, providers: {} }),
+      toJSON: () => ({
+        version: 1,
+        selectedProvider: null,
+        selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+        providers: {},
+      }),
       toString: () => '[test vault]',
     };
     const admin = new LocalAlphaProviderAdmin(vault);
@@ -174,6 +226,40 @@ describe('local Alpha provider administration', () => {
       retryable: false,
     });
     expect(admin.publicState(true).selectedProvider).toBeNull();
+  });
+
+  it('rejects unknown or unavailable document parsers without changing selection', async () => {
+    const { admin } = await createAdmin();
+
+    await expect(
+      admin.selectDocumentParser('unknown' as LocalAlphaDocumentParser),
+    ).rejects.toMatchObject({
+      code: 'PROVIDER_CONFIGURATION_INVALID',
+      retryable: false,
+    });
+    await expect(admin.selectDocumentParser('qwen_ocr')).rejects.toMatchObject({
+      code: 'PROVIDER_CONFIGURATION_INVALID',
+      retryable: false,
+    });
+    expect(admin.publicState(true).selectedDocumentParser).toBe(
+      LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+    );
+  });
+
+  it('selects the credential-free local Docling parser independently', async () => {
+    const { admin, vault } = await createAdmin();
+
+    await admin.selectDocumentParser('docling_local');
+
+    expect(admin.publicState(true)).toMatchObject({
+      selectedProvider: null,
+      selectedDocumentParser: 'docling_local',
+    });
+    expect(vault.snapshot()).toMatchObject({
+      selectedProvider: null,
+      selectedDocumentParser: 'docling_local',
+    });
+    await expect(admin.bindSelectedDocumentParser()).resolves.toBeNull();
   });
 
   it.each(LOCAL_ALPHA_GENERATION_PROVIDERS)(
@@ -234,6 +320,97 @@ describe('local Alpha provider administration', () => {
     });
   });
 
+  it('selects Qwen OCR independently from the chat provider and preserves both choices', async () => {
+    const { admin, vault } = await createAdmin();
+    await admin.configure(configuration('qwen'));
+
+    expect(admin.publicState(true).documentParsers.find(({ id }) => id === 'qwen_ocr')).toEqual({
+      id: 'qwen_ocr',
+      label: 'Qwen OCR 文档解析',
+      selected: false,
+      available: true,
+      providerId: 'qwen',
+      model: LOCAL_ALPHA_QWEN_OCR_MODEL,
+      execution: 'cloud',
+      sourceLeavesDevice: true,
+    });
+
+    await admin.configure(configuration('minimax'));
+    await admin.select('minimax');
+    await admin.selectDocumentParser('qwen_ocr');
+
+    expect(admin.publicState(true)).toMatchObject({
+      selectedProvider: 'minimax',
+      selectedDocumentParser: 'qwen_ocr',
+    });
+    expect(vault.snapshot()).toMatchObject({
+      selectedProvider: 'minimax',
+      selectedDocumentParser: 'qwen_ocr',
+    });
+    expect(admin.publicState(true).providers.find(({ id }) => id === 'qwen')).toMatchObject({
+      configured: true,
+      selected: false,
+    });
+
+    await admin.configure({ ...configuration('qwen'), apiKey: 'rotated-qwen-key' });
+    expect(admin.publicState(true)).toMatchObject({
+      selectedProvider: 'minimax',
+      selectedDocumentParser: 'qwen_ocr',
+    });
+
+    await admin.selectDocumentParser('local_pipeline');
+    expect(admin.publicState(true)).toMatchObject({
+      selectedProvider: 'minimax',
+      selectedDocumentParser: 'local_pipeline',
+    });
+  });
+
+  it('keeps an in-flight Qwen document parse bound to one credential snapshot', async () => {
+    const { admin } = await createAdmin();
+    await admin.configure(configuration('qwen'));
+    await admin.selectDocumentParser('qwen_ocr');
+    const fetcher = vi.fn(async (input: string, init: RequestInit) => {
+      void input;
+      void init;
+      return await Promise.resolve(new Response(null, { status: 503 }));
+    });
+    vi.stubGlobal('fetch', fetcher);
+
+    const bound = await admin.bindSelectedDocumentParser();
+    if (bound === null) throw new Error('Expected a bound Qwen document parser');
+    await admin.configure({ ...configuration('qwen'), apiKey: 'rotated-qwen-parser-key' });
+    await admin.selectDocumentParser('local_pipeline');
+    const request: DocumentParsingRequest = {
+      source: {
+        kind: 'inline_image',
+        bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+        mimeType: 'image/jpeg',
+      },
+      documentTypes: [{ id: 'asq3_report', description: 'Synthetic ASQ-3 report' }],
+      fields: [
+        {
+          key: 'questionnaireIntervalMonths',
+          description: 'Synthetic printed questionnaire interval',
+          value: { type: 'integer', minimum: 2, maximum: 60 },
+        },
+      ],
+      classification: 'family_sensitive',
+      correlationId: 'local_provider_admin_qwen_parser_snapshot',
+      timeoutMs: 100,
+    };
+
+    await expect(bound.documentParser.parse(request)).rejects.toMatchObject({
+      code: 'PROVIDER_UPSTREAM_UNAVAILABLE',
+      retryable: true,
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      headers: { authorization: `Bearer ${API_KEY}` },
+    });
+    expect(JSON.stringify(fetcher.mock.calls[0])).not.toContain('rotated-qwen-parser-key');
+    expect(admin.publicState(true).selectedDocumentParser).toBe('local_pipeline');
+  });
+
   it('rejects generation without a selection before making an outbound request', async () => {
     const { admin } = await createAdmin();
     const fetcher = vi.fn(async () => new Response(null, { status: 500 }));
@@ -264,6 +441,57 @@ describe('local Alpha provider administration', () => {
 
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0]?.[0]).toBe(MINIMAX_CHAT_COMPLETIONS_ENDPOINT);
+  });
+
+  it('binds provider identity and generation to one immutable credential snapshot', async () => {
+    const { admin } = await createAdmin();
+    await admin.configure(configuration('minimax'));
+    await admin.configure(configuration('glm'));
+    await admin.select('minimax');
+
+    const bound = await admin.bindSelectedGenerationProvider();
+    expect(bound.binding).toMatchObject({
+      providerId: 'minimax',
+      model: LOCAL_ALPHA_PROVIDER_CATALOG.minimax.defaultModel,
+    });
+    expect(bound.binding.configurationId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+    );
+
+    await admin.select('glm');
+    const fetcher = vi.fn(async (input: string) => {
+      void input;
+      return new Response(null, { status: 503 });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    await expect(
+      bound.generationProvider.generateStructured(generationRequest),
+    ).rejects.toMatchObject({ code: 'PROVIDER_UPSTREAM_UNAVAILABLE' });
+    expect(fetcher.mock.calls[0]?.[0]).toBe(MINIMAX_CHAT_COMPLETIONS_ENDPOINT);
+  });
+
+  it('resolves a stored binding independently of selection and across key rotation', async () => {
+    const { admin } = await createAdmin();
+    await admin.configure(configuration('minimax'));
+    await admin.configure(configuration('glm'));
+    await admin.select('minimax');
+    const original = await admin.bindSelectedGenerationProvider();
+
+    await admin.select('glm');
+    const recovered = await admin.bindGenerationProvider(original.binding);
+    expect(recovered.binding).toEqual(original.binding);
+    expect(recovered.generationProvider.provider).toBe('minimax');
+
+    await admin.configure({ ...configuration('minimax'), apiKey: 'rotated-minimax-key' });
+    await expect(admin.bindGenerationProvider(original.binding)).resolves.toMatchObject({
+      binding: original.binding,
+      generationProvider: { provider: 'minimax' },
+    });
+    await admin.configure({ ...configuration('minimax'), retention: 'contractual' });
+    await expect(admin.bindGenerationProvider(original.binding)).rejects.toMatchObject({
+      code: 'PROVIDER_CONFIGURATION_INVALID',
+      retryable: false,
+    });
   });
 
   it('gives always-thinking Kimi a usable default output budget and bounded deadline', async () => {

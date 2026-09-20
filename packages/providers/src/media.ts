@@ -13,6 +13,9 @@ export const MAX_OCR_WORD_CHARACTERS = 10_000;
 export const MAX_OCR_POLYGON_POINTS = 16;
 export const MAX_OCR_COORDINATE_MAGNITUDE = 1_000_000;
 
+export const OCR_MIME_TYPES = ['image/jpeg', 'image/png', 'image/bmp', 'application/pdf'] as const;
+export type OcrMimeType = (typeof OCR_MIME_TYPES)[number];
+
 const correlationIdSchema = z
   .string()
   .min(1)
@@ -64,16 +67,18 @@ export interface SpeechProvider {
 export const ocrRequestSchema = mediaRequestBaseSchema
   .extend({
     image: z.instanceof(Uint8Array).refine((value) => value.byteLength > 0),
-    mimeType: z.enum(['image/jpeg', 'image/png', 'image/bmp']),
+    mimeType: z.enum(OCR_MIME_TYPES),
+    signal: z.instanceof(AbortSignal).optional(),
   })
   .strict();
 
 export type OcrRequest = Readonly<{
   image: Uint8Array;
-  mimeType: 'image/jpeg' | 'image/png' | 'image/bmp';
+  mimeType: OcrMimeType;
   classification: DataClassification;
   correlationId: string;
   timeoutMs: number;
+  signal?: AbortSignal;
 }>;
 
 export type OcrPoint = Readonly<{
@@ -85,6 +90,7 @@ export type OcrWord = Readonly<{
   text: string;
   confidence?: number;
   polygon: readonly OcrPoint[];
+  page?: number;
 }>;
 
 export type OcrResult = Readonly<{
@@ -93,9 +99,21 @@ export type OcrResult = Readonly<{
   metadata: ProviderMetadata;
 }>;
 
+export type OcrProviderCapabilities = Readonly<{
+  execution: 'local' | 'cloud';
+  supportedMimeTypes: readonly OcrMimeType[];
+  maxInputBytes: number;
+  maxPages: number;
+  pdfRasterDpi?: number;
+  coordinateSpace: 'normalized-top-left' | 'pixel-top-left';
+  requiresCredentials: boolean;
+  sourceLeavesDevice: boolean;
+}>;
+
 export interface OcrProvider {
   readonly provider: string;
   readonly approvedForSensitiveData: boolean;
+  readonly capabilities: OcrProviderCapabilities;
   recognize(request: OcrRequest): Promise<OcrResult>;
 }
 

@@ -7,7 +7,7 @@ import { LOCAL_REAL_TEXT_ALPHA_WEB_PATHS } from './browser-shell-boundary.js';
 const PUBLIC_ROOT = new URL('../public/real-text-alpha/', import.meta.url);
 const MAX_DOCUMENT_BYTES = 128 * 1_024;
 const MAX_STYLESHEET_BYTES = 256 * 1_024;
-const MAX_SCRIPT_BYTES = 256 * 1_024;
+const MAX_SCRIPT_BYTES = 384 * 1_024;
 
 type LoadedAsset = Readonly<{
   content: string;
@@ -51,5 +51,8 @@ async function loadAsset(
 }
 
 function sendAsset(reply: FastifyReply, asset: LoadedAsset): FastifyReply {
+  reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  reply.header('Pragma', 'no-cache');
+  reply.header('Expires', '0');
   return reply.type(asset.contentType).send(asset.content);
 }

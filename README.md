@@ -8,14 +8,100 @@
 最新的 product-first 切片已在 `packages/local-alpha-core` 接通“任意非医疗文字 → 本地安全检查 →
 获批 `family_sensitive` provider → 严格只读结构化输出 → PAF2 加密私有 turn”的组合级链路。
 现已提供 fresh-only 数据库初始化、`127.0.0.1:3444` 同源 HTTPS Web UI、本地身份快速登录、
-会话恢复，以及 OpenAI、MiniMax、Qwen、GLM、Kimi 的本地配置、合成连接测试与显式选择。两份单次
+成员私有持久对话恢复，以及 OpenAI、MiniMax、Qwen、GLM、Kimi 的本地配置、合成连接测试与显式
+选择。Web UI 会列出当前成员最近 20 个对话，并在刷新后恢复最新对话；每个新对话在首轮固定当时的
+provider/model，后续最多只把同一对话、同一绑定的 4 个既有 provider turn 作为上下文。两份单次
 proof 仍保留用于高级严格登录测试；快速模式不证明 proof 持有，只适用于受监督的可信单用户机器。
 最新切片还支持夫妻手工保存一个宝宝基本档案草稿，由妻子确认后把昵称、UTC 月龄、兴趣和作息备注
-用于后续新问题；出生日期和未确认草稿不会发送给模型。动态供应商模式暂不发送旧 turn 上下文，避免
-切换后把历史文字隐式交给另一家。PDF、图片、OCR 和批量上传仍未接入。可执行步骤见
-[本地真实文字 Alpha 手册](docs/runbooks/local-real-text-alpha.md)；完整范围与仍未实现的保留、同意撤回、
-删除和 readiness 任务见 [`build-local-real-text-alpha`](openspec/changes/build-local-real-text-alpha/)，宝宝
-档案切片见 [`add-local-child-profile-alpha`](openspec/changes/add-local-child-profile-alpha/)。
+用于后续新问题；出生日期和未确认草稿不会发送给模型。夫妻可放弃待确认草稿，妻子可停用当前资料；
+页面显示最近 10 个版本的确认和退役状态；更早版本仍加密保留到家庭整体清除。每条工作区回答还会
+明确显示本次生成适配器输入是否记录了结构化宝宝资料版本，资料更新不会改写旧回答的来源。回复的
+原始来源与幂等重放状态分别展示，普通
+对话支持固定赞踩原因、撤回反馈和单对话活动数据库行删除；旧 turn 只会成为来源未知、可查看/删除但
+不可继续的 legacy singleton。宝宝资料区还提供独立的 ASQ-3 评测页签：每次评测可附带一份不超过
+8 MiB 的 PDF、JPG 或 PNG 原件，支持本地预览、草稿修订，以及用户明确点击后由 macOS Vision 给出
+OCR 文字，再由当前已选择并批准的生成模型判断 `ASQ-3 / 未知`、匹配非标准评估项名称并给出临时字段
+建议。为保留表格行列关系，还可独立选择本机 Docling，把 PDF/JPG/PNG 规范化为含版面与表格的
+`RawDocument v1` 后进入同一套规则/语义预填；原件不离开本机，解析失败只回退基础本地 OCR。也可复用
+已配置批准的 Qwen 条目，在独立选择文档解析器并逐次
+同意原件外发后交给固定的 Qwen3.5-OCR；其选择不跟随聊天模型，失败时只回退本机几何感知 OCR，不会改投另一家
+云服务或自动调用聊天模型。代码注册表只会把已验证的 `asq3_report` 路由到既有 ASQ-3 草稿表单；模型不能写数据库，夫妻仍
+须对照原件核对阶段、日期、五领域分数和报告区间，识别不会自动保存、评分或确认。
+妻子确认后，报告进入按评测日期排列的阶段 × 五领域成长矩阵。同一阶段复测保留为独立报告。新对话
+还可绑定一份当前已确认报告，并只把阶段、日期和五领域核对结果带入所选模型的生成请求；原件、文件名、备注
+和 OCR 证据不会进入后续对话上下文。智能预填是另一次明确请求：本地 OCR 不外发原件，但其有界识别
+文字会在逐次同意后发送给当前所选云模型。OCR 可在启动时显式切换到独立批准的阿里云图片模式；
+Qwen 文档解析可接收不超过 7 MiB 的单张图片或不超过 8 MiB 的 PDF；PDF 原始字节通过固定名
+`asq3-report.pdf` 的 Responses `input_file.file_data` 直接发送，不发送用户文件名，也不创建 OSS/公网
+临时文件。原件外发、OCR 文字
+外发和聊天分别是独立授权边界；任何路径都不会跨云供应商自动回退。
+
+宝宝资料区新增独立“健康体检”页签和 `child-health-exam/v1` Business Schema，可把一份不超过
+8 MiB 的 PDF/JPG/PNG 经本机 Docling 或本机 OCR 识别为体检日期、月龄、身高/身长、体重、头围、
+出牙数、原报告结论和复查日期。字段别名、类型、单位与范围属于版本化 schema；当前所选模型只会在
+逐次同意后接收有界识别文字，帮助匹配未登记的近义名称。识别仍只预填空字段，不会自动保存；夫妻
+对照原件并勾选核对后，可把原件和结构化字段加密保存为草稿、继续修订或放弃，妻子可确认或停用。
+页面保留历史并按体检日期展示已确认测量值。每次新模型请求还会读取最近一份当前已确认记录，但只
+发送体检日期、月龄、身高、体重及可选头围/出牙数；原件、文件名、报告结论、复查日期、草稿和停用
+记录不会进入该上下文。当前已知阻断是“发育情况”等表达尚可能被关键词安全规则误分为非健康问题，
+同时体检最小投影还没有 turn 级版本徽标；修复前不得把这类模型解释当作健康建议或产品验收结果。
+基础资料文件、通用资料收件箱和批量上传仍未接入。可执行步骤见
+[本地真实文字 Alpha 手册](docs/runbooks/local-real-text-alpha.md)；持久对话边界见
+[`add-local-alpha-conversation-workspace`](openspec/changes/add-local-alpha-conversation-workspace/)，完整范围与
+仍未实现的自动保留、同意撤回、家庭级 purge 和 readiness 任务见
+[`build-local-real-text-alpha`](openspec/changes/build-local-real-text-alpha/)，宝宝档案切片见
+[`add-local-child-profile-alpha`](openspec/changes/add-local-child-profile-alpha/)，资料生命周期与逐轮版本
+来源见 [`add-local-alpha-child-profile-lifecycle`](openspec/changes/add-local-alpha-child-profile-lifecycle/)。
+ASQ-3 草稿修订、预览、OCR 与单报告对话的边界见
+[`extend-local-alpha-asq3-guided-workflow`](openspec/changes/extend-local-alpha-asq3-guided-workflow/) 和
+[`local-alpha-ocr-selection`](docs/adr/local-alpha-ocr-selection.md)；OCR 后的资料分类、模糊字段匹配和
+代码路由见 [`add-local-alpha-semantic-document-prefill`](openspec/changes/add-local-alpha-semantic-document-prefill/)
+及 [`local-alpha-semantic-document-prefill`](docs/adr/local-alpha-semantic-document-prefill.md)。独立的
+Qwen3.5-OCR 原图解析与本机表格行重建见
+[`add-local-alpha-qwen-document-parser`](openspec/changes/add-local-alpha-qwen-document-parser/) 和
+[`local-alpha-qwen-document-parser`](docs/adr/local-alpha-qwen-document-parser.md)。这条 Qwen 文档路径
+采用可读的业务语义 KIE 字段、逐字段校验与 90 秒解析超时；单个无效字段不会再使其他有效建议整体
+作废，云端回退时页面只显示固定安全原因。除 injected transport 合同证据外，2026-09-10 已用非
+个人合成/官方公开材料完成一次公共 endpoint canary，确认 Key、请求 envelope 与语义字段提取互操作；
+2026-09-11 又以无个人信息合成 PDF 验证 `file_data` 加 KIE 请求返回 HTTP 200；完整应用桥接识别为
+`asq3_report` 并产生 12/12 候选：20 月、2026-09-10、`60/50/50/40/40` 和五个明确的
+`Above Cutoff -> on_schedule` 结果，PDF evidence page 全为 `null`。当 score 为空而同领域 result 为
+`60 Above Cutoff`，或反向出现组合值时，只有同一 raw 恰有一个数字和一个明确区间才会同时恢复两项，
+完整 raw 保留为 provider-attested evidence；多数字、无区间或冲突区间拒绝，也不会按阈值推算区间。
+真实扫描版式的兼容回归还允许有界 Responses `processed_text` 作为辅助任务文本加入供应商自证语料；它
+可能只是 fenced KIE JSON，不保证全文 OCR。实际中文 KIE 字段说明要求数字只含数字、结果不带分数、
+缺失返回 `null`，并兼容跨行/全角连字符标题而不依赖 provider 自报类型。标题/类型都不可用时，必须同时有
+月龄或日期锚点之一，以及至少三个不同能区的可靠 score evidence 才能作 ASQ-3 强结构兜底；普通体检、
+弱结构或异常 evidence 仍为 `unknown`。这些结果只预填空字段，不会自动保存。
+官方只示例 PDF `file_url`，当前参考未列 PDF `file_data`，也没有给出这一 KIE 组合的完整示例，因此它只是可能随上游变化而失效的 Alpha
+互操作证据。两次 canary 都没有发送用户报告，也不是生产批准。
+
+provider-neutral `RawDocument v1` 与本地 `docling-serve` adapter 现在已接入受监督 Alpha 的 ASQ-3
+预填路由：丈夫/admin 可在表单中选择 `docling_local`；一次明确识别把 PDF/JPG/PNG 交给固定
+`127.0.0.1:5002` sidecar，随后由 app-internal 瞬态 bridge 把有序文字/表格 evidence 投影到既有
+ASQ mapper，并可在逐次同意识别文字外发后由当前所选模型做近义字段匹配。预填仍只覆盖空字段，
+不会自动保存；Docling 不可用、超时或输出无效时仅回退一次基础本地 OCR，不会把原件改发 Qwen 或
+另一家云服务。sidecar 使用固定 Docling Serve CPU `v1.32.0` 镜像 digest、loopback 发布、专用 bridge、
+只读/tmpfs 和无产品凭证的独立 Compose；`alpha:docling:up` 会在启动后强制运行内存合成 PNG canary。
+2026-09-11 已在真实 pinned sidecar 上通过该非个人 canary：provider version `1.10.0`，2590-byte PNG
+得到 1 页、3 个 element/文字 element、48 个字符和 0 个表格；未记录识别正文。该证据只证明最小 live
+互操作，不代表真实报告提取质量。Docling 只是 supervised local Alpha 的显式 OCR 例外，默认和生产
+composition 继续禁止。独立 `child-health-exam/v1` 已从临时预览扩展到人工核对后的加密草稿、妻子
+确认/停用、历史、测量比较和最近已确认记录的最小回答投影；OCR/模型本身仍无写权限，也未形成通用
+资料管线。基础与产品接线边界见
+[`add-local-alpha-docling-raw-document`](openspec/changes/add-local-alpha-docling-raw-document/) 和
+[`enable-local-alpha-docling-document-flow`](openspec/changes/enable-local-alpha-docling-document-flow/)，
+[`add-local-alpha-health-exam-schema-preview`](openspec/changes/add-local-alpha-health-exam-schema-preview/)，
+[`add-local-alpha-health-exam-lifecycle`](openspec/changes/add-local-alpha-health-exam-lifecycle/)，
+以及 [`local-alpha-docling-raw-document`](docs/adr/local-alpha-docling-raw-document.md) 和
+[`local-alpha-docling-document-flow`](docs/adr/local-alpha-docling-document-flow.md)。
+
+本地运行基线现在保留前台 `alpha:web`，并增加后台
+`alpha:web:up/status/restart/stop/logs`。未显式设置 secret root 时会使用已经 bootstrap 的约定路径
+`~/.parenting-assistant-alpha-private/alpha-secrets`，但启动前仍执行完整 bundle/权限/数据库契约校验。
+PID 与 silent log 只写入 bundle 同级的私有 `.runtime` 目录；非受管 3444 进程或 PID 身份冲突不会被
+自动终止。需求与边界见
+[`stabilize-local-alpha-operator-baseline`](openspec/changes/stabilize-local-alpha-operator-baseline/)。
 
 ## 权威来源
 
@@ -23,6 +109,8 @@ proof 仍保留用于高级严格登录测试；快速模式不证明 proof 持�
 
 1. [`openspec/changes/build-family-parenting-agent-mvp`](openspec/changes/build-family-parenting-agent-mvp/) 中的 proposal、design、specs 和 tasks。
 2. [`docs/`](docs/) 中已接受的 ADR、发布门槛、数据保留草案、provider 矩阵、路线图和[实现追踪表](docs/implementation-traceability.md)。
+
+每个功能修改必须在同一次交付中同步维护产品架构（路线图或 ADR）、需求与实现追踪、对应 OpenSpec proposal/design/spec/tasks，以及受影响的运行手册、provider 矩阵或数据策略；这些文档和严格校验未同步完成时，功能不得标记为完成。
 
 `openspec/changes/build-family-parenting-agent-mvp/tasks.md` 是任务追踪来源；只有对应代码、测试和门槛证据齐全后，任务才可视为完成。
 
@@ -53,7 +141,7 @@ P1.5 新增一个可保留卷的本地合成开发栈：受 checksum 与 session
 
 第一阶段生产加固基础新增 `PAF2` 版本化字段 keyring、production-only keyring 配置门槛、transaction-local household scope 和数据库运行角色 baseline preflight。当前第二阶段 expand checkpoint 又以 `0010` 验证两个历史消息/成员复合外键，并为 22 张 tenant 表和 3 张 service/global 表安装 30 条固定 duty、默认拒绝的 RLS policy；已知 household 的消费、失败、治理、入站、确定性回复和 bound delivery 路径也开始在 tenant SQL 前建立 transaction-local scope。`0010` **没有启用/强制 RLS，也没有创建角色或授权**，所以这些 policy 当前不产生隔离效果。外部 role bootstrap、精确 grants、role-separated pools、受限全局 locator/service worker procedure、剩余 repository 迁移、最终 enforce migration、managed KMS、旧密文重加密、fingerprint migration 与真实 non-owner 角色负向测试都仍未完成，因此默认/生产入口继续禁止真实数据。这不是独立 Alpha 数据库的 RLS 状态。
 
-历史 `PA_LOCAL_REAL_TEXT_PILOT` 是独立的 fail-closed 规划 profile，仍只能运行 preflight，不会开启任何数据入口。它建立的 standalone database contract 现由 exact ordered `0001_local_pilot_rls_contract` + `0002_local_pilot_deletion_stop_use` + `0003_local_pilot_purge_restore` + `0004_local_pilot_child_profiles` 组成：households、members、login proofs、member-private turns、encrypted child-profile revisions、immutable minimal deletion receipts 与 purge receipts 加 migration ledger，全表 `ENABLE/FORCE RLS`，exact attestation 固定全部 policy/function matrix，以及 migrator/issuer/maintenance/runtime 四套分离 direct 凭据。proof 只保存 keyed JTI fingerprint 与 public claims，并在 household→member authority 锁内保证并发单胜和跨重启防重放。七文件 bundle 包含与 proof/session/PAF2 字节独立的 request-ID key；exact runtime DB bundle 将 canonical DSN 绑定 runtime role 与 host/explicit-port/database，固定 `ssl:false`、session/pool bounds、startup role/catalog attestation 与 one-shot destroy，proof consumption、turns 与 stop-use 只能来自同一 bundle。独立的 `PA_LOCAL_REAL_TEXT_ALPHA` 现在复用该数据库/认证基础，并增加了可执行的 fresh bootstrap、HTTPS launcher 和交互 CLI。历史六个固定 loopback PostgreSQL 17 live 文件通过 18/18，其中原 route→PostgreSQL exact live 文件通过 2/2；删除增强后的七文件 live matrix 另通过 20/20。
+历史 `PA_LOCAL_REAL_TEXT_PILOT` 是独立的 fail-closed 规划 profile，仍只能运行 preflight，不会开启任何数据入口。它建立的 standalone database contract 现由 exact ordered `0001_local_pilot_rls_contract` + `0002_local_pilot_deletion_stop_use` + `0003_local_pilot_purge_restore` + `0004_local_pilot_child_profiles` + `0005_local_pilot_conversations` + `0006_local_pilot_child_profile_lifecycle` + `0007_local_pilot_conversation_row_lock_privilege` + `0008_local_pilot_asq3_reports` + `0009_local_pilot_asq3_guided_workflow` + `0010_local_pilot_structured_document_kinds` 组成：households、members、login proofs、member-private conversations/turns、encrypted child-profile revisions、encrypted ASQ-3/health-exam reports and sources、immutable minimal deletion receipts 与 purge receipts 加 migration ledger，全表 `ENABLE/FORCE RLS`，exact attestation 固定全部 policy/function matrix，以及 migrator/issuer/maintenance/runtime 四套分离 direct 凭据。`0010` 以不可变 `document_type/schema_id` 隔离两种逻辑文档，并扩展 purge/离线证据；Alpha 暂时复用物理表 `local_pilot_asq3_reports`，这是待后续迁移的命名债务，不是对外业务模型。standalone `pilot-migrations/0007` 只补充 conversation 锁定读取所需的最小 ID 列权限和拒绝实际写入的 RLS policy，不是主应用 `migrations/0007`；`0009` 只为 draft→draft 的 ASQ-3 修订增加最小列权限和精确 RLS policy。proof 只保存 keyed JTI fingerprint 与 public claims，并在 household→member authority 锁内保证并发单胜和跨重启防重放。七文件 bundle 包含与 proof/session/PAF2 字节独立的 request-ID key；exact runtime DB bundle 将 canonical DSN 绑定 runtime role 与 host/explicit-port/database，固定 `ssl:false`、session/pool bounds、startup role/catalog attestation 与 one-shot destroy，proof consumption、turns 与 stop-use 只能来自同一 bundle。独立的 `PA_LOCAL_REAL_TEXT_ALPHA` 现在复用该数据库/认证基础，并增加了可执行的 fresh bootstrap、HTTPS launcher 和交互 CLI。历史六个固定 loopback PostgreSQL 17 live 文件通过 18/18，其中原 route→PostgreSQL exact live 文件通过 2/2；删除增强后的七文件 live matrix 另通过 20/20。这里列出的历史 live 数字早于 `0005`，不能作为本阶段真实浏览器 smoke 或新 migration live 验证证据。
 
 本阶段在该未监听 factory 之外新增了一个**只允许固定公开合成语料**的本地 HTTPS candidate。它以参数为零、坐标全部 code-owned 的 `synthetic-https-index` 启动 TLS 1.3 Fastify listener；Host/Origin/Fetch Metadata、`__Host-` session、CSRF、idempotency、两个固定 synthetic principal、唯一 corpus 和固定本地回复均 fail closed。非 allowlist body 会先被 Fastify 有界接收/解析，再在 session、request-ID、reply policy、字段保护和 PostgreSQL 之前拒绝；不得声称进程从未收到这些字节。固定 HTTPS 路由现还包含 `POST /pilot/v1/household/deletion-requests`：由 PostgreSQL 以成员关系权威判定丈夫权限，成功时在同一事务将 household 设为 `deleting`/`stop_use_epoch=1`、撤销夫妻两个 member，并写入不可变、无正文的最小回执。该 authority fence 使未使用 proof、旧 session 和旧 turn 读写都失效；同一 principal-bound request ID 可在 API 重启后持久重放同一回执。
 
@@ -85,7 +173,7 @@ P1 当前已有以下可独立测试、尚未完成生产接线的基础切片�
 - `@parenting-assistant/worker` 还提供未组合的 fixed-fixture generation scheduler/handler：事务内只创建 run/outbox，事务外调用 provider，生成后重跑本地 safety 与 post-validator，再于事务内原子落回复和 receipt。
 - `@parenting-assistant/worker` 的独立 OpenAI cloud-smoke runner 只用于受保护 GitHub Environment 的单请求 campaign；它不复用 `0011` 数据库状态、不接受自由输入，并只输出正文-free digest/usage/safety evidence。首次 live green 仍待取得。
 - API 已对 production webhook 和 household governance 路由实施静态配置、durability 与有界 runtime dependency gate；治理路由要求显式 PostgreSQL durability，并在数据库或字段保护探测失败时于业务服务之前返回固定 503。API webhook/readiness 不把 Redis 作为请求路径依赖；异步发布与消费由 worker 负责。
-- `SpeechProvider`、`OcrProvider` 及阿里云 NLS/OCR 候选适配器已经实现 fail-closed、超时、严格输出解析和净化错误测试；测试全部使用 injected transport/client，没有真实凭证、live 云调用或真实家庭数据审批，API/worker 也尚未组合这些适配器。
+- `SpeechProvider`、`OcrProvider` 及阿里云 NLS/OCR 候选适配器已经实现 fail-closed、超时、严格输出解析和净化错误测试；本地 Alpha 已组合默认的 macOS Vision 图片/PDF OCR，并保留显式选择、逐次同意的阿里云图片 OCR。测试没有真实云凭证、live 云调用或云端家庭数据审批，默认/生产 API 与 worker 仍未组合媒体能力。
 - `OpenAIResponsesGenerationProvider` 候选 adapter 仅对代码固定 snapshot 和 synthetic classification 开放；测试使用 injected fetch 验证 strict schema、超时/取消、大小限制和净化错误，不是真实 OpenAI 或数据驻留验证。
 - 本地 compose 声明 PostgreSQL/pgvector、Redis 和私有 S3-compatible object storage，`packages/testkit` 提供语音关键数字、合成报告、知识冲突和多成员私聊语料；这些仅是合成本地开发资产，不是基础设施联通或恢复演练证据。
 
@@ -121,7 +209,7 @@ packages/
   channels/         共享 schema 运行时入口、Mock WeChat、入站 store、出站 ledger
   agent/            受控编排与离线可信文字运行时
   local-alpha-core/ 显式 Alpha 的任意文字 safety/provider/加密持久编排
-  providers/        生成/ASR/OCR provider 端口、mock、OpenAI Responses 合成候选、阿里云候选与 fail-closed 策略
+  providers/        生成/ASR/OCR/文档解析、RawDocument/Docling 端口、mock、云候选与 fail-closed 策略
   config/           类型化配置、功能开关与静态 readiness
   db/               PostgreSQL 治理/入站、字段保护、outbox/recovery/repair、持久回复/发送、generation 状态与 webhook 安全聚合
   queue/            BullMQ ID-only 对话/发送/generation 队列、retained 状态、审计 repair 和 PostgreSQL 事务消费组合
@@ -179,16 +267,57 @@ npm run local:smoke
 持久 Web UI，也不接受自由 smoke 文本；不要把它与上面的内存体验台或 production 部署混为一谈。
 完整操作、安全边界和故障处置见[本地持久合成开发栈手册](docs/runbooks/local-durable-development.md)。
 
-需要进行本机受监督的真实文字测试时，先执行独立的 `alpha:bootstrap`，再用
-`alpha:doctor` → `alpha:web` 预检并启动浏览器入口；`alpha:ask` 只作为备用 CLI。它使用独立的
+需要进行本机受监督的真实文字测试时，先执行独立的 `alpha:bootstrap`。首次或故障诊断可用
+`alpha:doctor` → `alpha:web` 前台启动；日常使用推荐 `alpha:web:up`，并通过
+`alpha:web:status/restart/stop/logs` 管理后台进程。未设置
+`PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT` 时会采用约定私有路径
+`~/.parenting-assistant-alpha-private/alpha-secrets`；显式设置仍可覆盖且必须通过同一精确校验。
+`alpha:ask` 只作为备用 CLI。它使用独立的
 `parenting_alpha_v1` 空数据库，不会读写开发用
 `parenting` 数据库。`alpha:web` 不再要求启动前设置模型 API Key；打开固定 loopback 页面后可直接
 选择丈夫/admin 或妻子身份，丈夫账号可保存、测试并选择 OpenAI、MiniMax、Qwen、GLM 或 Kimi，妻子
-账号可查看非秘密状态。夫妻都可手工保存宝宝基本档案草稿，妻子确认后才会用于后续回答；该入口不
-支持 PDF、图片或 OCR 上传。快速登录只是本机产品测试便利入口，任何能访问本机服务的人或进程都可能选择
-丈夫/admin；它不是生产认证。发送真实文字前仍必须完成参与者同意和所选 provider 处理许可确认。
+账号可查看非秘密状态。夫妻都可手工保存或放弃宝宝基本档案草稿，妻子确认后才会用于后续回答，也可
+停用当前确认版本；页面提供最近 10 个版本和“准备资料测试”入口。该入口会准备全新对话，避免把旧
+对话正文误认为当前结构化资料；“基础资料”页签不支持 PDF、图片或 OCR。独立的“ASQ-3 评测”页签
+是当前唯一可持久化文件类型：每份报告可保存一份 PDF、JPG 或 PNG 原件和人工核对的结构化结果，支持预览、
+草稿原位修订、默认本地 OCR 加所选模型的语义分类/字段匹配、同阶段复测、妻子确认/停用、原件下载和
+已确认报告成长矩阵；
+本地 Alpha 每个家庭最多保留 256 份报告（包括已放弃或停用的历史）。OCR 不自动保存、判断报告区间
+或确认；语义模型也只返回建议，代码只允许路由到既有 ASQ-3 草稿表单。选择基础本地 OCR 或
+`docling_local` 时原件仍留在本机；Docling 会先保留版面/表格证据，失败时回退基础本地 OCR。
+但点击智能识别并逐次同意后，有界 OCR 文字会发送给当前所选云模型；云 OCR 必须另行选择/批准且只接受
+图片。也可复用已批准的 Qwen 配置、独立选择 `qwen_ocr`，在每次原件外发确认后让 Qwen3.5-OCR
+直接解析一张不超过产品保守 7 MiB 上限的 JPG/PNG，或一份不超过现有 8 MiB 报告上限的 PDF；失败请求只回退本机 OCR/手工录入，不会
+调用第二家云供应商或自动调用聊天模型。ASQ-3 的持久解析方式选择器位于表单内、紧邻 OCR 辅助卡片之前：
+丈夫/admin 可在基础本地 OCR、本地 Docling 和 Qwen 之间切换，妻子只读查看；三个选项始终可见，
+不可用的解析方式会显示原因。切换解析器
+或保存 Qwen 配置本身不会开始 OCR、上传原件或自动选中 Qwen。Qwen KIE 会按稳定语义字段逐项
+规范化和校验，缺失/额外/坏字段不会拖垮其他候选；失败回退时仅显示认证、限流、超时、结构无效等
+白名单原因，所有候选仍需对照原件核对且不会自动保存。当前 Web UI 会恢复当前成员最近
+20 个持久对话。另一个“健康体检”页签允许用本机 Docling 或本机 OCR 对受限 PDF/JPG/PNG 做
+`child-health-exam/v1` 识别；可逐次同意当前模型对有界文字做近义匹配，但原件不发给聊天模型。
+它只预填当前页面空字段；人工核对后可加密保存草稿、修订或放弃，由妻子确认/停用，并显示历史和
+已确认测量表。最新已确认记录的最小测量投影会进入新请求，但当前尚无 turn 级体检版本展示，且
+“发育情况”等表达存在健康意图漏判阻断，修复前只允许验证资料流转，不得把模型解释作为健康结论。
+新对话可固定零或一份已确认
+ASQ-3 报告，首轮固定
+provider/model，后续不会因后台选择变化而改用另一家，只会发送最多 4 个同对话、同绑定的既有
+provider turn。每条回答显示本轮是否向 provider 提供了宝宝资料及其版本。页面还支持固定赞踩反馈与
+撤回，以及只删除当前成员的一整个对话。快速登录只是本机
+产品测试便利入口，任何能访问本机服务的人或进程都可能选择丈夫/admin；它不是生产认证。发送真实
+文字前仍必须完成参与者同意和所选 provider 对当前问题、已确认宝宝资料、明确绑定的 ASQ-3 最小投影及该有界历史上下文的处理许可
+确认。
 具体环境值、命令、快速登录边界与一次性 proof 高级入口见
 [本地真实文字 Alpha 手册](docs/runbooks/local-real-text-alpha.md)。
+
+测试本地 Docling 前先启动 Docker Desktop，再运行 `npm run alpha:docling:up`。它只操作仓库固定的
+`parenting-assistant-local-docling-v1` Compose，等待 `/ready` 后还必须通过内存生成的非个人 PNG
+转换，才会输出无正文的结构数量并报告启动成功。2026-09-11 的实际 pinned run 已得到
+`providerVersion=1.10.0`、2590-byte PNG、1 页/3 elements/3 text elements/48 chars/0 tables。保持
+sidecar 运行后再启动 `alpha:web`，由丈夫/admin
+在 ASQ-3 表单选择“本地 Docling（PDF/图片，实验）”并点击“应用解析方式”。`doctor` 只探活，`canary`
+可重复合成转换，`down` 停止 sidecar。上述 canary 只证明该固定版本和最小合成输入的 live 互操作；
+真实 ASQ 报告尚未走查，即使后续成功，也不代表体检报告支持、生产 OCR 批准或代表性准确率。
 
 P1.3/P1.4 持久合成验收不是浏览器体验入口。它要求先构建，再由 live test 自动创建隔离 schema/queue namespace、运行 API-only ACK 场景或启动 API/worker/sink、执行 `SIGKILL`/重启、检查安全聚合、p95、`send_uncertain` 和清理；不要手工把 persistent synthetic 入口接到现有数据。完整命令与证据口径见[验收手册](docs/runbooks/persistent-synthetic-http-restart.md)。
 
@@ -209,6 +338,7 @@ npm run check
 
 ```bash
 npm run check:repository
+npm run check:docling
 npm run typecheck
 npm run lint
 npm test
@@ -226,14 +356,19 @@ npm run golden:report --workspace @parenting-assistant/safety
 ## 默认关闭的高风险能力
 
 以下能力在默认/生产 composition 中保持关闭；受监督的本地 Alpha 只例外开放手册所述的
-任意非医疗文字生成：
+任意非医疗文字生成，以及 ASQ-3 专用 OCR/语义/独立文档解析辅助预填与健康体检临时预览。本地
+Docling 只在 exact loopback Alpha 的 ASQ-3 和健康体检预览路由中显式可选，不进入默认/生产或通用
+资料流程：
 
 - 真实微信外发
 - 任意输入或真实家庭数据的大模型生成
 - 确定性安全分流和边界提示之外的普通健康回答
 - 主动消息与提醒
 - 语音和 ASR
-- OCR
+- 通用 OCR/资料入库（本地 Alpha 仅开放 ASQ-3 与 `child-health-exam/v1` 的显式识别和人工核对后保存；默认 OCR 在本机；语义匹配可逐次同意发送
+  有界 OCR 文字；独立选择的 Qwen3.5-OCR 只在逐次同意后接收一张受限 JPG/PNG 或 PDF 原件；
+  Docling 可在本机把受限 PDF/JPG/PNG 转为 RawDocument 并辅助两种已注册 schema 的预填，但不表示
+  通用资料或体检报告入库已开放）
 - 权威网络检索
 
 不得通过修改环境默认值、伪造 verification 状态或使用非官方个人微信自动化来绕过门槛。具体规则见 [`docs/release-gates.md`](docs/release-gates.md)。
@@ -244,7 +379,7 @@ npm run golden:report --workspace @parenting-assistant/safety
 独立本地 Alpha 不关闭这些生产门槛，只能在它自身手册的参与者同意和 provider 复核边界内运行。
 
 1. **真实微信**：确认官方账号/应用类型、权限、签名/加密、回复窗口、媒体限制和回执，并完成官方合成 smoke test。
-2. **外部供应商**：OpenAI Responses 与阿里云 NLS/OCR 候选代码已通过 injected transport 测试，但仍须为生成、Embedding、ASR、OCR 和网络检索批准真实部署区域、数据保留、超时与失败行为；当前 OpenAI 的 `openai-default/provider_default` 仅是 synthetic-only 代码 attestation。隔离的 OpenAI live-key profile 当前被缺失的 private-repository GitHub 保护控制阻断；必须保持 private，通过 Enterprise Cloud 完整保护或另行评审的外部批准机制后才可运行。它不是默认 composition 或真实数据审批，不得直接给现有产品路径填入真实密钥或家庭数据。
+2. **外部供应商**：OpenAI Responses 与阿里云 NLS/OCR/Qwen 文档解析候选代码使用 injected transport 测试，但仍须为生成、Embedding、ASR、OCR、文档解析和网络检索批准真实部署区域、数据保留、超时与失败行为；当前 OpenAI 的 `openai-default/provider_default` 仅是 synthetic-only 代码 attestation。隔离的 OpenAI live-key profile 当前被缺失的 private-repository GitHub 保护控制阻断；必须保持 private，通过 Enterprise Cloud 完整保护或另行评审的外部批准机制后才可运行。它不是默认 composition 或真实数据审批，不得直接给现有产品路径填入真实密钥或家庭数据。
 3. **家庭保留策略**：家庭确认各类数据的保留时间、删除期限、备份轮转和导出范围。
 4. **儿科安全审核**：指定合格审核人，建立黄金用例和发布阈值，所有紧急与禁止药量场景通过。
 5. **生产数据与异步链路**：在 `0010` inactive policy matrix 之上完成 RLS `ENABLE/FORCE`、grants、外部角色 bootstrap 与 role-separated pools，把剩余 repositories 迁移到 scoped transaction，并为全局 locator/service-wide worker 建立最小投影 capability；接入 managed KMS 并完成重加密/fingerprint migration，建立默认 production composition，并通过真实 non-owner 跨家庭、PostgreSQL/Redis 重启、网络分区、发送结果不确定与 operator repair 演练。

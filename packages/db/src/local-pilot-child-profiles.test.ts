@@ -127,6 +127,135 @@ describe('PgLocalPilotChildProfileRepository', () => {
     const second = await harness.repository.confirmDraft({ principal: WIFE, expectedVersion: 2 });
     expect(second.confirmed?.profile.nickname).toBe('豆豆');
     expect(harness.database.rows.map(({ status }) => status)).toEqual(['superseded', 'confirmed']);
+    expect(second.history).toMatchObject([
+      { version: 2, status: 'confirmed' },
+      {
+        version: 1,
+        status: 'superseded',
+        retirementReason: 'replaced_confirmed',
+      },
+    ]);
+    expect(second.history[1]?.confirmedAt).toBe(first.confirmed?.confirmedAt);
+  });
+
+  it('discards a draft with global high-water CAS and continues version allocation monotonically', async () => {
+    const harness = repositoryHarness();
+    await harness.repository.saveDraft({
+      principal: HUSBAND,
+      expectedVersion: 0,
+      profile: PROFILE,
+    });
+
+    const discarded = await harness.repository.discardDraft({
+      principal: WIFE,
+      expectedVersion: 1,
+    });
+    expect(discarded).toMatchObject({
+      version: 1,
+      history: [{ version: 1, status: 'superseded', retirementReason: 'discarded_draft' }],
+    });
+    expect(discarded).not.toHaveProperty('draft');
+    await expect(
+      harness.repository.discardDraft({ principal: HUSBAND, expectedVersion: 1 }),
+    ).resolves.toEqual(discarded);
+
+    const next = await harness.repository.saveDraft({
+      principal: HUSBAND,
+      expectedVersion: 1,
+      profile: { ...PROFILE, nickname: '豆豆' },
+    });
+    expect(next).toMatchObject({ version: 2, draft: { version: 2 } });
+  });
+
+  it('deactivates the exact confirmed revision while preserving a newer draft and retries precisely', async () => {
+    const harness = repositoryHarness();
+    await harness.repository.saveDraft({
+      principal: HUSBAND,
+      expectedVersion: 0,
+      profile: PROFILE,
+    });
+    await harness.repository.confirmDraft({ principal: WIFE, expectedVersion: 1 });
+    await harness.repository.saveDraft({
+      principal: HUSBAND,
+      expectedVersion: 1,
+      profile: { ...PROFILE, nickname: '豆豆' },
+    });
+
+    await expect(
+      harness.repository.deactivateConfirmed({ principal: HUSBAND, expectedVersion: 1 }),
+    ).rejects.toEqual(new LocalPilotChildProfileAuthorityError());
+    const deactivated = await harness.repository.deactivateConfirmed({
+      principal: WIFE,
+      expectedVersion: 1,
+    });
+    expect(deactivated).toMatchObject({
+      version: 2,
+      draft: { version: 2, status: 'draft' },
+      history: [
+        { version: 2, status: 'draft' },
+        {
+          version: 1,
+          status: 'superseded',
+          retirementReason: 'deactivated_confirmed',
+        },
+      ],
+    });
+    expect(deactivated).not.toHaveProperty('confirmed');
+    await expect(
+      harness.repository.deactivateConfirmed({ principal: WIFE, expectedVersion: 1 }),
+    ).resolves.toEqual(deactivated);
+
+    await harness.repository.discardDraft({ principal: HUSBAND, expectedVersion: 2 });
+    await expect(
+      harness.repository.deactivateConfirmed({ principal: WIFE, expectedVersion: 2 }),
+    ).rejects.toEqual(new LocalPilotChildProfileVersionConflictError());
+  });
+
+  it('returns only the newest ten history revisions while retaining the global high-water version', async () => {
+    const harness = repositoryHarness();
+    for (let version = 0; version < 12; version += 1) {
+      await harness.repository.saveDraft({
+        principal: HUSBAND,
+        expectedVersion: version,
+        profile: { ...PROFILE, nickname: `宝宝${String(version + 1)}` },
+      });
+    }
+
+    const state = await harness.repository.getState({ principal: WIFE });
+    expect(state.version).toBe(12);
+    expect(state.history).toHaveLength(10);
+    expect(state.history.map(({ version }) => version)).toEqual([12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+  });
+
+  it('retries an exact deactivation after its target ages out of the ten-row history window', async () => {
+    const harness = repositoryHarness();
+    await harness.repository.saveDraft({
+      principal: HUSBAND,
+      expectedVersion: 0,
+      profile: PROFILE,
+    });
+    await harness.repository.confirmDraft({ principal: WIFE, expectedVersion: 1 });
+    for (let version = 1; version < 12; version += 1) {
+      await harness.repository.saveDraft({
+        principal: HUSBAND,
+        expectedVersion: version,
+        profile: { ...PROFILE, nickname: `宝宝${String(version + 1)}` },
+      });
+    }
+
+    const deactivated = await harness.repository.deactivateConfirmed({
+      principal: WIFE,
+      expectedVersion: 1,
+    });
+    expect(deactivated.version).toBe(12);
+    expect(deactivated.history).toHaveLength(10);
+    expect(deactivated.history.some(({ version }) => version === 1)).toBe(false);
+    await expect(
+      harness.repository.deactivateConfirmed({ principal: WIFE, expectedVersion: 1 }),
+    ).resolves.toEqual(deactivated);
+    await expect(
+      harness.repository.deactivateConfirmed({ principal: WIFE, expectedVersion: 2 }),
+    ).rejects.toEqual(new LocalPilotChildProfileVersionConflictError());
   });
 
   it('rejects malformed, future-dated, or duplicate-interest profiles before DB access', async () => {
@@ -175,6 +304,15 @@ type MemoryRow = {
   confirmed_by_member_id: string | null;
   updated_at: Date;
   confirmed_at: Date | null;
+  retirement_reason:
+    | 'replaced_draft'
+    | 'replaced_confirmed'
+    | 'discarded_draft'
+    | 'deactivated_confirmed'
+    | 'legacy_superseded'
+    | null;
+  retired_at: Date | null;
+  retired_by_member_id: string | null;
 };
 
 class MemoryProfileDatabase implements Queryable {
@@ -196,16 +334,37 @@ class MemoryProfileDatabase implements Queryable {
         { relationship: values?.[1] === WIFE.memberId ? 'wife' : 'husband' },
       ]) as unknown as QueryResult<R>;
     }
-    if (text.includes('SELECT DISTINCT ON (status)')) {
+    if (text.includes('WITH revisions AS')) {
       const householdId = String(values?.[0]);
-      const live = this.rows
-        .filter(
-          ({ household_id, status }) =>
-            household_id === householdId && (status === 'draft' || status === 'confirmed'),
-        )
+      const all = this.rows
+        .filter(({ household_id }) => household_id === householdId)
         .sort((left, right) => right.version - left.version);
-      const selected = [...new Map(live.map((row) => [row.status, row])).values()];
+      const latestVersion = all[0]?.version;
+      const selected = all
+        .map((row, index) => ({
+          ...row,
+          latest_version: latestVersion,
+          history_rank: index + 1,
+        }))
+        .filter(
+          ({ history_rank, status }) =>
+            history_rank <= 10 || status === 'draft' || status === 'confirmed',
+        );
       return result(selected) as unknown as QueryResult<R>;
+    }
+    if (
+      text.trimStart().startsWith('SELECT household_id') &&
+      text.includes("retirement_reason = 'deactivated_confirmed'") &&
+      text.includes("status = 'superseded'")
+    ) {
+      const row = this.rows.find(
+        ({ household_id, version, status, retirement_reason }) =>
+          household_id === String(values?.[0]) &&
+          version === Number(values?.[1]) &&
+          status === 'superseded' &&
+          retirement_reason === 'deactivated_confirmed',
+      );
+      return result(row === undefined ? [] : [row]) as unknown as QueryResult<R>;
     }
     if (text.includes("SET status = 'superseded'")) {
       const householdId = String(values?.[0]);
@@ -213,13 +372,26 @@ class MemoryProfileDatabase implements Queryable {
       const matched = this.rows.filter(
         ({ household_id, status }) => household_id === householdId && status === priorStatus,
       );
+      const reason = text.includes("'replaced_confirmed'")
+        ? 'replaced_confirmed'
+        : text.includes("'discarded_draft'")
+          ? 'discarded_draft'
+          : text.includes("'deactivated_confirmed'")
+            ? 'deactivated_confirmed'
+            : 'replaced_draft';
+      const actor = String(values?.[reason.startsWith('replaced_') ? 1 : 2]);
       for (const row of matched) {
         row.status = 'superseded';
-        row.confirmed_by_member_id = null;
-        row.confirmed_at = null;
+        row.retirement_reason = reason;
+        row.retired_at = new Date(this.now);
+        row.retired_by_member_id = actor;
         row.updated_at = new Date(this.now);
       }
-      return result(matched) as unknown as QueryResult<R>;
+      return {
+        ...result<R>([]),
+        command: 'UPDATE',
+        rowCount: matched.length,
+      };
     }
     if (text.includes('INSERT INTO local_pilot_child_profile_revisions')) {
       const row: MemoryRow = {
@@ -231,6 +403,9 @@ class MemoryProfileDatabase implements Queryable {
         confirmed_by_member_id: null,
         updated_at: new Date(this.now),
         confirmed_at: null,
+        retirement_reason: null,
+        retired_at: null,
+        retired_by_member_id: null,
       };
       this.rows.push(row);
       return result([row]) as unknown as QueryResult<R>;

@@ -196,7 +196,7 @@ export const RuntimeConfigSchema = z
     OPENAI_API_KEY: optionalSecret,
     OPENAI_MODEL: z.string().min(1).optional(),
     ASR_PROVIDER: z.enum(['mock', 'aliyun']).default('mock'),
-    OCR_PROVIDER: z.enum(['mock', 'aliyun']).default('mock'),
+    OCR_PROVIDER: z.enum(['mock', 'local', 'aliyun']).default('mock'),
     ALIBABA_CLOUD_ACCESS_KEY_ID: optionalSecret,
     ALIBABA_CLOUD_ACCESS_KEY_SECRET: optionalSecret,
     ALIBABA_CLOUD_SECURITY_TOKEN: optionalSecret,
@@ -296,6 +296,7 @@ export function evaluateStaticReadiness(config: RuntimeConfig): ReadinessReport 
   const ocrProviderReady =
     !config.OCR_ENABLED ||
     (config.OCR_PROVIDER === 'mock' && !production) ||
+    (config.OCR_PROVIDER === 'local' && !production) ||
     (config.OCR_PROVIDER === 'aliyun' &&
       aliyunCredentialsReady &&
       (!production ||
@@ -600,6 +601,8 @@ type LocalRealTextAlphaRuntimeConfigBase = RuntimeConfig &
     DATABASE_URL: string;
     LOG_LEVEL: 'silent';
     PORT: typeof LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.listen.port;
+    OCR_ENABLED: true;
+    OCR_PROVIDER: 'local' | 'aliyun';
   }>;
 
 export type LocalRealTextAlphaRuntimeConfig = LocalRealTextAlphaRuntimeConfigBase &
@@ -637,7 +640,9 @@ export function assertLocalRealTextAlphaConfiguration(
   if (!config.PA_LOCAL_REAL_TEXT_ALPHA) {
     throw new LocalRealTextAlphaConfigurationError('LOCAL_REAL_TEXT_ALPHA_DISABLED');
   }
-  const highRiskFeatureEnabled = Object.values(publicFeatureFlags(config)).some(Boolean);
+  const highRiskFeatureEnabled = Object.entries(publicFeatureFlags(config)).some(
+    ([capability, enabled]) => capability !== 'ocr' && enabled,
+  );
   const legacyOpenAIReady =
     config.GENERATION_PROVIDER === 'openai' &&
     config.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA &&
@@ -657,6 +662,21 @@ export function assertLocalRealTextAlphaConfiguration(
     config.OPENAI_MODEL === undefined &&
     config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID === undefined &&
     config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION === undefined;
+  const localOcrReady =
+    config.OCR_ENABLED &&
+    config.OCR_PROVIDER === 'local' &&
+    config.ALIBABA_CLOUD_ACCESS_KEY_ID === undefined &&
+    config.ALIBABA_CLOUD_ACCESS_KEY_SECRET === undefined &&
+    config.ALIBABA_CLOUD_SECURITY_TOKEN === undefined &&
+    !config.ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA &&
+    config.ALIYUN_OCR_RETENTION === 'unreviewed';
+  const aliyunOcrReady =
+    config.OCR_ENABLED &&
+    config.OCR_PROVIDER === 'aliyun' &&
+    config.ALIBABA_CLOUD_ACCESS_KEY_ID !== undefined &&
+    config.ALIBABA_CLOUD_ACCESS_KEY_SECRET !== undefined &&
+    config.ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA &&
+    (config.ALIYUN_OCR_RETENTION === 'none' || config.ALIYUN_OCR_RETENTION === 'contractual');
   if (
     config.NODE_ENV !== 'development' ||
     config.PA_LOCAL_DEMO ||
@@ -672,9 +692,8 @@ export function assertLocalRealTextAlphaConfiguration(
     config.WECHAT_PRODUCTION_VERIFIED ||
     (!legacyOpenAIReady && !localAdminReady) ||
     config.ASR_PROVIDER !== 'mock' ||
-    config.OCR_PROVIDER !== 'mock' ||
     config.ALIYUN_ASR_APPROVED_FOR_FAMILY_DATA ||
-    config.ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA ||
+    (!localOcrReady && !aliyunOcrReady) ||
     highRiskFeatureEnabled
   ) {
     throw new LocalRealTextAlphaConfigurationError('LOCAL_REAL_TEXT_ALPHA_UNSAFE_CONFIGURATION');
