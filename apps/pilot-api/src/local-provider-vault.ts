@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, rename, unlink } from 'node:fs/promises';
@@ -14,10 +14,17 @@ export const LOCAL_ALPHA_GENERATION_PROVIDERS = Object.freeze([
   'glm',
   'kimi',
 ] as const);
+export const LOCAL_ALPHA_DOCUMENT_PARSERS = Object.freeze([
+  'local_pipeline',
+  'docling_local',
+  'qwen_ocr',
+] as const);
+export const LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER = 'local_pipeline' as const;
 
 const ERROR_MESSAGE = LOCAL_ALPHA_PROVIDER_VAULT_ERROR_CODE;
 const PROVIDERS = LOCAL_ALPHA_GENERATION_PROVIDERS;
 const PROVIDER_SET = new Set<string>(PROVIDERS);
+const DOCUMENT_PARSER_SET = new Set<string>(LOCAL_ALPHA_DOCUMENT_PARSERS);
 const MAX_FILE_BYTES = 32_768;
 const MAX_API_KEY_BYTES = 4_096;
 const MAX_MODEL_BYTES = 256;
@@ -28,6 +35,7 @@ const ORPHAN_TEMPORARY_BASENAME_PATTERN =
   /^\.generation-providers\.([1-9][0-9]*)\.[0-9a-f]{24}\.tmp$/u;
 
 export type LocalAlphaGenerationProvider = (typeof PROVIDERS)[number];
+export type LocalAlphaDocumentParser = (typeof LOCAL_ALPHA_DOCUMENT_PARSERS)[number];
 export type LocalAlphaProviderRetention = 'none' | 'contractual';
 
 export type LocalAlphaProviderReplacementEntry = Readonly<{
@@ -41,6 +49,8 @@ export type LocalAlphaProviderReplacementEntry = Readonly<{
 export type LocalAlphaProviderVaultReplacement = Readonly<{
   version: 1;
   selectedProvider: LocalAlphaGenerationProvider | null;
+  /** Optional only so pre-document-parser callers remain source compatible. */
+  selectedDocumentParser?: LocalAlphaDocumentParser;
   providers: Readonly<
     Partial<Record<LocalAlphaGenerationProvider, LocalAlphaProviderReplacementEntry>>
   >;
@@ -57,6 +67,7 @@ export type LocalAlphaProviderSnapshotEntry = Readonly<{
 export type LocalAlphaProviderVaultSnapshot = Readonly<{
   version: 1;
   selectedProvider: LocalAlphaGenerationProvider | null;
+  selectedDocumentParser: LocalAlphaDocumentParser;
   providers: Readonly<
     Partial<Record<LocalAlphaGenerationProvider, LocalAlphaProviderSnapshotEntry>>
   >;
@@ -91,6 +102,13 @@ export class LocalAlphaProviderVaultError extends Error {
  */
 export class LocalAlphaProviderCredential {
   readonly provider: LocalAlphaGenerationProvider;
+  /**
+   * Stable, non-secret identity for the exact provider configuration. It is
+   * derived only from provider/model/data-handling coordinates, so rotating a
+   * key can repair an existing bound conversation without persisting or
+   * revealing credential material.
+   */
+  readonly configurationId: string;
   readonly model: string;
   readonly workspaceId?: string;
   readonly retention: LocalAlphaProviderRetention;
@@ -100,6 +118,7 @@ export class LocalAlphaProviderCredential {
 
   constructor(provider: LocalAlphaGenerationProvider, entry: OwnedProviderEntry) {
     this.provider = provider;
+    this.configurationId = providerConfigurationId(provider, entry);
     this.model = entry.model;
     if (entry.workspaceId !== undefined) this.workspaceId = entry.workspaceId;
     this.retention = entry.retention;
@@ -145,6 +164,35 @@ export class LocalAlphaProviderCredential {
   }
 }
 
+function providerConfigurationId(
+  provider: LocalAlphaGenerationProvider,
+  entry: OwnedProviderEntry,
+): string {
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify([
+        1,
+        provider,
+        entry.model,
+        entry.workspaceId ?? null,
+        entry.retention,
+        entry.approvedForFamilyData,
+      ]),
+      'utf8',
+    )
+    .digest();
+  try {
+    // RFC 9562 UUIDv8 marks this as an application-defined UUID while keeping
+    // the identifier acceptable to PostgreSQL's native uuid type.
+    digest[6] = (digest[6]! & 0x0f) | 0x80;
+    digest[8] = (digest[8]! & 0x3f) | 0x80;
+    const hex = digest.subarray(0, 16).toString('hex');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  } finally {
+    digest.fill(0);
+  }
+}
+
 export interface LocalAlphaProviderVault {
   load(provider?: LocalAlphaGenerationProvider): LocalAlphaProviderCredential;
   snapshot(): LocalAlphaProviderVaultSnapshot;
@@ -166,6 +214,7 @@ type OwnedProviderEntry = {
 
 type OwnedVaultState = {
   readonly selectedProvider: LocalAlphaGenerationProvider | null;
+  readonly selectedDocumentParser: LocalAlphaDocumentParser;
   readonly providers: Partial<Record<LocalAlphaGenerationProvider, OwnedProviderEntry>>;
 };
 
@@ -725,13 +774,21 @@ function assertStableIdentity(left: FileIdentity | undefined, right: FileIdentit
 }
 
 function parseReplacement(input: unknown): OwnedVaultState {
-  const record = exactPlainRecord(input, ['version', 'selectedProvider', 'providers']);
+  const record = exactPlainRecord(
+    input,
+    ['version', 'selectedProvider', 'selectedDocumentParser', 'providers'],
+    true,
+  );
   if (dataProperty(record, 'version') !== 1) invalid();
   const selectedProvider = validNullableProvider(dataProperty(record, 'selectedProvider'));
+  const selectedDocumentParser = Object.hasOwn(record, 'selectedDocumentParser')
+    ? validDocumentParser(dataProperty(record, 'selectedDocumentParser'))
+    : LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER;
   const providers = parseProviderRecord(dataProperty(record, 'providers'), false);
-  const state = { selectedProvider, providers };
+  const state = { selectedProvider, selectedDocumentParser, providers };
   try {
     if (selectedProvider !== null && providers[selectedProvider] === undefined) invalid();
+    assertDocumentParserAvailable(selectedDocumentParser, providers);
     return state;
   } catch (error) {
     clearState(state);
@@ -746,14 +803,23 @@ function parsePersisted(raw: Buffer): OwnedVaultState {
   } catch {
     invalid();
   }
-  const record = exactPlainRecord(parsed, ['version', 'selectedProvider', 'providers']);
+  const record = exactPlainRecord(
+    parsed,
+    ['version', 'selectedProvider', 'selectedDocumentParser', 'providers'],
+    true,
+  );
   if (dataProperty(record, 'version') !== 1) invalid();
   const selectedProvider = validNullableProvider(dataProperty(record, 'selectedProvider'));
+  const hasDocumentParser = Object.hasOwn(record, 'selectedDocumentParser');
+  const selectedDocumentParser = hasDocumentParser
+    ? validDocumentParser(dataProperty(record, 'selectedDocumentParser'))
+    : LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER;
   const providers = parseProviderRecord(dataProperty(record, 'providers'), true);
-  const state = { selectedProvider, providers };
+  const state = { selectedProvider, selectedDocumentParser, providers };
   try {
     if (selectedProvider !== null && providers[selectedProvider] === undefined) invalid();
-    const canonical = serializeState(state);
+    assertDocumentParserAvailable(selectedDocumentParser, providers);
+    const canonical = hasDocumentParser ? serializeState(state) : serializeLegacyState(state);
     try {
       if (!canonical.equals(raw)) invalid();
     } finally {
@@ -873,12 +939,60 @@ function validNullableProvider(input: unknown): LocalAlphaGenerationProvider | n
   return input === null ? null : validProvider(input);
 }
 
+function validDocumentParser(input: unknown): LocalAlphaDocumentParser {
+  if (typeof input !== 'string' || !DOCUMENT_PARSER_SET.has(input)) invalid();
+  return input as LocalAlphaDocumentParser;
+}
+
+function assertDocumentParserAvailable(
+  parser: LocalAlphaDocumentParser,
+  providers: Partial<Record<LocalAlphaGenerationProvider, OwnedProviderEntry>>,
+): void {
+  if (
+    parser === 'qwen_ocr' &&
+    (providers.qwen === undefined || !providers.qwen.approvedForFamilyData)
+  ) {
+    invalid();
+  }
+}
+
 function validRetention(input: unknown): LocalAlphaProviderRetention {
   if (input !== 'none' && input !== 'contractual') invalid();
   return input;
 }
 
 function serializeState(state: OwnedVaultState): Buffer {
+  const providers: Record<string, unknown> = {};
+  for (const provider of PROVIDERS) {
+    const entry = state.providers[provider];
+    if (entry === undefined) continue;
+    providers[provider] = {
+      apiKey: entry.apiKey.toString('utf8'),
+      model: entry.model,
+      ...(entry.workspaceId === undefined ? {} : { workspaceId: entry.workspaceId }),
+      retention: entry.retention,
+      approvedForFamilyData: entry.approvedForFamilyData,
+    };
+  }
+  const serialized = Buffer.from(
+    `${JSON.stringify({
+      version: 1,
+      selectedProvider: state.selectedProvider,
+      selectedDocumentParser: state.selectedDocumentParser,
+      providers,
+    })}\n`,
+    'utf8',
+  );
+  if (serialized.byteLength < 1 || serialized.byteLength > MAX_FILE_BYTES) {
+    serialized.fill(0);
+    invalid();
+  }
+  return serialized;
+}
+
+/** Exact serializer for accepting the pre-document-parser version-1 wire shape. */
+function serializeLegacyState(state: OwnedVaultState): Buffer {
+  if (state.selectedDocumentParser !== LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER) invalid();
   const providers: Record<string, unknown> = {};
   for (const provider of PROVIDERS) {
     const entry = state.providers[provider];
@@ -913,6 +1027,7 @@ function snapshotState(state: OwnedVaultState): LocalAlphaProviderVaultSnapshot 
   return Object.freeze({
     version: 1 as const,
     selectedProvider: state.selectedProvider,
+    selectedDocumentParser: state.selectedDocumentParser,
     providers: Object.freeze(providers),
   });
 }
@@ -945,7 +1060,11 @@ function freezeCredentialSnapshot(
 }
 
 function emptyState(): OwnedVaultState {
-  return { selectedProvider: null, providers: {} };
+  return {
+    selectedProvider: null,
+    selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+    providers: {},
+  };
 }
 
 function clearState(state: OwnedVaultState): void {

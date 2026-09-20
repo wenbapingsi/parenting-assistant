@@ -14,7 +14,9 @@ import {
   type LocalPilotDatabaseCoordinates,
   LocalPilotPrincipalTransactionPort,
 } from './local-pilot-database.js';
+import { PgLocalPilotAsq3ReportRepository } from './local-pilot-asq3-reports.js';
 import { PgLocalPilotChildProfileRepository } from './local-pilot-child-profiles.js';
+import { PgLocalPilotHealthExamRepository } from './local-pilot-health-exams.js';
 import {
   type LocalPilotHouseholdDeletionResult,
   PgLocalPilotHouseholdDeletionRepository,
@@ -126,7 +128,9 @@ type RuntimeCore = {
 };
 
 type RuntimeBundleState = {
+  readonly asq3Reports: PgLocalPilotAsq3ReportRepository;
   readonly childProfiles: PgLocalPilotChildProfileRepository;
+  readonly healthExams: PgLocalPilotHealthExamRepository;
   readonly core: RuntimeCore;
   readonly deletions: PgLocalPilotHouseholdDeletionRepository;
   readonly provider: RuntimeProofConnectionProvider;
@@ -158,6 +162,14 @@ export class LocalPilotRuntimeDatabaseBundle {
 
   get childProfiles(): PgLocalPilotChildProfileRepository {
     return activeBundleState(this).childProfiles;
+  }
+
+  get asq3Reports(): PgLocalPilotAsq3ReportRepository {
+    return activeBundleState(this).asq3Reports;
+  }
+
+  get healthExams(): PgLocalPilotHealthExamRepository {
+    return activeBundleState(this).healthExams;
   }
 
   async requestHouseholdDeletion(
@@ -275,10 +287,20 @@ export async function createLocalPilotRuntimeDatabaseBundle(
       transactionPort: transactions,
       fieldProtector: normalized.fieldProtector,
     });
+    const asq3Reports = new PgLocalPilotAsq3ReportRepository({
+      transactionPort: transactions,
+      fieldProtector: normalized.fieldProtector,
+    });
+    const healthExams = new PgLocalPilotHealthExamRepository({
+      transactionPort: transactions,
+      fieldProtector: normalized.fieldProtector,
+    });
     const deletions = new PgLocalPilotHouseholdDeletionRepository(transactions);
     const bundle = new LocalPilotRuntimeDatabaseBundle(CONSTRUCTION_TOKEN);
     BUNDLE_STATES.set(bundle, {
+      asq3Reports,
       childProfiles,
+      healthExams,
       core,
       deletions,
       provider,

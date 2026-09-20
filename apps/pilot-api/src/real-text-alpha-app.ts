@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 
 import { LocalRealTextAlphaConversation } from '@parenting-assistant/local-alpha-core';
+import type { OcrProvider, RawDocumentProvider } from '@parenting-assistant/providers';
 
 import {
   buildLocalPilotRealTextAlphaHttpsKernel,
@@ -30,6 +31,9 @@ export async function buildLocalPilotRealTextAlphaApp(
   options: BuildLocalPilotAppOptions,
   conversation: LocalRealTextAlphaConversation,
   providerAdmin?: LocalAlphaProviderAdmin,
+  ocrProvider?: OcrProvider,
+  localOcrFallbackProvider?: OcrProvider,
+  rawDocumentProvider?: RawDocumentProvider,
 ): Promise<FastifyInstance> {
   try {
     if (
@@ -39,13 +43,28 @@ export async function buildLocalPilotRealTextAlphaApp(
         conversation,
         options.runtimeDatabase.childProfiles,
       ) ||
+      !LocalRealTextAlphaConversation.isBoundToAsq3Reports(
+        conversation,
+        options.runtimeDatabase.asq3Reports,
+      ) ||
+      !LocalRealTextAlphaConversation.isBoundToHealthExams(
+        conversation,
+        options.runtimeDatabase.healthExams,
+      ) ||
       (providerAdmin !== undefined &&
         (!LocalAlphaProviderAdmin.isRuntimeInstance(providerAdmin) ||
           !LocalRealTextAlphaConversation.isBoundToGenerationProvider(conversation, providerAdmin)))
     ) {
       throw new LocalPilotRealTextAlphaAppCompositionError();
     }
-    return await buildLocalPilotRealTextAlphaKernel(options, conversation, providerAdmin);
+    return await buildLocalPilotRealTextAlphaKernel(
+      options,
+      conversation,
+      providerAdmin,
+      ocrProvider,
+      localOcrFallbackProvider,
+      rawDocumentProvider,
+    );
   } catch (error) {
     if (error instanceof LocalPilotRealTextAlphaAppCompositionError) throw error;
     throw new LocalPilotRealTextAlphaAppCompositionError();
@@ -59,6 +78,9 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
   conversation: LocalRealTextAlphaConversation,
   providerAdmin?: LocalAlphaProviderAdmin,
   quickLoginEnabled = false,
+  ocrProvider?: OcrProvider,
+  localOcrFallbackProvider?: OcrProvider,
+  rawDocumentProvider?: RawDocumentProvider,
 ): Promise<FastifyInstance> {
   let app: FastifyInstance | undefined;
   try {
@@ -68,6 +90,14 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
       !LocalRealTextAlphaConversation.isBoundToChildProfiles(
         conversation,
         options.runtimeDatabase.childProfiles,
+      ) ||
+      !LocalRealTextAlphaConversation.isBoundToAsq3Reports(
+        conversation,
+        options.runtimeDatabase.asq3Reports,
+      ) ||
+      !LocalRealTextAlphaConversation.isBoundToHealthExams(
+        conversation,
+        options.runtimeDatabase.healthExams,
       ) ||
       (providerAdmin !== undefined &&
         (!LocalAlphaProviderAdmin.isRuntimeInstance(providerAdmin) ||
@@ -85,6 +115,9 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
       conversation,
       providerAdmin,
       quickLoginEnabled,
+      ocrProvider,
+      localOcrFallbackProvider,
+      rawDocumentProvider,
     );
     await registerLocalPilotRealTextAlphaWeb(app);
     return app;

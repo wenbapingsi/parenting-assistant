@@ -82,6 +82,32 @@ function cloneIdentity(identity: ResolvedChannelIdentity): ResolvedChannelIdenti
       recentSharedEvents: identity.context.recentSharedEvents.map((event) => ({ ...event })),
       memberPrivatePreferences: { ...identity.context.memberPrivatePreferences },
       allowedSourceIds: [...identity.context.allowedSourceIds],
+      ...(identity.context.selectedAsq3Report === undefined
+        ? {}
+        : {
+            selectedAsq3Report: {
+              questionnaireIntervalMonths:
+                identity.context.selectedAsq3Report.questionnaireIntervalMonths,
+              assessmentDate: identity.context.selectedAsq3Report.assessmentDate,
+              domains: {
+                communication: { ...identity.context.selectedAsq3Report.domains.communication },
+                grossMotor: { ...identity.context.selectedAsq3Report.domains.grossMotor },
+                fineMotor: { ...identity.context.selectedAsq3Report.domains.fineMotor },
+                problemSolving: { ...identity.context.selectedAsq3Report.domains.problemSolving },
+                personalSocial: { ...identity.context.selectedAsq3Report.domains.personalSocial },
+              },
+              notes: identity.context.selectedAsq3Report.notes,
+            },
+          }),
+      ...(identity.context.latestConfirmedHealthExam === undefined
+        ? {}
+        : {
+            latestConfirmedHealthExam: {
+              examDate: identity.context.latestConfirmedHealthExam.examDate,
+              ageMonths: identity.context.latestConfirmedHealthExam.ageMonths,
+              measurements: { ...identity.context.latestConfirmedHealthExam.measurements },
+            },
+          }),
     },
   };
 }

@@ -6,8 +6,11 @@ export type ProviderOperationErrorCode =
   | 'PROVIDER_REGION_NOT_APPROVED'
   | 'PROVIDER_INPUT_INVALID'
   | 'PROVIDER_PAYLOAD_TOO_LARGE'
+  | 'PROVIDER_PAGE_LIMIT_EXCEEDED'
   | 'PROVIDER_DURATION_EXCEEDED'
   | 'PROVIDER_CONFIGURATION_INVALID'
+  | 'PROVIDER_CAPABILITY_UNAVAILABLE'
+  | 'PROVIDER_LOCAL_EXECUTION_FAILED'
   | 'PROVIDER_ABORTED'
   | 'PROVIDER_TIMEOUT'
   | 'PROVIDER_AUTHENTICATION_FAILED'
@@ -55,6 +58,7 @@ export function parseProviderInput<T>(schema: z.ZodType<T>, value: unknown): T {
 export async function runAbortable<T>(
   timeoutMs: number,
   operation: (signal: AbortSignal) => Promise<T>,
+  externalSignal?: AbortSignal,
 ): Promise<T> {
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
@@ -63,17 +67,34 @@ export async function runAbortable<T>(
     'Provider operation timed out',
     true,
   );
+  const externalAbortError = new ProviderOperationError(
+    'PROVIDER_ABORTED',
+    'Provider operation was aborted',
+    false,
+  );
 
+  if (externalSignal?.aborted) throw externalAbortError;
+
+  let abortError = timeoutError;
+  let rejectForAbort: (() => void) | undefined;
   const aborted = new Promise<never>((_resolve, reject) => {
-    const rejectForAbort = (): void => reject(timeoutError);
+    rejectForAbort = (): void => reject(abortError);
     controller.signal.addEventListener('abort', rejectForAbort, { once: true });
     timer = setTimeout(() => controller.abort(), timeoutMs);
   });
+
+  const abortFromCaller = (): void => {
+    abortError = externalAbortError;
+    controller.abort();
+  };
+  externalSignal?.addEventListener('abort', abortFromCaller, { once: true });
 
   try {
     return await Promise.race([operation(controller.signal), aborted]);
   } finally {
     if (timer) clearTimeout(timer);
+    if (rejectForAbort) controller.signal.removeEventListener('abort', rejectForAbort);
+    externalSignal?.removeEventListener('abort', abortFromCaller);
   }
 }
 

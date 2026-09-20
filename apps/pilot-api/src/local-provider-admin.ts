@@ -3,6 +3,7 @@ import { TextDecoder, TextEncoder } from 'node:util';
 import { z } from 'zod';
 
 import {
+  DOCLING_RAW_DOCUMENT_MODEL,
   KIMI_CHAT_COMPLETIONS_ENDPOINT,
   LOCAL_ALPHA_MAINLAND_PROVIDER_ADMIN_APPROVAL_ID,
   MAINLAND_MODEL_PROVIDER_CATALOG,
@@ -12,6 +13,9 @@ import {
   OPENAI_SYNTHETIC_APPROVED_MODEL,
   OpenAIResponsesGenerationProvider,
   ProviderOperationError,
+  LOCAL_ALPHA_QWEN_DOCUMENT_ADMIN_APPROVAL_ID,
+  QwenDocumentParsingProvider,
+  type DocumentParsingProvider,
   type GenerationProvider,
   type GenerationProviderDescriptor,
   type GenerationRequest,
@@ -19,7 +23,10 @@ import {
 } from '@parenting-assistant/providers';
 
 import {
+  LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+  LOCAL_ALPHA_DOCUMENT_PARSERS,
   LOCAL_ALPHA_GENERATION_PROVIDERS,
+  type LocalAlphaDocumentParser,
   type LocalAlphaGenerationProvider,
   type LocalAlphaProviderCredential,
   type LocalAlphaProviderReplacementEntry,
@@ -33,6 +40,8 @@ export const LOCAL_ALPHA_OPENAI_REGION = 'openai-default' as const;
 export const LOCAL_ALPHA_PROVIDER_REQUEST_TIMEOUT_MS = 25_000 as const;
 export const LOCAL_ALPHA_MINIMAX_MAX_OUTPUT_TOKENS = 4_096 as const;
 export const LOCAL_ALPHA_KIMI_MAX_OUTPUT_TOKENS = 4_096 as const;
+export const LOCAL_ALPHA_QWEN_OCR_MODEL = 'qwen3.5-ocr' as const;
+export const LOCAL_ALPHA_DOCLING_MODEL = DOCLING_RAW_DOCUMENT_MODEL;
 
 type ProviderCatalogEntry = Readonly<{
   id: LocalAlphaGenerationProvider;
@@ -76,9 +85,39 @@ export type LocalAlphaProviderPublicEntry = Readonly<{
 
 export type LocalAlphaProviderPublicState = Readonly<{
   selectedProvider: LocalAlphaGenerationProvider | null;
+  selectedDocumentParser: LocalAlphaDocumentParser;
   canManage: boolean;
   persistence: 'local_private_file';
   providers: readonly LocalAlphaProviderPublicEntry[];
+  documentParsers: readonly LocalAlphaDocumentParserPublicEntry[];
+}>;
+
+export type LocalAlphaDocumentParserPublicEntry = Readonly<{
+  id: LocalAlphaDocumentParser;
+  label: string;
+  selected: boolean;
+  available: boolean;
+  providerId: 'docling' | 'qwen' | null;
+  model: typeof LOCAL_ALPHA_DOCLING_MODEL | typeof LOCAL_ALPHA_QWEN_OCR_MODEL | null;
+  execution: 'local' | 'cloud';
+  sourceLeavesDevice: boolean;
+}>;
+
+export type LocalAlphaProviderBinding = Readonly<{
+  providerId: LocalAlphaGenerationProvider;
+  /** Stable UUIDv8 for provider/model/data-handling policy; key rotation is intentionally stable. */
+  configurationId: string;
+  model: string;
+}>;
+
+export type BoundLocalAlphaGenerationProvider = Readonly<{
+  binding: LocalAlphaProviderBinding;
+  generationProvider: GenerationProvider;
+}>;
+
+export type BoundLocalAlphaDocumentParser = Readonly<{
+  parserId: 'qwen_ocr';
+  documentParser: DocumentParsingProvider;
 }>;
 
 export type ConfigureLocalAlphaProviderInput = Readonly<{
@@ -148,6 +187,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
     const snapshot = this.#snapshot;
     return Object.freeze({
       selectedProvider: snapshot.selectedProvider,
+      selectedDocumentParser: snapshot.selectedDocumentParser,
       canManage,
       persistence: 'local_private_file' as const,
       providers: Object.freeze(
@@ -168,6 +208,45 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
           });
         }),
       ),
+      documentParsers: Object.freeze(
+        LOCAL_ALPHA_DOCUMENT_PARSERS.map((id) => {
+          const qwenAvailable = snapshot.providers.qwen?.approvedForFamilyData === true;
+          if (id === LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER) {
+            return Object.freeze({
+              id,
+              label: '本地 OCR + 语义理解',
+              selected: snapshot.selectedDocumentParser === id,
+              available: true,
+              providerId: null,
+              model: null,
+              execution: 'local' as const,
+              sourceLeavesDevice: false,
+            });
+          }
+          if (id === 'docling_local') {
+            return Object.freeze({
+              id,
+              label: '本地 Docling 文档解析',
+              selected: snapshot.selectedDocumentParser === id,
+              available: true,
+              providerId: 'docling' as const,
+              model: LOCAL_ALPHA_DOCLING_MODEL,
+              execution: 'local' as const,
+              sourceLeavesDevice: false,
+            });
+          }
+          return Object.freeze({
+            id,
+            label: 'Qwen OCR 文档解析',
+            selected: snapshot.selectedDocumentParser === id,
+            available: qwenAvailable,
+            providerId: 'qwen' as const,
+            model: LOCAL_ALPHA_QWEN_OCR_MODEL,
+            execution: 'cloud' as const,
+            sourceLeavesDevice: true,
+          });
+        }),
+      ),
     });
   }
 
@@ -181,11 +260,52 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
     );
   }
 
+  /**
+   * Captures both provider identity and an independent provider instance from
+   * one credential snapshot. Later admin selection changes cannot redirect an
+   * in-flight conversation turn to another vendor.
+   */
+  async bindSelectedGenerationProvider(): Promise<BoundLocalAlphaGenerationProvider> {
+    await this.#mutation;
+    this.#assertActive();
+    let credential: LocalAlphaProviderCredential;
+    try {
+      credential = this.#vault.load();
+    } catch {
+      credential = invalidConfiguration();
+    }
+    return boundProviderFromCredential(credential);
+  }
+
+  /** Resolves a stored conversation binding without consulting current selection. */
+  async bindGenerationProvider(
+    expectedBinding: LocalAlphaProviderBinding,
+  ): Promise<BoundLocalAlphaGenerationProvider> {
+    const expected = validBinding(expectedBinding);
+    await this.#mutation;
+    this.#assertActive();
+    let credential: LocalAlphaProviderCredential;
+    try {
+      credential = this.#vault.load(expected.providerId);
+    } catch {
+      credential = invalidConfiguration();
+    }
+    if (
+      credential.configurationId !== expected.configurationId ||
+      credential.model !== expected.model
+    ) {
+      credential.dispose();
+      return invalidConfiguration();
+    }
+    return boundProviderFromCredential(credential);
+  }
+
   async configure(input: ConfigureLocalAlphaProviderInput): Promise<void> {
     const normalized = normalizeConfiguration(input);
     await this.#serializeMutation(async () => {
       await this.#replaceState({
         selectedProvider: this.#snapshot.selectedProvider,
+        selectedDocumentParser: this.#snapshot.selectedDocumentParser,
         replacement: normalized,
       });
     });
@@ -197,8 +317,40 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
       const snapshot = this.#snapshot;
       const configured = snapshot.providers[providerId];
       if (configured === undefined || !configured.approvedForFamilyData) invalidConfiguration();
-      await this.#replaceState({ selectedProvider: providerId });
+      await this.#replaceState({
+        selectedProvider: providerId,
+        selectedDocumentParser: snapshot.selectedDocumentParser,
+      });
     });
+  }
+
+  async selectDocumentParser(parserIdInput: LocalAlphaDocumentParser): Promise<void> {
+    const parserId = validDocumentParserId(parserIdInput);
+    await this.#serializeMutation(async () => {
+      const snapshot = this.#snapshot;
+      if (parserId === 'qwen_ocr' && snapshot.providers.qwen?.approvedForFamilyData !== true) {
+        invalidConfiguration();
+      }
+      await this.#replaceState({
+        selectedProvider: snapshot.selectedProvider,
+        selectedDocumentParser: parserId,
+      });
+    });
+  }
+
+  /** Captures the independently selected cloud parser and its Qwen credential. */
+  async bindSelectedDocumentParser(): Promise<BoundLocalAlphaDocumentParser | null> {
+    await this.#mutation;
+    this.#assertActive();
+    if (this.#snapshot.selectedDocumentParser !== 'qwen_ocr') return null;
+
+    let credential: LocalAlphaProviderCredential;
+    try {
+      credential = this.#vault.load('qwen');
+    } catch {
+      return invalidConfiguration();
+    }
+    return boundDocumentParserFromCredential(credential);
   }
 
   async test(providerIdInput: LocalAlphaGenerationProvider, signal?: AbortSignal): Promise<void> {
@@ -228,27 +380,8 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
   }
 
   async generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>> {
-    await this.#mutation;
-    this.#assertActive();
-    let credential: LocalAlphaProviderCredential;
-    try {
-      credential = this.#vault.load();
-    } catch {
-      credential = invalidConfiguration();
-    }
-    const providerId = credential.provider;
-    const provider = providerFromCredential(credential);
-    return await provider.generateStructured({
-      ...request,
-      timeoutMs: LOCAL_ALPHA_PROVIDER_REQUEST_TIMEOUT_MS,
-      ...(request.maxOutputTokens === undefined
-        ? providerId === 'minimax'
-          ? { maxOutputTokens: LOCAL_ALPHA_MINIMAX_MAX_OUTPUT_TOKENS }
-          : providerId === 'kimi'
-            ? { maxOutputTokens: LOCAL_ALPHA_KIMI_MAX_OUTPUT_TOKENS }
-            : {}
-        : {}),
-    });
+    const bound = await this.bindSelectedGenerationProvider();
+    return await bound.generationProvider.generateStructured(request);
   }
 
   async close(): Promise<void> {
@@ -282,6 +415,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
   async #replaceState(
     input: Readonly<{
       selectedProvider: LocalAlphaGenerationProvider | null;
+      selectedDocumentParser: LocalAlphaDocumentParser;
       replacement?: NormalizedProviderConfiguration;
     }>,
   ): Promise<void> {
@@ -321,7 +455,12 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
         });
       }
       this.#snapshot = await this.#vault.replace(
-        Object.freeze({ version: 1 as const, selectedProvider: input.selectedProvider, providers }),
+        Object.freeze({
+          version: 1 as const,
+          selectedProvider: input.selectedProvider,
+          selectedDocumentParser: input.selectedDocumentParser,
+          providers,
+        }),
       );
     } finally {
       for (const key of keyCopies) key.fill(0);
@@ -443,6 +582,98 @@ function providerFromCredential(credential: LocalAlphaProviderCredential): Gener
   }
 }
 
+function boundProviderFromCredential(
+  credential: LocalAlphaProviderCredential,
+): BoundLocalAlphaGenerationProvider {
+  const binding = Object.freeze({
+    providerId: credential.provider,
+    configurationId: credential.configurationId,
+    model: credential.model,
+  });
+  const generationProvider = providerWithLocalRequestPolicy(
+    credential.provider,
+    providerFromCredential(credential),
+  );
+  return Object.freeze({ binding, generationProvider });
+}
+
+function boundDocumentParserFromCredential(
+  credential: LocalAlphaProviderCredential,
+): BoundLocalAlphaDocumentParser {
+  let keyBytes: Uint8Array | undefined;
+  try {
+    const snapshot = credential.snapshot();
+    if (snapshot.provider !== 'qwen' || !snapshot.approvedForFamilyData) invalidConfiguration();
+    keyBytes = credential.copyApiKey();
+    const apiKey = UTF8.decode(keyBytes);
+    const documentParser = new QwenDocumentParsingProvider({
+      apiKey,
+      ...(credential.workspaceId === undefined ? {} : { workspaceId: credential.workspaceId }),
+      dataHandling: {
+        mode: 'family_sensitive_alpha',
+        reviewedApprovalId: LOCAL_ALPHA_QWEN_DOCUMENT_ADMIN_APPROVAL_ID,
+        region: 'cn-beijing',
+        retention: credential.retention,
+      },
+    });
+    return Object.freeze({ parserId: 'qwen_ocr' as const, documentParser });
+  } catch (error) {
+    if (error instanceof ProviderOperationError) throw error;
+    return invalidConfiguration();
+  } finally {
+    keyBytes?.fill(0);
+    credential.dispose();
+  }
+}
+
+function validBinding(value: unknown): LocalAlphaProviderBinding {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) invalidConfiguration();
+  const candidate = value as Partial<Record<keyof LocalAlphaProviderBinding, unknown>>;
+  if (
+    Reflect.ownKeys(value).length !== 3 ||
+    !Object.hasOwn(candidate, 'providerId') ||
+    !Object.hasOwn(candidate, 'configurationId') ||
+    !Object.hasOwn(candidate, 'model') ||
+    typeof candidate.configurationId !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
+      candidate.configurationId,
+    ) ||
+    typeof candidate.model !== 'string' ||
+    !MODEL_PATTERN.test(candidate.model)
+  ) {
+    invalidConfiguration();
+  }
+  return Object.freeze({
+    providerId: validProviderId(candidate.providerId),
+    configurationId: candidate.configurationId,
+    model: candidate.model,
+  });
+}
+
+function providerWithLocalRequestPolicy(
+  providerId: LocalAlphaGenerationProvider,
+  provider: GenerationProvider,
+): GenerationProvider {
+  return Object.freeze({
+    provider: provider.provider,
+    approvedForSensitiveData: provider.approvedForSensitiveData,
+    descriptor: provider.descriptor,
+    async generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>> {
+      return await provider.generateStructured({
+        ...request,
+        timeoutMs: LOCAL_ALPHA_PROVIDER_REQUEST_TIMEOUT_MS,
+        ...(request.maxOutputTokens === undefined
+          ? providerId === 'minimax'
+            ? { maxOutputTokens: LOCAL_ALPHA_MINIMAX_MAX_OUTPUT_TOKENS }
+            : providerId === 'kimi'
+              ? { maxOutputTokens: LOCAL_ALPHA_KIMI_MAX_OUTPUT_TOKENS }
+              : {}
+          : {}),
+      });
+    },
+  });
+}
+
 function catalogEntry(
   providerId: Exclude<LocalAlphaGenerationProvider, 'openai'>,
 ): ProviderCatalogEntry {
@@ -465,6 +696,16 @@ function validProviderId(value: unknown): LocalAlphaGenerationProvider {
     invalidConfiguration();
   }
   return value as LocalAlphaGenerationProvider;
+}
+
+function validDocumentParserId(value: unknown): LocalAlphaDocumentParser {
+  if (
+    typeof value !== 'string' ||
+    !LOCAL_ALPHA_DOCUMENT_PARSERS.includes(value as LocalAlphaDocumentParser)
+  ) {
+    invalidConfiguration();
+  }
+  return value as LocalAlphaDocumentParser;
 }
 
 function isVault(value: unknown): value is LocalAlphaProviderVault {

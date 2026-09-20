@@ -45,6 +45,12 @@ describe('standalone local-pilot database primitives', () => {
       '0002_local_pilot_deletion_stop_use.up.sql',
       '0003_local_pilot_purge_restore.up.sql',
       '0004_local_pilot_child_profiles.up.sql',
+      '0005_local_pilot_conversations.up.sql',
+      '0006_local_pilot_child_profile_lifecycle.up.sql',
+      '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+      '0008_local_pilot_asq3_reports.up.sql',
+      '0009_local_pilot_asq3_guided_workflow.up.sql',
+      '0010_local_pilot_structured_document_kinds.up.sql',
     ]);
 
     expect(connect).toHaveBeenCalledOnce();
@@ -69,6 +75,33 @@ describe('standalone local-pilot database primitives', () => {
     expect(
       client.commands.some(({ text }) => text.includes('CREATE TABLE local_pilot_turns')),
     ).toBe(true);
+    const conversationMigration = client.commands.find(({ text }) =>
+      text.includes('CREATE TABLE local_pilot_conversations'),
+    )?.text;
+    expect(conversationMigration).toContain('local_pilot_turns_legacy_singleton_check');
+    expect(conversationMigration).toContain(
+      "feedback IS NOT NULL\n        AND feedback = 'helpful'",
+    );
+    expect(conversationMigration).toContain(
+      "feedback IS NOT NULL\n        AND feedback = 'not_helpful'",
+    );
+    const lifecycleMigration = client.commands.find(({ text }) =>
+      text.includes('pa_local_pilot_child_profile_transition_guard'),
+    )?.text;
+    expect(lifecycleMigration).toContain('child_profile_version_used');
+    expect(lifecycleMigration).toContain("retirement_reason = 'legacy_superseded'");
+    const conversationRowLockMigration = client.commands.find(({ text }) =>
+      text.includes('$grant_conversation_row_lock_privilege$'),
+    )?.text;
+    expect(conversationRowLockMigration).toContain('local_pilot_conversations');
+    const asq3Migration = client.commands.find(({ text }) =>
+      text.includes('CREATE TABLE local_pilot_asq3_reports'),
+    )?.text;
+    expect(asq3Migration).toContain('pa_local_pilot_asq3_report_transition_guard');
+    const guidedWorkflowMigration = client.commands.find(({ text }) =>
+      text.includes('$asq3_guided_workflow_contract$'),
+    )?.text;
+    expect(guidedWorkflowMigration).toContain('local_pilot_asq3_reports_draft_edit');
     expect(client.commands.slice(-6).map(({ text }) => text)).toEqual([
       'RESET app.local_pilot_issuer_role',
       'RESET app.local_pilot_maintenance_role',
@@ -145,6 +178,26 @@ describe('standalone local-pilot database primitives', () => {
         expect.stringContaining("status = 'superseded'::text"),
         expect.stringContaining("member.relationship = 'wife'::text"),
         expect.stringContaining("member.relationship = 'wife'::text"),
+        true,
+        expect.stringContaining('local_pilot_conversations conversation'),
+        expect.stringContaining('local_pilot_conversations.household_id'),
+        expect.stringContaining("provider_id = 'legacy'::text"),
+        expect.stringContaining('local_pilot_turns.household_id'),
+        true,
+        expect.stringContaining('invalid child profile transition'),
+        true,
+        true,
+        expect.stringContaining('invalid structured document transition'),
+        expect.stringContaining('local_pilot_asq3_reports.household_id'),
+        expect.stringContaining('created_by_member_id = pa_local_pilot_current_member_id()'),
+        expect.stringContaining("status = 'draft'::text"),
+        expect.stringContaining("retirement_reason = 'discarded_draft'::text"),
+        expect.stringContaining("member.relationship = 'wife'::text"),
+        expect.stringContaining("retirement_reason = 'deactivated_confirmed'::text"),
+        true,
+        expect.stringContaining("status = 'draft'::text"),
+        expect.stringContaining('confirmed_by_member_id IS NULL'),
+        true,
       ],
     );
     const attestationCall = passing.query.mock.calls[0] as unknown as readonly [
@@ -153,6 +206,7 @@ describe('standalone local-pilot database primitives', () => {
     ];
     const attestationSql = attestationCall[0];
     expect(attestationSql).toContain('pg_catalog.pg_attribute');
+    expect(attestationSql).toContain('logical_attribute.attnum <= attribute.attnum');
     expect(attestationSql).toContain('pg_catalog.pg_constraint');
     expect(attestationSql).toContain('pg_catalog.pg_index');
     expect(attestationSql).toContain('relation.relpersistence');
@@ -172,6 +226,15 @@ describe('standalone local-pilot database primitives', () => {
     expect(attestationSql).toContain('local_pilot_login_proofs_consume_update');
     expect(attestationSql).toContain('local_pilot_child_profiles_household_select');
     expect(attestationSql).toContain('local_pilot_child_profiles_wife_confirm');
+    expect(attestationSql).toContain('local_pilot_conversations_self_insert');
+    expect(attestationSql).toContain('local_pilot_conversations_self_lock');
+    expect(attestationSql).toContain('local_pilot_turns_self_feedback');
+    expect(attestationSql).toContain('$39::boolean');
+    expect(attestationSql).toContain('$40::boolean');
+    expect(attestationSql).toContain('local_pilot_asq3_reports_household_select');
+    expect(attestationSql).toContain('local_pilot_asq3_reports_draft_edit');
+    expect(attestationSql).toContain('$48::boolean');
+    expect(attestationSql).toContain('$51::boolean');
     expect(attestationSql).toContain('pg_get_expr(policy.polwithcheck');
     expect(String(attestationCall[1][14])).toContain(
       "p_issued_at < issuance_time_value - interval '30 seconds'",
@@ -292,6 +355,12 @@ describe('standalone local-pilot database primitives', () => {
       '0002_local_pilot_deletion_stop_use.up.sql',
       '0003_local_pilot_purge_restore.up.sql',
       '0004_local_pilot_child_profiles.up.sql',
+      '0005_local_pilot_conversations.up.sql',
+      '0006_local_pilot_child_profile_lifecycle.up.sql',
+      '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+      '0008_local_pilot_asq3_reports.up.sql',
+      '0009_local_pilot_asq3_guided_workflow.up.sql',
+      '0010_local_pilot_structured_document_kinds.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('pg_advisory_lock');
   });
@@ -305,6 +374,12 @@ describe('standalone local-pilot database primitives', () => {
       '0002_local_pilot_deletion_stop_use.up.sql',
       '0003_local_pilot_purge_restore.up.sql',
       '0004_local_pilot_child_profiles.up.sql',
+      '0005_local_pilot_conversations.up.sql',
+      '0006_local_pilot_child_profile_lifecycle.up.sql',
+      '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+      '0008_local_pilot_asq3_reports.up.sql',
+      '0009_local_pilot_asq3_guided_workflow.up.sql',
+      '0010_local_pilot_structured_document_kinds.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('AS contract_ok');
     expect(client.commands[3]?.text).toContain('AS ledger_ok');
@@ -314,7 +389,17 @@ describe('standalone local-pilot database primitives', () => {
   it('admits only the exact stop-use predecessor plus its two-row ledger for an upgrade bind', async () => {
     const client = new RecordingMigrationClient();
     client.emptySchema = false;
-    client.installedContractResults.push(false, false, true);
+    client.installedContractResults.push(
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+    );
 
     await expect(
       provisionLocalPilotHousehold(providerFor(client), COORDINATES, PROVISIONING),
@@ -322,10 +407,41 @@ describe('standalone local-pilot database primitives', () => {
 
     const catalogCalls = client.commands.filter(({ text }) => text.includes('AS contract_ok'));
     expect(catalogCalls[0]?.values?.[24]).toBe(true);
-    expect(catalogCalls[1]?.values?.[21]).toBe(true);
-    expect(catalogCalls[1]?.values?.[24]).toBe(false);
-    expect(catalogCalls[2]?.values?.[16]).toBe(true);
-    expect(catalogCalls[2]?.values?.[21]).toBe(false);
+    expect(catalogCalls[0]?.values?.[31]).toBe(true);
+    expect(catalogCalls[0]?.values?.[36]).toBe(true);
+    expect(catalogCalls[0]?.values?.[38]).toBe(true);
+    expect(catalogCalls[0]?.values?.[39]).toBe(true);
+    expect(catalogCalls[0]?.values?.[47]).toBe(true);
+    expect(catalogCalls[1]?.values?.[24]).toBe(true);
+    expect(catalogCalls[1]?.values?.[31]).toBe(true);
+    expect(catalogCalls[1]?.values?.[36]).toBe(true);
+    expect(catalogCalls[1]?.values?.[38]).toBe(true);
+    expect(catalogCalls[1]?.values?.[39]).toBe(true);
+    expect(catalogCalls[1]?.values?.[47]).toBe(true);
+    expect(catalogCalls[2]?.values?.[24]).toBe(true);
+    expect(catalogCalls[2]?.values?.[31]).toBe(true);
+    expect(catalogCalls[2]?.values?.[36]).toBe(true);
+    expect(catalogCalls[2]?.values?.[38]).toBe(true);
+    expect(catalogCalls[2]?.values?.[39]).toBe(true);
+    expect(catalogCalls[2]?.values?.[47]).toBe(false);
+    expect(catalogCalls[3]?.values?.[24]).toBe(true);
+    expect(catalogCalls[3]?.values?.[31]).toBe(true);
+    expect(catalogCalls[3]?.values?.[36]).toBe(true);
+    expect(catalogCalls[3]?.values?.[38]).toBe(true);
+    expect(catalogCalls[3]?.values?.[39]).toBe(false);
+    expect(catalogCalls[4]?.values?.[24]).toBe(true);
+    expect(catalogCalls[4]?.values?.[31]).toBe(true);
+    expect(catalogCalls[4]?.values?.[36]).toBe(true);
+    expect(catalogCalls[4]?.values?.[38]).toBe(false);
+    expect(catalogCalls[5]?.values?.[24]).toBe(true);
+    expect(catalogCalls[5]?.values?.[31]).toBe(true);
+    expect(catalogCalls[5]?.values?.[36]).toBe(false);
+    expect(catalogCalls[6]?.values?.[24]).toBe(true);
+    expect(catalogCalls[6]?.values?.[31]).toBe(false);
+    expect(catalogCalls[7]?.values?.[21]).toBe(true);
+    expect(catalogCalls[7]?.values?.[24]).toBe(false);
+    expect(catalogCalls[8]?.values?.[16]).toBe(true);
+    expect(catalogCalls[8]?.values?.[21]).toBe(false);
     expect(
       client.commands.some(
         ({ text, values }) =>
@@ -379,7 +495,7 @@ describe('standalone local-pilot database primitives', () => {
         ]),
       ].toSorted((left, right) => left - right),
     );
-    expect(statements.filter((text) => text.startsWith('ALTER TABLE'))).toHaveLength(28);
+    expect(statements.filter((text) => text.startsWith('ALTER TABLE'))).toHaveLength(36);
     expect(statements.some((text) => text.startsWith('INSERT INTO local_pilot_turns'))).toBe(false);
     expect(client.releases).toEqual([expect.any(Error)]);
   });

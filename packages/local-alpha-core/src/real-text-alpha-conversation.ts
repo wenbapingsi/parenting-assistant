@@ -9,14 +9,26 @@ import {
   LOCAL_PILOT_TURN_CANONICAL_REQUEST_ENVELOPE_MAX_BYTES,
   LOCAL_PILOT_TURN_REPLY_MAX_BYTES,
   LocalPilotTurnAuthorityError,
+  LocalPilotConversationBindingError,
   LocalPilotTurnPersistenceError,
   LocalPilotTurnReplayConflictError,
   LocalPilotTurnValidationError,
   type FindExactLocalPilotTurnInput,
+  type DeleteLocalPilotConversationInput,
+  type GetLocalPilotConversationInput,
+  type ListLocalPilotConversationContextTurnsInput,
+  type ListLocalPilotConversationTurnsInput,
+  type ListLocalPilotConversationsInput,
   type ListRecentLocalPilotTurnsInput,
+  type LocalPilotAsq3Report,
   type LocalPilotChildProfile,
+  type LocalPilotConversation,
+  type LocalPilotConversationProviderId,
+  type LocalPilotHealthExam,
   type LocalPilotTurn,
+  type LocalPilotTurnFeedbackState,
   type LocalPilotTurnPrincipal,
+  type SetLocalPilotTurnFeedbackInput,
   type StoreResolvedLocalPilotTurnInput,
   type StoreLocalPilotTurnInput,
   type StoredLocalPilotTurn,
@@ -47,6 +59,34 @@ export interface LocalRealTextAlphaTurnStore {
     input: StoreResolvedLocalPilotTurnInput,
     signal?: AbortSignal,
   ): Promise<StoredLocalPilotTurn>;
+  getConversation?(
+    input: GetLocalPilotConversationInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotConversation | undefined>;
+  listConversations?(
+    input: ListLocalPilotConversationsInput,
+    signal?: AbortSignal,
+  ): Promise<readonly LocalPilotConversation[]>;
+  listConversationTurns?(
+    input: ListLocalPilotConversationTurnsInput,
+    signal?: AbortSignal,
+  ): Promise<readonly LocalPilotTurn[]>;
+  getConversationFirstTurn?(
+    input: GetLocalPilotConversationInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotTurn | undefined>;
+  listConversationContextTurns?(
+    input: ListLocalPilotConversationContextTurnsInput,
+    signal?: AbortSignal,
+  ): Promise<readonly LocalPilotTurn[]>;
+  setTurnFeedback?(
+    input: SetLocalPilotTurnFeedbackInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotTurnFeedbackState | undefined>;
+  deleteConversation?(
+    input: DeleteLocalPilotConversationInput,
+    signal?: AbortSignal,
+  ): Promise<boolean>;
 }
 
 export type LocalRealTextAlphaChildProfile = LocalPilotChildProfile;
@@ -62,14 +102,47 @@ export interface LocalRealTextAlphaChildProfileStore {
   ): Promise<LocalRealTextAlphaChildProfile | undefined>;
 }
 
+export type LocalRealTextAlphaAsq3Report = LocalPilotAsq3Report;
+
+export type LocalRealTextAlphaAsq3ReportBinding = Readonly<{
+  reportId: string;
+  version: number;
+}>;
+
+export type GetConfirmedExactLocalRealTextAlphaAsq3ReportInput = Readonly<{
+  principal: LocalPilotTurnPrincipal;
+  reportId: string;
+  version: number;
+}>;
+
+/** Exact-version read port; it must never substitute a newer report or stage. */
+export interface LocalRealTextAlphaAsq3ReportStore {
+  getConfirmedExact(
+    input: GetConfirmedExactLocalRealTextAlphaAsq3ReportInput,
+    signal?: AbortSignal,
+  ): Promise<LocalRealTextAlphaAsq3Report | undefined>;
+}
+
+export type LocalRealTextAlphaHealthExam = LocalPilotHealthExam;
+
+/** Latest-confirmed health exam read port; lifecycle writes stay in the application API. */
+export interface LocalRealTextAlphaHealthExamStore {
+  getLatestConfirmed(
+    principal: LocalPilotTurnPrincipal,
+    signal?: AbortSignal,
+  ): Promise<LocalRealTextAlphaHealthExam | undefined>;
+}
+
 export type LocalRealTextAlphaConversationOptions = Readonly<{
   turns: LocalRealTextAlphaTurnStore;
   childProfiles: LocalRealTextAlphaChildProfileStore;
+  asq3Reports: LocalRealTextAlphaAsq3ReportStore;
+  healthExams?: LocalRealTextAlphaHealthExamStore;
   generationProvider: GenerationProvider;
   /**
-   * Disabled by the runtime-selectable provider composition until each stored
-   * turn carries provider provenance. This prevents silently sending one
-   * vendor's conversation history to a newly selected vendor.
+   * Compatibility switch for the legacy isolated-turn API. Workspace
+   * continuations independently use only provenance-matched turns from their
+   * immutable provider/model binding.
    */
   includeRecentProviderContext?: boolean;
   /** Test seam for deterministic UTC calendar-month projection. */
@@ -77,26 +150,80 @@ export type LocalRealTextAlphaConversationOptions = Readonly<{
 }>;
 
 export type LocalRealTextAlphaReplySource =
-  'local_safety' | 'local_policy' | 'provider' | 'provider_fallback' | 'stored_replay';
+  'legacy' | 'local_safety' | 'local_policy' | 'provider' | 'provider_fallback';
 
 export type LocalRealTextAlphaProviderFallbackFailureCode = ProviderFallbackFailureCode;
 
 export type StoredLocalRealTextAlphaTurn = StoredLocalPilotTurn &
   Readonly<{
-    replySource: LocalRealTextAlphaReplySource;
-    /** Ephemeral, content-free diagnostics for a newly generated fallback only. */
+    /** Content-free diagnostics retained for provider fallback turns and replays. */
     providerFallbackFailureCode?: LocalRealTextAlphaProviderFallbackFailureCode;
   }>;
+
+export type LocalRealTextAlphaProviderBinding = Readonly<{
+  providerId: LocalPilotConversationProviderId;
+  configurationId: string;
+  model: string;
+}>;
+
+export type LocalRealTextAlphaBoundGenerationProvider = Readonly<{
+  binding: LocalRealTextAlphaProviderBinding;
+  generationProvider: GenerationProvider;
+}>;
+
+export type StoreLocalRealTextAlphaContinuationInput = StoreLocalPilotTurnInput &
+  Readonly<{ conversationId: string }>;
+
+export type StoreLocalRealTextAlphaFirstInput = StoreLocalPilotTurnInput &
+  Readonly<{ asq3Report?: LocalRealTextAlphaAsq3ReportBinding }>;
+
+export type LocalRealTextAlphaConversationDetail = Readonly<{
+  conversation: LocalPilotConversation;
+  turns: readonly LocalPilotTurn[];
+}>;
 
 type ConversationState = Readonly<{
   turns: LocalRealTextAlphaTurnStore;
   childProfiles: LocalRealTextAlphaChildProfileStore;
+  asq3Reports: LocalRealTextAlphaAsq3ReportStore;
+  healthExams?: LocalRealTextAlphaHealthExamStore;
   generationProvider: GenerationProvider;
   includeRecentProviderContext: boolean;
   now: () => Date;
+  operationTails: Map<string, Promise<void>>;
 }>;
 
 const CONVERSATION_STATES = new WeakMap<LocalRealTextAlphaConversation, ConversationState>();
+
+type WorkspaceTurnStore = LocalRealTextAlphaTurnStore &
+  Required<
+    Pick<
+      LocalRealTextAlphaTurnStore,
+      | 'getConversation'
+      | 'getConversationFirstTurn'
+      | 'listConversations'
+      | 'listConversationTurns'
+      | 'listConversationContextTurns'
+      | 'setTurnFeedback'
+      | 'deleteConversation'
+    >
+  >;
+
+type WorkspaceStoreTarget =
+  | Readonly<
+      {
+        kind: 'new';
+        conversationId: string;
+        asq3Report?: LocalRealTextAlphaAsq3ReportBinding;
+      } & LocalRealTextAlphaBoundGenerationProvider
+    >
+  | Readonly<
+      {
+        kind: 'existing';
+        conversation: LocalPilotConversation;
+        asq3Report?: LocalRealTextAlphaAsq3ReportBinding;
+      } & LocalRealTextAlphaBoundGenerationProvider
+    >;
 
 export class LocalRealTextAlphaConfigurationError extends Error {
   readonly code = 'LOCAL_REAL_TEXT_ALPHA_CONFIGURATION_INVALID';
@@ -104,6 +231,15 @@ export class LocalRealTextAlphaConfigurationError extends Error {
   constructor() {
     super('Local real-text alpha configuration is invalid');
     this.name = 'LocalRealTextAlphaConfigurationError';
+  }
+}
+
+export class LocalRealTextAlphaAsq3ReportBindingError extends Error {
+  readonly code = 'LOCAL_REAL_TEXT_ALPHA_ASQ3_REPORT_BINDING_UNAVAILABLE';
+
+  constructor() {
+    super('Bound ASQ-3 report is unavailable');
+    this.name = 'LocalRealTextAlphaAsq3ReportBindingError';
   }
 }
 
@@ -141,7 +277,7 @@ export class LocalRealTextAlphaConversation {
       if (existing.request !== normalized.request) {
         throw new LocalPilotTurnReplayConflictError();
       }
-      return Object.freeze({ ...existing, replayed: true, replySource: 'stored_replay' });
+      return storedWorkspaceResult(Object.freeze({ ...existing, replayed: true }));
     }
 
     if (!(await state.turns.hasActiveAuthority(normalized.principal, signal))) {
@@ -150,6 +286,12 @@ export class LocalRealTextAlphaConversation {
     signal?.throwIfAborted();
 
     const confirmedChildProfile = await state.childProfiles.getConfirmed(
+      normalized.principal,
+      signal,
+    );
+    signal?.throwIfAborted();
+
+    const latestConfirmedHealthExam = await state.healthExams?.getLatestConfirmed(
       normalized.principal,
       signal,
     );
@@ -174,6 +316,9 @@ export class LocalRealTextAlphaConversation {
       recentSharedEvents: Object.freeze([]),
       memberPrivatePreferences: Object.freeze({}),
       allowedSourceIds: Object.freeze([]),
+      ...(latestConfirmedHealthExam === undefined
+        ? {}
+        : { latestConfirmedHealthExam: healthExamForAgent(latestConfirmedHealthExam) }),
       recentMemberTurns: Object.freeze(
         [...recent]
           .reverse()
@@ -220,13 +365,154 @@ export class LocalRealTextAlphaConversation {
       },
       signal,
     );
-    return Object.freeze({
-      ...stored,
-      replySource: stored.replayed ? 'stored_replay' : result.decisionSource,
-      ...(!stored.replayed && result.providerFailureCode !== undefined
-        ? { providerFallbackFailureCode: result.providerFailureCode }
-        : {}),
-    });
+    return storedWorkspaceResult(stored);
+  }
+
+  /** Persists a new provider-bound conversation atomically with its first complete turn. */
+  async storeFirst(
+    input: StoreLocalRealTextAlphaFirstInput,
+    boundProvider: LocalRealTextAlphaBoundGenerationProvider,
+    signal?: AbortSignal,
+  ): Promise<StoredLocalRealTextAlphaTurn> {
+    const normalized = normalizeInput(input);
+    const bound = normalizeBoundProvider(boundProvider);
+    const asq3Report = normalizeOptionalAsq3ReportBinding(input);
+    return await storeWorkspaceTurn(
+      activeState(this),
+      normalized,
+      Object.freeze({
+        kind: 'new' as const,
+        conversationId: normalized.requestId,
+        ...bound,
+        ...(asq3Report === undefined ? {} : { asq3Report }),
+      }),
+      signal,
+    );
+  }
+
+  /** Continues only the exact immutable provider configuration stored on the conversation. */
+  async storeContinuation(
+    input: StoreLocalRealTextAlphaContinuationInput,
+    boundProvider: LocalRealTextAlphaBoundGenerationProvider,
+    signal?: AbortSignal,
+  ): Promise<StoredLocalRealTextAlphaTurn> {
+    const normalized = normalizeInput(input);
+    if (Object.prototype.hasOwnProperty.call(input, 'asq3Report')) {
+      throw new LocalRealTextAlphaAsq3ReportBindingError();
+    }
+    const conversationId = validConversationId(input.conversationId);
+    const bound = normalizeBoundProvider(boundProvider);
+    const state = activeState(this);
+    return await serializeConversationOperation(
+      state,
+      normalized.principal,
+      conversationId,
+      signal,
+      async () => {
+        const store = workspaceTurnStore(state.turns);
+        signal?.throwIfAborted();
+        const conversation = await store.getConversation(
+          { principal: normalized.principal, conversationId },
+          signal,
+        );
+        signal?.throwIfAborted();
+        if (
+          conversation === undefined ||
+          !conversation.contextEligible ||
+          conversation.providerId !== bound.binding.providerId ||
+          conversation.providerConfigurationId !== bound.binding.configurationId ||
+          conversation.model !== bound.binding.model
+        ) {
+          throw new LocalPilotConversationBindingError();
+        }
+        const firstTurn = await store.getConversationFirstTurn(
+          { principal: normalized.principal, conversationId },
+          signal,
+        );
+        signal?.throwIfAborted();
+        if (firstTurn === undefined) throw new LocalPilotConversationBindingError();
+        const asq3Report = asq3BindingFromFirstTurn(firstTurn);
+        return await storeWorkspaceTurn(
+          state,
+          normalized,
+          Object.freeze({
+            kind: 'existing' as const,
+            conversation,
+            ...bound,
+            ...(asq3Report === undefined ? {} : { asq3Report }),
+          }),
+          signal,
+        );
+      },
+    );
+  }
+
+  async listConversations(
+    input: ListLocalPilotConversationsInput,
+    signal?: AbortSignal,
+  ): Promise<readonly LocalPilotConversation[]> {
+    return await workspaceTurnStore(activeState(this).turns).listConversations(input, signal);
+  }
+
+  async getConversation(
+    input: GetLocalPilotConversationInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotConversation | undefined> {
+    return await workspaceTurnStore(activeState(this).turns).getConversation(input, signal);
+  }
+
+  async getConversationFirstTurn(
+    input: GetLocalPilotConversationInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotTurn | undefined> {
+    return await workspaceTurnStore(activeState(this).turns).getConversationFirstTurn(
+      input,
+      signal,
+    );
+  }
+
+  async getConversationDetail(
+    input: ListLocalPilotConversationTurnsInput,
+    signal?: AbortSignal,
+  ): Promise<LocalRealTextAlphaConversationDetail | undefined> {
+    const store = workspaceTurnStore(activeState(this).turns);
+    const conversation = await store.getConversation(
+      { principal: input.principal, conversationId: input.conversationId },
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (conversation === undefined) return undefined;
+    const turns = await store.listConversationTurns(input, signal);
+    return Object.freeze({ conversation, turns });
+  }
+
+  async setTurnFeedback(
+    input: SetLocalPilotTurnFeedbackInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotTurnFeedbackState | undefined> {
+    const store = workspaceTurnStore(activeState(this).turns);
+    const conversation = await store.getConversation(
+      { principal: input.principal, conversationId: input.conversationId },
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (conversation === undefined || !conversation.contextEligible) return undefined;
+    return await store.setTurnFeedback(input, signal);
+  }
+
+  async deleteConversation(
+    input: DeleteLocalPilotConversationInput,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const conversationId = validConversationId(input.conversationId);
+    const state = activeState(this);
+    return await serializeConversationOperation(
+      state,
+      input.principal,
+      conversationId,
+      signal,
+      async () => await workspaceTurnStore(state.turns).deleteConversation(input, signal),
+    );
   }
 
   async findExact(
@@ -281,6 +567,283 @@ export class LocalRealTextAlphaConversation {
       CONVERSATION_STATES.get(value)?.childProfiles === childProfiles
     );
   }
+
+  static isBoundToAsq3Reports(
+    value: unknown,
+    asq3Reports: LocalRealTextAlphaAsq3ReportStore,
+  ): value is LocalRealTextAlphaConversation {
+    return (
+      LocalRealTextAlphaConversation.isRuntimeInstance(value) &&
+      CONVERSATION_STATES.get(value)?.asq3Reports === asq3Reports
+    );
+  }
+
+  static isBoundToHealthExams(
+    value: unknown,
+    healthExams: LocalRealTextAlphaHealthExamStore,
+  ): value is LocalRealTextAlphaConversation {
+    return (
+      LocalRealTextAlphaConversation.isRuntimeInstance(value) &&
+      CONVERSATION_STATES.get(value)?.healthExams === healthExams
+    );
+  }
+}
+
+async function storeWorkspaceTurn(
+  state: ConversationState,
+  normalized: StoreLocalPilotTurnInput,
+  target: WorkspaceStoreTarget,
+  signal?: AbortSignal,
+): Promise<StoredLocalRealTextAlphaTurn> {
+  const store = workspaceTurnStore(state.turns);
+  const conversationId =
+    target.kind === 'new' ? target.conversationId : target.conversation.conversationId;
+  signal?.throwIfAborted();
+
+  const existing = await store.findExact(
+    { principal: normalized.principal, requestId: normalized.requestId },
+    signal,
+  );
+  signal?.throwIfAborted();
+  if (existing !== undefined) {
+    if (
+      existing.request !== normalized.request ||
+      existing.conversationId !== conversationId ||
+      !sameAsq3ReportBinding(existing, target.asq3Report)
+    ) {
+      throw new LocalPilotTurnReplayConflictError();
+    }
+    return storedWorkspaceResult(Object.freeze({ ...existing, replayed: true }));
+  }
+
+  assertStorableRequest(
+    normalized.requestId,
+    normalized.request,
+    target.asq3Report === undefined
+      ? undefined
+      : { ...target.asq3Report, usedForGeneration: false },
+  );
+
+  if (!(await store.hasActiveAuthority(normalized.principal, signal))) {
+    throw new LocalPilotTurnAuthorityError();
+  }
+  signal?.throwIfAborted();
+
+  const confirmedAsq3Report = await resolveConfirmedAsq3Report(
+    state,
+    normalized.principal,
+    target.asq3Report,
+    signal,
+  );
+  signal?.throwIfAborted();
+
+  const confirmedChildProfile = await state.childProfiles.getConfirmed(
+    normalized.principal,
+    signal,
+  );
+  signal?.throwIfAborted();
+
+  const latestConfirmedHealthExam = await state.healthExams?.getLatestConfirmed(
+    normalized.principal,
+    signal,
+  );
+  signal?.throwIfAborted();
+
+  const recent =
+    target.kind === 'existing'
+      ? await store.listConversationContextTurns(
+          {
+            principal: normalized.principal,
+            conversationId,
+            limit: LOCAL_REAL_TEXT_ALPHA_RECENT_TURN_LIMIT,
+          },
+          signal,
+        )
+      : [];
+  signal?.throwIfAborted();
+  const recentProviderTurns = [...recent]
+    .filter(
+      (turn) =>
+        turn.replySource === 'provider' &&
+        turn.providerMetadata?.provider === target.binding.providerId &&
+        turn.providerMetadata.model === target.binding.model,
+    )
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+    .slice(-LOCAL_REAL_TEXT_ALPHA_RECENT_TURN_LIMIT);
+
+  const result = await orchestrateAssist(
+    {
+      request: AssistRequestSchema.parse({
+        schemaVersion: '1',
+        correlationId: normalized.requestId,
+        householdId: normalized.principal.householdId,
+        memberId: normalized.principal.memberId,
+        input: { text: normalized.request },
+      }),
+      membership: activeMembership(normalized.principal),
+      context: Object.freeze({
+        confirmedChildFacts: confirmedChildFacts(confirmedChildProfile, state.now()),
+        recentSharedEvents: Object.freeze([]),
+        memberPrivatePreferences: Object.freeze({}),
+        allowedSourceIds: Object.freeze([]),
+        ...(confirmedAsq3Report === undefined
+          ? {}
+          : { selectedAsq3Report: selectedAsq3ReportForAgent(confirmedAsq3Report) }),
+        ...(latestConfirmedHealthExam === undefined
+          ? {}
+          : { latestConfirmedHealthExam: healthExamForAgent(latestConfirmedHealthExam) }),
+        recentMemberTurns: Object.freeze(
+          recentProviderTurns.map((turn) =>
+            Object.freeze({ request: turn.request, reply: turn.reply }),
+          ),
+        ),
+      }),
+    },
+    {
+      generationProvider: target.generationProvider,
+      healthAnswersEnabled: false,
+      ...(signal === undefined ? {} : { signal }),
+    },
+  );
+  signal?.throwIfAborted();
+  if (!result.response.ok) {
+    if (
+      result.response.error.code === 'unauthenticated' ||
+      result.response.error.code === 'forbidden'
+    ) {
+      throw new LocalPilotTurnAuthorityError();
+    }
+    throw new LocalPilotTurnPersistenceError();
+  }
+  if (
+    result.providerMetadata !== undefined &&
+    (result.providerMetadata.provider !== target.binding.providerId ||
+      result.providerMetadata.model !== target.binding.model ||
+      result.providerMetadata.correlationId !== normalized.requestId)
+  ) {
+    throw new LocalPilotConversationBindingError();
+  }
+  if (result.decisionSource === 'provider' && result.providerMetadata === undefined) {
+    throw new LocalPilotTurnPersistenceError();
+  }
+
+  const base = {
+    principal: normalized.principal,
+    requestId: normalized.requestId,
+    request: normalized.request,
+    reply: storableReply(renderAgentDecision(result.response.decision)),
+    replySource: result.decisionSource,
+    ...(confirmedChildProfile?.status === 'confirmed' &&
+    (result.decisionSource === 'provider' || result.decisionSource === 'provider_fallback')
+      ? { childProfileVersionUsed: confirmedChildProfile.version }
+      : {}),
+    ...(target.asq3Report === undefined
+      ? {}
+      : {
+          asq3ReportContext: {
+            reportId: target.asq3Report.reportId,
+            version: target.asq3Report.version,
+            usedForGeneration:
+              result.decisionSource === 'provider' || result.decisionSource === 'provider_fallback',
+          },
+        }),
+    ...(result.decisionSource === 'provider' && result.providerMetadata !== undefined
+      ? { providerMetadata: result.providerMetadata }
+      : {}),
+    ...(result.decisionSource === 'provider_fallback' && result.providerFailureCode !== undefined
+      ? { providerFailureCode: result.providerFailureCode }
+      : {}),
+  } as const;
+  const stored = await store.storeResolved(
+    target.kind === 'new'
+      ? {
+          ...base,
+          newConversation: {
+            conversationId,
+            providerId: target.binding.providerId,
+            providerConfigurationId: target.binding.configurationId,
+            model: target.binding.model,
+          },
+        }
+      : { ...base, conversationId },
+    signal,
+  );
+  return storedWorkspaceResult(stored);
+}
+
+function activeMembership(principal: LocalPilotTurnPrincipal): HouseholdMembership {
+  return Object.freeze({
+    householdId: principal.householdId as OpaqueId,
+    memberId: principal.memberId as OpaqueId,
+    status: 'active' as const,
+    roles: Object.freeze(['co_guardian'] as const),
+  });
+}
+
+function storedWorkspaceResult(stored: StoredLocalPilotTurn): StoredLocalRealTextAlphaTurn {
+  return Object.freeze({
+    ...stored,
+    replySource: stored.replySource,
+    ...(stored.providerFailureCode === undefined
+      ? {}
+      : { providerFallbackFailureCode: stored.providerFailureCode }),
+  });
+}
+
+function workspaceTurnStore(store: LocalRealTextAlphaTurnStore): WorkspaceTurnStore {
+  if (
+    typeof store.getConversation !== 'function' ||
+    typeof store.getConversationFirstTurn !== 'function' ||
+    typeof store.listConversations !== 'function' ||
+    typeof store.listConversationTurns !== 'function' ||
+    typeof store.listConversationContextTurns !== 'function' ||
+    typeof store.setTurnFeedback !== 'function' ||
+    typeof store.deleteConversation !== 'function'
+  ) {
+    throw new LocalRealTextAlphaConfigurationError();
+  }
+  return store as WorkspaceTurnStore;
+}
+
+function normalizeBoundProvider(
+  value: LocalRealTextAlphaBoundGenerationProvider,
+): LocalRealTextAlphaBoundGenerationProvider {
+  const binding = value?.binding;
+  const provider = value?.generationProvider;
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    typeof binding !== 'object' ||
+    binding === null ||
+    !['openai', 'minimax', 'qwen', 'glm', 'kimi'].includes(binding.providerId) ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
+      binding.configurationId,
+    ) ||
+    typeof binding.model !== 'string' ||
+    binding.model.length < 1 ||
+    binding.model.length > 255 ||
+    typeof provider?.generateStructured !== 'function' ||
+    provider.approvedForSensitiveData !== true ||
+    provider.provider !== binding.providerId ||
+    provider.descriptor?.provider !== binding.providerId ||
+    provider.descriptor.model !== binding.model
+  ) {
+    throw new LocalPilotConversationBindingError();
+  }
+  return Object.freeze({
+    binding: Object.freeze({ ...binding }),
+    generationProvider: provider,
+  });
+}
+
+function validConversationId(value: unknown): string {
+  if (
+    typeof value !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value)
+  ) {
+    throw new LocalPilotConversationBindingError();
+  }
+  return value;
 }
 
 function activeState(value: LocalRealTextAlphaConversation): ConversationState {
@@ -293,15 +856,18 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
   if (typeof options !== 'object' || options === null || Array.isArray(options)) fail();
   const keys = Reflect.ownKeys(options);
   if (
-    keys.length < 3 ||
-    keys.length > 5 ||
+    keys.length < 4 ||
+    keys.length > 7 ||
     !keys.includes('turns') ||
     !keys.includes('childProfiles') ||
+    !keys.includes('asq3Reports') ||
     !keys.includes('generationProvider') ||
     keys.some(
       (key) =>
         key !== 'turns' &&
         key !== 'childProfiles' &&
+        key !== 'asq3Reports' &&
+        key !== 'healthExams' &&
         key !== 'generationProvider' &&
         key !== 'includeRecentProviderContext' &&
         key !== 'now',
@@ -312,6 +878,8 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
   }
   const turns = options.turns;
   const childProfiles = options.childProfiles;
+  const asq3Reports = options.asq3Reports;
+  const healthExams = options.healthExams;
   const provider = options.generationProvider;
   const includeRecentProviderContext = options.includeRecentProviderContext ?? true;
   const now = options.now ?? defaultNow;
@@ -321,6 +889,8 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
     typeof turns.listRecent !== 'function' ||
     typeof turns.storeResolved !== 'function' ||
     typeof childProfiles?.getConfirmed !== 'function' ||
+    typeof asq3Reports?.getConfirmedExact !== 'function' ||
+    (healthExams !== undefined && typeof healthExams.getLatestConfirmed !== 'function') ||
     typeof provider?.generateStructured !== 'function' ||
     provider.approvedForSensitiveData !== true ||
     provider.provider === 'mock' ||
@@ -337,9 +907,194 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
   return Object.freeze({
     turns,
     childProfiles,
+    asq3Reports,
+    ...(healthExams === undefined ? {} : { healthExams }),
     generationProvider: provider,
     includeRecentProviderContext,
     now,
+    operationTails: new Map<string, Promise<void>>(),
+  });
+}
+
+async function serializeConversationOperation<T>(
+  state: ConversationState,
+  principal: LocalPilotTurnPrincipal,
+  conversationId: string,
+  signal: AbortSignal | undefined,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const key = `${principal.householdId}\0${principal.memberId}\0${conversationId}`;
+  const predecessor = state.operationTails.get(key) ?? Promise.resolve();
+  let release: (() => void) | undefined;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = predecessor.then(
+    () => current,
+    () => current,
+  );
+  state.operationTails.set(key, tail);
+  try {
+    await predecessor;
+    signal?.throwIfAborted();
+    return await operation();
+  } finally {
+    release?.();
+    if (state.operationTails.get(key) === tail) state.operationTails.delete(key);
+  }
+}
+
+function normalizeOptionalAsq3ReportBinding(
+  input: StoreLocalRealTextAlphaFirstInput,
+): LocalRealTextAlphaAsq3ReportBinding | undefined {
+  const descriptor = Object.getOwnPropertyDescriptor(input, 'asq3Report');
+  if (descriptor === undefined) return undefined;
+  if (!Object.hasOwn(descriptor, 'value') || descriptor.value === undefined) {
+    throw new LocalRealTextAlphaAsq3ReportBindingError();
+  }
+  return normalizeAsq3ReportBinding(descriptor.value);
+}
+
+function normalizeAsq3ReportBinding(value: unknown): LocalRealTextAlphaAsq3ReportBinding {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new LocalRealTextAlphaAsq3ReportBindingError();
+  }
+  const keys = Reflect.ownKeys(value);
+  const reportId = Object.getOwnPropertyDescriptor(value, 'reportId');
+  const version = Object.getOwnPropertyDescriptor(value, 'version');
+  const reportIdValue: unknown = reportId?.value;
+  const versionValue: unknown = version?.value;
+  if (
+    keys.length !== 2 ||
+    keys.some((key) => key !== 'reportId' && key !== 'version') ||
+    reportId === undefined ||
+    version === undefined ||
+    !Object.hasOwn(reportId, 'value') ||
+    !Object.hasOwn(version, 'value') ||
+    typeof reportIdValue !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(reportIdValue) ||
+    typeof versionValue !== 'number' ||
+    !Number.isSafeInteger(versionValue) ||
+    versionValue < 1 ||
+    versionValue > 2_147_483_647
+  ) {
+    throw new LocalRealTextAlphaAsq3ReportBindingError();
+  }
+  return Object.freeze({ reportId: reportIdValue, version: versionValue });
+}
+
+function asq3BindingFromFirstTurn(
+  firstTurn: LocalPilotTurn,
+): LocalRealTextAlphaAsq3ReportBinding | undefined {
+  const context = firstTurn.asq3ReportContext;
+  if (context === null || context === undefined) return undefined;
+  return normalizeAsq3ReportBinding({ reportId: context.reportId, version: context.version });
+}
+
+function sameAsq3ReportBinding(
+  turn: LocalPilotTurn,
+  binding: LocalRealTextAlphaAsq3ReportBinding | undefined,
+): boolean {
+  const context = turn.asq3ReportContext;
+  if (binding === undefined) return context === null || context === undefined;
+  return (
+    context !== null &&
+    context !== undefined &&
+    context.reportId === binding.reportId &&
+    context.version === binding.version
+  );
+}
+
+async function resolveConfirmedAsq3Report(
+  state: ConversationState,
+  principal: LocalPilotTurnPrincipal,
+  binding: LocalRealTextAlphaAsq3ReportBinding | undefined,
+  signal?: AbortSignal,
+): Promise<LocalRealTextAlphaAsq3Report | undefined> {
+  if (binding === undefined) return undefined;
+  const report = await state.asq3Reports.getConfirmedExact(
+    { principal, reportId: binding.reportId, version: binding.version },
+    signal,
+  );
+  signal?.throwIfAborted();
+  if (
+    report === undefined ||
+    report.status !== 'confirmed' ||
+    report.reportId !== binding.reportId ||
+    report.version !== binding.version
+  ) {
+    throw new LocalRealTextAlphaAsq3ReportBindingError();
+  }
+  return report;
+}
+
+function selectedAsq3ReportForAgent(
+  snapshot: LocalRealTextAlphaAsq3Report,
+): NonNullable<AgentContext['selectedAsq3Report']> {
+  const report = snapshot.report;
+  const domain = (
+    key: 'communication' | 'grossMotor' | 'fineMotor' | 'problemSolving' | 'personalSocial',
+  ) => {
+    const value = report.domains[key];
+    if (
+      typeof value?.score !== 'number' ||
+      !Number.isFinite(value.score) ||
+      !['on_schedule', 'above_cutoff', 'monitoring', 'below_cutoff'].includes(value.result)
+    ) {
+      throw new LocalRealTextAlphaAsq3ReportBindingError();
+    }
+    return Object.freeze({ score: value.score, result: value.result });
+  };
+  if (
+    !Number.isSafeInteger(report.questionnaireIntervalMonths) ||
+    typeof report.assessmentDate !== 'string' ||
+    typeof report.notes !== 'string'
+  ) {
+    throw new LocalRealTextAlphaAsq3ReportBindingError();
+  }
+  return Object.freeze({
+    questionnaireIntervalMonths: report.questionnaireIntervalMonths,
+    assessmentDate: report.assessmentDate,
+    domains: Object.freeze({
+      communication: domain('communication'),
+      grossMotor: domain('grossMotor'),
+      fineMotor: domain('fineMotor'),
+      problemSolving: domain('problemSolving'),
+      personalSocial: domain('personalSocial'),
+    }),
+    notes: report.notes,
+  });
+}
+
+function healthExamForAgent(
+  snapshot: LocalRealTextAlphaHealthExam,
+): NonNullable<AgentContext['latestConfirmedHealthExam']> {
+  const exam = snapshot.exam;
+  if (
+    snapshot.status !== 'confirmed' ||
+    snapshot.schemaId !== 'child-health-exam/v1' ||
+    typeof exam.examDate !== 'string' ||
+    !Number.isSafeInteger(exam.ageMonths) ||
+    typeof exam.measurements.heightCm !== 'number' ||
+    !Number.isFinite(exam.measurements.heightCm) ||
+    typeof exam.measurements.weightKg !== 'number' ||
+    !Number.isFinite(exam.measurements.weightKg)
+  ) {
+    throw new LocalPilotTurnPersistenceError();
+  }
+  return Object.freeze({
+    examDate: exam.examDate,
+    ageMonths: exam.ageMonths,
+    measurements: Object.freeze({
+      heightCm: exam.measurements.heightCm,
+      weightKg: exam.measurements.weightKg,
+      ...(exam.measurements.headCircumferenceCm === null
+        ? {}
+        : { headCircumferenceCm: exam.measurements.headCircumferenceCm }),
+      ...(exam.measurements.teethCount === null
+        ? {}
+        : { teethCount: exam.measurements.teethCount }),
+    }),
   });
 }
 
@@ -410,9 +1165,31 @@ function normalizeInput(input: StoreLocalPilotTurnInput): StoreLocalPilotTurnInp
 }
 
 /** Mirrors the repository's exact encrypted-envelope admission before any provider disclosure. */
-function assertStorableRequest(requestId: string, request: string): void {
+function assertStorableRequest(
+  requestId: string,
+  request: string,
+  asq3ReportContext?: Readonly<{
+    reportId: string;
+    version: number;
+    usedForGeneration: boolean;
+  }>,
+): void {
   const requestBytes = Buffer.from(request, 'utf8');
-  const envelopeBytes = Buffer.from(JSON.stringify([1, requestId, request]), 'utf8');
+  const envelopeBytes = Buffer.from(
+    JSON.stringify(
+      asq3ReportContext === undefined
+        ? [1, requestId, request]
+        : [
+            2,
+            requestId,
+            request,
+            asq3ReportContext.reportId,
+            asq3ReportContext.version,
+            asq3ReportContext.usedForGeneration,
+          ],
+    ),
+    'utf8',
+  );
   try {
     if (
       requestBytes.toString('utf8') !== request ||

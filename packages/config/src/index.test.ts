@@ -233,6 +233,27 @@ describe('runtime config', () => {
     expect(config.OPENAI_API_KEY).toBeUndefined();
   });
 
+  it('defaults Alpha OCR to local and accepts only an explicitly approved Aliyun switch', () => {
+    const local = localRealTextAlphaConfig();
+    expect(local).toMatchObject({ OCR_ENABLED: true, OCR_PROVIDER: 'local' });
+    expect(() => assertLocalRealTextAlphaConfiguration(local)).not.toThrow();
+
+    const aliyun = localRealTextAlphaConfig({
+      OCR_PROVIDER: 'aliyun',
+      ALIBABA_CLOUD_ACCESS_KEY_ID: 'local-alpha-ocr-access-key',
+      ALIBABA_CLOUD_ACCESS_KEY_SECRET: 'local-alpha-ocr-access-secret',
+      ALIYUN_OCR_RETENTION: 'none',
+      ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA: 'true',
+    });
+    expect(() => assertLocalRealTextAlphaConfiguration(aliyun)).not.toThrow();
+
+    expect(() =>
+      assertLocalRealTextAlphaConfiguration(
+        localRealTextAlphaConfig({ ALIBABA_CLOUD_ACCESS_KEY_ID: 'unexpected-cloud-key' }),
+      ),
+    ).toThrow('LOCAL_REAL_TEXT_ALPHA_UNSAFE_CONFIGURATION');
+  });
+
   it('rejects legacy provider coordinates leaking into local provider administration', () => {
     const managed = {
       GENERATION_PROVIDER: 'local_admin',
@@ -334,13 +355,14 @@ describe('runtime config', () => {
     { name: 'health answers', override: { HEALTH_ANSWERS_ENABLED: 'true' } },
     { name: 'proactive messages', override: { PROACTIVE_MESSAGES_ENABLED: 'true' } },
     { name: 'voice', override: { VOICE_ENABLED: 'true' } },
-    { name: 'OCR', override: { OCR_ENABLED: 'true' } },
+    { name: 'OCR disabled', override: { OCR_ENABLED: 'false' } },
     { name: 'web retrieval', override: { WEB_RETRIEVAL_ENABLED: 'true' } },
     { name: 'WeChat outbound', override: { WECHAT_OUTBOUND_ENABLED: 'true' } },
     { name: 'official WeChat adapter', override: { WECHAT_ADAPTER: 'official' } },
     { name: 'verified WeChat state', override: { WECHAT_PRODUCTION_VERIFIED: 'true' } },
     { name: 'Aliyun ASR selection', override: { ASR_PROVIDER: 'aliyun' } },
-    { name: 'Aliyun OCR selection', override: { OCR_PROVIDER: 'aliyun' } },
+    { name: 'mock OCR selection', override: { OCR_PROVIDER: 'mock' } },
+    { name: 'unconfigured Aliyun OCR selection', override: { OCR_PROVIDER: 'aliyun' } },
   ] as const)('rejects Alpha contamination: $name', ({ override }) => {
     expect(() => assertLocalRealTextAlphaConfiguration(localRealTextAlphaConfig(override))).toThrow(
       'LOCAL_REAL_TEXT_ALPHA_UNSAFE_CONFIGURATION',
@@ -931,6 +953,8 @@ function localRealTextAlphaConfig(overrides: NodeJS.ProcessEnv = {}) {
     GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'true',
     OPENAI_API_KEY: 'local-real-text-alpha-openai-key',
     OPENAI_MODEL: LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL,
+    OCR_ENABLED: 'true',
+    OCR_PROVIDER: 'local',
     ...overrides,
   });
 }

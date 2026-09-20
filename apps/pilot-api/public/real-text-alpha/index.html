@@ -191,6 +191,45 @@
 
           <div class="control-divider"></div>
 
+          <section class="conversation-list-section" aria-labelledby="conversation-list-title">
+            <div class="conversation-list-section__heading">
+              <div>
+                <p class="section-kicker">03 · 我的对话</p>
+                <h2 id="conversation-list-title">最近 20 个对话</h2>
+              </div>
+              <button
+                class="conversation-new-button"
+                id="new-conversation-button"
+                type="button"
+                disabled
+              >
+                ＋ 新对话
+              </button>
+            </div>
+            <div class="conversation-list-toolbar">
+              <span id="conversation-list-state" role="status" aria-live="polite">等待登录</span>
+              <button class="text-button" id="refresh-conversations-button" type="button" disabled>
+                刷新
+              </button>
+            </div>
+            <div
+              class="conversation-list"
+              id="conversation-list"
+              aria-live="polite"
+              aria-busy="false"
+            >
+              <div class="conversation-list-empty">
+                <strong>尚未载入对话</strong>
+                <span>登录后会从本地数据库恢复当前成员的私有对话。</span>
+              </div>
+            </div>
+            <p class="conversation-list-note">
+              对话正文不会写入浏览器存储。切换丈夫或妻子身份时，页面会丢弃上一身份尚未完成的加载结果。
+            </p>
+          </section>
+
+          <div class="control-divider"></div>
+
           <section class="test-guide" aria-labelledby="test-guide-title">
             <p class="section-kicker">建议验证</p>
             <h2 id="test-guide-title">先确认链路，再输入家庭资料</h2>
@@ -205,20 +244,31 @@
         <section class="conversation-panel surface" aria-labelledby="conversation-title">
           <div class="conversation-header">
             <div>
-              <p class="section-kicker">03 · 对话</p>
+              <p class="section-kicker">04 · 对话</p>
               <h2 id="conversation-title">成员私有对话</h2>
-              <p id="conversation-description">登录后可在同一短会话内连续提问</p>
+              <p id="conversation-description">登录后会恢复当前成员最近使用的对话</p>
             </div>
-            <button class="icon-button" id="clear-view-button" type="button" disabled>
-              清空本页视图
-            </button>
+            <div class="conversation-header__actions">
+              <span class="conversation-binding" id="conversation-binding" hidden
+                >尚未绑定模型</span
+              >
+              <button
+                class="danger-button"
+                id="delete-conversation-button"
+                type="button"
+                disabled
+                hidden
+              >
+                删除当前对话
+              </button>
+            </div>
           </div>
 
-          <div class="chat-feed" id="chat-feed" aria-live="polite" aria-label="本页对话记录">
+          <div class="chat-feed" id="chat-feed" aria-live="polite" aria-label="当前私有对话记录">
             <div class="empty-chat" id="empty-chat">
               <div class="empty-chat__symbol" aria-hidden="true">真</div>
               <h3>先选择本地身份登录</h3>
-              <p>页面只展示当前标签页产生的消息；服务端仍会把请求与回复加密写入本地数据库。</p>
+              <p>登录后会从服务端恢复最近对话；请求与回复仍只加密写入本地数据库。</p>
             </div>
           </div>
 
@@ -240,6 +290,22 @@
               >
                 前往模型设置
               </button>
+            </div>
+            <div
+              class="conversation-asq-binding"
+              id="conversation-asq-binding"
+              aria-live="polite"
+              hidden
+            >
+              <label for="conversation-asq-report">ASQ-3 报告上下文（可选 0/1 份）</label>
+              <select
+                id="conversation-asq-report"
+                aria-describedby="conversation-asq-report-state"
+                disabled
+              >
+                <option value="">不带入 ASQ-3 报告</option>
+              </select>
+              <small id="conversation-asq-report-state">新对话可选择一份已确认报告。</small>
             </div>
             <div class="composer__label-row">
               <label for="message-input">发送给育儿助手</label>
@@ -274,7 +340,7 @@
       >
         <div class="section-heading section-heading--wide child-profile-section__heading">
           <div>
-            <p class="section-kicker">04 · 宝宝资料</p>
+            <p class="section-kicker">05 · 宝宝资料</p>
             <h2 id="child-profile-title">建立可确认的宝宝资料卡</h2>
           </div>
           <div class="child-profile-section__actions">
@@ -287,118 +353,944 @@
         <div class="child-profile-disclosure" role="note">
           <span aria-hidden="true">宝</span>
           <p>
-            夫妻双方都可以保存草稿；只有妻子确认后，资料才会进入后续问答上下文。资料由本机后端加密保存，
-            本页不会把资料写入 localStorage 或 sessionStorage。本阶段只支持手工录入，不支持
-            PDF、图片或 OCR；出生日期留在本机，模型只会收到本机换算出的月龄。
+            夫妻双方都可以保存基础资料和 ASQ-3 报告草稿；只有妻子确认后才会成为已启用资料。资料与
+            ASQ-3 原件由本机后端加密保存，本页不会把内容写入 localStorage 或 sessionStorage。当前
+            ASQ-3 数据仍需对照原报告人工核对；OCR
+            只会在你明确点击后提供临时建议，不会自动保存或解读。健康体检原件也会由本机后端加密保存；
+            妻子确认后，助手只会收到最新确认记录中的体检日期、月龄与测量值，不会收到原件、检查结论或复查日期。
+            基础资料中的出生日期不会发送给模型。
           </p>
         </div>
         <p class="child-profile-panel-note" id="child-profile-panel-note">
           登录后，页面会读取当前草稿与已经确认的资料版本。
         </p>
 
-        <div class="child-profile-layout">
-          <form class="child-profile-form" id="child-profile-form" novalidate autocomplete="off">
+        <div
+          class="child-record-tabs"
+          id="child-profile-tablist"
+          role="tablist"
+          aria-label="宝宝资料类型"
+        >
+          <button
+            class="child-record-tab is-active"
+            id="child-profile-tab-basic"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="child-profile-panel-basic"
+          >
+            基础资料
+          </button>
+          <button
+            class="child-record-tab"
+            id="child-profile-tab-asq"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="child-profile-panel-asq"
+            tabindex="-1"
+          >
+            ASQ-3 评测
+          </button>
+          <button
+            class="child-record-tab"
+            id="child-profile-tab-health"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="child-profile-panel-health"
+            tabindex="-1"
+          >
+            健康体检
+          </button>
+        </div>
+
+        <div
+          id="child-profile-panel-basic"
+          class="child-record-panel"
+          role="tabpanel"
+          aria-labelledby="child-profile-tab-basic"
+        >
+          <div class="child-profile-layout">
+            <form class="child-profile-form" id="child-profile-form" novalidate autocomplete="off">
+              <div class="child-profile-form__heading">
+                <div>
+                  <strong>资料草稿</strong>
+                  <small>昵称与出生日期必填；兴趣可用逗号或换行分隔。</small>
+                </div>
+                <span class="child-profile-version" id="child-profile-draft-version">尚未载入</span>
+              </div>
+
+              <div class="child-profile-fields">
+                <label class="child-profile-field">
+                  <span>宝宝昵称</span>
+                  <input
+                    id="child-profile-nickname"
+                    name="nickname"
+                    type="text"
+                    maxlength="64"
+                    autocomplete="off"
+                    required
+                    disabled
+                    aria-describedby="child-profile-nickname-help"
+                    placeholder="例如：小满"
+                  />
+                  <small id="child-profile-nickname-help">UTF-8 编码后最多 64 字节。</small>
+                </label>
+                <label class="child-profile-field">
+                  <span>出生日期</span>
+                  <input
+                    id="child-profile-birth-date"
+                    name="birthDate"
+                    type="date"
+                    autocomplete="off"
+                    required
+                    disabled
+                  />
+                </label>
+                <label class="child-profile-field child-profile-field--wide">
+                  <span>兴趣与偏好</span>
+                  <textarea
+                    id="child-profile-interests"
+                    name="interests"
+                    rows="3"
+                    maxlength="972"
+                    disabled
+                    aria-describedby="child-profile-interests-help"
+                    placeholder="例如：积木，恐龙，睡前绘本"
+                  ></textarea>
+                  <small id="child-profile-interests-help"
+                    >最多 12 项，每项 UTF-8 编码后最多 80 字节；重复项会自动合并。</small
+                  >
+                </label>
+                <label class="child-profile-field child-profile-field--wide">
+                  <span>作息备注</span>
+                  <textarea
+                    id="child-profile-routine-notes"
+                    name="routineNotes"
+                    rows="5"
+                    maxlength="2000"
+                    disabled
+                    aria-describedby="child-profile-routine-count"
+                    placeholder="例如：午睡通常在 13:00 左右，晚上 20:30 开始睡前流程。"
+                  ></textarea>
+                  <small id="child-profile-routine-count">0 / 2000 字节</small>
+                </label>
+              </div>
+
+              <p
+                class="child-profile-form-status"
+                id="child-profile-form-status"
+                aria-live="polite"
+              >
+                登录后可以编辑资料草稿。
+              </p>
+              <div class="child-profile-form__actions">
+                <button
+                  class="primary-button"
+                  id="child-profile-save-button"
+                  type="submit"
+                  disabled
+                >
+                  保存草稿
+                </button>
+                <button
+                  class="secondary-button"
+                  id="child-profile-confirm-button"
+                  type="button"
+                  disabled
+                >
+                  妻子确认并启用
+                </button>
+                <button
+                  class="text-button"
+                  id="child-profile-discard-button"
+                  type="button"
+                  disabled
+                >
+                  放弃草稿
+                </button>
+              </div>
+            </form>
+
+            <div class="child-profile-confirmed" aria-labelledby="child-profile-confirmed-title">
+              <div class="child-profile-form__heading">
+                <div>
+                  <strong id="child-profile-confirmed-title">当前已启用资料</strong>
+                  <small>只有这里显示的确认版本会提供给育儿助手。</small>
+                </div>
+              </div>
+              <div
+                class="child-profile-confirmed__body"
+                id="child-profile-confirmed-summary"
+                aria-live="polite"
+              >
+                <div class="child-profile-empty">
+                  <strong>尚未读取资料</strong>
+                  <span>登录后会显示当前已确认版本。</span>
+                </div>
+              </div>
+              <div class="child-profile-confirmed__actions">
+                <button
+                  class="secondary-button"
+                  id="child-profile-test-button"
+                  type="button"
+                  disabled
+                >
+                  准备资料测试
+                </button>
+                <button
+                  class="danger-button"
+                  id="child-profile-deactivate-button"
+                  type="button"
+                  disabled
+                >
+                  停用当前资料
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="child-profile-history" aria-labelledby="child-profile-history-title">
             <div class="child-profile-form__heading">
               <div>
-                <strong>资料草稿</strong>
-                <small>昵称与出生日期必填；兴趣可用逗号或换行分隔。</small>
-              </div>
-              <span class="child-profile-version" id="child-profile-draft-version">尚未载入</span>
-            </div>
-
-            <div class="child-profile-fields">
-              <label class="child-profile-field">
-                <span>宝宝昵称</span>
-                <input
-                  id="child-profile-nickname"
-                  name="nickname"
-                  type="text"
-                  maxlength="64"
-                  autocomplete="off"
-                  required
-                  disabled
-                  aria-describedby="child-profile-nickname-help"
-                  placeholder="例如：小满"
-                />
-                <small id="child-profile-nickname-help">UTF-8 编码后最多 64 字节。</small>
-              </label>
-              <label class="child-profile-field">
-                <span>出生日期</span>
-                <input
-                  id="child-profile-birth-date"
-                  name="birthDate"
-                  type="date"
-                  autocomplete="off"
-                  required
-                  disabled
-                />
-              </label>
-              <label class="child-profile-field child-profile-field--wide">
-                <span>兴趣与偏好</span>
-                <textarea
-                  id="child-profile-interests"
-                  name="interests"
-                  rows="3"
-                  maxlength="972"
-                  disabled
-                  aria-describedby="child-profile-interests-help"
-                  placeholder="例如：积木，恐龙，睡前绘本"
-                ></textarea>
-                <small id="child-profile-interests-help"
-                  >最多 12 项，每项 UTF-8 编码后最多 80 字节；重复项会自动合并。</small
+                <strong id="child-profile-history-title">最近版本</strong>
+                <small
+                  >页面显示最近 10
+                  个版本；更早版本仍加密保留到家庭整体清除。展开可查看内容及与相邻版本的差异。</small
                 >
-              </label>
-              <label class="child-profile-field child-profile-field--wide">
-                <span>作息备注</span>
-                <textarea
-                  id="child-profile-routine-notes"
-                  name="routineNotes"
-                  rows="5"
-                  maxlength="2000"
-                  disabled
-                  aria-describedby="child-profile-routine-count"
-                  placeholder="例如：午睡通常在 13:00 左右，晚上 20:30 开始睡前流程。"
-                ></textarea>
-                <small id="child-profile-routine-count">0 / 2000 字节</small>
-              </label>
+              </div>
+            </div>
+            <div
+              id="child-profile-history-list"
+              class="child-profile-history__list"
+              aria-live="polite"
+            >
+              <div class="child-profile-empty child-profile-empty--compact">
+                <strong>尚未读取版本历史</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div
+          id="child-profile-panel-asq"
+          class="child-record-panel asq-panel"
+          role="tabpanel"
+          aria-labelledby="child-profile-tab-asq"
+          aria-busy="false"
+          hidden
+        >
+          <div class="asq-panel__heading">
+            <div>
+              <h3>ASQ-3 阶段评测报告</h3>
+              <p>每次评测独立保存，同一阶段可以重复评测，不会覆盖以前的报告。</p>
+            </div>
+            <div class="child-profile-section__actions">
+              <span class="connection-state" id="asq-access-state">等待登录</span>
+              <button class="icon-button" id="asq-reload-button" type="button" disabled>
+                重新载入报告
+              </button>
+            </div>
+          </div>
+
+          <div class="asq-manual-note" role="note">
+            <span aria-hidden="true">录</span>
+            <p>
+              请选择一份 PDF、JPG 或 PNG 原件。选择和预览不会自动启动 OCR；
+              点击“识别、理解并预填”后会得到临时建议，仍要对照原报告核对。资料解析方式与对话模型分别选择；只有选择云端文档解析并逐次确认后，报告原件才会发送给对应服务。页面不会把不同月龄的原始分数直接解释为能力高低。
+            </p>
+          </div>
+
+          <form class="asq-entry-form" id="asq-report-form" novalidate autocomplete="off">
+            <div class="child-profile-form__heading">
+              <div>
+                <strong id="asq-form-title">新增报告草稿</strong>
+                <small id="asq-form-help">保存前请逐项对照原件；妻子确认后才会进入成长轨迹。</small>
+              </div>
+              <span class="child-profile-version" id="asq-form-mode">ASQ-3 · 人工核对</span>
             </div>
 
-            <p class="child-profile-form-status" id="child-profile-form-status" aria-live="polite">
-              登录后可以编辑资料草稿。
-            </p>
-            <div class="child-profile-form__actions">
-              <button class="primary-button" id="child-profile-save-button" type="submit" disabled>
-                保存草稿
-              </button>
+            <label class="asq-file-picker" for="asq-source-file">
+              <span class="asq-file-picker__mark" aria-hidden="true">件</span>
+              <span class="asq-file-picker__copy">
+                <strong>选择 ASQ-3 报告原件</strong>
+                <small id="asq-source-help"
+                  >单份 PDF、JPG 或 PNG，最大 8 MiB；选择后可显式启动 OCR。</small
+                >
+              </span>
+              <input
+                id="asq-source-file"
+                name="sourceFile"
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                aria-describedby="asq-source-help asq-selected-file"
+                required
+                disabled
+              />
+            </label>
+            <p class="selected-file" id="asq-selected-file" aria-live="polite">尚未选择报告原件</p>
+
+            <section
+              class="document-parser-settings"
+              id="document-parser-settings"
+              aria-labelledby="document-parser-title"
+              aria-busy="false"
+            >
+              <div class="document-parser-settings__copy">
+                <strong id="document-parser-title">选择这份报告的解析方式</strong>
+                <small
+                  >先选择并应用解析方式，再开始识别。实验性的本地 Docling 会从 PDF、JPG 或 PNG
+                  提取版面、表格与文字，原件不离开本机；开始解析时检查本地服务，失败会回退基础本地
+                  OCR。Qwen3.5-OCR
+                  会在每次确认后接收原件。两种流程得到的文字都可继续由当前所选模型按含义匹配 ASQ-3
+                  项目，且不会自动保存。</small
+                >
+              </div>
+              <label class="document-parser-field" for="document-parser-select">
+                <span>ASQ-3 原件解析</span>
+                <select
+                  id="document-parser-select"
+                  aria-describedby="document-parser-status"
+                  disabled
+                >
+                  <option value="local_pipeline">本地 OCR + 语义理解</option>
+                  <option value="docling_local">本地 Docling（PDF/图片，实验）</option>
+                  <option value="qwen_ocr">Qwen3.5-OCR 云端解析</option>
+                </select>
+              </label>
               <button
                 class="secondary-button"
-                id="child-profile-confirm-button"
+                id="document-parser-save-button"
                 type="button"
                 disabled
               >
-                妻子确认并启用
+                应用解析方式
+              </button>
+              <ul class="document-parser-catalog" aria-label="可选资料解析方式">
+                <li id="document-parser-local-state">
+                  <strong>本地 OCR</strong>
+                  <small id="document-parser-local-status">始终可用；原件留在本机</small>
+                </li>
+                <li id="document-parser-docling-state">
+                  <strong>本地 Docling（实验）</strong>
+                  <small id="document-parser-docling-status"
+                    >登录后读取组合状态；开始解析时检查本地服务</small
+                  >
+                </li>
+                <li id="document-parser-qwen-state">
+                  <strong>Qwen3.5-OCR 云端解析</strong>
+                  <small id="document-parser-qwen-status">登录后读取可用状态</small>
+                </li>
+              </ul>
+              <a class="document-parser-settings__link" href="#provider-section"
+                >查看或配置 Qwen API Key</a
+              >
+              <p id="document-parser-status" role="status" aria-live="polite">
+                登录后会读取当前资料解析方式；切换不会改变对话模型，也不会开始上传或识别。
+              </p>
+            </section>
+
+            <section class="asq-ocr" aria-labelledby="asq-ocr-title">
+              <div class="asq-ocr__heading">
+                <div>
+                  <strong id="asq-ocr-title">OCR 与模型辅助录入</strong>
+                  <small id="asq-ocr-status" role="status" aria-live="polite"
+                    >登录后会读取当前 OCR 引擎。</small
+                  >
+                </div>
+                <span class="connection-state" id="asq-ocr-engine">等待登录</span>
+              </div>
+              <div class="asq-ocr__actions">
+                <button
+                  class="secondary-button"
+                  id="asq-ocr-button"
+                  type="button"
+                  aria-describedby="asq-ocr-status"
+                  disabled
+                >
+                  识别、理解并预填
+                </button>
+                <p>一次完成文字识别、资料类型判断和字段匹配；只填入空字段，人工核对后才会保存。</p>
+              </div>
+              <div class="asq-ocr-result" id="asq-ocr-result" hidden>
+                <p class="asq-ocr-result__summary" id="asq-ocr-summary"></p>
+                <dl class="asq-understanding-route" aria-label="资料识别与存储建议">
+                  <div>
+                    <dt>识别出的资料类型</dt>
+                    <dd id="asq-detected-document-type">尚未判断</dd>
+                  </div>
+                  <div>
+                    <dt>建议存储位置</dt>
+                    <dd id="asq-suggested-storage-target">尚未建议</dd>
+                  </div>
+                  <div>
+                    <dt>语义分析模型</dt>
+                    <dd id="asq-semantic-engine">等待模型分析</dd>
+                  </div>
+                  <div>
+                    <dt>实际资料解析</dt>
+                    <dd id="asq-document-parser-outcome">等待开始识别</dd>
+                  </div>
+                </dl>
+                <section class="asq-field-mapping" aria-labelledby="asq-field-mapping-title">
+                  <strong id="asq-field-mapping-title">字段映射</strong>
+                  <ul id="asq-field-mappings">
+                    <li>完成分析后会显示原报告评估项与系统字段的对应关系。</li>
+                  </ul>
+                </section>
+                <ul class="asq-ocr-result__issues" id="asq-ocr-issues"></ul>
+                <p class="asq-ocr-result__review">
+                  OCR
+                  与模型建议可能有误。请逐项对照上方原件，必要时修正或清空；核对完成后再单独勾选确认并保存。
+                </p>
+              </div>
+            </section>
+
+            <section
+              class="asq-source-preview"
+              id="asq-source-preview"
+              aria-labelledby="asq-source-preview-title"
+              hidden
+            >
+              <div class="asq-source-preview__heading">
+                <div>
+                  <strong id="asq-source-preview-title">报告原件预览</strong>
+                  <small id="asq-source-preview-status" aria-live="polite"
+                    >选择原件后可在这里对照录入。</small
+                  >
+                </div>
+                <button class="text-button" id="asq-preview-close-button" type="button">
+                  关闭预览
+                </button>
+              </div>
+              <object
+                class="asq-source-preview__pdf"
+                id="asq-source-pdf-preview"
+                type="application/pdf"
+                title="ASQ-3 PDF 报告原件预览"
+                hidden
+              >
+                <p>当前浏览器无法内联显示 PDF，请使用报告卡中的“下载原件”。</p>
+              </object>
+              <img
+                class="asq-source-preview__image"
+                id="asq-source-image-preview"
+                alt="ASQ-3 报告原件预览"
+                hidden
+              />
+            </section>
+
+            <div class="asq-metadata-grid">
+              <label class="child-profile-field">
+                <span>问卷阶段</span>
+                <select id="asq-stage" name="questionnaireIntervalMonths" required disabled>
+                  <option value="">请选择阶段</option>
+                  <option value="2">2 月龄</option>
+                  <option value="4">4 月龄</option>
+                  <option value="6">6 月龄</option>
+                  <option value="8">8 月龄</option>
+                  <option value="9">9 月龄</option>
+                  <option value="10">10 月龄</option>
+                  <option value="12">12 月龄</option>
+                  <option value="14">14 月龄</option>
+                  <option value="16">16 月龄</option>
+                  <option value="18">18 月龄</option>
+                  <option value="20">20 月龄</option>
+                  <option value="22">22 月龄</option>
+                  <option value="24">24 月龄</option>
+                  <option value="27">27 月龄</option>
+                  <option value="30">30 月龄</option>
+                  <option value="33">33 月龄</option>
+                  <option value="36">36 月龄</option>
+                  <option value="42">42 月龄</option>
+                  <option value="48">48 月龄</option>
+                  <option value="54">54 月龄</option>
+                  <option value="60">60 月龄</option>
+                </select>
+              </label>
+              <label class="child-profile-field">
+                <span>评测日期</span>
+                <input
+                  id="asq-assessment-date"
+                  name="assessmentDate"
+                  type="date"
+                  required
+                  disabled
+                />
+              </label>
+            </div>
+
+            <fieldset class="asq-domains" id="asq-domains" disabled>
+              <legend>五领域结果</legend>
+              <p>分数允许 0–60 的小数；区间请按原报告原样选择。</p>
+              <div class="asq-domain-grid" role="group" aria-label="ASQ-3 五领域分数与报告区间">
+                <div class="asq-domain-row">
+                  <strong>沟通</strong>
+                  <label>
+                    <span>分数</span>
+                    <input
+                      id="asq-score-communication"
+                      type="number"
+                      min="0"
+                      max="60"
+                      step="0.1"
+                      inputmode="decimal"
+                      required
+                    />
+                  </label>
+                  <label>
+                    <span>报告区间</span>
+                    <select id="asq-result-communication" required>
+                      <option value="">请选择</option>
+                      <option value="on_schedule">符合阶段预期</option>
+                      <option value="above_cutoff">高于界值</option>
+                      <option value="monitoring">监测区</option>
+                      <option value="below_cutoff">低于界值</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="asq-domain-row">
+                  <strong>大运动</strong>
+                  <label>
+                    <span>分数</span>
+                    <input
+                      id="asq-score-gross-motor"
+                      type="number"
+                      min="0"
+                      max="60"
+                      step="0.1"
+                      inputmode="decimal"
+                      required
+                    />
+                  </label>
+                  <label>
+                    <span>报告区间</span>
+                    <select id="asq-result-gross-motor" required>
+                      <option value="">请选择</option>
+                      <option value="on_schedule">符合阶段预期</option>
+                      <option value="above_cutoff">高于界值</option>
+                      <option value="monitoring">监测区</option>
+                      <option value="below_cutoff">低于界值</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="asq-domain-row">
+                  <strong>精细运动</strong>
+                  <label>
+                    <span>分数</span>
+                    <input
+                      id="asq-score-fine-motor"
+                      type="number"
+                      min="0"
+                      max="60"
+                      step="0.1"
+                      inputmode="decimal"
+                      required
+                    />
+                  </label>
+                  <label>
+                    <span>报告区间</span>
+                    <select id="asq-result-fine-motor" required>
+                      <option value="">请选择</option>
+                      <option value="on_schedule">符合阶段预期</option>
+                      <option value="above_cutoff">高于界值</option>
+                      <option value="monitoring">监测区</option>
+                      <option value="below_cutoff">低于界值</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="asq-domain-row">
+                  <strong>解决问题</strong>
+                  <label>
+                    <span>分数</span>
+                    <input
+                      id="asq-score-problem-solving"
+                      type="number"
+                      min="0"
+                      max="60"
+                      step="0.1"
+                      inputmode="decimal"
+                      required
+                    />
+                  </label>
+                  <label>
+                    <span>报告区间</span>
+                    <select id="asq-result-problem-solving" required>
+                      <option value="">请选择</option>
+                      <option value="on_schedule">符合阶段预期</option>
+                      <option value="above_cutoff">高于界值</option>
+                      <option value="monitoring">监测区</option>
+                      <option value="below_cutoff">低于界值</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="asq-domain-row">
+                  <strong>个人-社会</strong>
+                  <label>
+                    <span>分数</span>
+                    <input
+                      id="asq-score-personal-social"
+                      type="number"
+                      min="0"
+                      max="60"
+                      step="0.1"
+                      inputmode="decimal"
+                      required
+                    />
+                  </label>
+                  <label>
+                    <span>报告区间</span>
+                    <select id="asq-result-personal-social" required>
+                      <option value="">请选择</option>
+                      <option value="on_schedule">符合阶段预期</option>
+                      <option value="above_cutoff">高于界值</option>
+                      <option value="monitoring">监测区</option>
+                      <option value="below_cutoff">低于界值</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+            </fieldset>
+
+            <label class="child-profile-field asq-notes-field">
+              <span>报告备注（可选）</span>
+              <textarea
+                id="asq-notes"
+                name="notes"
+                rows="4"
+                maxlength="2000"
+                aria-describedby="asq-notes-count"
+                placeholder="例如：原报告中的整体观察、复测建议或需要继续关注的事项。"
+                disabled
+              ></textarea>
+              <small id="asq-notes-count">0 / 2000 字节</small>
+            </label>
+
+            <label class="asq-review-confirmation">
+              <input id="asq-reviewed-against-source" type="checkbox" disabled />
+              <span>我已逐项对照原报告核对阶段、日期、五领域分数和报告区间。</span>
+            </label>
+            <p
+              class="child-profile-form-status"
+              id="asq-form-status"
+              role="status"
+              aria-live="polite"
+            >
+              登录后可以新增 ASQ-3 报告草稿。
+            </p>
+            <div class="child-profile-form__actions">
+              <button class="primary-button" id="asq-save-button" type="submit" disabled>
+                保存报告草稿
+              </button>
+              <button class="text-button" id="asq-reset-button" type="button" disabled>
+                清空未保存内容
               </button>
             </div>
           </form>
 
-          <div class="child-profile-confirmed" aria-labelledby="child-profile-confirmed-title">
+          <section class="asq-reports" aria-labelledby="asq-reports-title">
             <div class="child-profile-form__heading">
               <div>
-                <strong id="child-profile-confirmed-title">当前已启用资料</strong>
-                <small>只有这里显示的确认版本会提供给育儿助手。</small>
+                <strong id="asq-reports-title">阶段报告</strong>
+                <small>按评测日期从新到旧排列；展开可核对五领域数据并管理原件。</small>
+              </div>
+              <span id="asq-report-count" class="child-profile-version">尚未载入</span>
+            </div>
+            <div id="asq-report-list" class="asq-report-list" aria-live="polite">
+              <div class="child-profile-empty child-profile-empty--compact">
+                <strong>尚未读取 ASQ-3 报告</strong>
               </div>
             </div>
-            <div
-              class="child-profile-confirmed__body"
-              id="child-profile-confirmed-summary"
-              aria-live="polite"
-            >
-              <div class="child-profile-empty">
-                <strong>尚未读取资料</strong>
-                <span>登录后会显示当前已确认版本。</span>
+          </section>
+
+          <section class="asq-trend" aria-labelledby="asq-trend-title">
+            <div class="child-profile-form__heading">
+              <div>
+                <strong id="asq-trend-title">能力成长轨迹</strong>
+                <small
+                  >仅显示已确认报告。不同阶段题目不同，请结合各阶段的报告区间观察，不要直接把原始分数当作连续能力值。</small
+                >
               </div>
+            </div>
+            <div class="asq-trend-table-wrap" id="asq-trend-container" aria-live="polite">
+              <div class="child-profile-empty child-profile-empty--compact">
+                <strong>还没有已确认报告</strong>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div
+          id="child-profile-panel-health"
+          class="child-record-panel asq-panel"
+          role="tabpanel"
+          aria-labelledby="child-profile-tab-health"
+          aria-busy="false"
+          hidden
+        >
+          <div class="asq-panel__heading">
+            <div>
+              <h3>儿童健康体检报告</h3>
+              <p>使用通用 RawDocument 和版本化 Business Schema 识别体检日期与生长测量值。</p>
+            </div>
+            <div class="child-profile-section__actions">
+              <span class="connection-state" id="health-exam-access-state">等待登录</span>
+              <button class="icon-button" id="health-exam-reload-button" type="button" disabled>
+                重新载入
+              </button>
             </div>
           </div>
+
+          <div class="asq-manual-note" role="note">
+            <span aria-hidden="true">验</span>
+            <p>
+              上传真实 PDF、JPG 或 PNG 后，可使用本地 OCR 或本地 Docling
+              解析，再按需由当前模型匹配近义字段。
+              识别结果只负责预填，必须对照原件确认后保存草稿；妻子确认的最新一份记录会向后续问答提供最小测量上下文。
+            </p>
+          </div>
+
+          <form class="asq-entry-form" id="health-exam-form" novalidate autocomplete="off">
+            <div class="child-profile-form__heading">
+              <div>
+                <strong id="health-exam-form-title">新增体检报告草稿</strong>
+                <small>识别结果必须对照原件核对；保存不会自动确认。</small>
+              </div>
+              <span class="child-profile-version" id="health-exam-form-version"
+                >child-health-exam/v1</span
+              >
+            </div>
+
+            <label class="asq-file-picker" for="health-exam-source-file">
+              <span class="asq-file-picker__mark" aria-hidden="true">检</span>
+              <span class="asq-file-picker__copy">
+                <strong>选择儿童体检报告原件</strong>
+                <small id="health-exam-source-help">单份 PDF、JPG 或 PNG，最大 8 MiB。</small>
+              </span>
+              <input
+                id="health-exam-source-file"
+                name="healthExamSourceFile"
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                aria-describedby="health-exam-source-help health-exam-selected-file"
+                disabled
+              />
+            </label>
+            <p class="selected-file" id="health-exam-selected-file" aria-live="polite">
+              尚未选择体检报告
+            </p>
+
+            <section class="document-parser-settings" aria-labelledby="health-exam-parser-title">
+              <div class="document-parser-settings__copy">
+                <strong id="health-exam-parser-title">选择解析方式</strong>
+                <small id="health-exam-parser-help"
+                  >本地 Docling 更适合带表格的 PDF；不可用时会自动回退基础本地 OCR。</small
+                >
+              </div>
+              <label class="document-parser-field" for="health-exam-parser-select">
+                <span>体检报告解析</span>
+                <select id="health-exam-parser-select" disabled>
+                  <option value="docling_local">本地 Docling（推荐用于表格）</option>
+                  <option value="local_pipeline">基础本地 OCR</option>
+                </select>
+              </label>
+              <p id="health-exam-processing-status" role="status" aria-live="polite">
+                登录后读取本机解析能力。
+              </p>
+            </section>
+
+            <section class="asq-ocr" aria-labelledby="health-exam-analysis-title">
+              <div class="asq-ocr__heading">
+                <div>
+                  <strong id="health-exam-analysis-title">识别、分类与字段匹配</strong>
+                  <small>模型只接收有界识别文字，不接收原件；每次分析前会单独确认。</small>
+                </div>
+                <span class="connection-state" id="health-exam-analysis-engine">等待登录</span>
+              </div>
+              <div class="asq-ocr__actions">
+                <button
+                  class="secondary-button"
+                  id="health-exam-analyze-button"
+                  type="button"
+                  disabled
+                >
+                  识别、理解并预填
+                </button>
+                <p>只填入空字段；冲突或缺少直接证据的字段保持空白。</p>
+              </div>
+              <div class="asq-ocr-result" id="health-exam-analysis-result" hidden>
+                <p class="asq-ocr-result__summary" id="health-exam-analysis-summary"></p>
+                <dl class="asq-understanding-route" aria-label="体检资料识别结果">
+                  <div>
+                    <dt>资料类型</dt>
+                    <dd id="health-exam-document-type">尚未判断</dd>
+                  </div>
+                  <div>
+                    <dt>Business Schema</dt>
+                    <dd id="health-exam-schema-target">child-health-exam/v1</dd>
+                  </div>
+                  <div>
+                    <dt>实际解析</dt>
+                    <dd id="health-exam-parser-outcome">等待开始识别</dd>
+                  </div>
+                  <div>
+                    <dt>语义模型</dt>
+                    <dd id="health-exam-semantic-outcome">尚未调用</dd>
+                  </div>
+                </dl>
+                <ul class="asq-ocr-result__issues" id="health-exam-analysis-issues"></ul>
+              </div>
+            </section>
+
+            <section
+              class="asq-source-preview"
+              id="health-exam-source-preview"
+              aria-labelledby="health-exam-preview-title"
+              hidden
+            >
+              <div class="asq-source-preview__heading">
+                <div>
+                  <strong id="health-exam-preview-title">体检报告原件预览</strong>
+                  <small>请在右侧/下方字段中逐项对照。</small>
+                </div>
+                <button class="text-button" id="health-exam-preview-close-button" type="button">
+                  关闭预览
+                </button>
+              </div>
+              <object
+                class="asq-source-preview__pdf"
+                id="health-exam-source-pdf-preview"
+                type="application/pdf"
+                title="儿童体检 PDF 原件预览"
+                hidden
+              ></object>
+              <img
+                class="asq-source-preview__image"
+                id="health-exam-source-image-preview"
+                alt="儿童体检报告原件预览"
+                hidden
+              />
+            </section>
+
+            <div class="asq-metadata-grid health-exam-fields">
+              <label class="child-profile-field">
+                <span>体检日期</span>
+                <input id="health-exam-date" type="date" required disabled />
+              </label>
+              <label class="child-profile-field">
+                <span>体检月龄</span>
+                <input
+                  id="health-exam-age-months"
+                  type="number"
+                  min="0"
+                  max="216"
+                  step="1"
+                  required
+                  disabled
+                />
+              </label>
+              <label class="child-profile-field">
+                <span>身高/身长（cm）</span>
+                <input
+                  id="health-exam-height"
+                  type="number"
+                  min="20"
+                  max="220"
+                  step="0.1"
+                  required
+                  disabled
+                />
+              </label>
+              <label class="child-profile-field">
+                <span>体重（kg）</span>
+                <input
+                  id="health-exam-weight"
+                  type="number"
+                  min="0.5"
+                  max="150"
+                  step="0.01"
+                  required
+                  disabled
+                />
+              </label>
+              <label class="child-profile-field">
+                <span>头围（cm）</span>
+                <input
+                  id="health-exam-head-circumference"
+                  type="number"
+                  min="15"
+                  max="80"
+                  step="0.1"
+                  disabled
+                />
+              </label>
+              <label class="child-profile-field">
+                <span>出牙数</span>
+                <input
+                  id="health-exam-teeth-count"
+                  type="number"
+                  min="0"
+                  max="32"
+                  step="1"
+                  disabled
+                />
+              </label>
+              <label class="child-profile-field">
+                <span>复查/下次体检日期</span>
+                <input id="health-exam-follow-up-date" type="date" disabled />
+              </label>
+              <label class="child-profile-field child-profile-field--wide">
+                <span>检查结论/发育评价</span>
+                <textarea id="health-exam-assessment" rows="4" maxlength="2000" disabled></textarea>
+              </label>
+            </div>
+
+            <label class="asq-review-confirmation" for="health-exam-reviewed-against-source">
+              <input id="health-exam-reviewed-against-source" type="checkbox" disabled />
+              <span>我已对照原件核对体检日期、月龄、测量值和检查结论。</span>
+            </label>
+
+            <p class="child-profile-form-status" id="health-exam-form-status" aria-live="polite">
+              登录后可以上传并测试体检报告识别。
+            </p>
+            <div class="child-profile-form__actions">
+              <button class="primary-button" id="health-exam-save-button" type="submit" disabled>
+                保存草稿
+              </button>
+              <button class="text-button" id="health-exam-reset-button" type="button" disabled>
+                清空 / 取消编辑
+              </button>
+            </div>
+          </form>
+
+          <section class="asq-report-library" aria-labelledby="health-exam-library-title">
+            <div class="asq-report-library__heading">
+              <div>
+                <strong id="health-exam-library-title">体检报告记录</strong>
+                <small>草稿可编辑；妻子确认后才可能作为最新测量上下文。</small>
+              </div>
+              <span class="child-profile-version" id="health-exam-report-count">尚未载入</span>
+            </div>
+            <div class="asq-report-list" id="health-exam-report-list" aria-live="polite">
+              <div class="child-profile-empty child-profile-empty--compact">
+                <strong>尚未读取体检报告</strong>
+              </div>
+            </div>
+          </section>
+
+          <section class="asq-trend" aria-labelledby="health-exam-trend-title">
+            <div class="asq-report-library__heading">
+              <div>
+                <strong id="health-exam-trend-title">已确认生长测量轨迹</strong>
+                <small>按体检日期展示；仅最新确认记录会用于新问答。</small>
+              </div>
+            </div>
+            <div class="asq-trend-table-wrap" id="health-exam-trend-container" aria-live="polite">
+              <div class="child-profile-empty child-profile-empty--compact">
+                <strong>还没有已确认记录</strong>
+              </div>
+            </div>
+          </section>
         </div>
       </section>
 
@@ -411,7 +1303,7 @@
       >
         <div class="section-heading section-heading--wide provider-section__heading">
           <div>
-            <p class="section-kicker">05 · 模型设置</p>
+            <p class="section-kicker">06 · 模型设置</p>
             <h2 id="provider-title">配置并选择模型供应商</h2>
           </div>
           <div class="provider-section__actions">
@@ -430,7 +1322,7 @@
           </p>
         </div>
         <p class="provider-panel-note" id="provider-panel-note">
-          登录后，页面会读取可用供应商及当前选择。
+          登录后，页面会读取可用供应商及当前选择。报告解析方式请在上方 ASQ-3 上传区域中选择。
         </p>
         <div class="provider-grid" id="provider-grid" aria-live="polite" aria-busy="false">
           <div class="provider-empty">
@@ -443,7 +1335,7 @@
       <section class="source-section" aria-labelledby="source-title">
         <div class="section-heading section-heading--wide">
           <div>
-            <p class="section-kicker">06 · 可验证结果</p>
+            <p class="section-kicker">07 · 可验证结果</p>
             <h2 id="source-title">每条回复都标明处理来源</h2>
           </div>
           <p>来源字段缺失时页面会明确显示“来源未确认”，不会把任意回复误判为模型调用成功。</p>

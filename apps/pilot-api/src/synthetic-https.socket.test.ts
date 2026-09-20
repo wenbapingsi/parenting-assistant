@@ -564,8 +564,15 @@ class SyntheticTurns {
       householdId: input.principal.householdId,
       memberId: input.principal.memberId,
       visibility: 'member_private' as const,
+      conversationId: input.requestId,
       request: input.request,
       reply: this.nextReply,
+      replySource: 'legacy' as const,
+      childProfileVersionUsed: null,
+      asq3ReportContext: null,
+      feedback: null,
+      feedbackReason: null,
+      feedbackAt: null,
       createdAt: FIXED_CREATED_AT,
     });
     this.turns.set(input.requestId, turn);

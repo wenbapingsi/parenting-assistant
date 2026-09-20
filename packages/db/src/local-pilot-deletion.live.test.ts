@@ -164,11 +164,27 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0002_local_pilot_deletion_stop_use.up.sql',
             '0003_local_pilot_purge_restore.up.sql',
             '0004_local_pilot_child_profiles.up.sql',
+            '0005_local_pilot_conversations.up.sql',
+            '0006_local_pilot_child_profile_lifecycle.up.sql',
+            '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+            '0008_local_pilot_asq3_reports.up.sql',
+            '0009_local_pilot_asq3_guided_workflow.up.sql',
+            '0010_local_pilot_structured_document_kinds.up.sql',
           ]);
         } finally {
           await migrationPool.end();
         }
-        const [downSql, purgeDownSql, profileDownSql] = await Promise.all([
+        const [
+          downSql,
+          purgeDownSql,
+          profileDownSql,
+          conversationDownSql,
+          lifecycleDownSql,
+          rowLockDownSql,
+          asq3DownSql,
+          guidedWorkflowDownSql,
+          structuredDocumentDownSql,
+        ] = await Promise.all([
           readFile(
             new URL(
               '../pilot-migrations/0002_local_pilot_deletion_stop_use.down.sql',
@@ -187,15 +203,68 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             ),
             'utf8',
           ),
+          readFile(
+            new URL('../pilot-migrations/0005_local_pilot_conversations.down.sql', import.meta.url),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0006_local_pilot_child_profile_lifecycle.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0007_local_pilot_conversation_row_lock_privilege.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL('../pilot-migrations/0008_local_pilot_asq3_reports.down.sql', import.meta.url),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0009_local_pilot_asq3_guided_workflow.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0010_local_pilot_structured_document_kinds.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
         ]);
         await provePristineDownAndReinstall(
           migratorUrl,
           downSql,
           purgeDownSql,
           profileDownSql,
+          conversationDownSql,
+          lifecycleDownSql,
+          rowLockDownSql,
+          asq3DownSql,
+          guidedWorkflowDownSql,
+          structuredDocumentDownSql,
           coordinates,
         );
-        await removePristinePurgeExpansion(migratorUrl, purgeDownSql, profileDownSql, coordinates);
+        await removePristinePurgeExpansion(
+          migratorUrl,
+          purgeDownSql,
+          profileDownSql,
+          conversationDownSql,
+          lifecycleDownSql,
+          rowLockDownSql,
+          asq3DownSql,
+          guidedWorkflowDownSql,
+          structuredDocumentDownSql,
+          coordinates,
+        );
 
         await expectDownRefusesCatalogDrift(
           migratorUrl,
@@ -244,6 +313,12 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           ).resolves.toEqual([
             '0003_local_pilot_purge_restore.up.sql',
             '0004_local_pilot_child_profiles.up.sql',
+            '0005_local_pilot_conversations.up.sql',
+            '0006_local_pilot_child_profile_lifecycle.up.sql',
+            '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+            '0008_local_pilot_asq3_reports.up.sql',
+            '0009_local_pilot_asq3_guided_workflow.up.sql',
+            '0010_local_pilot_structured_document_kinds.up.sql',
           ]);
         } finally {
           await purgeMigrationPool.end();
@@ -1119,12 +1194,54 @@ async function provePristineDownAndReinstall(
   downSql: string,
   purgeDownSql: string,
   profileDownSql: string,
+  conversationDownSql: string,
+  lifecycleDownSql: string,
+  rowLockDownSql: string,
+  asq3DownSql: string,
+  guidedWorkflowDownSql: string,
+  structuredDocumentDownSql: string,
   coordinates: LocalPilotDatabaseCoordinates,
 ): Promise<void> {
   const client = new Client({ connectionString: migratorUrl });
   await client.connect();
   try {
     await bindReviewedDeletionDownSession(client, coordinates);
+    await expect(client.query(structuredDocumentDownSql)).resolves.toBeDefined();
+    const structuredDocumentLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0010_local_pilot_structured_document_kinds.up.sql'`,
+    );
+    expect(structuredDocumentLedger.rowCount).toBe(1);
+    await expect(client.query(guidedWorkflowDownSql)).resolves.toBeDefined();
+    const guidedWorkflowLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0009_local_pilot_asq3_guided_workflow.up.sql'`,
+    );
+    expect(guidedWorkflowLedger.rowCount).toBe(1);
+    await expect(client.query(asq3DownSql)).resolves.toBeDefined();
+    const asq3Ledger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0008_local_pilot_asq3_reports.up.sql'`,
+    );
+    expect(asq3Ledger.rowCount).toBe(1);
+    await expect(client.query(rowLockDownSql)).resolves.toBeDefined();
+    const rowLockLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0007_local_pilot_conversation_row_lock_privilege.up.sql'`,
+    );
+    expect(rowLockLedger.rowCount).toBe(1);
+    await expect(client.query(lifecycleDownSql)).resolves.toBeDefined();
+    const lifecycleLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0006_local_pilot_child_profile_lifecycle.up.sql'`,
+    );
+    expect(lifecycleLedger.rowCount).toBe(1);
+    await expect(client.query(conversationDownSql)).resolves.toBeDefined();
+    const conversationLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0005_local_pilot_conversations.up.sql'`,
+    );
+    expect(conversationLedger.rowCount).toBe(1);
     await expect(client.query(profileDownSql)).resolves.toBeDefined();
     const profileLedger = await client.query(
       `DELETE FROM schema_migrations
@@ -1177,6 +1294,12 @@ async function provePristineDownAndReinstall(
       '0002_local_pilot_deletion_stop_use.up.sql',
       '0003_local_pilot_purge_restore.up.sql',
       '0004_local_pilot_child_profiles.up.sql',
+      '0005_local_pilot_conversations.up.sql',
+      '0006_local_pilot_child_profile_lifecycle.up.sql',
+      '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+      '0008_local_pilot_asq3_reports.up.sql',
+      '0009_local_pilot_asq3_guided_workflow.up.sql',
+      '0010_local_pilot_structured_document_kinds.up.sql',
     ]);
   } finally {
     await pool.end();
@@ -1187,12 +1310,54 @@ async function removePristinePurgeExpansion(
   migratorUrl: string,
   purgeDownSql: string,
   profileDownSql: string,
+  conversationDownSql: string,
+  lifecycleDownSql: string,
+  rowLockDownSql: string,
+  asq3DownSql: string,
+  guidedWorkflowDownSql: string,
+  structuredDocumentDownSql: string,
   coordinates: LocalPilotDatabaseCoordinates,
 ): Promise<void> {
   const client = new Client({ connectionString: migratorUrl });
   await client.connect();
   try {
     await bindReviewedDeletionDownSession(client, coordinates);
+    await expect(client.query(structuredDocumentDownSql)).resolves.toBeDefined();
+    const structuredDocumentLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0010_local_pilot_structured_document_kinds.up.sql'`,
+    );
+    expect(structuredDocumentLedger.rowCount).toBe(1);
+    await expect(client.query(guidedWorkflowDownSql)).resolves.toBeDefined();
+    const guidedWorkflowLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0009_local_pilot_asq3_guided_workflow.up.sql'`,
+    );
+    expect(guidedWorkflowLedger.rowCount).toBe(1);
+    await expect(client.query(asq3DownSql)).resolves.toBeDefined();
+    const asq3Ledger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0008_local_pilot_asq3_reports.up.sql'`,
+    );
+    expect(asq3Ledger.rowCount).toBe(1);
+    await expect(client.query(rowLockDownSql)).resolves.toBeDefined();
+    const rowLockLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0007_local_pilot_conversation_row_lock_privilege.up.sql'`,
+    );
+    expect(rowLockLedger.rowCount).toBe(1);
+    await expect(client.query(lifecycleDownSql)).resolves.toBeDefined();
+    const lifecycleLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0006_local_pilot_child_profile_lifecycle.up.sql'`,
+    );
+    expect(lifecycleLedger.rowCount).toBe(1);
+    await expect(client.query(conversationDownSql)).resolves.toBeDefined();
+    const conversationLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0005_local_pilot_conversations.up.sql'`,
+    );
+    expect(conversationLedger.rowCount).toBe(1);
     await expect(client.query(profileDownSql)).resolves.toBeDefined();
     const profileLedger = await client.query(
       `DELETE FROM schema_migrations

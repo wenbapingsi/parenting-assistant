@@ -8,6 +8,7 @@ import {
   aliyunOcrDataSchema,
   ocrRequestSchema,
   type OcrProvider,
+  type OcrProviderCapabilities,
   type OcrRequest,
   type OcrResult,
 } from './media.js';
@@ -28,6 +29,16 @@ export const ALIYUN_OCR_ENDPOINTS = [
 ] as const;
 export type AliyunOcrEndpoint = (typeof ALIYUN_OCR_ENDPOINTS)[number];
 export const DEFAULT_ALIYUN_OCR_ENDPOINT: AliyunOcrEndpoint = ALIYUN_OCR_ENDPOINTS[0];
+const ALIYUN_OCR_SUPPORTED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/bmp'] as const;
+export const ALIYUN_OCR_CAPABILITIES: OcrProviderCapabilities = Object.freeze({
+  execution: 'cloud',
+  supportedMimeTypes: Object.freeze([...ALIYUN_OCR_SUPPORTED_MIME_TYPES]),
+  maxInputBytes: MAX_OCR_IMAGE_BYTES,
+  maxPages: 1,
+  coordinateSpace: 'pixel-top-left',
+  requiresCredentials: true,
+  sourceLeavesDevice: true,
+});
 
 const ocrProviderOptionsSchema = z
   .object({
@@ -150,6 +161,7 @@ export type AliyunOcrProviderOptions = Readonly<{
 export class AliyunOcrProvider implements OcrProvider {
   readonly provider = 'aliyun-ocr';
   readonly approvedForSensitiveData: boolean;
+  readonly capabilities = ALIYUN_OCR_CAPABILITIES;
   readonly #retention: string;
   readonly #client: AliyunOcrClient;
   readonly #now: () => number;
@@ -175,86 +187,103 @@ export class AliyunOcrProvider implements OcrProvider {
         false,
       );
     }
+    if (!isAliyunOcrMimeType(parsed.mimeType)) {
+      throw new ProviderOperationError(
+        'PROVIDER_CAPABILITY_UNAVAILABLE',
+        'Selected OCR provider does not support this media type',
+        false,
+      );
+    }
     assertImageMagic(parsed.image, parsed.mimeType);
 
     const startedAt = this.#now();
-    return runAbortable(parsed.timeoutMs, async (signal) => {
-      let raw: unknown;
-      try {
-        raw = await this.#client.recognizeGeneral({
-          image: parsed.image,
-          timeoutMs: parsed.timeoutMs,
-          signal,
-        });
-      } catch (error) {
-        if (signal.aborted) throw timeoutError();
-        throw classifyUpstreamError(error);
-      }
+    return runAbortable(
+      parsed.timeoutMs,
+      async (signal) => {
+        let raw: unknown;
+        try {
+          raw = await this.#client.recognizeGeneral({
+            image: parsed.image,
+            timeoutMs: parsed.timeoutMs,
+            signal,
+          });
+        } catch (error) {
+          if (signal.aborted) throw timeoutError();
+          throw classifyUpstreamError(error);
+        }
 
-      const response = ocrSdkResponseSchema.safeParse(raw);
-      if (!response.success) {
-        throw new ProviderOperationError(
-          'PROVIDER_INVALID_OUTPUT',
-          'Provider returned an invalid OCR response',
-          true,
-        );
-      }
-      if (response.data.statusCode !== undefined && response.data.statusCode !== 200) {
-        throw classifyOcrFailure(response.data.statusCode, response.data.body.code);
-      }
-      if (response.data.body.code !== '200') {
-        throw classifyOcrFailure(response.data.statusCode, response.data.body.code);
-      }
-      if (response.data.body.data === undefined) {
-        throw new ProviderOperationError(
-          'PROVIDER_INVALID_OUTPUT',
-          'Provider returned an invalid OCR response',
-          true,
-        );
-      }
+        const response = ocrSdkResponseSchema.safeParse(raw);
+        if (!response.success) {
+          throw new ProviderOperationError(
+            'PROVIDER_INVALID_OUTPUT',
+            'Provider returned an invalid OCR response',
+            true,
+          );
+        }
+        if (response.data.statusCode !== undefined && response.data.statusCode !== 200) {
+          throw classifyOcrFailure(response.data.statusCode, response.data.body.code);
+        }
+        if (response.data.body.code !== '200') {
+          throw classifyOcrFailure(response.data.statusCode, response.data.body.code);
+        }
+        if (response.data.body.data === undefined) {
+          throw new ProviderOperationError(
+            'PROVIDER_INVALID_OUTPUT',
+            'Provider returned an invalid OCR response',
+            true,
+          );
+        }
 
-      let decoded: unknown;
-      try {
-        decoded = JSON.parse(response.data.body.data) as unknown;
-      } catch {
-        throw new ProviderOperationError(
-          'PROVIDER_INVALID_OUTPUT',
-          'Provider returned an invalid OCR response',
-          true,
-        );
-      }
-      const data = aliyunOcrDataSchema.safeParse(decoded);
-      if (!data.success) {
-        throw new ProviderOperationError(
-          'PROVIDER_INVALID_OUTPUT',
-          'Provider returned an invalid OCR response',
-          true,
-        );
-      }
+        let decoded: unknown;
+        try {
+          decoded = JSON.parse(response.data.body.data) as unknown;
+        } catch {
+          throw new ProviderOperationError(
+            'PROVIDER_INVALID_OUTPUT',
+            'Provider returned an invalid OCR response',
+            true,
+          );
+        }
+        const data = aliyunOcrDataSchema.safeParse(decoded);
+        if (!data.success) {
+          throw new ProviderOperationError(
+            'PROVIDER_INVALID_OUTPUT',
+            'Provider returned an invalid OCR response',
+            true,
+          );
+        }
 
-      return {
-        text: data.data.content,
-        words: (data.data.prism_wordsInfo ?? []).map((word) => ({
-          text: word.word,
-          polygon: word.pos ?? [],
-          ...(word.prob === undefined ? {} : { confidence: word.prob }),
-        })),
-        metadata: {
-          provider: this.provider,
-          model: 'recognize-general',
-          version: OCR_VERSION,
-          region: OCR_REGION,
-          retention: this.#retention,
-          latencyMs: Math.max(0, this.#now() - startedAt),
-          inputUnits: parsed.image.byteLength,
-          correlationId: parsed.correlationId,
-          ...(response.data.body.requestId
-            ? { upstreamRequestId: response.data.body.requestId }
-            : {}),
-        },
-      };
-    });
+        return {
+          text: data.data.content,
+          words: (data.data.prism_wordsInfo ?? []).map((word) => ({
+            text: word.word,
+            polygon: word.pos ?? [],
+            ...(word.prob === undefined ? {} : { confidence: word.prob }),
+          })),
+          metadata: {
+            provider: this.provider,
+            model: 'recognize-general',
+            version: OCR_VERSION,
+            region: OCR_REGION,
+            retention: this.#retention,
+            latencyMs: Math.max(0, this.#now() - startedAt),
+            inputUnits: parsed.image.byteLength,
+            correlationId: parsed.correlationId,
+            ...(response.data.body.requestId
+              ? { upstreamRequestId: response.data.body.requestId }
+              : {}),
+          },
+        };
+      },
+      parsed.signal,
+    );
   }
+}
+
+function isAliyunOcrMimeType(
+  value: OcrRequest['mimeType'],
+): value is (typeof ALIYUN_OCR_SUPPORTED_MIME_TYPES)[number] {
+  return ALIYUN_OCR_SUPPORTED_MIME_TYPES.some((candidate) => candidate === value);
 }
 
 function classifyOcrFailure(status: number | undefined, code: string): ProviderOperationError {

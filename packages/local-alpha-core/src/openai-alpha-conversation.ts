@@ -11,13 +11,17 @@ import {
 
 import {
   LocalRealTextAlphaConversation,
+  type LocalRealTextAlphaAsq3ReportStore,
   type LocalRealTextAlphaChildProfileStore,
+  type LocalRealTextAlphaHealthExamStore,
   type LocalRealTextAlphaTurnStore,
 } from './real-text-alpha-conversation.js';
 
 export type CreateOpenAIAlphaConversationOptions = Readonly<{
   turns: LocalRealTextAlphaTurnStore;
   childProfiles: LocalRealTextAlphaChildProfileStore;
+  asq3Reports: LocalRealTextAlphaAsq3ReportStore;
+  healthExams?: LocalRealTextAlphaHealthExamStore;
   apiKey: string;
   model: typeof OPENAI_SYNTHETIC_APPROVED_MODEL;
   region: string;
@@ -32,6 +36,8 @@ export type CreateOpenAIAlphaConversationOptions = Readonly<{
 export type CreateOpenAIAlphaConversationFromConfigOptions = Readonly<{
   turns: LocalRealTextAlphaTurnStore;
   childProfiles: LocalRealTextAlphaChildProfileStore;
+  asq3Reports: LocalRealTextAlphaAsq3ReportStore;
+  healthExams?: LocalRealTextAlphaHealthExamStore;
   config: RuntimeConfig;
   /** Test seam only; runnable Alpha composition must omit it. */
   testOnlyFetch?: OpenAIResponsesFetch;
@@ -62,6 +68,8 @@ export function createOpenAIAlphaConversation(
   return new LocalRealTextAlphaConversation({
     turns: options.turns,
     childProfiles: options.childProfiles,
+    asq3Reports: options.asq3Reports,
+    ...(options.healthExams === undefined ? {} : { healthExams: options.healthExams }),
     generationProvider: provider,
   });
 }
@@ -81,6 +89,8 @@ export function createOpenAIAlphaConversationFromConfig(
   return createOpenAIAlphaConversation({
     turns: options.turns,
     childProfiles: options.childProfiles,
+    asq3Reports: options.asq3Reports,
+    ...(options.healthExams === undefined ? {} : { healthExams: options.healthExams }),
     apiKey: options.config.OPENAI_API_KEY,
     model: options.config.OPENAI_MODEL,
     region: options.config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION,

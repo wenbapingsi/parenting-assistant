@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { URL } from 'node:url';
 
@@ -8,13 +10,16 @@ import {
   LocalRealTextAlphaRunnerError,
   prepareLocalRealTextAlphaRuntime,
   runLocalRealTextAlphaCommand,
+  runLocalRealTextAlphaManagedCommand,
 } from './local-real-text-alpha.mjs';
 
 const DATABASE_URL =
   'postgresql://parenting_alpha_runtime_v1:runtime-password@127.0.0.1:5432/parenting_alpha_v1';
 const SECRET_ROOT = '/private/tmp/parenting-alpha-private/alpha-secrets';
+const DEFAULT_SECRET_ROOT = join(homedir(), '.parenting-assistant-alpha-private', 'alpha-secrets');
 const OPENAI_KEY = 'test-only-openai-key-that-must-not-be-printed';
 const VERSIONS = Object.freeze({ node: '24.18.0', npm: '11.12.1' });
+const ALPHA_WEB_ROOT = new URL('../apps/pilot-api/public/real-text-alpha/', import.meta.url);
 
 test('repository exposes build-gated doctor and one-command web entrypoints', async () => {
   const repositoryPackage = JSON.parse(await readFile('package.json', 'utf8'));
@@ -31,10 +36,123 @@ test('repository exposes build-gated doctor and one-command web entrypoints', as
     'npm run build && node scripts/local-real-text-alpha.mjs web',
   );
   assert.equal(
+    repositoryPackage.scripts['alpha:web:up'],
+    'npm run build && node scripts/local-real-text-alpha.mjs up',
+  );
+  assert.equal(
+    repositoryPackage.scripts['alpha:web:status'],
+    'node scripts/local-real-text-alpha.mjs status',
+  );
+  assert.equal(
+    repositoryPackage.scripts['alpha:web:restart'],
+    'npm run build && node scripts/local-real-text-alpha.mjs restart',
+  );
+  assert.equal(
+    repositoryPackage.scripts['alpha:web:stop'],
+    'node scripts/local-real-text-alpha.mjs stop',
+  );
+  assert.equal(
+    repositoryPackage.scripts['alpha:web:logs'],
+    'node scripts/local-real-text-alpha.mjs logs',
+  );
+  assert.equal(
     repositoryPackage.scripts['check:alpha-web'],
     'node --test scripts/local-real-text-alpha.node-test.mjs',
   );
   assert.match(repositoryPackage.scripts.check, /npm run check:alpha-web/u);
+});
+
+test('web assets expose the server-restored private conversation workspace', async () => {
+  const [html, script, styles] = await Promise.all(
+    ['index.html', 'app.js', 'styles.css'].map(
+      async (name) => await readFile(new URL(name, ALPHA_WEB_ROOT), 'utf8'),
+    ),
+  );
+
+  for (const id of [
+    'conversation-list',
+    'conversation-list-state',
+    'new-conversation-button',
+    'refresh-conversations-button',
+    'conversation-binding',
+    'delete-conversation-button',
+    'child-profile-discard-button',
+    'child-profile-deactivate-button',
+    'child-profile-test-button',
+    'child-profile-history-list',
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`, 'u'));
+  }
+  for (const path of [
+    "'/pilot/v1/private-conversations'",
+    '`/pilot/v1/private-conversations/${encodeURIComponent(conversationId)}`',
+    '`/pilot/v1/private-conversations/${encodeURIComponent(targetConversationId)}/turns`',
+    '`/pilot/v1/private-conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(requestId)}/feedback`',
+  ]) {
+    assert.ok(script.includes(path), `missing workspace path: ${path}`);
+  }
+  for (const reason of ['incorrect', 'not_relevant', 'unclear', 'too_generic', 'unsafe', 'other']) {
+    assert.match(script, new RegExp(`${reason}:`, 'u'));
+  }
+  assert.match(
+    script,
+    /body: JSON\.stringify\(\{ feedback: requested\.feedback, reason: requested\.feedbackReason \}\)/u,
+  );
+  assert.match(script, /globalThis\.confirm/u);
+  assert.match(script, /payload\.deleted !== true/u);
+  assert.match(script, /clientState\.sessionGeneration/u);
+  assert.match(script, /clientState\.conversationDetailGeneration/u);
+  assert.match(script, /clientState\.turnGeneration/u);
+  assert.match(script, /sessionGeneration !== clientState\.sessionGeneration/u);
+  assert.match(script, /generation !== clientState\.providerRequestGeneration/u);
+  assert.doesNotMatch(script, /clientState\.feedbackBusyRequestIds\.size > 0/u);
+  assert.match(script, /clientState\.feedbackBusyRequestIds\.has\(turn\.requestId\)/u);
+  assert.match(script, /\(!clientState\.providerBusy \|\| hasPersistedConversation\)/u);
+  assert.match(script, /\(!clientState\.conversationListBusy \|\| hasPersistedConversation\)/u);
+  assert.match(script, /function invalidateConversationListRefreshForTurn\(\)/u);
+  assert.match(script, /clientState\.conversationBindingVerified/u);
+  assert.match(script, /if \(turn\.replayed\) meta\.append\(createReplayBadge\(\)\)/u);
+  assert.match(script, /source === 'unknown' \|\| source === 'stored_replay'/u);
+  assert.match(script, /legacy_unknown/u);
+  assert.match(script, /'\/pilot\/v1\/child-profile\/deactivate'/u);
+  assert.match(script, /path: '\/pilot\/v1\/child-profile\/draft'/u);
+  assert.match(script, /method: 'DELETE'/u);
+  assert.match(script, /expectedVersion: clientState\.childProfileVersion/u);
+  assert.match(script, /expectedVersion: clientState\.childProfileConfirmed\.version/u);
+  assert.match(
+    script,
+    /function testConfirmedChildProfile\(\)[\s\S]*?clientState\.turnBusy[\s\S]*?startNewConversation\(\)/u,
+  );
+  assert.match(script, /当前输入框已有未发送内容；请先发送或清空/u);
+  assert.match(script, /if \(!startNewConversation\(\)\)/u);
+  assert.match(
+    script,
+    /else if \(conversations\.length === 0 && !clientState\.newConversation\) \{\s*enterNewConversationState\(\);/u,
+  );
+  assert.match(script, /function validProfileTimestamp\(value\)/u);
+  assert.match(script, /history\[history\.length - 1\]\.version <= entry\.version/u);
+  assert.match(script, /history\[0\]\?\.version !== payload\.version/u);
+  assert.match(script, /value\.status === 'superseded'.*retiredAt === null/su);
+  assert.match(script, /childProfileVersionUsed/u);
+  assert.match(script, /带入宝宝资料 v\$\{version\}/u);
+  assert.match(script, /本轮未带入结构化资料/u);
+  assert.match(script, /资料使用情况未知/u);
+  assert.match(script, /未记录资料版本/u);
+  assert.match(script, /已有对话正文是独立上下文/u);
+  assert.match(script, /根据宝宝现在的年龄和兴趣，推荐一个十分钟亲子活动。/u);
+  assert.match(script, /childProfileDifferenceSummary/u);
+  assert.match(script, /clientState\.childProfileRequestGeneration/u);
+  assert.doesNotMatch(html, /id="clear-view-button"/u);
+  assert.doesNotMatch(script, /localStorage/u);
+
+  const persistenceFunction = script.slice(
+    script.indexOf('function persistSession'),
+    script.indexOf('function clearStoredSession'),
+  );
+  assert.doesNotMatch(persistenceFunction, /conversation|request|reply|feedback/iu);
+  assert.match(styles, /\.conversation-list-item\[aria-current='true'\]/u);
+  assert.match(styles, /\.message-feedback/u);
+  assert.match(styles, /\.danger-button/u);
 });
 
 test('runtime environment enables browser provider setup and removes injected credentials', () => {
@@ -69,6 +187,13 @@ test('runtime environment enables browser provider setup and removes injected cr
   assert.equal(environment.GENERATION_PROVIDER, 'local_admin');
   assert.equal(environment.GENERATION_PROVIDER_RETENTION, 'unreviewed');
   assert.equal(environment.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA, 'false');
+  assert.equal(environment.OCR_ENABLED, 'true');
+  assert.equal(environment.OCR_PROVIDER, 'local');
+  assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER, undefined);
+  assert.equal(environment.ALIBABA_CLOUD_ACCESS_KEY_ID, undefined);
+  assert.equal(environment.ALIBABA_CLOUD_ACCESS_KEY_SECRET, undefined);
+  assert.equal(environment.ALIBABA_CLOUD_SECURITY_TOKEN, undefined);
+  assert.equal(environment.ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA, undefined);
   assert.equal(environment.OPENAI_MODEL, undefined);
   assert.equal(environment.OPENAI_API_KEY, undefined);
   assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION, undefined);
@@ -93,13 +218,33 @@ test('runtime environment enables browser provider setup and removes injected cr
   }
 });
 
+test('runtime environment admits only an explicitly selected and approved cloud OCR setup', () => {
+  const environment = buildLocalRealTextAlphaRuntimeEnvironment(
+    operatorEnvironment({
+      PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER: 'aliyun',
+      ALIBABA_CLOUD_ACCESS_KEY_ID: 'test-only-ocr-access-key',
+      ALIBABA_CLOUD_ACCESS_KEY_SECRET: 'test-only-ocr-access-secret',
+      ALIBABA_CLOUD_SECURITY_TOKEN: 'test-only-ocr-security-token',
+      ALIYUN_OCR_ENDPOINT: 'ocr-api.cn-hangzhou.aliyuncs.com',
+      ALIYUN_OCR_RETENTION: 'contractual',
+      ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA: 'true',
+    }),
+    DATABASE_URL,
+    VERSIONS,
+  );
+
+  assert.equal(environment.OCR_PROVIDER, 'aliyun');
+  assert.equal(environment.OCR_ENABLED, 'true');
+  assert.equal(environment.ALIBABA_CLOUD_ACCESS_KEY_ID, 'test-only-ocr-access-key');
+  assert.equal(environment.ALIBABA_CLOUD_ACCESS_KEY_SECRET, 'test-only-ocr-access-secret');
+  assert.equal(environment.ALIBABA_CLOUD_SECURITY_TOKEN, 'test-only-ocr-security-token');
+  assert.equal(environment.ALIYUN_OCR_RETENTION, 'contractual');
+  assert.equal(environment.ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA, 'true');
+  assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER, undefined);
+});
+
 test('runtime environment requires only the private bundle path and pinned tools', () => {
   const cases = [
-    {
-      override: { PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: undefined },
-      versions: VERSIONS,
-      code: 'ALPHA_REQUIRED_ENVIRONMENT_MISSING',
-    },
     {
       override: {},
       versions: { node: '26.0.0', npm: '11.12.1' },
@@ -109,6 +254,11 @@ test('runtime environment requires only the private bundle path and pinned tools
       override: {},
       versions: { node: '24.18.0', npm: '12.0.0' },
       code: 'ALPHA_NPM_VERSION_INVALID',
+    },
+    {
+      override: { PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER: 'automatic' },
+      versions: VERSIONS,
+      code: 'ALPHA_OCR_PROVIDER_INVALID',
     },
   ];
 
@@ -123,6 +273,15 @@ test('runtime environment requires only the private bundle path and pinned tools
       (error) => error instanceof LocalRealTextAlphaRunnerError && error.code === entry.code,
     );
   }
+});
+
+test('runtime environment uses the conventional private bundle when no override is present', () => {
+  const environment = buildLocalRealTextAlphaRuntimeEnvironment(
+    operatorEnvironment({ PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: undefined }),
+    DATABASE_URL,
+    VERSIONS,
+  );
+  assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT, DEFAULT_SECRET_ROOT);
 });
 
 test('doctor validates secret custody, configuration, database and port without disclosing values', async () => {
@@ -153,6 +312,7 @@ test('doctor validates secret custody, configuration, database and port without 
   assert.equal(started, false);
   assert.deepEqual(calls, ['versions', 'load-secrets', 'configuration', 'database', 'port']);
   assert.match(output.value(), /productionReady=false/u);
+  assert.match(output.value(), /OCR 使用本机 macOS Vision/u);
   for (const secret of [OPENAI_KEY, DATABASE_URL, 'runtime-password', SECRET_ROOT]) {
     assert.doesNotMatch(output.value(), new RegExp(escapeRegExp(secret), 'u'));
   }
@@ -177,12 +337,164 @@ test('web starts only after the same doctor and passes the normalized environmen
   assert.equal(startedEnvironment.OPENAI_API_KEY, undefined);
   assert.equal(startedEnvironment.GENERATION_PROVIDER, 'local_admin');
   assert.equal(startedEnvironment.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN, 'true');
+  assert.equal(startedEnvironment.OCR_PROVIDER, 'local');
   assert.equal(startedEnvironment.DATABASE_URL, DATABASE_URL);
   assert.match(output.value(), /Web UI：https:\/\/127\.0\.0\.1:3444/u);
   assert.match(output.value(), /本地快速登录已启用/u);
   assert.match(output.value(), /直接选择丈夫或妻子身份登录/u);
   assert.doesNotMatch(output.value(), new RegExp(escapeRegExp(OPENAI_KEY), 'u'));
   assert.doesNotMatch(output.value(), /runtime-password/u);
+});
+
+test('managed up runs the full preflight and starts one detached service', async () => {
+  const output = captureOutput();
+  const calls = [];
+  let startedEnvironment;
+  const result = await runLocalRealTextAlphaManagedCommand(
+    'up',
+    operatorEnvironment(),
+    fakeDependencies({
+      calls,
+      managedStatus: async () => {
+        calls.push('managed-status');
+        return { state: 'stopped' };
+      },
+      startManaged: async (environment, secretRoot) => {
+        calls.push('managed-start');
+        assert.equal(secretRoot, SECRET_ROOT);
+        startedEnvironment = environment;
+        return { pid: 4242 };
+      },
+    }),
+    output,
+  );
+
+  assert.equal(result, 0);
+  assert.equal(startedEnvironment.GENERATION_PROVIDER, 'local_admin');
+  assert.equal(startedEnvironment.DATABASE_URL, DATABASE_URL);
+  assert.deepEqual(calls, [
+    'managed-status',
+    'versions',
+    'load-secrets',
+    'configuration',
+    'database',
+    'port',
+    'managed-start',
+  ]);
+  assert.match(output.value(), /后台服务已启动（PID 4242）/u);
+  assert.match(output.value(), /alpha:web:status/u);
+  assert.doesNotMatch(output.value(), /runtime-password/u);
+});
+
+test('managed status and logs do not open the secret bundle or database', async () => {
+  const statusOutput = captureOutput();
+  const logOutput = captureOutput();
+  let preflightTouched = false;
+  const dependencies = fakeDependencies({
+    versions: async () => {
+      preflightTouched = true;
+      throw new Error('must not run');
+    },
+    managedStatus: async () => ({
+      state: 'running',
+      pid: 5151,
+      startedAt: '2026-09-20T00:00:00.000Z',
+    }),
+    managedLogs: async () => '[fixed] local Alpha ready\n',
+  });
+
+  assert.equal(
+    await runLocalRealTextAlphaManagedCommand(
+      'status',
+      operatorEnvironment(),
+      dependencies,
+      statusOutput,
+    ),
+    0,
+  );
+  assert.equal(
+    await runLocalRealTextAlphaManagedCommand(
+      'logs',
+      operatorEnvironment(),
+      dependencies,
+      logOutput,
+    ),
+    0,
+  );
+  assert.equal(preflightTouched, false);
+  assert.match(statusOutput.value(), /正在运行（PID 5151）/u);
+  assert.equal(logOutput.value(), '[fixed] local Alpha ready\n');
+});
+
+test('managed restart stops the exact managed process before preflight and start', async () => {
+  const calls = [];
+  const dependencies = fakeDependencies({
+    calls,
+    managedStatus: async () => ({
+      state: 'running',
+      pid: 6262,
+      startedAt: '2026-09-20T00:00:00.000Z',
+    }),
+    stopManaged: async (secretRoot) => {
+      calls.push('managed-stop');
+      assert.equal(secretRoot, SECRET_ROOT);
+    },
+    startManaged: async () => {
+      calls.push('managed-start');
+      return { pid: 7373 };
+    },
+  });
+
+  await runLocalRealTextAlphaManagedCommand(
+    'restart',
+    operatorEnvironment(),
+    dependencies,
+    captureOutput(),
+  );
+  assert.deepEqual(calls, [
+    'managed-stop',
+    'versions',
+    'load-secrets',
+    'configuration',
+    'database',
+    'port',
+    'managed-start',
+  ]);
+});
+
+test('managed commands refuse an unmanaged port and never stop an unknown process', async () => {
+  let stopped = false;
+  const dependencies = fakeDependencies({
+    managedStatus: async () => ({ state: 'unmanaged' }),
+    stopManaged: async () => {
+      stopped = true;
+    },
+  });
+
+  for (const command of ['up', 'restart', 'stop']) {
+    await assert.rejects(
+      runLocalRealTextAlphaManagedCommand(
+        command,
+        operatorEnvironment(),
+        dependencies,
+        captureOutput(),
+      ),
+      (error) =>
+        error instanceof LocalRealTextAlphaRunnerError && error.code === 'ALPHA_SERVICE_UNMANAGED',
+    );
+  }
+  assert.equal(stopped, false);
+});
+
+test('managed launcher keeps state outside the exact secret bundle and refuses force kill', async () => {
+  const source = await readFile(new URL('./local-real-text-alpha.mjs', import.meta.url), 'utf8');
+  assert.match(source, /const root = `\$\{secretRoot\}\.runtime`/u);
+  assert.match(source, /detached: true/u);
+  assert.match(source, /mode: 0o700/u);
+  assert.match(source, /mode: 0o600/u);
+  assert.match(source, /process\.kill\(state\.pid, 'SIGTERM'\)/u);
+  assert.doesNotMatch(source, /process\.kill\([^\n]+SIGKILL/u);
+  assert.match(source, /isExpectedManagedProcess\(state\)/u);
 });
 
 test('preflight disposes loaded secrets and returns a fixed error after a database failure', async () => {
@@ -305,6 +617,11 @@ function fakeDependencies(override = {}) {
       assert.equal(port, 3444);
     },
     start: override.onStart ?? (async () => 0),
+    managedStatus: override.managedStatus ?? (async () => ({ state: 'stopped' })),
+    managedLogs: override.managedLogs ?? (async () => ''),
+    startManaged: override.startManaged ?? (async () => ({ pid: 4242 })),
+    stopManaged: override.stopManaged ?? (async () => undefined),
+    clearManagedState: override.clearManagedState ?? (async () => undefined),
   };
 }
 

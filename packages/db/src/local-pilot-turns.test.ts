@@ -10,6 +10,7 @@ import type {
 } from './index.js';
 import {
   DatabaseTransactionCapabilityClosedError,
+  LocalPilotConversationBindingError,
   LocalPilotPrincipalTransactionPort,
   LocalPilotTurnAuthorityError,
   LocalPilotTurnPersistenceError,
@@ -44,6 +45,9 @@ const OTHER_HOUSEHOLD_MEMBER = Object.freeze({
 const TURN_ID = '00000000-0000-7000-8000-000000000101';
 const TURN_ID_2 = '00000000-0000-7000-8000-000000000102';
 const TURN_ID_3 = '00000000-0000-7000-8000-000000000103';
+const CONVERSATION_ID = '00000000-0000-7000-8000-000000000201';
+const ASQ3_REPORT_ID = '00000000-0000-7000-8000-000000000221';
+const PROVIDER_CONFIGURATION_ID = '00000000-0000-8000-8000-000000000301';
 const REQUEST = '宝宝今天午睡了 90 分钟。';
 const REPLY = '已在本地整理；今晚可以继续观察入睡时间。';
 
@@ -72,6 +76,7 @@ describe('PgLocalPilotTurnRepository', () => {
       'reply-policy',
       'fingerprint',
       'fingerprint',
+      'insert-conversation',
       'protect:request',
       'protect:reply',
       'insert-turn',
@@ -79,8 +84,11 @@ describe('PgLocalPilotTurnRepository', () => {
     expect(harness.port.scopes).toEqual([PRINCIPAL]);
     expect(harness.database.commands[1]?.text).toContain('FOR SHARE OF household');
     expect(harness.database.commands[2]?.text).toContain('FOR SHARE OF member');
-    expect(harness.database.commands[3]?.text).toContain('ON CONFLICT DO NOTHING');
-    expect(harness.database.commands[3]?.text).not.toMatch(/outbox|provider|channel|audit/iu);
+    const insertTurn = harness.database.commands.find(({ text }) =>
+      text.includes('INSERT INTO local_pilot_turns'),
+    );
+    expect(insertTurn?.text).toContain('ON CONFLICT DO NOTHING');
+    expect(insertTurn?.text).not.toMatch(/outbox|channel|audit/iu);
   });
 
   it('checks current principal authority without invoking reply policy, crypto, or turn SQL', async () => {
@@ -121,6 +129,7 @@ describe('PgLocalPilotTurnRepository', () => {
       'lock-member',
       'fingerprint',
       'fingerprint',
+      'insert-conversation',
       'protect:request',
       'protect:reply',
       'insert-turn',
@@ -143,18 +152,20 @@ describe('PgLocalPilotTurnRepository', () => {
 
   it('lists only the active principal recent decrypted turns newest first', async () => {
     const harness = repositoryHarness();
-    await harness.repository.storeResolved(storeResolvedInput());
+    await harness.repository.storeResolved(providerStoreResolvedInput(TURN_ID, true));
     await harness.repository.storeResolved({
-      ...storeResolvedInput(),
+      ...providerStoreResolvedInput(TURN_ID_2),
       requestId: TURN_ID_2,
       request: 'second private request',
       reply: 'second private reply',
+      providerMetadata: providerMetadata(TURN_ID_2),
     });
     await harness.repository.storeResolved({
-      ...storeResolvedInput(),
+      ...providerStoreResolvedInput(TURN_ID_3),
       requestId: TURN_ID_3,
       request: 'third private request',
       reply: 'third private reply',
+      providerMetadata: providerMetadata(TURN_ID_3),
     });
     await harness.repository.storeResolved({
       ...storeResolvedInput(),
@@ -183,9 +194,362 @@ describe('PgLocalPilotTurnRepository', () => {
     expect(harness.protector.reveals).toHaveLength(4);
     expect(harness.replyPolicy.calls).toHaveLength(0);
     const listCommand = harness.database.commands.find(({ text }) =>
-      text.includes('ORDER BY created_at DESC, id DESC'),
+      text.includes('ORDER BY turn.created_at DESC, turn.id DESC'),
     );
     expect(listCommand?.values).toEqual([PRINCIPAL.householdId, PRINCIPAL.memberId, 2]);
+  });
+
+  it('atomically binds a first provider turn and restores exact conversation provenance', async () => {
+    const harness = repositoryHarness();
+    const stored = await harness.repository.storeResolved({
+      ...providerStoreResolvedInput(TURN_ID, true),
+      childProfileVersionUsed: 3,
+    });
+
+    expect(stored).toMatchObject({
+      conversationId: CONVERSATION_ID,
+      replySource: 'provider',
+      childProfileVersionUsed: 3,
+      providerMetadata: providerMetadata(TURN_ID),
+      feedback: null,
+      feedbackReason: null,
+      feedbackAt: null,
+      replayed: false,
+    });
+    await expect(
+      harness.repository.getConversation({
+        principal: PRINCIPAL,
+        conversationId: CONVERSATION_ID,
+      }),
+    ).resolves.toMatchObject({
+      conversationId: CONVERSATION_ID,
+      providerId: 'qwen',
+      providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+      model: 'qwen-plus',
+      contextEligible: true,
+      turnCount: 1,
+      lastReplySource: 'provider',
+    });
+    await expect(
+      harness.repository.listConversationTurns({
+        principal: PRINCIPAL,
+        conversationId: CONVERSATION_ID,
+        limit: 50,
+      }),
+    ).resolves.toEqual([expect.objectContaining({ requestId: TURN_ID, replySource: 'provider' })]);
+    const detailSql = harness.database.commands.find(({ text }) =>
+      text.includes('ORDER BY recent.created_at, recent.id'),
+    )?.text;
+    expect(detailSql).toContain('ORDER BY turn.created_at DESC, turn.id DESC');
+    expect(detailSql).toContain('LIMIT $4');
+    await expect(
+      harness.repository.getConversationFirstTurn({
+        principal: PRINCIPAL,
+        conversationId: CONVERSATION_ID,
+      }),
+    ).resolves.toMatchObject({ requestId: TURN_ID, replySource: 'provider' });
+    await expect(
+      harness.repository.listConversationContextTurns({
+        principal: PRINCIPAL,
+        conversationId: CONVERSATION_ID,
+        limit: 4,
+      }),
+    ).resolves.toEqual([expect.objectContaining({ requestId: TURN_ID })]);
+    const contextSql = harness.database.commands.find(({ text }) =>
+      text.includes("turn.provider_metadata ->> 'provider' = conversation.provider_id"),
+    )?.text;
+    expect(contextSql).toContain("turn.reply_source = 'provider'");
+    expect(contextSql).toContain('ORDER BY turn.created_at DESC, turn.id DESC');
+    expect(contextSql).toContain('ORDER BY recent.created_at, recent.id');
+    expect(harness.database.rows.values().next().value).toMatchObject({
+      child_profile_version_used: 3,
+    });
+
+    const replay = await harness.repository.storeResolved({
+      principal: PRINCIPAL,
+      requestId: TURN_ID,
+      request: REQUEST,
+      reply: 'a losing fallback result',
+      newConversation: {
+        conversationId: CONVERSATION_ID,
+        providerId: 'qwen',
+        providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+        model: 'qwen-plus',
+      },
+      replySource: 'provider_fallback',
+      providerFailureCode: 'timeout',
+    });
+    expect(replay).toEqual({ ...stored, replayed: true });
+    expect(replay.replySource).toBe('provider');
+    expect(replay.providerMetadata).toEqual(providerMetadata(TURN_ID));
+  });
+
+  it('allows profile provenance on provider fallback and rejects it on local or legacy replies', async () => {
+    const fallbackHarness = repositoryHarness();
+    const fallback = await fallbackHarness.repository.storeResolved({
+      principal: PRINCIPAL,
+      requestId: TURN_ID,
+      request: REQUEST,
+      reply: REPLY,
+      newConversation: {
+        conversationId: CONVERSATION_ID,
+        providerId: 'qwen',
+        providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+        model: 'qwen-plus',
+      },
+      replySource: 'provider_fallback',
+      providerFailureCode: 'timeout',
+      childProfileVersionUsed: 7,
+    });
+    expect(fallback.childProfileVersionUsed).toBe(7);
+
+    const invalidHarness = repositoryHarness();
+    for (const input of [
+      { ...storeResolvedInput(), childProfileVersionUsed: 1 },
+      { ...providerStoreResolvedInput(TURN_ID, true), childProfileVersionUsed: 0 },
+      {
+        principal: PRINCIPAL,
+        requestId: TURN_ID,
+        request: REQUEST,
+        reply: REPLY,
+        newConversation: {
+          conversationId: CONVERSATION_ID,
+          providerId: 'qwen',
+          providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+          model: 'qwen-plus',
+        },
+        replySource: 'local_policy',
+        childProfileVersionUsed: 1,
+      },
+    ]) {
+      await expect(invalidHarness.repository.storeResolved(input as never)).rejects.toEqual(
+        new LocalPilotTurnValidationError(),
+      );
+    }
+    expect(invalidHarness.port.scopes).toHaveLength(0);
+  });
+
+  it('keeps ASQ-3 report binding inside the encrypted request envelope and rejects provenance drift', async () => {
+    const harness = repositoryHarness();
+    const asq3ReportContext = Object.freeze({
+      reportId: ASQ3_REPORT_ID,
+      version: 4,
+      usedForGeneration: true,
+    });
+    const first = await harness.repository.storeResolved({
+      ...providerStoreResolvedInput(TURN_ID, true),
+      asq3ReportContext,
+    });
+
+    expect(first.asq3ReportContext).toEqual(asq3ReportContext);
+    expect(harness.protector.protected[0]?.plaintext).toBe(
+      JSON.stringify([2, TURN_ID, REQUEST, ASQ3_REPORT_ID, 4, true]),
+    );
+    expect(harness.protector.fingerprints).toContainEqual({
+      plaintext: JSON.stringify([
+        2,
+        PRINCIPAL.householdId,
+        PRINCIPAL.memberId,
+        TURN_ID,
+        REQUEST,
+        ASQ3_REPORT_ID,
+        4,
+        true,
+      ]),
+      purpose: 'local-pilot-turn-request-fingerprint:v1',
+    });
+    await expect(
+      harness.repository.getConversationFirstTurn({
+        principal: PRINCIPAL,
+        conversationId: CONVERSATION_ID,
+      }),
+    ).resolves.toMatchObject({ asq3ReportContext });
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID, true),
+        asq3ReportContext,
+      }),
+    ).resolves.toEqual({ ...first, replayed: true });
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID, true),
+        asq3ReportContext: { ...asq3ReportContext, version: 5 },
+      }),
+    ).rejects.toEqual(new LocalPilotTurnReplayConflictError());
+
+    const localHarness = repositoryHarness();
+    await expect(
+      localHarness.repository.storeResolved({
+        principal: PRINCIPAL,
+        requestId: TURN_ID,
+        request: REQUEST,
+        reply: REPLY,
+        newConversation: {
+          conversationId: CONVERSATION_ID,
+          providerId: 'qwen',
+          providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+          model: 'qwen-plus',
+        },
+        replySource: 'local_policy',
+        asq3ReportContext: { ...asq3ReportContext, usedForGeneration: false },
+      }),
+    ).resolves.toMatchObject({
+      asq3ReportContext: { ...asq3ReportContext, usedForGeneration: false },
+    });
+
+    for (const invalid of [
+      {
+        ...providerStoreResolvedInput(TURN_ID_2),
+        asq3ReportContext: { ...asq3ReportContext, usedForGeneration: false },
+      },
+      {
+        ...providerStoreResolvedInput(TURN_ID_2),
+        asq3ReportContext: { ...asq3ReportContext, version: 0 },
+      },
+    ]) {
+      await expect(repositoryHarness().repository.storeResolved(invalid)).rejects.toEqual(
+        new LocalPilotTurnValidationError(),
+      );
+    }
+  });
+
+  it('lists legacy history but excludes it from the provider-context compatibility query', async () => {
+    const harness = repositoryHarness();
+    const legacy = await harness.repository.storeResolved(storeResolvedInput());
+
+    await expect(
+      harness.repository.listConversations({ principal: PRINCIPAL, limit: 20 }),
+    ).resolves.toEqual([
+      expect.objectContaining({
+        conversationId: legacy.conversationId,
+        providerId: 'legacy',
+        contextEligible: false,
+        turnCount: 1,
+        lastReplySource: 'legacy',
+      }),
+    ]);
+    await expect(
+      harness.repository.listConversationTurns({
+        principal: PRINCIPAL,
+        conversationId: legacy.conversationId,
+        limit: 50,
+      }),
+    ).resolves.toEqual([expect.objectContaining({ requestId: TURN_ID, replySource: 'legacy' })]);
+    await expect(
+      harness.repository.listRecent({ principal: PRINCIPAL, limit: 20 }),
+    ).resolves.toEqual([]);
+    await expect(
+      harness.repository.listConversationContextTurns({
+        principal: PRINCIPAL,
+        conversationId: legacy.conversationId,
+        limit: 4,
+      }),
+    ).resolves.toEqual([]);
+    await expect(
+      harness.repository.setTurnFeedback({
+        principal: PRINCIPAL,
+        conversationId: legacy.conversationId,
+        requestId: TURN_ID,
+        feedback: 'helpful',
+        reason: null,
+      }),
+    ).resolves.toBeUndefined();
+    expect(
+      harness.database.commands.some(({ text }) => text.includes('UPDATE local_pilot_turns')),
+    ).toBe(false);
+  });
+
+  it('returns the first-turn winner across binding changes but rejects non-replay binding conflicts', async () => {
+    const harness = repositoryHarness();
+    const winner = await harness.repository.storeResolved(
+      providerStoreResolvedInput(TURN_ID, true),
+    );
+
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID_2),
+        conversationId: '00000000-0000-7000-8000-000000000299',
+        providerMetadata: providerMetadata(TURN_ID_2),
+      }),
+    ).rejects.toEqual(new LocalPilotConversationBindingError());
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID, true),
+        newConversation: {
+          conversationId: CONVERSATION_ID,
+          providerId: 'glm',
+          providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+          model: 'glm-5',
+        },
+        providerMetadata: { ...providerMetadata(TURN_ID), provider: 'glm', model: 'glm-5' },
+      }),
+    ).resolves.toEqual({ ...winner, replayed: true });
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID_2, true),
+        requestId: TURN_ID_2,
+        newConversation: {
+          conversationId: CONVERSATION_ID,
+          providerId: 'glm',
+          providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+          model: 'glm-5',
+        },
+        providerMetadata: { ...providerMetadata(TURN_ID_2), provider: 'glm', model: 'glm-5' },
+      }),
+    ).rejects.toEqual(new LocalPilotTurnReplayConflictError());
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID_2),
+        requestId: TURN_ID_2,
+        providerMetadata: { ...providerMetadata(TURN_ID_2), provider: 'glm', model: 'glm-5' },
+      }),
+    ).rejects.toEqual(new LocalPilotConversationBindingError());
+    expect(harness.database.conversations).toHaveLength(1);
+    expect(harness.database.rows).toHaveLength(1);
+  });
+
+  it('sets, replaces, and withdraws bounded feedback then deletes only the current member conversation', async () => {
+    const harness = repositoryHarness();
+    await harness.repository.storeResolved(providerStoreResolvedInput(TURN_ID, true));
+
+    await expect(
+      harness.repository.setTurnFeedback({
+        principal: PRINCIPAL,
+        conversationId: CONVERSATION_ID,
+        requestId: TURN_ID,
+        feedback: 'not_helpful',
+        reason: 'too_generic',
+      }),
+    ).resolves.toMatchObject({ feedback: 'not_helpful', reason: 'too_generic' });
+    await expect(
+      harness.repository.setTurnFeedback({
+        principal: PRINCIPAL,
+        conversationId: CONVERSATION_ID,
+        requestId: TURN_ID,
+        feedback: null,
+        reason: null,
+      }),
+    ).resolves.toEqual({
+      conversationId: CONVERSATION_ID,
+      requestId: TURN_ID,
+      feedback: null,
+      reason: null,
+      updatedAt: null,
+    });
+    await expect(
+      harness.repository.deleteConversation({
+        principal: SPOUSE,
+        conversationId: CONVERSATION_ID,
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      harness.repository.deleteConversation({
+        principal: PRINCIPAL,
+        conversationId: CONVERSATION_ID,
+      }),
+    ).resolves.toBe(true);
+    expect(harness.database.conversations).toHaveLength(0);
+    expect(harness.database.rows).toHaveLength(0);
   });
 
   it('stores only PAF2 ciphertext and binds each field to principal and turn AAD', async () => {
@@ -573,6 +937,42 @@ function storeResolvedInput() {
   });
 }
 
+function providerMetadata(requestId: string) {
+  return Object.freeze({
+    provider: 'qwen',
+    model: 'qwen-plus',
+    version: '2026-09-01',
+    region: 'cn-beijing',
+    retention: 'contractual',
+    latencyMs: 120,
+    inputUnits: 12,
+    outputUnits: 8,
+    correlationId: requestId,
+    upstreamRequestId: `upstream-${requestId.slice(-4)}`,
+  });
+}
+
+function providerStoreResolvedInput(requestId: string, create = false) {
+  return Object.freeze({
+    principal: PRINCIPAL,
+    requestId,
+    request: REQUEST,
+    reply: REPLY,
+    ...(create
+      ? {
+          newConversation: Object.freeze({
+            conversationId: CONVERSATION_ID,
+            providerId: 'qwen' as const,
+            providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+            model: 'qwen-plus',
+          }),
+        }
+      : { conversationId: CONVERSATION_ID }),
+    replySource: 'provider' as const,
+    providerMetadata: providerMetadata(requestId),
+  });
+}
+
 function repositoryHarness(
   events: string[] = [],
   evaluate: (
@@ -690,15 +1090,35 @@ type StoredRow = Readonly<{
   household_id: string;
   member_id: string;
   visibility: 'member_private';
+  conversation_id: string;
   request_fingerprint: string;
   request_ciphertext: Buffer;
   reply_ciphertext: Buffer;
+  reply_source: string;
+  provider_metadata: unknown;
+  provider_failure_code: unknown;
+  child_profile_version_used: number | null;
+  feedback: unknown;
+  feedback_reason: unknown;
+  feedback_at: Date | null;
+  created_at: Date;
+}>;
+
+type StoredConversationRow = Readonly<{
+  id: string;
+  household_id: string;
+  member_id: string;
+  visibility: 'member_private';
+  provider_id: string;
+  provider_configuration_id: string | null;
+  model: string;
   created_at: Date;
 }>;
 
 class InMemoryPilotDatabase implements Queryable {
   readonly commands: Array<{ text: string; values?: readonly unknown[] }> = [];
   readonly rows = new Map<string, StoredRow>();
+  readonly conversations = new Map<string, StoredConversationRow>();
   householdActive = true;
   memberActive = true;
 
@@ -725,6 +1145,94 @@ class InMemoryPilotDatabase implements Queryable {
         this.memberActive ? [{ id: values?.[1] }] : [],
       ) as unknown as QueryResult<R>;
     }
+    if (text.includes('INSERT INTO local_pilot_conversations')) {
+      this.events.push('insert-conversation');
+      const id = String(values?.[0]);
+      if (this.conversations.has(id)) return queryResult([]);
+      const row: StoredConversationRow = Object.freeze({
+        id,
+        household_id: String(values?.[1]),
+        member_id: String(values?.[2]),
+        visibility: 'member_private',
+        provider_id: String(values?.[3]),
+        provider_configuration_id: typeof values?.[4] === 'string' ? values[4] : null,
+        model: String(values?.[5]),
+        created_at: new Date(
+          Date.parse('2026-08-27T11:59:59.000Z') + this.conversations.size * 1_000,
+        ),
+      });
+      this.conversations.set(id, row);
+      return queryResult([row]) as unknown as QueryResult<R>;
+    }
+    if (text.includes('FROM local_pilot_conversations AS conversation')) {
+      const [householdId, memberId, id] = values?.map(String) ?? [];
+      if (text.includes('ORDER BY last_activity_at')) {
+        const limit = Number(values?.[2]);
+        const rows = [...this.conversations.values()]
+          .filter(
+            (conversation) =>
+              conversation.household_id === householdId && conversation.member_id === memberId,
+          )
+          .map((conversation) => {
+            const turns = [...this.rows.values()]
+              .filter((turn) => turn.conversation_id === conversation.id)
+              .sort((left, right) => right.created_at.valueOf() - left.created_at.valueOf());
+            return {
+              ...conversation,
+              turn_count: String(turns.length),
+              last_activity_at: turns[0]?.created_at ?? conversation.created_at,
+              last_reply_source: turns[0]?.reply_source ?? null,
+            };
+          })
+          .sort(
+            (left, right) =>
+              right.last_activity_at.valueOf() - left.last_activity_at.valueOf() ||
+              right.id.localeCompare(left.id),
+          )
+          .slice(0, limit);
+        return queryResult(rows) as unknown as QueryResult<R>;
+      }
+      if (id !== undefined && !text.includes('ORDER BY last_activity_at')) {
+        const row = this.conversations.get(id);
+        const matches =
+          row !== undefined && row.household_id === householdId && row.member_id === memberId;
+        if (!matches) return queryResult([]);
+        const turns = [...this.rows.values()].filter(
+          (turn) => turn.conversation_id === id && turn.member_id === memberId,
+        );
+        const recent = turns.sort(
+          (left, right) => right.created_at.valueOf() - left.created_at.valueOf(),
+        )[0];
+        return queryResult([
+          {
+            ...row,
+            turn_count: text.includes('NULL::bigint') ? null : String(turns.length),
+            last_activity_at: text.includes('NULL::bigint')
+              ? null
+              : (recent?.created_at ?? row.created_at),
+            last_reply_source: text.includes('NULL::bigint')
+              ? null
+              : (recent?.reply_source ?? null),
+          },
+        ]) as unknown as QueryResult<R>;
+      }
+    }
+    if (text.includes('DELETE FROM local_pilot_conversations')) {
+      const [householdId, memberId, id] = values?.map(String) ?? [];
+      const conversation = id === undefined ? undefined : this.conversations.get(id);
+      if (
+        conversation === undefined ||
+        conversation.household_id !== householdId ||
+        conversation.member_id !== memberId
+      ) {
+        return queryResult([]);
+      }
+      this.conversations.delete(conversation.id);
+      for (const [turnId, turn] of this.rows) {
+        if (turn.conversation_id === conversation.id) this.rows.delete(turnId);
+      }
+      return queryResult([{ id: conversation.id }]) as unknown as QueryResult<R>;
+    }
     if (text.includes('INSERT INTO local_pilot_turns')) {
       this.events.push('insert-turn');
       const id = String(values?.[0]);
@@ -745,20 +1253,68 @@ class InMemoryPilotDatabase implements Queryable {
         household_id: householdId,
         member_id: memberId,
         visibility: 'member_private',
+        conversation_id: String(values?.[6]),
         request_fingerprint: fingerprint,
         request_ciphertext: Buffer.from(values?.[4] as Uint8Array),
         reply_ciphertext: Buffer.from(values?.[5] as Uint8Array),
+        reply_source: String(values?.[7]),
+        provider_metadata: values?.[8] ?? null,
+        provider_failure_code: values?.[9] ?? null,
+        child_profile_version_used: typeof values?.[10] === 'number' ? values[10] : null,
+        feedback: null,
+        feedback_reason: null,
+        feedback_at: null,
         created_at: new Date(Date.parse('2026-08-27T12:00:00.000Z') + this.rows.size * 1_000),
       });
       this.rows.set(id, row);
       return queryResult([row]) as unknown as QueryResult<R>;
     }
-    if (text.includes('ORDER BY created_at DESC, id DESC')) {
+    if (text.includes("turn.provider_metadata ->> 'provider' = conversation.provider_id")) {
+      const [householdId, memberId, conversationId] = values?.map(String) ?? [];
+      const limit = Number(values?.[3]);
+      const rows = [...this.rows.values()]
+        .filter((row) => {
+          const conversation = this.conversations.get(row.conversation_id);
+          const metadata = row.provider_metadata as Readonly<{
+            provider?: unknown;
+            model?: unknown;
+          }> | null;
+          return (
+            row.household_id === householdId &&
+            row.member_id === memberId &&
+            row.conversation_id === conversationId &&
+            row.reply_source === 'provider' &&
+            metadata !== null &&
+            conversation !== undefined &&
+            metadata.provider === conversation.provider_id &&
+            metadata.model === conversation.model
+          );
+        })
+        .sort(
+          (left, right) =>
+            right.created_at.valueOf() - left.created_at.valueOf() ||
+            right.id.localeCompare(left.id),
+        )
+        .slice(0, limit)
+        .reverse();
+      return queryResult(rows) as unknown as QueryResult<R>;
+    }
+    if (
+      text.includes('JOIN local_pilot_conversations AS conversation') &&
+      text.includes('ORDER BY turn.created_at DESC, turn.id DESC')
+    ) {
       this.events.push('list-turns');
       const [householdId, memberId] = values?.map(String) ?? [];
       const limit = Number(values?.[2]);
       const rows = [...this.rows.values()]
-        .filter((row) => row.household_id === householdId && row.member_id === memberId)
+        .filter((row) => {
+          const conversation = this.conversations.get(row.conversation_id);
+          return (
+            row.household_id === householdId &&
+            row.member_id === memberId &&
+            conversation?.provider_id !== 'legacy'
+          );
+        })
         .sort(
           (left, right) =>
             right.created_at.valueOf() - left.created_at.valueOf() ||
@@ -766,6 +1322,69 @@ class InMemoryPilotDatabase implements Queryable {
         )
         .slice(0, limit);
       return queryResult(rows) as unknown as QueryResult<R>;
+    }
+    if (text.includes('ORDER BY created_at, id') && text.includes('LIMIT 1')) {
+      const [householdId, memberId, conversationId] = values?.map(String) ?? [];
+      const row = [...this.rows.values()]
+        .filter(
+          (candidate) =>
+            candidate.household_id === householdId &&
+            candidate.member_id === memberId &&
+            candidate.conversation_id === conversationId,
+        )
+        .sort(
+          (left, right) =>
+            left.created_at.valueOf() - right.created_at.valueOf() ||
+            left.id.localeCompare(right.id),
+        )[0];
+      return queryResult(row === undefined ? [] : [row]) as unknown as QueryResult<R>;
+    }
+    if (text.includes('ORDER BY recent.created_at, recent.id')) {
+      const [householdId, memberId, conversationId] = values?.map(String) ?? [];
+      const limit = Number(values?.[3]);
+      const rows = [...this.rows.values()]
+        .filter(
+          (row) =>
+            row.household_id === householdId &&
+            row.member_id === memberId &&
+            row.conversation_id === conversationId,
+        )
+        .sort(
+          (left, right) =>
+            right.created_at.valueOf() - left.created_at.valueOf() ||
+            right.id.localeCompare(left.id),
+        )
+        .slice(0, limit)
+        .reverse();
+      return queryResult(rows) as unknown as QueryResult<R>;
+    }
+    if (text.includes('UPDATE local_pilot_turns')) {
+      const [householdId, memberId, conversationId, id] = values?.map(String) ?? [];
+      const row = id === undefined ? undefined : this.rows.get(id);
+      if (
+        row === undefined ||
+        row.household_id !== householdId ||
+        row.member_id !== memberId ||
+        row.conversation_id !== conversationId
+      ) {
+        return queryResult([]);
+      }
+      const feedback = values?.[4] ?? null;
+      const updated = Object.freeze({
+        ...row,
+        feedback,
+        feedback_reason: values?.[5] ?? null,
+        feedback_at: feedback === null ? null : new Date('2026-08-27T12:05:00.000Z'),
+      });
+      this.rows.set(row.id, updated);
+      return queryResult([
+        {
+          conversation_id: updated.conversation_id,
+          feedback: updated.feedback,
+          feedback_reason: updated.feedback_reason,
+          feedback_at: updated.feedback_at,
+        },
+      ]) as unknown as QueryResult<R>;
     }
     if (text.includes('FROM local_pilot_turns')) {
       this.events.push('select-turn');

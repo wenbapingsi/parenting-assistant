@@ -16,6 +16,7 @@ import {
   createOpenAIAlphaConversationFromConfig,
   LocalRealTextAlphaConversation,
 } from '@parenting-assistant/local-alpha-core';
+import { DoclingRawDocumentProvider } from '@parenting-assistant/providers';
 
 import { DbBackedLocalPilotProofConsumer, HmacLocalPilotLoginProofCodec } from './login-proof.js';
 import {
@@ -25,6 +26,10 @@ import {
 import { LocalAlphaProviderAdmin } from './local-provider-admin.js';
 import { openLocalAlphaProviderVault } from './local-provider-vault.js';
 import { buildLocalPilotRealTextAlphaHttpsApp } from './real-text-alpha-app.js';
+import {
+  createLocalRealTextAlphaLocalOcrProvider,
+  createLocalRealTextAlphaOcrProvider,
+} from './local-ocr-provider.js';
 import { HmacLocalPilotRequestIdDeriver } from './request-id-deriver.js';
 import { HmacLocalPilotSessionCodec } from './session-codec.js';
 import {
@@ -136,11 +141,18 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
             conversation: createOpenAIAlphaConversationFromConfig({
               turns: runtimeDatabase.turns,
               childProfiles: runtimeDatabase.childProfiles,
+              asq3Reports: runtimeDatabase.asq3Reports,
+              healthExams: runtimeDatabase.healthExams,
               config: options.config,
             }),
             providerAdmin: undefined,
           });
     providerAdmin = providerComposition.providerAdmin;
+    const ocrProvider = createLocalRealTextAlphaOcrProvider(options.config);
+    const localOcrFallbackProvider =
+      ocrProvider.capabilities.execution === 'local'
+        ? ocrProvider
+        : createLocalRealTextAlphaLocalOcrProvider();
     const app = await buildLocalPilotRealTextAlphaHttpsApp(
       host,
       {
@@ -153,6 +165,9 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
       providerComposition.conversation,
       providerAdmin,
       options.config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN,
+      ocrProvider,
+      localOcrFallbackProvider,
+      new DoclingRawDocumentProvider(),
     );
 
     host = undefined;
@@ -269,6 +284,8 @@ async function createProviderAdminConversation(
     const conversation = new LocalRealTextAlphaConversation({
       turns: runtimeDatabase.turns,
       childProfiles: runtimeDatabase.childProfiles,
+      asq3Reports: runtimeDatabase.asq3Reports,
+      healthExams: runtimeDatabase.healthExams,
       generationProvider: providerAdmin,
       includeRecentProviderContext: false,
     });

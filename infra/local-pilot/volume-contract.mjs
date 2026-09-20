@@ -21,6 +21,30 @@ export const LOCAL_PILOT_MIGRATIONS = Object.freeze([
     name: '0004_local_pilot_child_profiles.up.sql',
     sha256: '886235c4eba3d00cde7a35aa05aec7d66b43b71d99f14d5c301503a25b66f97e',
   }),
+  Object.freeze({
+    name: '0005_local_pilot_conversations.up.sql',
+    sha256: '3a5e6552e35ee9ed90492c1f197b6c999e21dbc13ba5a154d48f42109a641b82',
+  }),
+  Object.freeze({
+    name: '0006_local_pilot_child_profile_lifecycle.up.sql',
+    sha256: '57704b9f370eed2e7cc346cf525885851a2ae7825ac995cabeb9dfa36078e477',
+  }),
+  Object.freeze({
+    name: '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+    sha256: '745a16e1f442638f7125b8185524a4e9c6fd859e5dbfca73c3add99310736f90',
+  }),
+  Object.freeze({
+    name: '0008_local_pilot_asq3_reports.up.sql',
+    sha256: '9b063a519220abf8101d6fc42ce836f0426d74f9ffa85ed3692e3d91e754b7d8',
+  }),
+  Object.freeze({
+    name: '0009_local_pilot_asq3_guided_workflow.up.sql',
+    sha256: '250fd7cec19525bd6db3c9a710ff3f4cb02b4fdba4c747c2447a0b8175bd69c0',
+  }),
+  Object.freeze({
+    name: '0010_local_pilot_structured_document_kinds.up.sql',
+    sha256: '2da44825a429f45969c16d63310cfa22f4bc650d51085e85f5c764efce0fc633',
+  }),
 ]);
 export const LOCAL_PILOT_SEALED_PGDATA_HBA_BYTES = 76;
 export const LOCAL_PILOT_SEALED_PGDATA_HBA_SHA256 =
@@ -74,7 +98,7 @@ export function localPilotVolumeMarker(initializerImageId, initializationNonce, 
 }
 
 export function parseLocalPilotVolumeMarker(value) {
-  if (typeof value !== 'string' || value.length > 1_024 || value.includes('\n')) {
+  if (typeof value !== 'string' || value.length > 2_048 || value.includes('\n')) {
     throw new TypeError('Local pilot volume marker is invalid');
   }
   let parsed;
