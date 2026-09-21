@@ -96,6 +96,12 @@ export type LocalPilotTurnAsq3ReportContext = Readonly<{
   usedForGeneration: boolean;
 }>;
 
+export type LocalPilotTurnHealthExamContext = Readonly<{
+  examId: string;
+  version: number;
+  usedForGeneration: boolean;
+}>;
+
 type StoreResolvedLocalPilotTurnBase = Readonly<{
   principal: LocalPilotTurnPrincipal;
   /** Trusted host-generated UUIDv7 idempotency coordinate; never client selected. */
@@ -111,6 +117,8 @@ type StoreResolvedLocalPilotTurnBase = Readonly<{
    * structured report was actually projected to the provider.
    */
   asq3ReportContext?: LocalPilotTurnAsq3ReportContext;
+  /** Exact confirmed health-exam revision selected for this turn, when any. */
+  healthExamContext?: LocalPilotTurnHealthExamContext;
 }>;
 
 export type LocalPilotTurnProviderMetadata = Readonly<{
@@ -236,6 +244,7 @@ export type LocalPilotTurn = Readonly<{
   providerFailureCode?: LocalPilotProviderFailureCode;
   childProfileVersionUsed: number | null;
   asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
+  healthExamContext: LocalPilotTurnHealthExamContext | null;
   feedback: LocalPilotTurnFeedback | null;
   feedbackReason: LocalPilotTurnFeedbackReason | null;
   feedbackAt: string | null;
@@ -351,6 +360,7 @@ type NormalizedStoreInput = Readonly<{
   request: string;
   requestEnvelope: string;
   asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
+  healthExamContext: LocalPilotTurnHealthExamContext | null;
 }>;
 
 type NormalizedConversationBinding = Readonly<{
@@ -947,6 +957,7 @@ export class PgLocalPilotTurnRepository {
       !constantTimeTextEqual(existing.request_fingerprint, requestFingerprint) ||
       !constantTimeTextEqual(revealed.request, normalized.request) ||
       !sameAsq3ReportContext(revealed.asq3ReportContext, normalized.asq3ReportContext) ||
+      !sameHealthExamContext(revealed.healthExamContext, normalized.healthExamContext) ||
       !sameStoredConversation(existing, conversationId)
     ) {
       throw new LocalPilotTurnReplayConflictError();
@@ -989,24 +1000,44 @@ export class PgLocalPilotTurnRepository {
   async #requestFingerprint(input: NormalizedStoreInput): Promise<string> {
     try {
       const coordinate =
-        input.asq3ReportContext === null
+        input.healthExamContext !== null
           ? [
-              1,
+              3,
               input.principal.householdId,
               input.principal.memberId,
               input.requestId,
               input.request,
+              input.asq3ReportContext === null
+                ? null
+                : [
+                    input.asq3ReportContext.reportId,
+                    input.asq3ReportContext.version,
+                    input.asq3ReportContext.usedForGeneration,
+                  ],
+              [
+                input.healthExamContext.examId,
+                input.healthExamContext.version,
+                input.healthExamContext.usedForGeneration,
+              ],
             ]
-          : [
-              2,
-              input.principal.householdId,
-              input.principal.memberId,
-              input.requestId,
-              input.request,
-              input.asq3ReportContext.reportId,
-              input.asq3ReportContext.version,
-              input.asq3ReportContext.usedForGeneration,
-            ];
+          : input.asq3ReportContext === null
+            ? [
+                1,
+                input.principal.householdId,
+                input.principal.memberId,
+                input.requestId,
+                input.request,
+              ]
+            : [
+                2,
+                input.principal.householdId,
+                input.principal.memberId,
+                input.requestId,
+                input.request,
+                input.asq3ReportContext.reportId,
+                input.asq3ReportContext.version,
+                input.asq3ReportContext.usedForGeneration,
+              ];
       const fingerprint = await this.#protector.keyedFingerprint(
         JSON.stringify(coordinate),
         REQUEST_FINGERPRINT_PURPOSE,
@@ -1039,6 +1070,7 @@ export class PgLocalPilotTurnRepository {
       request: string;
       reply: string;
       asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
+      healthExamContext: LocalPilotTurnHealthExamContext | null;
     }>
   > {
     try {
@@ -1059,6 +1091,7 @@ export class PgLocalPilotTurnRepository {
         request: request.text,
         reply: validRevealedText(reply),
         asq3ReportContext: request.asq3ReportContext,
+        healthExamContext: request.healthExamContext,
       });
     } catch (error) {
       signal?.throwIfAborted();
@@ -1560,8 +1593,9 @@ function normalizeStoreInput(input: StoreLocalPilotTurnInput): NormalizedStoreIn
     principal,
     requestId,
     request,
-    requestEnvelope: validRequestEnvelopeForProtection(requestId, request, null),
+    requestEnvelope: validRequestEnvelopeForProtection(requestId, request, null, null),
     asq3ReportContext: null,
+    healthExamContext: null,
   });
 }
 
@@ -1580,6 +1614,7 @@ function normalizeStoreResolvedInput(
     'providerFailureCode',
     'childProfileVersionUsed',
     'asq3ReportContext',
+    'healthExamContext',
   ]);
   const principal = validPrincipal(candidate['principal'] as LocalPilotTurnPrincipal);
   const requestId = validUuid(candidate['requestId'] as string);
@@ -1593,8 +1628,9 @@ function normalizeStoreResolvedInput(
       principal,
       requestId,
       request,
-      requestEnvelope: validRequestEnvelopeForProtection(requestId, request, null),
+      requestEnvelope: validRequestEnvelopeForProtection(requestId, request, null, null),
       asq3ReportContext: null,
+      healthExamContext: null,
       reply: validInputText(candidate['reply'] as string, LOCAL_PILOT_TURN_REPLY_MAX_BYTES),
     });
     return Object.freeze({
@@ -1646,12 +1682,24 @@ function normalizeStoreResolvedInput(
   if (!validAsq3ReportContextTuple(candidate['replySource'], asq3ReportContext)) {
     throw new LocalPilotTurnValidationError();
   }
+  const healthExamContext = hasOwnDataProperty(candidate, 'healthExamContext')
+    ? validHealthExamContext(candidate['healthExamContext'])
+    : null;
+  if (!validHealthExamContextTuple(candidate['replySource'], healthExamContext)) {
+    throw new LocalPilotTurnValidationError();
+  }
   const base = Object.freeze({
     principal,
     requestId,
     request,
-    requestEnvelope: validRequestEnvelopeForProtection(requestId, request, asq3ReportContext),
+    requestEnvelope: validRequestEnvelopeForProtection(
+      requestId,
+      request,
+      asq3ReportContext,
+      healthExamContext,
+    ),
     asq3ReportContext,
+    healthExamContext,
     reply: validInputText(candidate['reply'] as string, LOCAL_PILOT_TURN_REPLY_MAX_BYTES),
   });
   const conversation = hasNewConversation
@@ -2142,6 +2190,27 @@ function validAsq3ReportContextTuple(
   return context.usedForGeneration === providerWasAttempted;
 }
 
+function validHealthExamContext(value: unknown): LocalPilotTurnHealthExamContext {
+  const candidate = strictInputRecord(value, ['examId', 'version', 'usedForGeneration']);
+  if (typeof candidate['usedForGeneration'] !== 'boolean') {
+    throw new LocalPilotTurnValidationError();
+  }
+  return Object.freeze({
+    examId: validUuid(candidate['examId'] as string),
+    version: validChildProfileVersion(candidate['version']),
+    usedForGeneration: candidate['usedForGeneration'],
+  });
+}
+
+function validHealthExamContextTuple(
+  source: LocalPilotTurnReplySource,
+  context: LocalPilotTurnHealthExamContext | null,
+): boolean {
+  if (context === null) return true;
+  const providerWasAttempted = source === 'provider' || source === 'provider_fallback';
+  return context.usedForGeneration === providerWasAttempted;
+}
+
 function validFeedbackTuple(
   feedback: unknown,
   reason: unknown,
@@ -2176,19 +2245,38 @@ function validRequestEnvelopeForProtection(
   requestId: string,
   request: string,
   asq3ReportContext: LocalPilotTurnAsq3ReportContext | null,
+  healthExamContext: LocalPilotTurnHealthExamContext | null,
 ): string {
   return validInputText(
     JSON.stringify(
-      asq3ReportContext === null
-        ? [1, requestId, request]
-        : [
-            2,
+      healthExamContext !== null
+        ? [
+            3,
             requestId,
             request,
-            asq3ReportContext.reportId,
-            asq3ReportContext.version,
-            asq3ReportContext.usedForGeneration,
-          ],
+            asq3ReportContext === null
+              ? null
+              : [
+                  asq3ReportContext.reportId,
+                  asq3ReportContext.version,
+                  asq3ReportContext.usedForGeneration,
+                ],
+            [
+              healthExamContext.examId,
+              healthExamContext.version,
+              healthExamContext.usedForGeneration,
+            ],
+          ]
+        : asq3ReportContext === null
+          ? [1, requestId, request]
+          : [
+              2,
+              requestId,
+              request,
+              asq3ReportContext.reportId,
+              asq3ReportContext.version,
+              asq3ReportContext.usedForGeneration,
+            ],
     ),
     LOCAL_PILOT_TURN_CANONICAL_REQUEST_ENVELOPE_MAX_BYTES,
   );
@@ -2201,6 +2289,7 @@ function parseRequestEnvelope(
   requestId: string;
   text: string;
   asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
+  healthExamContext: LocalPilotTurnHealthExamContext | null;
 }> {
   try {
     const canonicalCandidate = validInputText(
@@ -2225,9 +2314,21 @@ function parseRequestEnvelope(
       envelopeVersion === 2 &&
       typeof requestIdValue === 'string' &&
       typeof requestTextValue === 'string';
-    if (!isLegacyEnvelope && !isAsq3Envelope) {
+    const isContextEnvelope =
+      parsed.length === 5 &&
+      envelopeVersion === 3 &&
+      typeof requestIdValue === 'string' &&
+      typeof requestTextValue === 'string' &&
+      (parsed[3] === null || (Array.isArray(parsed[3]) && parsed[3].length === 3)) &&
+      Array.isArray(parsed[4]) &&
+      parsed[4].length === 3;
+    if (!isLegacyEnvelope && !isAsq3Envelope && !isContextEnvelope) {
       throw new LocalPilotTurnPersistenceError();
     }
+    const asq3Tuple: readonly unknown[] | null =
+      isContextEnvelope && Array.isArray(parsed[3]) ? parsed[3] : null;
+    const healthTuple: readonly unknown[] | null =
+      isContextEnvelope && Array.isArray(parsed[4]) ? parsed[4] : null;
     const requestId = validUuid(requestIdValue);
     if (expectedRequestId !== undefined && !constantTimeTextEqual(requestId, expectedRequestId)) {
       throw new LocalPilotTurnPersistenceError();
@@ -2241,7 +2342,21 @@ function parseRequestEnvelope(
             version: parsed[4],
             usedForGeneration: parsed[5],
           })
-        : null,
+        : asq3Tuple !== null
+          ? validAsq3ReportContext({
+              reportId: asq3Tuple[0],
+              version: asq3Tuple[1],
+              usedForGeneration: asq3Tuple[2],
+            })
+          : null,
+      healthExamContext:
+        healthTuple !== null
+          ? validHealthExamContext({
+              examId: healthTuple[0],
+              version: healthTuple[1],
+              usedForGeneration: healthTuple[2],
+            })
+          : null,
     });
   } catch (error) {
     if (error instanceof LocalPilotTurnPersistenceError) throw error;
@@ -2437,6 +2552,7 @@ function turnResult(
     request: string;
     reply: string;
     asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
+    healthExamContext: LocalPilotTurnHealthExamContext | null;
   }>,
 ): LocalPilotTurn {
   if (
@@ -2461,6 +2577,7 @@ function turnResult(
       : { providerFailureCode: row.provider_failure_code }),
     childProfileVersionUsed: row.child_profile_version_used,
     asq3ReportContext: revealed.asq3ReportContext,
+    healthExamContext: revealed.healthExamContext,
     feedback: row.feedback,
     feedbackReason: row.feedback_reason,
     feedbackAt: row.feedback_at,
@@ -2479,6 +2596,7 @@ function storedResult(
       request: input.request,
       reply: input.reply,
       asq3ReportContext: input.asq3ReportContext,
+      healthExamContext: input.healthExamContext,
     }),
     replayed,
   });
@@ -2495,6 +2613,18 @@ function sameAsq3ReportContext(
   if (left === null || right === null) return left === right;
   return (
     constantTimeTextEqual(left.reportId, right.reportId) &&
+    left.version === right.version &&
+    left.usedForGeneration === right.usedForGeneration
+  );
+}
+
+function sameHealthExamContext(
+  left: LocalPilotTurnHealthExamContext | null,
+  right: LocalPilotTurnHealthExamContext | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+  return (
+    constantTimeTextEqual(left.examId, right.examId) &&
     left.version === right.version &&
     left.usedForGeneration === right.usedForGeneration
   );

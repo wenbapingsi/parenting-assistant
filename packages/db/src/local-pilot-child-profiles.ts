@@ -16,7 +16,8 @@ const PAF2_KEY_ID_MAX_BYTES = 31;
 const PAF2_KEY_ID_PATTERN = /^[a-z][a-z0-9_-]{0,30}$/u;
 const PROFILE_PROTECTION_PURPOSE = 'local-pilot-child-profile:v1';
 const MAX_PROFILE_VERSION = 2_147_483_647;
-const PROFILE_KEYS = ['birthDate', 'interests', 'nickname', 'routineNotes'] as const;
+const PROFILE_KEYS = ['birthDate', 'interests', 'nickname', 'observedAt', 'routineNotes'] as const;
+const LEGACY_PROFILE_KEYS = ['birthDate', 'interests', 'nickname', 'routineNotes'] as const;
 
 export const LOCAL_PILOT_CHILD_PROFILE_HISTORY_LIMIT = 10 as const;
 export const LOCAL_PILOT_CHILD_PROFILE_RETIREMENT_REASONS = Object.freeze([
@@ -32,6 +33,8 @@ export type LocalPilotChildProfileRetirementReason =
 export type LocalPilotChildProfileData = Readonly<{
   nickname: string;
   birthDate: string;
+  /** Calendar date when the time-varying interests and routine were observed. */
+  observedAt: string;
   interests: readonly string[];
   routineNotes: string;
 }>;
@@ -466,7 +469,10 @@ export class PgLocalPilotChildProfileRepository {
         profileProtectionContext(row.household_id, row.version),
       );
       signal?.throwIfAborted();
-      const profile = parseCanonicalProfileEnvelope(plaintext);
+      const profile = parseCanonicalProfileEnvelope(
+        plaintext,
+        (row.confirmed_at ?? row.updated_at).slice(0, 10),
+      );
       return Object.freeze({
         version: row.version,
         status: row.status,
@@ -816,6 +822,7 @@ function normalizeProfile(value: unknown): LocalPilotChildProfileData {
   const candidate = exactRecord(value, PROFILE_KEYS);
   const nickname = trimmedUtf8Text(candidate['nickname'], 1, 64);
   const birthDate = validBirthDate(candidate['birthDate']);
+  const observedAt = validObservedAt(candidate['observedAt'], birthDate);
   const routineNotes = trimmedUtf8Text(candidate['routineNotes'], 0, 2_000);
   const interestsCandidate = candidate['interests'];
   if (!Array.isArray(interestsCandidate) || interestsCandidate.length > 12) {
@@ -828,6 +835,32 @@ function normalizeProfile(value: unknown): LocalPilotChildProfileData {
   return Object.freeze({
     nickname,
     birthDate,
+    observedAt,
+    interests: Object.freeze(interests),
+    routineNotes,
+  });
+}
+
+function normalizeLegacyProfile(
+  value: unknown,
+  observedAtFallback: string,
+): LocalPilotChildProfileData {
+  const candidate = exactRecord(value, LEGACY_PROFILE_KEYS);
+  const nickname = trimmedUtf8Text(candidate['nickname'], 1, 64);
+  const birthDate = validBirthDate(candidate['birthDate']);
+  const routineNotes = trimmedUtf8Text(candidate['routineNotes'], 0, 2_000);
+  const interestsCandidate = candidate['interests'];
+  if (!Array.isArray(interestsCandidate) || interestsCandidate.length > 12) {
+    throw new LocalPilotChildProfileValidationError();
+  }
+  const interests = interestsCandidate.map((interest) => trimmedUtf8Text(interest, 1, 80));
+  if (new Set(interests).size !== interests.length) {
+    throw new LocalPilotChildProfileValidationError();
+  }
+  return Object.freeze({
+    nickname,
+    birthDate,
+    observedAt: validObservedAt(observedAtFallback, birthDate),
     interests: Object.freeze(interests),
     routineNotes,
   });
@@ -872,7 +905,42 @@ function validBirthDate(value: unknown): string {
   return value;
 }
 
+function validObservedAt(value: unknown, birthDate: string): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) {
+    throw new LocalPilotChildProfileValidationError();
+  }
+  const [yearText, monthText, dayText] = value.split('-');
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    year < 1 ||
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day ||
+    value < birthDate ||
+    value > new Date().toISOString().slice(0, 10)
+  ) {
+    throw new LocalPilotChildProfileValidationError();
+  }
+  return value;
+}
+
 function canonicalProfileEnvelope(profile: LocalPilotChildProfileData): string {
+  return JSON.stringify([
+    2,
+    {
+      birthDate: profile.birthDate,
+      interests: profile.interests,
+      nickname: profile.nickname,
+      observedAt: profile.observedAt,
+      routineNotes: profile.routineNotes,
+    },
+  ]);
+}
+
+function canonicalLegacyProfileEnvelope(profile: LocalPilotChildProfileData): string {
   return JSON.stringify([
     1,
     {
@@ -884,14 +952,22 @@ function canonicalProfileEnvelope(profile: LocalPilotChildProfileData): string {
   ]);
 }
 
-function parseCanonicalProfileEnvelope(value: string): LocalPilotChildProfileData {
+function parseCanonicalProfileEnvelope(
+  value: string,
+  observedAtFallback: string,
+): LocalPilotChildProfileData {
   try {
     const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed) || parsed.length !== 2 || parsed[0] !== 1) {
+    if (!Array.isArray(parsed) || parsed.length !== 2 || (parsed[0] !== 1 && parsed[0] !== 2)) {
       throw new LocalPilotChildProfilePersistenceError();
     }
-    const profile = normalizeProfile(parsed[1]);
-    if (canonicalProfileEnvelope(profile) !== value) {
+    const profile =
+      parsed[0] === 1
+        ? normalizeLegacyProfile(parsed[1], observedAtFallback)
+        : normalizeProfile(parsed[1]);
+    const canonical =
+      parsed[0] === 1 ? canonicalLegacyProfileEnvelope(profile) : canonicalProfileEnvelope(profile);
+    if (canonical !== value) {
       throw new LocalPilotChildProfilePersistenceError();
     }
     return profile;

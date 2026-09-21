@@ -2,7 +2,7 @@ import type { CompiledSafetyRule, SafetyRulePack, SafetyRulePackDefinition } fro
 import { TRIGGER_CODES } from './types.js';
 
 export const SAFETY_POLICY_VERSION = 'safety-policy-1.0.0';
-export const LOCAL_RULE_PACK_VERSION = '1.1.0';
+export const LOCAL_RULE_PACK_VERSION = '1.3.0';
 
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const IDENTIFIER_PATTERN = /^[a-z0-9][a-z0-9._-]*$/u;
@@ -197,6 +197,11 @@ export const LOCAL_SAFETY_RULE_PACK_DEFINITION: SafetyRulePackDefinition = {
         '(?:发烧|发热|咳嗽|感冒|腹泻|拉肚子|呕吐|皮疹|湿疹|便秘|吐奶|过敏)',
         '(?:体温|症状|伤口|生病|用药|药物|药片|疼痛|肿胀|感染)',
         '(?:医生|儿科|急诊|医院|诊所|检查报告|化验单)',
+        '(?:宝宝|孩子|婴儿|幼儿|娃).{0,10}(?:发育|生长情况|生长发育|身高|体重|头围|出牙|长牙|牙齿(?:数量|几颗))',
+        '(?:发育|生长).{0,10}(?:情况|水平|进度|正常|达标|迟缓|偏慢|偏快)',
+        '(?:身高|体重|头围).{0,10}(?:正常|达标|标准|怎么样|如何|偏高|偏低)',
+        '(?:上次|最近一次|最近|之前).{0,12}(?:体检|健康检查|儿童保健)',
+        '(?:体检|健康检查|儿童保健).{0,12}(?:情况|结果|报告|记录|怎么样|如何)',
       ],
     },
   ],

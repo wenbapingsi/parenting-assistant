@@ -34,6 +34,7 @@ export async function buildLocalPilotRealTextAlphaApp(
   ocrProvider?: OcrProvider,
   localOcrFallbackProvider?: OcrProvider,
   rawDocumentProvider?: RawDocumentProvider,
+  healthAnswersEnabled = false,
 ): Promise<FastifyInstance> {
   try {
     if (
@@ -51,6 +52,7 @@ export async function buildLocalPilotRealTextAlphaApp(
         conversation,
         options.runtimeDatabase.healthExams,
       ) ||
+      !LocalRealTextAlphaConversation.hasHealthAnswersEnabled(conversation, healthAnswersEnabled) ||
       (providerAdmin !== undefined &&
         (!LocalAlphaProviderAdmin.isRuntimeInstance(providerAdmin) ||
           !LocalRealTextAlphaConversation.isBoundToGenerationProvider(conversation, providerAdmin)))
@@ -64,6 +66,7 @@ export async function buildLocalPilotRealTextAlphaApp(
       ocrProvider,
       localOcrFallbackProvider,
       rawDocumentProvider,
+      healthAnswersEnabled,
     );
   } catch (error) {
     if (error instanceof LocalPilotRealTextAlphaAppCompositionError) throw error;
@@ -81,6 +84,7 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
   ocrProvider?: OcrProvider,
   localOcrFallbackProvider?: OcrProvider,
   rawDocumentProvider?: RawDocumentProvider,
+  healthAnswersEnabled = false,
 ): Promise<FastifyInstance> {
   let app: FastifyInstance | undefined;
   try {
@@ -99,6 +103,7 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
         conversation,
         options.runtimeDatabase.healthExams,
       ) ||
+      !LocalRealTextAlphaConversation.hasHealthAnswersEnabled(conversation, healthAnswersEnabled) ||
       (providerAdmin !== undefined &&
         (!LocalAlphaProviderAdmin.isRuntimeInstance(providerAdmin) ||
           !LocalRealTextAlphaConversation.isBoundToGenerationProvider(
@@ -118,6 +123,7 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
       ocrProvider,
       localOcrFallbackProvider,
       rawDocumentProvider,
+      healthAnswersEnabled,
     );
     await registerLocalPilotRealTextAlphaWeb(app);
     return app;

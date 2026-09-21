@@ -136,6 +136,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
         ? await createProviderAdminConversation(
             runtimeDatabase,
             `${options.config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT}-provider-vault`,
+            options.config.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED,
           )
         : Object.freeze({
             conversation: createOpenAIAlphaConversationFromConfig({
@@ -168,6 +169,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
       ocrProvider,
       localOcrFallbackProvider,
       new DoclingRawDocumentProvider(),
+      options.config.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED,
     );
 
     host = undefined;
@@ -271,6 +273,7 @@ async function disposePartial(input: {
 async function createProviderAdminConversation(
   runtimeDatabase: LocalPilotRuntimeDatabaseBundle,
   vaultRoot: string,
+  healthAnswersEnabled: boolean,
 ): Promise<
   Readonly<{
     conversation: LocalRealTextAlphaConversation;
@@ -287,6 +290,7 @@ async function createProviderAdminConversation(
       asq3Reports: runtimeDatabase.asq3Reports,
       healthExams: runtimeDatabase.healthExams,
       generationProvider: providerAdmin,
+      healthAnswersEnabled,
       includeRecentProviderContext: false,
     });
     return Object.freeze({ conversation, providerAdmin });

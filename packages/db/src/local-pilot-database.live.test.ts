@@ -566,6 +566,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               profile: {
                 nickname: '小满',
                 birthDate: '2024-05-20',
+                observedAt: '2026-09-01',
                 interests: ['音乐', '积木'],
                 routineNotes: '午睡后喝水',
               },
@@ -639,6 +640,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               profile: {
                 nickname: '小满',
                 birthDate: '2024-05-20',
+                observedAt: '2026-09-02',
                 interests: ['音乐', '积木', '绘本'],
                 routineNotes: '午睡后喝水，晚上读绘本',
               },
@@ -705,6 +707,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               profile: {
                 nickname: '小满',
                 birthDate: '2024-05-20',
+                observedAt: '2026-09-03',
                 interests: ['音乐', '积木', '绘本'],
                 routineNotes: '用于验证无损降级拒绝',
               },

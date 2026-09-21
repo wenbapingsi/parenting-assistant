@@ -164,6 +164,25 @@ describe('bounded agent orchestrator', () => {
     expect(JSON.stringify(result.response)).toContain('尚未启用');
   });
 
+  it('stops a development question locally without calling the provider', async () => {
+    let providerCalls = 0;
+    const countingProvider = new MockGenerationProvider(() => {
+      providerCalls += 1;
+      return safeWireOutput();
+    });
+    const result = await orchestrateAssist(
+      { request: request('宝宝现在的发育情况如何了？'), membership, context },
+      { generationProvider: countingProvider },
+    );
+
+    expect(result.safetyEvaluation).toMatchObject({
+      route: 'health_disabled',
+      isHealthRelated: true,
+    });
+    expect(result.decisionSource).toBe('local_safety');
+    expect(providerCalls).toBe(0);
+  });
+
   it('rejects an unknown identity for ordinary household questions', async () => {
     const result = await orchestrateAssist(
       { request: request('宝宝多大开始刷牙？'), membership: null, context },
@@ -420,6 +439,68 @@ describe('bounded agent orchestrator', () => {
     expect(observedInstructions).toContain('不得重算、改写或补全分区');
     expect(observedInstructions).toContain('不得推断跨阶段成长趋势');
     expect(observedPromptVersion).toBe('3');
+  });
+
+  it('projects a confirmed health exam only for an enabled health request', async () => {
+    const contexts: Readonly<Record<string, unknown>>[] = [];
+    const instructions: string[] = [];
+    const promptVersions: string[] = [];
+    const contextProvider = new MockGenerationProvider((providerRequest) => {
+      contexts.push(providerRequest.context);
+      instructions.push(providerRequest.systemInstructions);
+      promptVersions.push(providerRequest.promptTemplateVersion ?? '');
+      return {
+        ...safeWireOutput(),
+        intent: 'health_description' as const,
+        riskLevel: 'routine' as const,
+      };
+    });
+    const latestConfirmedHealthExam = {
+      examDate: '2026-09-01',
+      ageMonths: 20,
+      measurements: { heightCm: 82.5, weightKg: 10.8, headCircumferenceCm: 47.2 },
+    };
+
+    const result = await orchestrateAssist(
+      {
+        request: request('宝宝现在的发育情况如何了？'),
+        membership,
+        context: { ...context, latestConfirmedHealthExam },
+      },
+      { generationProvider: contextProvider, healthAnswersEnabled: true },
+    );
+
+    expect(result.decisionSource).toBe('provider');
+    expect(contexts[0]?.['latestConfirmedHealthExam']).toEqual(latestConfirmedHealthExam);
+    expect(instructions[0]).toContain('不得推断百分位、诊断、治疗方案');
+    expect(instructions[0]).toContain('不得声称没有相关报告');
+    expect(promptVersions[0]).toBe('5');
+  });
+
+  it('does not project a health exam into a non-health provider request', async () => {
+    let observedContext: Readonly<Record<string, unknown>> | undefined;
+    const contextProvider = new MockGenerationProvider((providerRequest) => {
+      observedContext = providerRequest.context;
+      return safeWireOutput();
+    });
+
+    await orchestrateAssist(
+      {
+        request: request('今天怎么安排十分钟亲子活动？'),
+        membership,
+        context: {
+          ...context,
+          latestConfirmedHealthExam: {
+            examDate: '2026-09-01',
+            ageMonths: 20,
+            measurements: { heightCm: 82.5, weightKg: 10.8 },
+          },
+        },
+      },
+      { generationProvider: contextProvider, healthAnswersEnabled: true },
+    );
+
+    expect(observedContext).not.toHaveProperty('latestConfirmedHealthExam');
   });
 
   it('rejects model-injected write proposals for a read-only consultation', async () => {

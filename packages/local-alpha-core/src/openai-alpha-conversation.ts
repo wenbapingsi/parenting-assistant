@@ -22,6 +22,7 @@ export type CreateOpenAIAlphaConversationOptions = Readonly<{
   childProfiles: LocalRealTextAlphaChildProfileStore;
   asq3Reports: LocalRealTextAlphaAsq3ReportStore;
   healthExams?: LocalRealTextAlphaHealthExamStore;
+  healthAnswersEnabled?: boolean;
   apiKey: string;
   model: typeof OPENAI_SYNTHETIC_APPROVED_MODEL;
   region: string;
@@ -70,6 +71,7 @@ export function createOpenAIAlphaConversation(
     childProfiles: options.childProfiles,
     asq3Reports: options.asq3Reports,
     ...(options.healthExams === undefined ? {} : { healthExams: options.healthExams }),
+    healthAnswersEnabled: options.healthAnswersEnabled ?? false,
     generationProvider: provider,
   });
 }
@@ -91,6 +93,7 @@ export function createOpenAIAlphaConversationFromConfig(
     childProfiles: options.childProfiles,
     asq3Reports: options.asq3Reports,
     ...(options.healthExams === undefined ? {} : { healthExams: options.healthExams }),
+    healthAnswersEnabled: options.config.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED,
     apiKey: options.config.OPENAI_API_KEY,
     model: options.config.OPENAI_MODEL,
     region: options.config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION,

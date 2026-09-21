@@ -47,6 +47,7 @@ const TURN_ID_2 = '00000000-0000-7000-8000-000000000102';
 const TURN_ID_3 = '00000000-0000-7000-8000-000000000103';
 const CONVERSATION_ID = '00000000-0000-7000-8000-000000000201';
 const ASQ3_REPORT_ID = '00000000-0000-7000-8000-000000000221';
+const HEALTH_EXAM_ID = '00000000-0000-7000-8000-000000000222';
 const PROVIDER_CONFIGURATION_ID = '00000000-0000-8000-8000-000000000301';
 const REQUEST = '宝宝今天午睡了 90 分钟。';
 const REPLY = '已在本地整理；今晚可以继续观察入睡时间。';
@@ -405,6 +406,67 @@ describe('PgLocalPilotTurnRepository', () => {
       {
         ...providerStoreResolvedInput(TURN_ID_2),
         asq3ReportContext: { ...asq3ReportContext, version: 0 },
+      },
+    ]) {
+      await expect(repositoryHarness().repository.storeResolved(invalid)).rejects.toEqual(
+        new LocalPilotTurnValidationError(),
+      );
+    }
+  });
+
+  it('keeps health-exam provenance in the encrypted v3 envelope and rejects version drift', async () => {
+    const harness = repositoryHarness();
+    const healthExamContext = Object.freeze({
+      examId: HEALTH_EXAM_ID,
+      version: 3,
+      usedForGeneration: true,
+    });
+    const first = await harness.repository.storeResolved({
+      ...providerStoreResolvedInput(TURN_ID, true),
+      healthExamContext,
+    });
+
+    expect(first.healthExamContext).toEqual(healthExamContext);
+    expect(harness.protector.protected[0]?.plaintext).toBe(
+      JSON.stringify([3, TURN_ID, REQUEST, null, [HEALTH_EXAM_ID, 3, true]]),
+    );
+    expect(harness.protector.fingerprints).toContainEqual({
+      plaintext: JSON.stringify([
+        3,
+        PRINCIPAL.householdId,
+        PRINCIPAL.memberId,
+        TURN_ID,
+        REQUEST,
+        null,
+        [HEALTH_EXAM_ID, 3, true],
+      ]),
+      purpose: 'local-pilot-turn-request-fingerprint:v1',
+    });
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID, true),
+        healthExamContext,
+      }),
+    ).resolves.toEqual({ ...first, replayed: true });
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID, true),
+        healthExamContext: { ...healthExamContext, version: 4 },
+      }),
+    ).rejects.toEqual(new LocalPilotTurnReplayConflictError());
+
+    for (const invalid of [
+      {
+        ...providerStoreResolvedInput(TURN_ID_2),
+        healthExamContext: { ...healthExamContext, usedForGeneration: false },
+      },
+      {
+        ...providerStoreResolvedInput(TURN_ID_2),
+        healthExamContext: { ...healthExamContext, version: 0 },
+      },
+      {
+        ...providerStoreResolvedInput(TURN_ID_2),
+        healthExamContext: { ...healthExamContext, examId: 'not-an-id' },
       },
     ]) {
       await expect(repositoryHarness().repository.storeResolved(invalid)).rejects.toEqual(

@@ -376,6 +376,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             profile: {
               nickname: '小满',
               birthDate: '2024-05-20',
+              observedAt: '2026-09-01',
               interests: ['积木'],
               routineNotes: '',
             },
@@ -414,6 +415,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             profile: {
               nickname: '小满',
               birthDate: '2024-05-20',
+              observedAt: '2026-09-02',
               interests: ['积木'],
               routineNotes: '停止使用后不得写入',
             },

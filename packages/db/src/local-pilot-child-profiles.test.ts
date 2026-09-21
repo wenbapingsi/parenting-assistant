@@ -33,6 +33,7 @@ const WIFE = Object.freeze({
 const PROFILE = Object.freeze({
   nickname: ' 小满 ',
   birthDate: '2024-05-20',
+  observedAt: '2026-09-01',
   interests: Object.freeze([' 音乐 ', '积木']),
   routineNotes: ' 午睡后喝水 ',
 });
@@ -54,6 +55,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
         profile: {
           nickname: '小满',
           birthDate: '2024-05-20',
+          observedAt: '2026-09-01',
           interests: ['音乐', '积木'],
           routineNotes: '午睡后喝水',
         },
@@ -65,6 +67,42 @@ describe('PgLocalPilotChildProfileRepository', () => {
 
     await expect(harness.repository.getState({ principal: WIFE })).resolves.toEqual(saved);
     await expect(harness.repository.getConfirmed(WIFE)).resolves.toBeUndefined();
+  });
+
+  it('reads legacy four-field revisions as observations made on their persisted date', async () => {
+    const harness = repositoryHarness();
+    const legacyEnvelope = JSON.stringify([
+      1,
+      {
+        birthDate: '2024-05-20',
+        interests: ['音乐'],
+        nickname: '小满',
+        routineNotes: '午睡后喝水',
+      },
+    ]);
+    const ciphertext = await harness.protector.protectString(legacyEnvelope, {
+      purpose: 'local-pilot-child-profile:v1',
+      householdId: HOUSEHOLD_ID,
+      recordId: `${HOUSEHOLD_ID}:1`,
+      fieldName: 'profile',
+    });
+    harness.database.rows.push({
+      household_id: HOUSEHOLD_ID,
+      version: 1,
+      status: 'confirmed',
+      profile_ciphertext: Buffer.from(ciphertext),
+      created_by_member_id: HUSBAND.memberId,
+      confirmed_by_member_id: WIFE.memberId,
+      updated_at: new Date(harness.database.now),
+      confirmed_at: new Date(harness.database.now),
+      retirement_reason: null,
+      retired_at: null,
+      retired_by_member_id: null,
+    });
+
+    await expect(harness.repository.getConfirmed(HUSBAND)).resolves.toMatchObject({
+      profile: { observedAt: '2026-09-04' },
+    });
   });
 
   it('uses expectedVersion as a household-scoped compare-and-swap boundary', async () => {
@@ -275,6 +313,20 @@ describe('PgLocalPilotChildProfileRepository', () => {
         profile: { ...PROFILE, interests: ['积木', ' 积木 '] },
       }),
     ).rejects.toEqual(new LocalPilotChildProfileValidationError());
+    await expect(
+      harness.repository.saveDraft({
+        principal: HUSBAND,
+        expectedVersion: 0,
+        profile: { ...PROFILE, observedAt: '2024-05-19' },
+      }),
+    ).rejects.toEqual(new LocalPilotChildProfileValidationError());
+    await expect(
+      harness.repository.saveDraft({
+        principal: HUSBAND,
+        expectedVersion: 0,
+        profile: { ...PROFILE, observedAt: `${futureYear}-01-01` },
+      }),
+    ).rejects.toEqual(new LocalPilotChildProfileValidationError());
     expect(harness.port.scopes).toHaveLength(0);
   });
 });
@@ -292,7 +344,7 @@ function repositoryHarness() {
     transactionPort,
     fieldProtector: protector,
   });
-  return { database, port, repository };
+  return { database, port, protector, repository };
 }
 
 type MemoryRow = {

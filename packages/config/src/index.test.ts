@@ -37,6 +37,7 @@ describe('runtime config', () => {
     expect(config.PA_LOCAL_REAL_TEXT_PILOT).toBe(false);
     expect(config.PA_LOCAL_REAL_TEXT_ALPHA).toBe(false);
     expect(config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN).toBe(false);
+    expect(config.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED).toBe(false);
     expect(config.PA_OPENAI_SYNTHETIC_SMOKE).toBe(false);
     expect(config.PA_PERSISTENT_SYNTHETIC).toBe(false);
     expect(publicFeatureFlags(config)).toEqual({
@@ -210,6 +211,23 @@ describe('runtime config', () => {
 
     expect(config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN).toBe(true);
     expect(() => assertLocalRealTextAlphaConfiguration(config)).not.toThrow();
+  });
+
+  it('allows the experimental health-answer switch only inside local real-text Alpha', () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'development',
+        PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: 'true',
+      }),
+    ).toThrow(
+      'Local Alpha health answers are available only inside the local real-text Alpha profile',
+    );
+
+    const enabled = localRealTextAlphaConfig({
+      PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: 'true',
+    });
+    expect(enabled.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED).toBe(true);
+    expect(() => assertLocalRealTextAlphaConfiguration(enabled)).not.toThrow();
   });
 
   it('accepts keyless local provider administration for the browser Alpha', () => {

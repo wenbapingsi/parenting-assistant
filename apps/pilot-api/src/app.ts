@@ -78,6 +78,7 @@ import {
   DOCLING_RAW_DOCUMENT_MODEL,
   ProviderOperationError,
   QWEN_DOCUMENT_OCR_PROVIDER_ID,
+  type DocumentParsingProvider,
   type OcrMimeType,
   type OcrProvider,
   type RawDocumentProvider,
@@ -108,6 +109,16 @@ import {
   type LocalDocumentAsq3FieldPath,
   type LocalDocumentUnderstandingResult,
 } from './local-document-understanding.js';
+import {
+  LOCAL_DOCUMENT_INTAKE_DOCUMENT_TYPE_SPECS,
+  LOCAL_DOCUMENT_INTAKE_FIELD_SPECS,
+  LOCAL_DOCUMENT_INTAKE_STAGES,
+  LOCAL_DOCUMENT_INTAKE_VERSION,
+  analyzeLocalDocumentIntake,
+  analyzeLocalParsedDocumentIntake,
+  analyzeLocalRawDocumentIntake,
+  type LocalDocumentIntakeResult,
+} from './local-document-intake.js';
 import {
   LocalAlphaProviderAdmin,
   type ConfigureLocalAlphaProviderInput,
@@ -283,6 +294,7 @@ export async function buildLocalPilotRealTextAlphaKernel(
   ocrProvider?: OcrProvider,
   localOcrFallbackProvider?: OcrProvider,
   rawDocumentProvider?: RawDocumentProvider,
+  healthAnswersEnabled = false,
 ): Promise<FastifyInstance> {
   const app = Fastify({
     logger: false,
@@ -303,6 +315,7 @@ export async function buildLocalPilotRealTextAlphaKernel(
     ocrProvider,
     localOcrFallbackProvider,
     rawDocumentProvider,
+    healthAnswersEnabled,
   );
 }
 
@@ -316,6 +329,7 @@ export async function buildLocalPilotRealTextAlphaHttpsKernel(
   ocrProvider?: OcrProvider,
   localOcrFallbackProvider?: OcrProvider,
   rawDocumentProvider?: RawDocumentProvider,
+  healthAnswersEnabled = false,
 ): Promise<FastifyInstance> {
   const app = claimExactLocalPilotHttpsHost(host);
   if (app === undefined) throw new TypeError('Local pilot real-text Alpha HTTPS host is invalid');
@@ -329,6 +343,7 @@ export async function buildLocalPilotRealTextAlphaHttpsKernel(
     ocrProvider,
     localOcrFallbackProvider,
     rawDocumentProvider,
+    healthAnswersEnabled,
   );
 }
 
@@ -354,12 +369,14 @@ async function registerLocalPilotApp(
   ocrProvider?: OcrProvider,
   localOcrFallbackProvider?: OcrProvider,
   rawDocumentProvider?: RawDocumentProvider,
+  healthAnswersEnabled = false,
 ): Promise<FastifyInstance> {
   const composition = validComposition(options, turnHandler);
   const syntheticHttps = mode === 'synthetic_https';
   const realTextAlpha = mode === 'real_text_alpha_unlistened' || mode === 'real_text_alpha_https';
   if (
     typeof quickLoginEnabled !== 'boolean' ||
+    typeof healthAnswersEnabled !== 'boolean' ||
     (quickLoginEnabled && mode !== 'real_text_alpha_https')
   ) {
     throw new TypeError('Local quick login composition is invalid');
@@ -550,7 +567,11 @@ async function registerLocalPilotApp(
           },
         },
       },
-      async () => ({ quickLogin: quickLoginEnabled, proofLogin: true as const }),
+      async () => ({
+        quickLogin: quickLoginEnabled,
+        proofLogin: true as const,
+        healthAnswers: healthAnswersEnabled,
+      }),
     );
 
     if (quickLoginEnabled) {
@@ -929,6 +950,82 @@ function registerLocalAlphaChildProfileRoutes(
     },
   );
 
+  app.put(
+    '/pilot/v1/child-profile/identity-draft',
+    {
+      schema: {
+        body: childProfileIdentityDraftBodySchema,
+        response: { 200: childProfileStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredChildProfileIdentityDraft(request);
+        const current = await composition.runtimeDatabase.childProfiles.getState(
+          { principal: session.principal },
+          operation.signal,
+        );
+        const source = current.draft?.profile ?? current.confirmed?.profile;
+        if (current.version !== input.expectedVersion || source === undefined) {
+          throw new LocalPilotChildProfileVersionConflictError();
+        }
+        const state = await composition.runtimeDatabase.childProfiles.saveDraft(
+          {
+            principal: session.principal,
+            expectedVersion: input.expectedVersion,
+            profile: Object.freeze({ ...source, ...input.identity }),
+          },
+          operation.signal,
+        );
+        return publicChildProfileState(state, session.principal);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.put(
+    '/pilot/v1/child-profile/observation-draft',
+    {
+      schema: {
+        body: childProfileObservationDraftBodySchema,
+        response: { 200: childProfileStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredChildProfileObservationDraft(request);
+        const current = await composition.runtimeDatabase.childProfiles.getState(
+          { principal: session.principal },
+          operation.signal,
+        );
+        const source = current.draft?.profile ?? current.confirmed?.profile;
+        if (current.version !== input.expectedVersion || source === undefined) {
+          throw new LocalPilotChildProfileVersionConflictError();
+        }
+        const state = await composition.runtimeDatabase.childProfiles.saveDraft(
+          {
+            principal: session.principal,
+            expectedVersion: input.expectedVersion,
+            profile: Object.freeze({ ...source, ...input.observation }),
+          },
+          operation.signal,
+        );
+        return publicChildProfileState(state, session.principal);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
   app.delete(
     '/pilot/v1/child-profile/draft',
     {
@@ -1039,6 +1136,14 @@ function registerLocalAlphaAsq3ReportRoutes(
       rawDocumentProvider,
     );
     registerLocalAlphaHealthExamPreviewRoutes(
+      app,
+      composition,
+      providerAdmin,
+      localOcrFallbackProvider ??
+        (ocrProvider.capabilities.execution === 'local' ? ocrProvider : undefined),
+      rawDocumentProvider,
+    );
+    registerLocalAlphaDocumentIntakeRoutes(
       app,
       composition,
       providerAdmin,
@@ -1903,6 +2008,329 @@ function registerLocalAlphaHealthExamPreviewRoutes(
       }
     },
   );
+}
+
+function registerLocalAlphaDocumentIntakeRoutes(
+  app: FastifyInstance,
+  composition: ValidLocalPilotAppComposition,
+  providerAdmin?: LocalAlphaProviderAdmin,
+  localOcrProvider?: OcrProvider,
+  rawDocumentProvider?: RawDocumentProvider,
+): void {
+  app.post(
+    '/pilot/v1/documents/intake-preview',
+    {
+      bodyLimit: LOCAL_PILOT_ASQ3_UPLOAD_BODY_LIMIT,
+      schema: {
+        body: documentIntakePreviewBodySchema,
+        response: { 200: documentIntakePreviewResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      let source: ReturnType<typeof requiredDocumentIntakePreview>['source'] | undefined;
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const preview = requiredDocumentIntakePreview(request);
+        source = preview.source;
+        const selectedParser =
+          providerAdmin?.publicState(false).selectedDocumentParser ?? 'local_pipeline';
+        if (preview.parser !== selectedParser) {
+          throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+        }
+
+        if (preview.parser === 'docling_local') {
+          let failureCode: string | null = null;
+          if (rawDocumentProvider === undefined) {
+            failureCode = 'PROVIDER_CONFIGURATION_INVALID';
+          } else {
+            try {
+              return await executeRawDocumentIntakePreview({
+                provider: rawDocumentProvider,
+                source,
+                targetDocumentType: preview.targetDocumentType,
+                ...(providerAdmin === undefined ? {} : { generationProvider: providerAdmin }),
+                semanticAnalysisConsent: preview.semanticAnalysisConsent,
+                correlationSuffix: request.id,
+                signal: operation.signal,
+              });
+            } catch (error) {
+              if (
+                operation.signal.aborted ||
+                (error instanceof ProviderOperationError && error.code === 'PROVIDER_ABORTED')
+              ) {
+                throw mapAsq3OcrError(error, source.mimeType, 'local');
+              }
+              failureCode = rawDocumentParserFailureCode(error);
+            }
+          }
+          return await executeFallbackDocumentIntakePreview({
+            ...(localOcrProvider === undefined ? {} : { localOcrProvider }),
+            source,
+            selectedParser: 'docling_local',
+            failureCode: failureCode ?? 'PROVIDER_FAILURE_UNKNOWN',
+            targetDocumentType: preview.targetDocumentType,
+            ...(providerAdmin === undefined ? {} : { generationProvider: providerAdmin }),
+            semanticAnalysisConsent: preview.semanticAnalysisConsent,
+            correlationSuffix: request.id,
+            signal: operation.signal,
+          });
+        }
+
+        if (preview.parser === 'qwen_ocr') {
+          let failureCode = qwenDocumentIntakePreflightFailure(preview);
+          if (failureCode === null && providerAdmin !== undefined) {
+            try {
+              const bound = await providerAdmin.bindSelectedDocumentParser();
+              if (bound === null) {
+                failureCode = 'PROVIDER_CONFIGURATION_INVALID';
+              } else {
+                return await executeParsedDocumentIntakePreview({
+                  provider: bound.documentParser,
+                  source,
+                  targetDocumentType: preview.targetDocumentType,
+                  generationProvider: providerAdmin,
+                  semanticAnalysisConsent: preview.semanticAnalysisConsent,
+                  correlationSuffix: request.id,
+                  signal: operation.signal,
+                });
+              }
+            } catch (error) {
+              if (
+                operation.signal.aborted ||
+                (error instanceof ProviderOperationError && error.code === 'PROVIDER_ABORTED')
+              ) {
+                throw mapAsq3OcrError(error, source.mimeType, 'cloud');
+              }
+              failureCode = documentParserFailureCode(error);
+            }
+          } else if (providerAdmin === undefined) {
+            failureCode = 'PROVIDER_CONFIGURATION_INVALID';
+          }
+          return await executeFallbackDocumentIntakePreview({
+            ...(localOcrProvider === undefined ? {} : { localOcrProvider }),
+            source,
+            selectedParser: 'qwen_ocr',
+            failureCode: failureCode ?? 'PROVIDER_FAILURE_UNKNOWN',
+            targetDocumentType: preview.targetDocumentType,
+            ...(providerAdmin === undefined ? {} : { generationProvider: providerAdmin }),
+            semanticAnalysisConsent: preview.semanticAnalysisConsent,
+            correlationSuffix: request.id,
+            signal: operation.signal,
+          });
+        }
+
+        return await executeFallbackDocumentIntakePreview({
+          ...(localOcrProvider === undefined ? {} : { localOcrProvider }),
+          source,
+          selectedParser: 'local_pipeline',
+          failureCode: null,
+          targetDocumentType: preview.targetDocumentType,
+          ...(providerAdmin === undefined ? {} : { generationProvider: providerAdmin }),
+          semanticAnalysisConsent: preview.semanticAnalysisConsent,
+          correlationSuffix: request.id,
+          signal: operation.signal,
+        });
+      } finally {
+        source?.bytes.fill(0);
+        operation.dispose();
+      }
+    },
+  );
+}
+
+type LocalDocumentIntakePreviewSource = ReturnType<typeof requiredDocumentIntakePreview>['source'];
+type LocalDocumentIntakeTarget = ReturnType<
+  typeof requiredDocumentIntakePreview
+>['targetDocumentType'];
+
+async function executeRawDocumentIntakePreview(
+  input: Readonly<{
+    provider: RawDocumentProvider;
+    source: LocalDocumentIntakePreviewSource;
+    targetDocumentType: LocalDocumentIntakeTarget;
+    generationProvider?: LocalAlphaProviderAdmin;
+    semanticAnalysisConsent: boolean;
+    correlationSuffix: string;
+    signal: AbortSignal;
+  }>,
+): Promise<Readonly<Record<string, unknown>>> {
+  const providerBytes = Uint8Array.from(input.source.bytes);
+  let parsed: Awaited<ReturnType<RawDocumentProvider['parse']>>;
+  try {
+    parsed = await input.provider.parse({
+      source:
+        input.source.mimeType === 'application/pdf'
+          ? Object.freeze({
+              kind: 'inline_pdf' as const,
+              bytes: providerBytes,
+              mimeType: input.source.mimeType,
+            })
+          : Object.freeze({
+              kind: 'inline_image' as const,
+              bytes: providerBytes,
+              mimeType: input.source.mimeType,
+            }),
+      classification: 'family_sensitive',
+      correlationId: `intake-docling-${input.correlationSuffix}`.slice(0, 128),
+      timeoutMs: LOCAL_PILOT_ASQ3_OCR_TIMEOUT_MS,
+      signal: input.signal,
+    });
+  } finally {
+    providerBytes.fill(0);
+  }
+  const intake = await analyzeLocalRawDocumentIntake({
+    result: parsed,
+    targetDocumentType: input.targetDocumentType,
+    ...(input.generationProvider === undefined
+      ? {}
+      : { generationProvider: input.generationProvider }),
+    semanticAnalysisConsent: input.semanticAnalysisConsent,
+    correlationId: `document-intake-${input.correlationSuffix}`.slice(0, 128),
+    signal: input.signal,
+  });
+  return publicDocumentIntakePreview(
+    intake,
+    publicLocalRawDocumentProvider(input.provider).provider,
+    'docling_local',
+    'docling_local',
+    null,
+  );
+}
+
+async function executeParsedDocumentIntakePreview(
+  input: Readonly<{
+    provider: DocumentParsingProvider;
+    source: LocalDocumentIntakePreviewSource;
+    targetDocumentType: LocalDocumentIntakeTarget;
+    generationProvider: LocalAlphaProviderAdmin;
+    semanticAnalysisConsent: boolean;
+    correlationSuffix: string;
+    signal: AbortSignal;
+  }>,
+): Promise<Readonly<Record<string, unknown>>> {
+  const providerBytes = Uint8Array.from(input.source.bytes);
+  let parsed: Awaited<ReturnType<typeof input.provider.parse>>;
+  try {
+    parsed = await input.provider.parse({
+      source:
+        input.source.mimeType === 'application/pdf'
+          ? Object.freeze({
+              kind: 'inline_pdf' as const,
+              bytes: providerBytes,
+              mimeType: input.source.mimeType,
+            })
+          : Object.freeze({
+              kind: 'inline_image' as const,
+              bytes: providerBytes,
+              mimeType: input.source.mimeType,
+            }),
+      documentTypes: LOCAL_DOCUMENT_INTAKE_DOCUMENT_TYPE_SPECS,
+      fields: LOCAL_DOCUMENT_INTAKE_FIELD_SPECS,
+      classification: 'family_sensitive',
+      correlationId: `intake-qwen-${input.correlationSuffix}`.slice(0, 128),
+      timeoutMs: LOCAL_PILOT_ASQ3_OCR_TIMEOUT_MS,
+      signal: input.signal,
+    });
+  } finally {
+    providerBytes.fill(0);
+  }
+  const intake = await analyzeLocalParsedDocumentIntake({
+    result: parsed,
+    targetDocumentType: input.targetDocumentType,
+    generationProvider: input.generationProvider,
+    semanticAnalysisConsent: input.semanticAnalysisConsent,
+    correlationId: `document-intake-${input.correlationSuffix}`.slice(0, 128),
+    signal: input.signal,
+  });
+  return publicDocumentIntakePreview(
+    intake,
+    Object.freeze({
+      id: QWEN_DOCUMENT_OCR_PROVIDER_ID,
+      label: 'Qwen OCR 文档解析',
+      execution: 'cloud' as const,
+      sourceLeavesDevice: true,
+    }),
+    'qwen_ocr',
+    'qwen_ocr',
+    null,
+  );
+}
+
+async function executeFallbackDocumentIntakePreview(
+  input: Readonly<{
+    localOcrProvider?: OcrProvider;
+    source: LocalDocumentIntakePreviewSource;
+    selectedParser: LocalAlphaDocumentParser;
+    failureCode: string | null;
+    targetDocumentType: LocalDocumentIntakeTarget;
+    generationProvider?: LocalAlphaProviderAdmin;
+    semanticAnalysisConsent: boolean;
+    correlationSuffix: string;
+    signal: AbortSignal;
+  }>,
+): Promise<Readonly<Record<string, unknown>>> {
+  if (input.localOcrProvider === undefined) {
+    throw new PilotApiError(503, 'ocr_local_unavailable', 'Local OCR is unavailable');
+  }
+  const result = await input.localOcrProvider.recognize({
+    image: input.source.bytes,
+    mimeType: input.source.mimeType,
+    classification: 'family_sensitive',
+    correlationId: `intake-ocr-${input.correlationSuffix}`.slice(0, 128),
+    timeoutMs: LOCAL_PILOT_ASQ3_OCR_TIMEOUT_MS,
+    signal: input.signal,
+  });
+  const intake = await analyzeLocalDocumentIntake({
+    ocrResult: result,
+    targetDocumentType: input.targetDocumentType,
+    ...(input.generationProvider === undefined
+      ? {}
+      : { generationProvider: input.generationProvider }),
+    semanticAnalysisConsent: input.semanticAnalysisConsent,
+    correlationId: `document-intake-${input.correlationSuffix}`.slice(0, 128),
+    signal: input.signal,
+  });
+  return publicDocumentIntakePreview(
+    intake,
+    publicLocalAsq3OcrProvider(input.localOcrProvider).provider,
+    input.selectedParser,
+    'local_pipeline',
+    input.failureCode,
+  );
+}
+
+function publicDocumentIntakePreview(
+  intake: LocalDocumentIntakeResult,
+  provider: Readonly<Record<string, unknown>>,
+  selectedParser: LocalAlphaDocumentParser,
+  appliedParser: LocalAlphaDocumentParser,
+  failureCode: string | null,
+): Readonly<Record<string, unknown>> {
+  return Object.freeze({
+    provider,
+    documentParsing: Object.freeze({
+      selectedParser,
+      appliedParser,
+      status: selectedParser === appliedParser ? ('applied' as const) : ('fallback' as const),
+      failureCode,
+    }),
+    ...intake,
+  });
+}
+
+function qwenDocumentIntakePreflightFailure(
+  preview: ReturnType<typeof requiredDocumentIntakePreview>,
+): string | null {
+  const maximum =
+    preview.source.mimeType === 'application/pdf'
+      ? Math.min(LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES, MAX_QWEN_DOCUMENT_INLINE_PDF_BYTES)
+      : MAX_QWEN_DOCUMENT_INLINE_BYTES;
+  if (preview.source.bytes.byteLength > maximum) return 'PROVIDER_PAYLOAD_TOO_LARGE';
+  if (!preview.cloudDisclosureConsent) return 'DOCUMENT_PARSER_NOT_CONSENTED';
+  return null;
 }
 
 type LocalHealthExamPreviewSource = ReturnType<typeof requiredHealthExamPreview>['source'];
@@ -2775,6 +3203,7 @@ function publicWorkspaceTurn(turn: LocalPilotTurn & Readonly<{ replayed: boolean
     replySource,
     childProfileVersionUsed: publicChildProfileVersionUsed(turn),
     asq3ReportContext: publicAsq3ReportContext(turn),
+    healthExamContext: publicHealthExamContext(turn),
     ...(publicFailureCode === undefined ? {} : { providerFailureCode: publicFailureCode }),
     createdAt: turn.createdAt,
     replayed: turn.replayed,
@@ -2804,6 +3233,31 @@ function publicAsq3ReportContext(turn: LocalPilotTurn): Readonly<{
   }
   return Object.freeze({
     id: context.reportId,
+    version: context.version,
+    disclosure: context.usedForGeneration ? 'disclosed' : 'not_disclosed',
+  });
+}
+
+function publicHealthExamContext(turn: LocalPilotTurn): Readonly<{
+  id: string;
+  version: number;
+  disclosure: 'disclosed' | 'not_disclosed';
+}> | null {
+  const context = turn.healthExamContext;
+  if (context === null) return null;
+  if (
+    typeof context !== 'object' ||
+    context === null ||
+    typeof context.examId !== 'string' ||
+    !UUID_V7_PATTERN.test(context.examId) ||
+    !Number.isSafeInteger(context.version) ||
+    context.version < 1 ||
+    typeof context.usedForGeneration !== 'boolean'
+  ) {
+    throw new LocalPilotTurnPersistenceError();
+  }
+  return Object.freeze({
+    id: context.examId,
     version: context.version,
     disclosure: context.usedForGeneration ? 'disclosed' : 'not_disclosed',
   });
@@ -3559,11 +4013,13 @@ function requiredChildProfileDraft(
   const candidate = exactPlainDataRecord(profile, [
     'nickname',
     'birthDate',
+    'observedAt',
     'interests',
     'routineNotes',
   ]);
   const nickname = candidate['nickname'];
   const birthDate = candidate['birthDate'];
+  const observedAt = candidate['observedAt'];
   const interests = candidate['interests'];
   const routineNotes = candidate['routineNotes'];
   const normalizedInterests = Array.isArray(interests)
@@ -3572,6 +4028,7 @@ function requiredChildProfileDraft(
   if (
     typeof nickname !== 'string' ||
     typeof birthDate !== 'string' ||
+    typeof observedAt !== 'string' ||
     !Array.isArray(interests) ||
     normalizedInterests.length !== interests.length ||
     typeof routineNotes !== 'string'
@@ -3583,8 +4040,82 @@ function requiredChildProfileDraft(
     profile: Object.freeze({
       nickname,
       birthDate,
+      observedAt,
       interests: Object.freeze(normalizedInterests),
       routineNotes,
+    }),
+  });
+}
+
+function requiredChildProfileIdentityDraft(request: FastifyRequest): Readonly<{
+  expectedVersion: number;
+  identity: Readonly<{ nickname: string; birthDate: string }>;
+}> {
+  const expectedVersion = requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647);
+  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  let identity: Record<string, unknown>;
+  try {
+    identity = exactPlainDataRecord((request.body as Record<string, unknown>)['identity'], [
+      'nickname',
+      'birthDate',
+    ]);
+  } catch {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  if (typeof identity['nickname'] !== 'string' || typeof identity['birthDate'] !== 'string') {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    expectedVersion,
+    identity: Object.freeze({
+      nickname: identity['nickname'],
+      birthDate: identity['birthDate'],
+    }),
+  });
+}
+
+function requiredChildProfileObservationDraft(request: FastifyRequest): Readonly<{
+  expectedVersion: number;
+  observation: Readonly<{
+    observedAt: string;
+    interests: readonly string[];
+    routineNotes: string;
+  }>;
+}> {
+  const expectedVersion = requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647);
+  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  let observation: Record<string, unknown>;
+  try {
+    observation = exactPlainDataRecord((request.body as Record<string, unknown>)['observation'], [
+      'observedAt',
+      'interests',
+      'routineNotes',
+    ]);
+  } catch {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const interests = observation['interests'];
+  const normalizedInterests = Array.isArray(interests)
+    ? interests.filter((value): value is string => typeof value === 'string')
+    : [];
+  if (
+    typeof observation['observedAt'] !== 'string' ||
+    !Array.isArray(interests) ||
+    normalizedInterests.length !== interests.length ||
+    typeof observation['routineNotes'] !== 'string'
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    expectedVersion,
+    observation: Object.freeze({
+      observedAt: observation['observedAt'],
+      interests: Object.freeze(normalizedInterests),
+      routineNotes: observation['routineNotes'],
     }),
   });
 }
@@ -3701,6 +4232,81 @@ function requiredHealthExamPreview(request: FastifyRequest): Readonly<{
     return Object.freeze({
       parser,
       source: Object.freeze({ mimeType, bytes: new Uint8Array(decoded) }),
+      semanticAnalysisConsent: semanticAnalysisConsent === true,
+    });
+  } finally {
+    decoded.fill(0);
+  }
+}
+
+function requiredDocumentIntakePreview(request: FastifyRequest): Readonly<{
+  parser: LocalAlphaDocumentParser;
+  targetDocumentType: 'auto' | 'asq3_report' | 'child_health_exam';
+  source: Readonly<{
+    fileName: string;
+    mimeType: (typeof LOCAL_PILOT_ASQ3_OCR_SOURCE_MIME_TYPES)[number];
+    bytes: Uint8Array;
+  }>;
+  cloudDisclosureConsent: boolean;
+  semanticAnalysisConsent: boolean;
+}> {
+  let body: Record<string, unknown>;
+  try {
+    body = exactPlainDataRecord(request.body, [
+      'parser',
+      'targetDocumentType',
+      'source',
+      'cloudDisclosureConsent',
+      'semanticAnalysisConsent',
+    ]);
+    if (
+      !Object.hasOwn(body, 'parser') ||
+      !Object.hasOwn(body, 'targetDocumentType') ||
+      !Object.hasOwn(body, 'source')
+    ) {
+      throw new TypeError('Document intake preview fields are incomplete');
+    }
+  } catch {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const parser = body['parser'];
+  const targetDocumentType = body['targetDocumentType'];
+  const source = exactAsq3RequestRecord(body['source'], ['fileName', 'mimeType', 'dataBase64']);
+  const fileName = source['fileName'];
+  const mimeType = source['mimeType'];
+  const dataBase64 = source['dataBase64'];
+  const cloudDisclosureConsent = body['cloudDisclosureConsent'];
+  const semanticAnalysisConsent = body['semanticAnalysisConsent'];
+  if (
+    !LOCAL_ALPHA_DOCUMENT_PARSERS.includes(parser as LocalAlphaDocumentParser) ||
+    (targetDocumentType !== 'auto' &&
+      targetDocumentType !== 'asq3_report' &&
+      targetDocumentType !== 'child_health_exam') ||
+    typeof fileName !== 'string' ||
+    !isValidAsq3SourceFileName(fileName) ||
+    !isAsq3SourceMimeType(mimeType) ||
+    typeof dataBase64 !== 'string' ||
+    dataBase64.length < 4 ||
+    dataBase64.length > LOCAL_PILOT_ASQ3_BASE64_MAX_LENGTH ||
+    (cloudDisclosureConsent !== undefined && typeof cloudDisclosureConsent !== 'boolean') ||
+    (semanticAnalysisConsent !== undefined && typeof semanticAnalysisConsent !== 'boolean')
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const decoded = Buffer.from(dataBase64, 'base64');
+  try {
+    if (
+      decoded.byteLength < 1 ||
+      decoded.byteLength > LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES ||
+      decoded.toString('base64') !== dataBase64
+    ) {
+      throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+    }
+    return Object.freeze({
+      parser: parser as LocalAlphaDocumentParser,
+      targetDocumentType,
+      source: Object.freeze({ fileName, mimeType, bytes: new Uint8Array(decoded) }),
+      cloudDisclosureConsent: cloudDisclosureConsent === true,
       semanticAnalysisConsent: semanticAnalysisConsent === true,
     });
   } finally {
@@ -4577,6 +5183,7 @@ function publicChildProfileData(value: unknown): LocalPilotChildProfileData {
   if (
     typeof profile['nickname'] !== 'string' ||
     typeof profile['birthDate'] !== 'string' ||
+    typeof profile['observedAt'] !== 'string' ||
     !Array.isArray(interests) ||
     normalizedInterests.length !== interests.length ||
     typeof profile['routineNotes'] !== 'string'
@@ -4586,6 +5193,7 @@ function publicChildProfileData(value: unknown): LocalPilotChildProfileData {
   return Object.freeze({
     nickname: profile['nickname'],
     birthDate: profile['birthDate'],
+    observedAt: profile['observedAt'],
     interests: Object.freeze(normalizedInterests),
     routineNotes: profile['routineNotes'],
   });
@@ -5270,10 +5878,14 @@ const sessionResponseSchema = strictObjectSchema(['csrfToken', 'expiresAt'], {
   expiresAt: { type: 'string' },
 });
 
-const loginOptionsResponseSchema = strictObjectSchema(['quickLogin', 'proofLogin'], {
-  quickLogin: { type: 'boolean' },
-  proofLogin: { type: 'boolean', const: true },
-});
+const loginOptionsResponseSchema = strictObjectSchema(
+  ['quickLogin', 'proofLogin', 'healthAnswers'],
+  {
+    quickLogin: { type: 'boolean' },
+    proofLogin: { type: 'boolean', const: true },
+    healthAnswers: { type: 'boolean' },
+  },
+);
 
 const sessionCookieClearedResponseSchema = strictObjectSchema(['status'], {
   status: { type: 'string', const: 'cookie_cleared' },
@@ -5417,10 +6029,16 @@ const providerTestResponseSchema = strictObjectSchema(['status'], {
 });
 
 const childProfileDataSchema = strictObjectSchema(
-  ['nickname', 'birthDate', 'interests', 'routineNotes'],
+  ['nickname', 'birthDate', 'observedAt', 'interests', 'routineNotes'],
   {
     nickname: { type: 'string', minLength: 1, maxLength: 64 },
     birthDate: { type: 'string', minLength: 10, maxLength: 10, pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    observedAt: {
+      type: 'string',
+      minLength: 10,
+      maxLength: 10,
+      pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+    },
     interests: {
       type: 'array',
       maxItems: 12,
@@ -5432,9 +6050,44 @@ const childProfileDataSchema = strictObjectSchema(
 );
 
 const childProfileDraftBodySchema = strictObjectSchema(['expectedVersion', 'profile'], {
-  expectedVersion: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
+  expectedVersion: { type: 'integer', const: 0 },
   profile: childProfileDataSchema,
 });
+
+const childProfileIdentityDraftBodySchema = strictObjectSchema(['expectedVersion', 'identity'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  identity: strictObjectSchema(['nickname', 'birthDate'], {
+    nickname: { type: 'string', minLength: 1, maxLength: 64 },
+    birthDate: {
+      type: 'string',
+      minLength: 10,
+      maxLength: 10,
+      pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+    },
+  }),
+});
+
+const childProfileObservationDraftBodySchema = strictObjectSchema(
+  ['expectedVersion', 'observation'],
+  {
+    expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    observation: strictObjectSchema(['observedAt', 'interests', 'routineNotes'], {
+      observedAt: {
+        type: 'string',
+        minLength: 10,
+        maxLength: 10,
+        pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+      },
+      interests: {
+        type: 'array',
+        maxItems: 12,
+        uniqueItems: true,
+        items: { type: 'string', minLength: 1, maxLength: 80 },
+      },
+      routineNotes: { type: 'string', maxLength: 2_000 },
+    }),
+  },
+);
 
 const childProfileVersionBodySchema = strictObjectSchema(['expectedVersion'], {
   expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
@@ -6038,6 +6691,191 @@ const healthExamPreviewResponseSchema = strictObjectSchema(
   },
 );
 
+const documentIntakePreviewBodySchema = strictObjectSchema(
+  ['parser', 'targetDocumentType', 'source'],
+  {
+    parser: documentParserIdSchema,
+    targetDocumentType: {
+      type: 'string',
+      enum: ['auto', 'asq3_report', 'child_health_exam'],
+    },
+    source: strictObjectSchema(['fileName', 'mimeType', 'dataBase64'], {
+      fileName: { type: 'string', minLength: 1, maxLength: 255 },
+      mimeType: asq3SourceMimeTypeSchema,
+      dataBase64: {
+        type: 'string',
+        minLength: 4,
+        maxLength: LOCAL_PILOT_ASQ3_BASE64_MAX_LENGTH,
+      },
+    }),
+    cloudDisclosureConsent: { type: 'boolean' },
+    semanticAnalysisConsent: { type: 'boolean' },
+  },
+);
+
+const documentIntakeEvidenceResponseSchema = strictObjectSchema(
+  ['id', 'text', 'confidence', 'page'],
+  {
+    id: { type: 'string', pattern: '^[LH][0-9]{4}$' },
+    text: { type: 'string', minLength: 1, maxLength: 1_000 },
+    confidence: {
+      anyOf: [{ type: 'number', minimum: 0, maximum: 100 }, { type: 'null' }],
+    },
+    page: { anyOf: [{ type: 'integer', minimum: 1, maximum: 1_000 }, { type: 'null' }] },
+  },
+);
+
+const documentIntakeFieldResponseSchema = strictObjectSchema(
+  [
+    'path',
+    'label',
+    'kind',
+    'unit',
+    'required',
+    'status',
+    'value',
+    'confidence',
+    'source',
+    'evidence',
+  ],
+  {
+    path: { type: 'string', minLength: 1, maxLength: 128 },
+    label: { type: 'string', minLength: 1, maxLength: 128 },
+    kind: { type: 'string', enum: ['date', 'integer', 'decimal', 'text'] },
+    unit: { anyOf: [{ type: 'string', minLength: 1, maxLength: 32 }, { type: 'null' }] },
+    required: { type: 'boolean' },
+    status: { type: 'string', enum: ['suggested', 'uncertain', 'missing'] },
+    value: {
+      anyOf: [{ type: 'string', maxLength: 2_000 }, { type: 'number' }, { type: 'null' }],
+    },
+    confidence: {
+      anyOf: [{ type: 'number', minimum: 0, maximum: 100 }, { type: 'null' }],
+    },
+    source: {
+      type: 'string',
+      enum: [
+        'deterministic',
+        'document_parser',
+        'semantic',
+        'agreement',
+        'conflict',
+        'semantic_rejected',
+        'none',
+      ],
+    },
+    evidence: {
+      type: 'array',
+      maxItems: 3,
+      items: documentIntakeEvidenceResponseSchema,
+    },
+  },
+);
+
+const documentIntakePreviewResponseSchema = strictObjectSchema(
+  [
+    'provider',
+    'documentParsing',
+    'intakeVersion',
+    'registryVersion',
+    'stages',
+    'routing',
+    'classificationCandidates',
+    'model',
+    'recognizedLineCount',
+    'candidateCount',
+    'uncertainFields',
+    'missingFields',
+    'fields',
+  ],
+  {
+    provider: asq3OcrProviderResponseSchema,
+    documentParsing: strictObjectSchema(
+      ['selectedParser', 'appliedParser', 'status', 'failureCode'],
+      {
+        selectedParser: documentParserIdSchema,
+        appliedParser: documentParserIdSchema,
+        status: { type: 'string', enum: ['applied', 'fallback'] },
+        failureCode: {
+          anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'null' }],
+        },
+      },
+    ),
+    intakeVersion: { type: 'string', const: LOCAL_DOCUMENT_INTAKE_VERSION },
+    registryVersion: { type: 'string', const: 'local-business-schema-registry-v1' },
+    stages: {
+      type: 'array',
+      minItems: LOCAL_DOCUMENT_INTAKE_STAGES.length,
+      maxItems: LOCAL_DOCUMENT_INTAKE_STAGES.length,
+      items: { type: 'string', enum: [...LOCAL_DOCUMENT_INTAKE_STAGES] },
+    },
+    routing: strictObjectSchema(
+      ['documentType', 'confidence', 'source', 'schemaId', 'storageTarget', 'targetAvailable'],
+      {
+        documentType: {
+          type: 'string',
+          enum: ['asq3_report', 'child_health_exam', 'unknown'],
+        },
+        confidence: { type: 'number', minimum: 0, maximum: 100 },
+        source: {
+          type: 'string',
+          enum: ['deterministic', 'semantic', 'document_parser', 'manual', 'unknown'],
+        },
+        schemaId: {
+          anyOf: [
+            { type: 'string', enum: ['asq3-report/v1', 'child-health-exam/v1'] },
+            { type: 'null' },
+          ],
+        },
+        storageTarget: {
+          anyOf: [
+            {
+              type: 'string',
+              enum: ['asq3_report_draft', 'child_health_exam_draft'],
+            },
+            { type: 'null' },
+          ],
+        },
+        targetAvailable: { type: 'boolean' },
+      },
+    ),
+    classificationCandidates: {
+      type: 'array',
+      minItems: 2,
+      maxItems: 2,
+      items: strictObjectSchema(['documentType', 'confidence'], {
+        documentType: { type: 'string', enum: ['asq3_report', 'child_health_exam'] },
+        confidence: { type: 'number', minimum: 0, maximum: 100 },
+      }),
+    },
+    model: strictObjectSchema(['status', 'provider', 'model', 'failureCode'], {
+      status: {
+        type: 'string',
+        enum: ['applied', 'not_configured', 'not_consented', 'failed'],
+      },
+      provider: { anyOf: [{ type: 'string', maxLength: 256 }, { type: 'null' }] },
+      model: { anyOf: [{ type: 'string', maxLength: 256 }, { type: 'null' }] },
+      failureCode: {
+        anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'null' }],
+      },
+    }),
+    recognizedLineCount: { type: 'integer', minimum: 0, maximum: 4_000 },
+    candidateCount: { type: 'integer', minimum: 0, maximum: 12 },
+    uncertainFields: {
+      type: 'array',
+      maxItems: 12,
+      uniqueItems: true,
+      items: { type: 'string', maxLength: 128 },
+    },
+    missingFields: {
+      type: 'array',
+      maxItems: 12,
+      uniqueItems: true,
+      items: { type: 'string', maxLength: 128 },
+    },
+    fields: { type: 'array', maxItems: 12, items: documentIntakeFieldResponseSchema },
+  },
+);
+
 const healthExamDataSchema = strictObjectSchema(
   ['examDate', 'ageMonths', 'measurements', 'assessment', 'followUpDate'],
   {
@@ -6263,6 +7101,12 @@ const asq3TurnContextResponseSchema = strictObjectSchema(['id', 'version', 'disc
   disclosure: { type: 'string', enum: ['disclosed', 'not_disclosed'] },
 });
 
+const healthExamTurnContextResponseSchema = strictObjectSchema(['id', 'version', 'disclosure'], {
+  id: { type: 'string' },
+  version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  disclosure: { type: 'string', enum: ['disclosed', 'not_disclosed'] },
+});
+
 const turnFeedbackBodySchema = strictObjectSchema(['feedback', 'reason'], {
   feedback: nullableFeedbackSchema,
   reason: nullableFeedbackReasonSchema,
@@ -6312,6 +7156,7 @@ const workspaceTurnResponseSchema = strictObjectSchema(
     'replySource',
     'childProfileVersionUsed',
     'asq3ReportContext',
+    'healthExamContext',
     'createdAt',
     'replayed',
     'feedback',
@@ -6328,6 +7173,7 @@ const workspaceTurnResponseSchema = strictObjectSchema(
       anyOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }],
     },
     asq3ReportContext: { anyOf: [asq3TurnContextResponseSchema, { type: 'null' }] },
+    healthExamContext: { anyOf: [healthExamTurnContextResponseSchema, { type: 'null' }] },
     providerFailureCode: {
       type: 'string',
       enum: Object.values(PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL),

@@ -190,6 +190,13 @@ const DEFAULT_SCHEMA_NAME = 'structured_response';
 const DEFAULT_SCHEMA_VERSION = '1';
 const DEFAULT_PROMPT_TEMPLATE_VERSION = '1';
 const DEFAULT_MAX_OUTPUT_TOKENS = 1_024;
+const MINIMAX_FORMAT_REPAIR_INSTRUCTION = [
+  'The preceding attempt was rejected by the local JSON parser and has not been accepted.',
+  'Regenerate the answer once from the original input and context.',
+  'Return exactly one raw JSON object that conforms to the supplied JSON Schema.',
+  'Do not omit required nullable fields: use null for an empty nullable string and [] for an empty array.',
+  'Do not add properties, Markdown fences, reasoning, commentary, or text outside the JSON object.',
+].join(' ');
 
 type NormalizedGenerationRequest<T> = Readonly<{
   schema: z.ZodType<T>;
@@ -272,7 +279,6 @@ export class MainlandOpenAICompatibleGenerationProvider implements GenerationPro
 
     const normalized = normalizeRequest(request);
     const jsonSchema = buildOpenAIResponsesStrictJsonSchema(normalized.schema);
-    const body = serializeRequestBody(normalized, this.provider, this.#model, jsonSchema);
     const startedAt = this.#now();
     const controller = new AbortController();
     let abortKind: AbortKind | undefined;
@@ -288,11 +294,35 @@ export class MainlandOpenAICompatibleGenerationProvider implements GenerationPro
     const timer = setTimeout(() => abort('timeout'), normalized.timeoutMs);
 
     try {
-      return await raceForAbort(
-        this.#performRequest(normalized, body, controller.signal, startedAt),
-        controller.signal,
-        () => (abortKind === 'external' ? abortedError() : timeoutError()),
-      );
+      const perform = async (
+        candidate: NormalizedGenerationRequest<T>,
+      ): Promise<GenerationResult<T>> =>
+        await raceForAbort(
+          this.#performRequest(
+            candidate,
+            serializeRequestBody(candidate, this.provider, this.#model, jsonSchema),
+            controller.signal,
+            startedAt,
+          ),
+          controller.signal,
+          () => (abortKind === 'external' ? abortedError() : timeoutError()),
+        );
+      try {
+        return await perform(normalized);
+      } catch (error) {
+        if (
+          this.provider !== 'minimax' ||
+          !(error instanceof MainlandInvalidOutputError) ||
+          !error.promptRepairable ||
+          controller.signal.aborted
+        ) {
+          throw error;
+        }
+        return await perform({
+          ...normalized,
+          systemInstructions: `${normalized.systemInstructions}\n\n${MINIMAX_FORMAT_REPAIR_INSTRUCTION}`,
+        });
+      }
     } catch (error) {
       if (controller.signal.aborted) {
         throw abortKind === 'external' ? abortedError() : timeoutError();
@@ -361,10 +391,10 @@ export class MainlandOpenAICompatibleGenerationProvider implements GenerationPro
         structuredContentForParsing(this.provider, choice.message.content),
       ) as unknown;
     } catch {
-      throw invalidOutputError();
+      throw invalidOutputError(true);
     }
     const parsed = request.schema.safeParse(output);
-    if (!parsed.success) throw invalidOutputError();
+    if (!parsed.success) throw invalidOutputError(true);
 
     const metadata = optionalResponseMetadata(decoded);
     const upstreamRequestId =
@@ -754,10 +784,13 @@ function unavailableError(): ProviderOperationError {
   );
 }
 
-function invalidOutputError(): ProviderOperationError {
-  return new ProviderOperationError(
-    'PROVIDER_INVALID_OUTPUT',
-    'Provider returned an invalid structured response',
-    true,
-  );
+class MainlandInvalidOutputError extends ProviderOperationError {
+  constructor(readonly promptRepairable: boolean) {
+    super('PROVIDER_INVALID_OUTPUT', 'Provider returned an invalid structured response', true);
+    this.name = 'ProviderOperationError';
+  }
+}
+
+function invalidOutputError(promptRepairable = false): ProviderOperationError {
+  return new MainlandInvalidOutputError(promptRepairable);
 }

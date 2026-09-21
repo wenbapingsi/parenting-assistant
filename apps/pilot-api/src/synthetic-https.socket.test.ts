@@ -570,6 +570,7 @@ class SyntheticTurns {
       replySource: 'legacy' as const,
       childProfileVersionUsed: null,
       asq3ReportContext: null,
+      healthExamContext: null,
       feedback: null,
       feedbackReason: null,
       feedbackAt: null,

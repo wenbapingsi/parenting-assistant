@@ -125,6 +125,7 @@ export type AnalyzeLocalDocumentOcrInput = Readonly<{
   deterministicMapping: LocalAsq3OcrMapping;
   generationProvider?: GenerationProvider;
   semanticAnalysisConsent: boolean;
+  documentTypeOverride?: 'asq3_report';
   correlationId: string;
   signal?: AbortSignal;
 }>;
@@ -279,8 +280,14 @@ export async function analyzeLocalDocumentOcr(
   return await analyzeLocalDocumentEvidence({
     ocrResult: input.ocrResult,
     baseline: Object.freeze({
-      documentType: deterministicConfidence === null ? 'unknown' : 'asq3_report',
-      confidence: deterministicConfidence ?? 0,
+      documentType:
+        input.documentTypeOverride === 'asq3_report'
+          ? 'asq3_report'
+          : deterministicConfidence === null
+            ? 'unknown'
+            : 'asq3_report',
+      confidence:
+        input.documentTypeOverride === 'asq3_report' ? 100 : (deterministicConfidence ?? 0),
       suggestions: input.deterministicMapping.suggestions,
       source: 'deterministic',
     }),

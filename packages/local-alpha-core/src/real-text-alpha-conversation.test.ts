@@ -91,7 +91,7 @@ class ApprovedTestProvider implements GenerationProvider {
 
   constructor(
     private readonly fail = false,
-    private readonly decision: ReturnType<typeof safeDecision> = safeDecision(),
+    private readonly decision: unknown = safeDecision(),
   ) {}
 
   async generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>> {
@@ -341,6 +341,10 @@ class MemoryAlphaTurns implements LocalRealTextAlphaTurnStore {
         'asq3ReportContext' in input && input.asq3ReportContext !== undefined
           ? Object.freeze({ ...input.asq3ReportContext })
           : null,
+      healthExamContext:
+        'healthExamContext' in input && input.healthExamContext !== undefined
+          ? Object.freeze({ ...input.healthExamContext })
+          : null,
       ...('providerMetadata' in input && input.providerMetadata !== undefined
         ? { providerMetadata: input.providerMetadata }
         : {}),
@@ -439,6 +443,7 @@ function confirmedChildProfile(version: number, nickname = '豆豆'): LocalRealT
     profile: Object.freeze({
       nickname,
       birthDate: '2024-03-15',
+      observedAt: '2026-08-31',
       interests: Object.freeze(['积木', '绘本']),
       routineNotes: '通常在午饭后午睡。',
     }),
@@ -537,6 +542,7 @@ describe('product-first local real-text alpha core conversation', () => {
       profile: {
         nickname: '豆豆',
         birthDate: '2024-03-15',
+        observedAt: '2026-08-31',
         interests: ['积木', '绘本'],
         routineNotes: '通常在午饭后午睡。',
       },
@@ -561,9 +567,13 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(provider.calls[0]?.context['confirmedChildFacts']).toEqual({
       nickname: '豆豆',
       ageMonths: 29,
+      observationDate: '2026-08-31',
+      observationAgeMonths: 29,
       interests: '积木、绘本',
       routineNotes: '通常在午饭后午睡。',
     });
+    expect(provider.calls[0]?.promptTemplateVersion).toBe('6');
+    expect(provider.calls[0]?.systemInstructions).toContain('observationAgeMonths');
     expect(JSON.stringify(provider.calls[0]?.context)).not.toContain('2024-03-15');
     expect(childProfiles.calls).toEqual([PRINCIPAL]);
     expect(LocalRealTextAlphaConversation.isBoundToChildProfiles(conversation, childProfiles)).toBe(
@@ -579,6 +589,7 @@ describe('product-first local real-text alpha core conversation', () => {
       profile: {
         nickname: '尚未确认的昵称',
         birthDate: '2024-03-15',
+        observedAt: '2026-08-31',
         interests: ['尚未确认的兴趣'],
         routineNotes: '尚未确认的作息',
       },
@@ -607,7 +618,7 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(stored).toMatchObject({ childProfileVersionUsed: null });
   });
 
-  it('projects only the latest confirmed health measurements to the provider', async () => {
+  it('does not read or project health measurements for a non-health request', async () => {
     const turns = new MemoryAlphaTurns();
     const healthExams = new MemoryAlphaHealthExams(confirmedHealthExam());
     const provider = new ApprovedTestProvider();
@@ -625,6 +636,43 @@ describe('product-first local real-text alpha core conversation', () => {
       request: '今天怎么安排亲子阅读？',
     });
 
+    expect(healthExams.calls).toEqual([]);
+    expect(provider.calls[0]?.context).not.toHaveProperty('latestConfirmedHealthExam');
+  });
+
+  it('projects only the latest confirmed health measurements for an enabled health request', async () => {
+    const turns = new MemoryAlphaTurns();
+    const healthExams = new MemoryAlphaHealthExams(confirmedHealthExam());
+    const provider = new ApprovedWorkspaceProvider(false, {
+      ...safeDecision(),
+      intent: 'health_description' as const,
+      riskLevel: 'routine' as const,
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      healthExams,
+      generationProvider: provider,
+      healthAnswersEnabled: true,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '宝宝现在的发育情况如何了？',
+      },
+      {
+        binding: {
+          providerId: 'minimax',
+          configurationId: CONFIGURATION_ID,
+          model: provider.descriptor.model,
+        },
+        generationProvider: provider,
+      },
+    );
+
     expect(healthExams.calls).toEqual([PRINCIPAL]);
     expect(provider.calls[0]?.context['latestConfirmedHealthExam']).toEqual({
       examDate: '2026-09-10',
@@ -641,9 +689,86 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(disclosed).not.toContain('2026-12-10');
     expect(disclosed).not.toContain('private-health-exam.pdf');
     expect(disclosed).not.toContain('018f2b6c-7a03-7000-8000-888888888888');
+    expect(stored.healthExamContext).toEqual({
+      examId: '018f2b6c-7a03-7000-8000-888888888888',
+      version: 3,
+      usedForGeneration: true,
+    });
     expect(LocalRealTextAlphaConversation.isBoundToHealthExams(conversation, healthExams)).toBe(
       true,
     );
+  });
+
+  it('treats a previous-exam memory question as health and projects the latest confirmed exam', async () => {
+    const turns = new MemoryAlphaTurns();
+    const healthExams = new MemoryAlphaHealthExams(confirmedHealthExam());
+    const provider = new ApprovedWorkspaceProvider(false, {
+      ...safeDecision(),
+      intent: 'query_memory' as const,
+      riskLevel: 'routine' as const,
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      healthExams,
+      generationProvider: provider,
+      healthAnswersEnabled: true,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '小蛮上次体检情况是什么？',
+      },
+      {
+        binding: {
+          providerId: 'minimax',
+          configurationId: CONFIGURATION_ID,
+          model: provider.descriptor.model,
+        },
+        generationProvider: provider,
+      },
+    );
+
+    expect(healthExams.calls).toEqual([PRINCIPAL]);
+    expect(provider.calls[0]?.context['latestConfirmedHealthExam']).toMatchObject({
+      examDate: '2026-09-10',
+      ageMonths: 18,
+    });
+    expect(stored.healthExamContext).toEqual({
+      examId: '018f2b6c-7a03-7000-8000-888888888888',
+      version: 3,
+      usedForGeneration: true,
+    });
+  });
+
+  it('does not read a health exam when local urgent safety handling wins', async () => {
+    const turns = new MemoryAlphaTurns();
+    const healthExams = new MemoryAlphaHealthExams(confirmedHealthExam());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      healthExams,
+      generationProvider: provider,
+      healthAnswersEnabled: true,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '宝宝呼吸很费力，嘴唇发青。',
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(healthExams.calls).toEqual([]);
+    expect(provider.calls).toHaveLength(0);
+    expect(stored).toMatchObject({ replySource: 'local_safety', healthExamContext: null });
   });
 
   it('fails closed before provider disclosure when a confirmed birth date is not usable', async () => {
@@ -654,6 +779,7 @@ describe('product-first local real-text alpha core conversation', () => {
       profile: {
         nickname: '豆豆',
         birthDate: '2027-01-01',
+        observedAt: '2027-01-01',
         interests: [],
         routineNotes: '',
       },
@@ -745,6 +871,7 @@ describe('product-first local real-text alpha core conversation', () => {
       profile: {
         nickname: '豆豆',
         birthDate: '2024-03-15',
+        observedAt: '2026-08-31',
         interests: ['积木'],
         routineNotes: '',
       },
@@ -820,6 +947,8 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(provider.calls[0]?.context['confirmedChildFacts']).toEqual({
       nickname: '豆豆',
       ageMonths: 29,
+      observationDate: '2026-08-31',
+      observationAgeMonths: 29,
       interests: '积木、绘本',
       routineNotes: '通常在午饭后午睡。',
     });

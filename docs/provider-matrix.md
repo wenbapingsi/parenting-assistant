@@ -19,7 +19,9 @@ minimum-necessary disclosure, output validation, confidence handling, audit, and
 fallback. Semantic document matching and direct document parsing are separate capabilities. The
 former may send bounded recognized text to one selected generation provider; the latter has its own
 selection and may send one explicitly acknowledged source image or PDF to fixed Qwen3.5-OCR. Neither changes
-the conversation model or legacy OCR-provider selection.
+the conversation model or legacy OCR-provider selection. The phase-B2 unified intake follows the
+single parser already selected by the husband/admin; it does not select or fail over to a different
+cloud provider per document.
 
 A second, narrower exception is composed only into the supervised Alpha's ASQ-3 and health-exam
 preview routes: a local
@@ -47,6 +49,7 @@ Docling/semantic preview itself remains transient and has no write authority.
 | Document parsing           | `qwen-document-ocr` / `qwen3.5-ocr`                             | fixed native image endpoint or public/workspace Responses PDF endpoint | reuse reviewed Qwen `none`/`contractual`; PDF `store:false` | 90 s                            | field-tolerant `ocr_result.kv_result` | default/production blocked; supervised local Alpha only after Qwen approval, separate parser selection and source consent                |
 | Document normalization     | `docling-serve` / `docling-standard-pipeline` + `rapidocr` `ch` | host `127.0.0.1:5002` → container `/v1/convert/file` on `5001`         | local transient; no parsing-derivative persistence          | preview 90 s; adapter max 120 s | strict `RawDocument v1`               | default/production blocked; supervised local ASQ-3 and health-exam preview; pinned non-PII canary passed, real-report quality unverified |
 | Semantic document matching | selected OpenAI, MiniMax, Qwen, GLM or Kimi generation adapter  | exact endpoint/model of the selected provider snapshot                 | reviewed `none`/`contractual`                               | bounded                         | strict evidence-grounded JSON         | default/production blocked; supervised local Alpha only after provider approval and per-request recognized-text consent                  |
+| Document intake routing    | local `local-document-intake-v1` schema adapters                | same-process; reuses one parser result                                 | request-local; optional user-downloaded feedback            | within parser request           | typed route, field value and evidence | supervised local Alpha only; no provider choice, no database write, unknown routes remain manual                                         |
 | Web retrieval              | not selected                                                    | unknown                                                                | snapshot required                                           | bounded                         | required                              | blocked                                                                                                                                  |
 
 Approval requires contractual region/data-processing review, retention controls, failure behavior, cost limits, and a dated owner decision. API keys alone do not constitute approval.
@@ -67,7 +70,20 @@ for a generated 2,590-byte PNG: one page, three elements, three text elements, 4
 tables. On 2026-09-13, `child-health-exam/v1` added a separate transient RawDocument/OCR mapper and Web
 preview. The following lifecycle slice added encrypted, human-reviewed draft/confirmation storage and
 a minimal latest-confirmed conversation projection; neither change sends originals to a generation
-provider. No user report was used for automated verification.
+provider. The 2026-09-20 phase-B boundary now classifies child development, growth measurements and
+teething interpretation as health-related and does not read the health repository for ordinary
+requests. On 2026-09-21, `alpha:web` added a local-only experiment switch that defaults health answers
+on and can be explicitly disabled at startup; only an explicit health intent may receive the minimal
+projection. Its exact exam ID/version and generation-use flag stay inside the encrypted turn envelope,
+and only a redacted version badge reaches the Web UI. On the same date, phase B2 added a same-process intake contract that
+parses one source once, reuses the resulting evidence across the ASQ-3 and health adapters, and returns
+only a review preview. It introduces no new provider or automatic provider fallback. No user report
+was used for automated verification. The same date's basic-profile timeline change adds only
+`observationDate` and derived `observationAgeMonths` to the already approved minimal child-profile
+projection. It sends neither birth date nor older revisions; provider instructions must not present
+an older stage's interests or routine as current facts. Post-creation identity correction and dated
+observation maintenance use separate local mutation contracts; this changes no provider field or
+disclosure boundary.
 
 - The local Alpha catalog is code-owned. The Qwen default destination is
   `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions`; an optional strictly
@@ -79,7 +95,10 @@ provider. No user report was used for automated verification.
   error uses the local fallback and never calls another vendor. MiniMax additionally uses a fixed
   low temperature plus a complete output-shape example because its selected M3 Chat path has no
   protocol-level JSON Schema guarantee; only a whole documented thinking wrapper or whole JSON
-  fence may be removed before the same strict schema validation, without a repair call.
+  fence may be removed before the same strict schema validation. A JSON parse/schema mismatch may
+  trigger exactly one same-provider format-repair attempt inside the original timeout; the rejected
+  body is neither replayed into the prompt nor persisted, validation stays strict, and a second
+  mismatch uses the local fallback without switching vendors.
 
 - OpenAI documents the pinned `gpt-5.4-mini-2026-03-17` snapshot as supporting
   the Responses API and Structured Outputs. The repository-owned approval is

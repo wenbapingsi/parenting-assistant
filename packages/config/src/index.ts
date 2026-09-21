@@ -140,6 +140,7 @@ export const RuntimeConfigSchema = z
     PA_LOCAL_REAL_TEXT_PILOT: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: booleanString,
+    PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: z.string().trim().min(1).max(1_024).optional(),
     PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: optionalIdentifier,
     PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION: z.string().trim().min(1).max(128).optional(),
@@ -216,6 +217,17 @@ export const RuntimeConfigSchema = z
         code: 'custom',
         path: ['PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN'],
         message: 'Quick login is available only inside the local real-text Alpha profile',
+      });
+    }
+    if (
+      config.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED &&
+      !config.PA_LOCAL_REAL_TEXT_ALPHA
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED'],
+        message:
+          'Local Alpha health answers are available only inside the local real-text Alpha profile',
       });
     }
     if (
@@ -597,6 +609,7 @@ type LocalRealTextAlphaRuntimeConfigBase = RuntimeConfig &
     NODE_ENV: 'development';
     PA_LOCAL_REAL_TEXT_ALPHA: true;
     PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: boolean;
+    PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: boolean;
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: string;
     DATABASE_URL: string;
     LOG_LEVEL: 'silent';
@@ -631,8 +644,8 @@ export type LocalRealTextAlphaRuntimeConfig = LocalRealTextAlphaRuntimeConfigBas
  * Hard gate for the deliberately narrow local real-text Alpha. The legacy
  * startup-bound OpenAI profile remains valid, while `local_admin` defers the
  * reviewed provider coordinate to the owner-only runtime vault. Neither mode
- * authorizes production, channel, media, retrieval, proactive, or health
- * capability.
+ * authorizes production, channel, media, retrieval or proactive capability.
+ * Ordinary health answers have a separate local-only experimental switch.
  */
 export function assertLocalRealTextAlphaConfiguration(
   config: RuntimeConfig,

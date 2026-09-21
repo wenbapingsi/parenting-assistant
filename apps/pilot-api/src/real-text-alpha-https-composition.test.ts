@@ -48,6 +48,9 @@ const compositionMocks = vi.hoisted(() => {
     readonly asq3Reports = Object.freeze({
       getConfirmedExact: vi.fn(async () => undefined),
     });
+    readonly healthExams = Object.freeze({
+      getLatestConfirmed: vi.fn(async () => undefined),
+    });
 
     constructor(readonly protector: TestFieldProtector) {
       this.dispose = vi.fn(async () => {
@@ -139,7 +142,9 @@ const compositionMocks = vi.hoisted(() => {
         turns: unknown;
         childProfiles: unknown;
         asq3Reports: unknown;
+        healthExams: unknown;
         generationProvider: TestProviderAdmin;
+        healthAnswersEnabled: boolean;
         includeRecentProviderContext: boolean;
       },
     ) {
@@ -307,7 +312,9 @@ describe('exact local real-text Alpha HTTPS composition', () => {
       turns: database?.turns,
       childProfiles: database?.childProfiles,
       asq3Reports: database?.asq3Reports,
+      healthExams: database?.healthExams,
       generationProvider: providerAdmin,
+      healthAnswersEnabled: true,
       includeRecentProviderContext: false,
     });
     expect(compositionMocks.buildApp).toHaveBeenCalledWith(
@@ -322,6 +329,7 @@ describe('exact local real-text Alpha HTTPS composition', () => {
         provider: 'docling-serve',
         endpoint: 'http://127.0.0.1:5002/v1/convert/file',
       }),
+      true,
     );
     expect(secrets.dispose).toHaveBeenCalledTimes(1);
     expect(providerAdmin?.close).not.toHaveBeenCalled();
@@ -379,6 +387,7 @@ function managedConfig(): RuntimeConfig {
     PORT: '3444',
     PA_LOCAL_REAL_TEXT_ALPHA: 'true',
     PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: 'true',
+    PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: 'true',
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: '/private/tmp/parenting-alpha-secrets',
     DATABASE_URL: 'postgresql://parenting_alpha_runtime_v1:alpha@127.0.0.1:5432/parenting_alpha_v1',
     LOG_LEVEL: 'silent',

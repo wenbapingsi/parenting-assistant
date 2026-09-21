@@ -82,6 +82,7 @@ export type LocalHealthExamUnderstandingResult = Readonly<{
 export type AnalyzeLocalHealthExamInput = Readonly<{
   generationProvider?: GenerationProvider;
   semanticAnalysisConsent: boolean;
+  documentTypeOverride?: 'child_health_exam';
   correlationId: string;
   signal?: AbortSignal;
 }>;
@@ -228,7 +229,9 @@ async function analyzeEvidence(
   const deterministicRoute = deterministicHealthRoute(boundedEvidence, deterministic);
   const semanticRoute = groundedSemanticRoute(modelOutput, boundedEvidence);
   const documentType: LocalHealthExamDocumentType =
-    deterministicRoute || semanticRoute ? 'child_health_exam' : 'unknown';
+    input.documentTypeOverride === 'child_health_exam' || deterministicRoute || semanticRoute
+      ? 'child_health_exam'
+      : 'unknown';
   const fields = fuseFields(
     deterministic,
     modelOutput,
@@ -250,13 +253,15 @@ async function analyzeEvidence(
     routing: Object.freeze({
       documentType,
       confidence:
-        documentType === 'unknown'
-          ? 0
-          : deterministicRoute && semanticRoute
-            ? 98
-            : semanticRoute
-              ? 90
-              : 85,
+        input.documentTypeOverride === 'child_health_exam'
+          ? 100
+          : documentType === 'unknown'
+            ? 0
+            : deterministicRoute && semanticRoute
+              ? 98
+              : semanticRoute
+                ? 90
+                : 85,
       storageTarget:
         documentType === 'child_health_exam' ? ('child_health_exam_draft' as const) : null,
       targetAvailable: documentType === 'child_health_exam',

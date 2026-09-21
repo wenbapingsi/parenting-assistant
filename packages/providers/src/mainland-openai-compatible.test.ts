@@ -406,7 +406,7 @@ describe('mainland OpenAI-compatible generation provider', () => {
       const privateBody = await response.clone().text();
       const error = await provider(
         'minimax',
-        vi.fn(async () => response),
+        vi.fn(async () => response.clone()),
       )
         .generateStructured(request)
         .catch((caught: unknown) => caught);
@@ -487,6 +487,53 @@ describe('mainland OpenAI-compatible generation provider', () => {
       code: 'PROVIDER_INVALID_OUTPUT',
       retryable: true,
     });
+  });
+
+  it('repairs one MiniMax schema-format failure without changing provider or relaxing validation', async () => {
+    let attempt = 0;
+    const fetcher: MainlandOpenAICompatibleFetch = vi.fn(async () => {
+      attempt += 1;
+      return attempt === 1
+        ? completedResponse({ answer: '', privateExtra: 'must-not-be-accepted' })
+        : completedResponse({ answer: 'synthetic repaired answer' });
+    });
+    const generationProvider = provider('minimax', fetcher);
+
+    await expect(generationProvider.generateStructured(request)).resolves.toMatchObject({
+      value: { answer: 'synthetic repaired answer' },
+      metadata: { provider: 'minimax', model: 'MiniMax-M3' },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    const firstCall = vi.mocked(fetcher).mock.calls[0];
+    const secondCall = vi.mocked(fetcher).mock.calls[1];
+    if (!firstCall || !secondCall) throw new Error('Expected two MiniMax attempts');
+    const firstBody = JSON.parse(firstCall[1].body) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const secondBody = JSON.parse(secondCall[1].body) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(secondCall[0]).toBe(MINIMAX_CHAT_COMPLETIONS_ENDPOINT);
+    expect(secondBody.messages[0]?.content).toContain(
+      'The preceding attempt was rejected by the local JSON parser',
+    );
+    expect(secondBody.messages[1]).toEqual(firstBody.messages[1]);
+    expect(secondBody.messages[0]?.content).not.toContain('must-not-be-accepted');
+  });
+
+  it('stops after one MiniMax format repair when strict validation still fails', async () => {
+    const fetcher: MainlandOpenAICompatibleFetch = vi.fn(async () =>
+      completedResponse({ answer: '', privateExtra: 'still-invalid' }),
+    );
+
+    const error = await provider('minimax', fetcher)
+      .generateStructured(request)
+      .catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({ code: 'PROVIDER_INVALID_OUTPUT', retryable: true });
+    expect(String(error)).not.toContain('still-invalid');
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it.each(['qwen', 'glm', 'kimi'] as const)(

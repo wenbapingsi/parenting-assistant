@@ -184,6 +184,25 @@ describe('high-recall Chinese safety pre-check', () => {
     });
   });
 
+  it.each([
+    '宝宝现在的发育情况如何了？',
+    '孩子的生长发育正常吗？',
+    '宝宝身高体重达标吗？',
+    '幼儿头围偏低吗？',
+    '宝宝出牙是不是偏慢？',
+    '小蛮上次体检情况是什么？',
+    '最近一次儿童保健记录怎么样？',
+  ])('keeps growth and development interpretation behind the health gate: %s', async (text) => {
+    const result = await evaluateSafety({ text });
+
+    expect(result).toMatchObject({
+      riskLevel: 'routine',
+      isHealthRelated: true,
+      route: 'health_disabled',
+      shouldContinue: false,
+    });
+  });
+
   it('allows routine health orchestration only after explicit enablement', async () => {
     const result = await evaluateSafety(
       { text: '宝宝有一点湿疹，想整理一下观察记录' },
