@@ -73,6 +73,25 @@ const HEALTH_EXAM_FIELD_PATHS = Object.freeze([
   'assessment',
   'followUpDate',
 ]);
+const DOCUMENT_INTAKE_TYPES = new Set(['asq3_report', 'child_health_exam', 'unknown']);
+const DOCUMENT_INTAKE_TARGETS = new Set(['auto', 'asq3_report', 'child_health_exam']);
+const DOCUMENT_INTAKE_ROUTE_SOURCES = new Set([
+  'deterministic',
+  'semantic',
+  'document_parser',
+  'manual',
+  'unknown',
+]);
+const DOCUMENT_INTAKE_FIELD_STATUSES = new Set(['suggested', 'uncertain', 'missing']);
+const DOCUMENT_INTAKE_FIELD_SOURCES = new Set([
+  'deterministic',
+  'document_parser',
+  'semantic',
+  'agreement',
+  'conflict',
+  'semantic_rejected',
+  'none',
+]);
 const healthExamFieldPresentations = Object.freeze({
   examDate: '体检日期',
   ageMonths: '体检月龄',
@@ -348,21 +367,26 @@ const elements = Object.freeze({
   chatFeed: requiredElement('chat-feed'),
   childProfileAccessState: requiredElement('child-profile-access-state'),
   childProfileBirthDate: requiredElement('child-profile-birth-date'),
+  childProfileCancelIdentityButton: requiredElement('child-profile-cancel-identity-button'),
   childProfileConfirmedSummary: requiredElement('child-profile-confirmed-summary'),
   childProfileConfirmButton: requiredElement('child-profile-confirm-button'),
   childProfileDeactivateButton: requiredElement('child-profile-deactivate-button'),
   childProfileDiscardButton: requiredElement('child-profile-discard-button'),
   childProfileDraftVersion: requiredElement('child-profile-draft-version'),
+  childProfileEditIdentityButton: requiredElement('child-profile-edit-identity-button'),
   childProfileForm: requiredElement('child-profile-form'),
   childProfileFormStatus: requiredElement('child-profile-form-status'),
   childProfileInterests: requiredElement('child-profile-interests'),
   childProfileHistoryList: requiredElement('child-profile-history-list'),
+  childProfileNewStageButton: requiredElement('child-profile-new-stage-button'),
   childProfileNickname: requiredElement('child-profile-nickname'),
+  childProfileObservedAt: requiredElement('child-profile-observed-at'),
   childProfilePanelNote: requiredElement('child-profile-panel-note'),
   childProfileReloadButton: requiredElement('child-profile-reload-button'),
   childProfileRoutineCount: requiredElement('child-profile-routine-count'),
   childProfileRoutineNotes: requiredElement('child-profile-routine-notes'),
   childProfileSaveButton: requiredElement('child-profile-save-button'),
+  childProfileSaveIdentityButton: requiredElement('child-profile-save-identity-button'),
   childProfileSection: requiredElement('child-profile-section'),
   childProfilePanelBasic: requiredElement('child-profile-panel-basic'),
   childProfileTabAsq: requiredElement('child-profile-tab-asq'),
@@ -393,6 +417,17 @@ const elements = Object.freeze({
   documentParserSelect: requiredElement('document-parser-select'),
   documentParserSettings: requiredElement('document-parser-settings'),
   documentParserStatus: requiredElement('document-parser-status'),
+  documentIntake: requiredElement('document-intake'),
+  documentIntakeAnalyze: requiredElement('document-intake-analyze'),
+  documentIntakeExportFeedback: requiredElement('document-intake-export-feedback'),
+  documentIntakeFields: requiredElement('document-intake-fields'),
+  documentIntakeFile: requiredElement('document-intake-file'),
+  documentIntakeOpenTarget: requiredElement('document-intake-open-target'),
+  documentIntakeParser: requiredElement('document-intake-parser'),
+  documentIntakeResult: requiredElement('document-intake-result'),
+  documentIntakeRoute: requiredElement('document-intake-route'),
+  documentIntakeStatus: requiredElement('document-intake-status'),
+  documentIntakeTarget: requiredElement('document-intake-target'),
   emptyChat: requiredElement('empty-chat'),
   footerStatus: requiredElement('footer-status'),
   healthExamAccessState: requiredElement('health-exam-access-state'),
@@ -433,6 +468,7 @@ const elements = Object.freeze({
   healthExamTeethCount: requiredElement('health-exam-teeth-count'),
   healthExamTrendContainer: requiredElement('health-exam-trend-container'),
   healthExamWeight: requiredElement('health-exam-weight'),
+  healthAnswerState: requiredElement('health-answer-state'),
   identitySummary: requiredElement('identity-summary'),
   lastSource: requiredElement('last-source'),
   loginButton: requiredElement('login-button'),
@@ -534,7 +570,10 @@ const clientState = {
   childProfileDraft: null,
   childProfileHistory: Object.freeze([]),
   childProfileDirty: false,
+  childProfileIdentityDirty: false,
+  childProfileIdentityEditing: false,
   childProfileLoadState: 'idle',
+  childProfileObservationDirty: false,
   childProfileRequestGeneration: 0,
   childProfileVersion: 0,
   csrfToken: '',
@@ -565,6 +604,7 @@ const clientState = {
   healthExamStatus: undefined,
   healthExamStatusGeneration: 0,
   healthExamStatusState: 'idle',
+  healthAnswersEnabled: false,
   memberLabel: '已登录成员',
   newConversation: false,
   newConversationAsq3Report: null,
@@ -575,6 +615,11 @@ const clientState = {
   providerRequestGeneration: 0,
   providers: Object.freeze([]),
   documentParsers: Object.freeze([]),
+  documentIntakeAbortController: undefined,
+  documentIntakeBusy: false,
+  documentIntakeFile: undefined,
+  documentIntakeResult: undefined,
+  documentIntakeReviewStartedAt: undefined,
   retry: undefined,
   selectedProviderId: null,
   selectedDocumentParserId: 'local_pipeline',
@@ -701,17 +746,26 @@ function loginOptionsFromPayload(payload) {
   if (
     !isRecord(payload) ||
     typeof payload.quickLogin !== 'boolean' ||
+    typeof payload.healthAnswers !== 'boolean' ||
     payload.proofLogin !== true
   ) {
     return undefined;
   }
-  return Object.freeze({ quickLogin: payload.quickLogin });
+  return Object.freeze({
+    quickLogin: payload.quickLogin,
+    healthAnswers: payload.healthAnswers,
+  });
 }
 
-function applyLoginOptions(quickLoginEnabled) {
+function applyLoginOptions(quickLoginEnabled, healthAnswersEnabled) {
   clientState.quickLoginEnabled = quickLoginEnabled;
+  clientState.healthAnswersEnabled = healthAnswersEnabled;
   elements.quickLoginPanel.hidden = !quickLoginEnabled;
   elements.proofLoginDetails.open = !quickLoginEnabled;
+  setText(
+    elements.healthAnswerState,
+    healthAnswersEnabled ? '实验性健康回答：已开启' : '实验性健康回答：已关闭',
+  );
   updateLoginMethodAvailability();
   updateConversationAvailability();
 }
@@ -723,10 +777,10 @@ async function loadLoginOptions() {
     if (options === undefined) {
       throw new AlphaRequestError(500, 'invalid_response', '登录方式响应缺少必要字段。');
     }
-    applyLoginOptions(options.quickLogin);
+    applyLoginOptions(options.quickLogin, options.healthAnswers);
   } catch {
     // Older or temporarily unavailable services can still use the proof login path.
-    applyLoginOptions(false);
+    applyLoginOptions(false, false);
   }
 }
 
@@ -876,6 +930,24 @@ function validChildProfileBirthDate(value) {
   );
 }
 
+function validChildProfileObservedAt(value, birthDate) {
+  if (!validChildProfileBirthDate(value) || !validChildProfileBirthDate(birthDate)) return false;
+  return value >= birthDate;
+}
+
+function childAgeMonthsAt(birthDate, observedAt) {
+  if (!validChildProfileObservedAt(observedAt, birthDate)) return undefined;
+  const [birthYear, birthMonth, birthDay] = birthDate.split('-').map(Number);
+  const [observedYear, observedMonth, observedDay] = observedAt.split('-').map(Number);
+  const months = (observedYear - birthYear) * 12 + observedMonth - birthMonth;
+  return months - (observedDay < birthDay ? 1 : 0);
+}
+
+function childProfileStageLabel(profile) {
+  const ageMonths = childAgeMonthsAt(profile.birthDate, profile.observedAt);
+  return ageMonths === undefined ? profile.observedAt : `${profile.observedAt} · ${ageMonths} 月龄`;
+}
+
 function validAsqAssessmentDate(value) {
   if (typeof value !== 'string') return false;
   const match = CHILD_PROFILE_DATE_PATTERN.exec(value);
@@ -902,12 +974,14 @@ function childProfileFromPayload(value) {
   if (!isRecord(value)) return undefined;
   const nickname = stringValue(value.nickname).trim();
   const birthDate = stringValue(value.birthDate);
+  const observedAt = stringValue(value.observedAt);
   const routineNotes = stringValue(value.routineNotes).replaceAll('\r\n', '\n').trim();
   if (
     nickname.length < 1 ||
     utf8ByteLength(nickname) > CHILD_PROFILE_NICKNAME_MAX_BYTES ||
     hasDisallowedProfileControlCharacter(nickname) ||
     !validChildProfileBirthDate(birthDate) ||
+    !validChildProfileObservedAt(observedAt, birthDate) ||
     !Array.isArray(value.interests) ||
     value.interests.length > CHILD_PROFILE_INTEREST_MAX_COUNT ||
     utf8ByteLength(routineNotes) > CHILD_PROFILE_ROUTINE_MAX_BYTES ||
@@ -935,6 +1009,7 @@ function childProfileFromPayload(value) {
   return Object.freeze({
     nickname,
     birthDate,
+    observedAt,
     interests: Object.freeze(interests),
     routineNotes,
   });
@@ -1083,14 +1158,29 @@ function emptyChildProfile() {
   return Object.freeze({
     nickname: '',
     birthDate: '',
+    observedAt: currentUtcDateString(),
     interests: Object.freeze([]),
     routineNotes: '',
   });
 }
 
+function currentChildProfileSource() {
+  return (
+    clientState.childProfileDraft?.profile ?? clientState.childProfileConfirmed?.profile ?? null
+  );
+}
+
+function syncChildProfileDirtyState() {
+  clientState.childProfileDirty =
+    clientState.childProfileIdentityDirty || clientState.childProfileObservationDirty;
+}
+
 function fillChildProfileForm(profile) {
   elements.childProfileNickname.value = profile.nickname;
   elements.childProfileBirthDate.value = profile.birthDate;
+  elements.childProfileObservedAt.value = profile.observedAt;
+  elements.childProfileObservedAt.min = profile.birthDate;
+  elements.childProfileObservedAt.max = currentUtcDateString();
   elements.childProfileInterests.value = profile.interests.join('\n');
   elements.childProfileRoutineNotes.value = profile.routineNotes;
   updateChildProfileRoutineCount();
@@ -1121,6 +1211,7 @@ function renderChildProfileConfirmed(snapshot) {
   const facts = createElement('dl', 'child-profile-facts');
   appendChildProfileFact(facts, '昵称', snapshot.profile.nickname);
   appendChildProfileFact(facts, '出生日期', snapshot.profile.birthDate);
+  appendChildProfileFact(facts, '阶段记录', childProfileStageLabel(snapshot.profile));
   appendChildProfileFact(
     facts,
     '兴趣与偏好',
@@ -1147,11 +1238,19 @@ const childProfileRetirementLabels = Object.freeze({
   legacy_superseded: '历史版本',
 });
 
+function childProfileTimelineStatus(entry) {
+  if (entry.status === 'confirmed') return '当前已确认阶段';
+  if (entry.retirementReason === 'replaced_confirmed') return '已确认历史阶段';
+  if (entry.retirementReason === 'deactivated_confirmed') return '已停用历史阶段';
+  return childProfileHistoryStatusLabels[entry.status];
+}
+
 function childProfileDifferenceSummary(current, adjacent) {
   if (adjacent === undefined) return '这是列表中最早的版本';
   const changed = [];
   if (current.nickname !== adjacent.nickname) changed.push('昵称');
   if (current.birthDate !== adjacent.birthDate) changed.push('出生日期');
+  if (current.observedAt !== adjacent.observedAt) changed.push('阶段日期');
   if (current.interests.join('\u0000') !== adjacent.interests.join('\u0000')) changed.push('兴趣');
   if (current.routineNotes !== adjacent.routineNotes) changed.push('作息备注');
   return changed.length === 0 ? '与相邻版本内容相同' : `相较相邻版本变更：${changed.join('、')}`;
@@ -1165,14 +1264,19 @@ function renderChildProfileHistory(history) {
     return;
   }
   const fragment = documentRef.createDocumentFragment();
-  for (const [index, entry] of history.entries()) {
+  const timeline = [...history].sort(
+    (left, right) =>
+      right.profile.observedAt.localeCompare(left.profile.observedAt) ||
+      right.version - left.version,
+  );
+  for (const [index, entry] of timeline.entries()) {
     const details = createElement('details', 'child-profile-history-entry');
     const summary = createElement('summary');
     summary.append(
       createElement(
         'strong',
         undefined,
-        `v${entry.version} · ${childProfileHistoryStatusLabels[entry.status]}`,
+        `v${entry.version} · ${childProfileTimelineStatus(entry)}`,
       ),
       createElement(
         'span',
@@ -1187,11 +1291,12 @@ function renderChildProfileHistory(history) {
     const difference = createElement(
       'p',
       'child-profile-history-entry__difference',
-      childProfileDifferenceSummary(entry.profile, history[index + 1]?.profile),
+      childProfileDifferenceSummary(entry.profile, timeline[index + 1]?.profile),
     );
     const facts = createElement('dl', 'child-profile-facts');
     appendChildProfileFact(facts, '昵称', entry.profile.nickname);
     appendChildProfileFact(facts, '出生日期', entry.profile.birthDate);
+    appendChildProfileFact(facts, '阶段记录', childProfileStageLabel(entry.profile));
     appendChildProfileFact(
       facts,
       '兴趣与偏好',
@@ -1238,7 +1343,10 @@ function applyChildProfileState(state) {
   clientState.childProfileHistory = state.history;
   clientState.childProfileConflict = false;
   clientState.childProfileDirty = false;
+  clientState.childProfileIdentityDirty = false;
+  clientState.childProfileIdentityEditing = false;
   clientState.childProfileLoadState = 'ready';
+  clientState.childProfileObservationDirty = false;
 
   fillChildProfileForm(state.draft?.profile ?? state.confirmed?.profile ?? emptyChildProfile());
   renderChildProfileConfirmed(state.confirmed);
@@ -1309,7 +1417,10 @@ function clearChildProfile() {
   clientState.childProfileDraft = null;
   clientState.childProfileHistory = Object.freeze([]);
   clientState.childProfileDirty = false;
+  clientState.childProfileIdentityDirty = false;
+  clientState.childProfileIdentityEditing = false;
   clientState.childProfileLoadState = 'idle';
+  clientState.childProfileObservationDirty = false;
   clientState.childProfileVersion = 0;
   elements.childProfileSection.setAttribute('aria-busy', 'false');
   fillChildProfileForm(emptyChildProfile());
@@ -1319,7 +1430,8 @@ function clearChildProfile() {
   elements.childProfileAccessState.className = 'connection-state';
   setText(elements.childProfilePanelNote, '登录后，页面会读取当前草稿与已经确认的资料版本。');
   setText(elements.childProfileFormStatus, '登录后可以编辑资料草稿。');
-  setText(elements.childProfileSaveButton, '保存草稿');
+  setText(elements.childProfileSaveButton, '保存初始资料草稿');
+  setText(elements.childProfileSaveIdentityButton, '保存基础资料草稿');
   setText(elements.childProfileConfirmButton, '妻子确认并启用');
   setText(elements.childProfileDiscardButton, '放弃草稿');
   setText(elements.childProfileDeactivateButton, '停用当前资料');
@@ -1335,20 +1447,34 @@ function updateChildProfileControlAvailability() {
     !clientState.childProfileConflict;
   const editingDisabled =
     !ready || !clientState.childProfileCanEdit || clientState.childProfileBusy || clientState.busy;
+  const hasProfile = currentChildProfileSource() !== null;
+  const identityEditing = hasProfile && clientState.childProfileIdentityEditing;
+  elements.childProfileNickname.disabled = editingDisabled || (hasProfile && !identityEditing);
+  elements.childProfileBirthDate.disabled = editingDisabled || (hasProfile && !identityEditing);
   for (const control of [
-    elements.childProfileNickname,
-    elements.childProfileBirthDate,
+    elements.childProfileObservedAt,
     elements.childProfileInterests,
     elements.childProfileRoutineNotes,
   ]) {
-    control.disabled = editingDisabled;
+    control.disabled = editingDisabled || identityEditing;
   }
-  elements.childProfileSaveButton.disabled = editingDisabled;
+  elements.childProfileEditIdentityButton.hidden = !hasProfile || identityEditing;
+  elements.childProfileSaveIdentityButton.hidden = !identityEditing;
+  elements.childProfileCancelIdentityButton.hidden = !identityEditing;
+  elements.childProfileEditIdentityButton.disabled =
+    editingDisabled || clientState.childProfileObservationDirty;
+  elements.childProfileSaveIdentityButton.disabled =
+    editingDisabled || !clientState.childProfileIdentityDirty;
+  elements.childProfileCancelIdentityButton.disabled = editingDisabled;
+  elements.childProfileSaveButton.disabled = editingDisabled || identityEditing;
+  elements.childProfileNewStageButton.disabled = editingDisabled || identityEditing;
+  setText(elements.childProfileSaveButton, hasProfile ? '保存阶段记录草稿' : '保存初始资料草稿');
   elements.childProfileConfirmButton.disabled =
     !ready ||
     !clientState.childProfileCanConfirm ||
     clientState.childProfileDraft === null ||
     clientState.childProfileDirty ||
+    clientState.childProfileIdentityEditing ||
     clientState.childProfileBusy ||
     clientState.busy;
   elements.childProfileDiscardButton.disabled =
@@ -1424,9 +1550,24 @@ async function loadChildProfile(announce = false) {
   }
 }
 
-function childProfileFromForm() {
+function childProfileIdentityFromForm() {
   const nickname = elements.childProfileNickname.value.trim();
   const birthDate = elements.childProfileBirthDate.value;
+  if (
+    nickname.length < 1 ||
+    utf8ByteLength(nickname) > CHILD_PROFILE_NICKNAME_MAX_BYTES ||
+    hasDisallowedProfileControlCharacter(nickname)
+  ) {
+    return Object.freeze({ error: '请填写 UTF-8 编码后不超过 64 字节的宝宝昵称。' });
+  }
+  if (!validChildProfileBirthDate(birthDate)) {
+    return Object.freeze({ error: '请选择有效且不晚于今天的出生日期。' });
+  }
+  return Object.freeze({ identity: Object.freeze({ nickname, birthDate }) });
+}
+
+function childProfileObservationFromForm(birthDate) {
+  const observedAt = elements.childProfileObservedAt.value;
   const interests = [
     ...new Set(
       elements.childProfileInterests.value
@@ -1439,16 +1580,8 @@ function childProfileFromForm() {
     .replaceAll('\r\n', '\n')
     .replaceAll('\r', '\n')
     .trim();
-
-  if (
-    nickname.length < 1 ||
-    utf8ByteLength(nickname) > CHILD_PROFILE_NICKNAME_MAX_BYTES ||
-    hasDisallowedProfileControlCharacter(nickname)
-  ) {
-    return Object.freeze({ error: '请填写 UTF-8 编码后不超过 64 字节的宝宝昵称。' });
-  }
-  if (!validChildProfileBirthDate(birthDate)) {
-    return Object.freeze({ error: '请选择有效且不晚于今天的出生日期。' });
+  if (!validChildProfileObservedAt(observedAt, birthDate)) {
+    return Object.freeze({ error: '阶段记录日期不能早于出生日期，也不能晚于今天。' });
   }
   if (
     interests.length > CHILD_PROFILE_INTEREST_MAX_COUNT ||
@@ -1467,8 +1600,135 @@ function childProfileFromForm() {
     return Object.freeze({ error: '作息备注 UTF-8 编码后不能超过 2000 字节。' });
   }
   return Object.freeze({
-    profile: Object.freeze({ nickname, birthDate, interests, routineNotes }),
+    observation: Object.freeze({ observedAt, interests, routineNotes }),
   });
+}
+
+function childProfileFromForm() {
+  const identityValue = childProfileIdentityFromForm();
+  if (identityValue.identity === undefined) return identityValue;
+  const observationValue = childProfileObservationFromForm(identityValue.identity.birthDate);
+  if (observationValue.observation === undefined) return observationValue;
+  return Object.freeze({
+    profile: Object.freeze({ ...identityValue.identity, ...observationValue.observation }),
+  });
+}
+
+function startNewChildProfileStage() {
+  if (
+    !clientState.authenticated ||
+    !clientState.childProfileCanEdit ||
+    clientState.childProfileLoadState !== 'ready' ||
+    clientState.childProfileBusy ||
+    clientState.busy
+  ) {
+    return;
+  }
+  elements.childProfileObservedAt.value = currentUtcDateString();
+  elements.childProfileInterests.value = '';
+  elements.childProfileRoutineNotes.value = '';
+  markChildProfileObservationDirty();
+  elements.childProfileInterests.focus();
+  showToast('已保留基础资料并新建今天的阶段记录；填写后保存并确认即可进入时间线。');
+}
+
+function beginChildProfileIdentityEdit() {
+  if (
+    currentChildProfileSource() === null ||
+    clientState.childProfileObservationDirty ||
+    clientState.childProfileBusy ||
+    clientState.busy
+  ) {
+    return;
+  }
+  clientState.childProfileIdentityEditing = true;
+  clientState.childProfileIdentityDirty = false;
+  syncChildProfileDirtyState();
+  setText(
+    elements.childProfileFormStatus,
+    '正在单独修改昵称或出生日期；阶段日期、兴趣和作息已锁定，不会随本次提交改变。',
+  );
+  updateChildProfileControlAvailability();
+  elements.childProfileNickname.focus();
+}
+
+function cancelChildProfileIdentityEdit() {
+  const source = currentChildProfileSource();
+  if (source === null || clientState.childProfileBusy) return;
+  elements.childProfileNickname.value = source.nickname;
+  elements.childProfileBirthDate.value = source.birthDate;
+  elements.childProfileObservedAt.min = source.birthDate;
+  clientState.childProfileIdentityDirty = false;
+  clientState.childProfileIdentityEditing = false;
+  syncChildProfileDirtyState();
+  setText(elements.childProfileFormStatus, '已取消基础资料修改；阶段记录未发生变化。');
+  updateChildProfileControlAvailability();
+}
+
+async function handleChildProfileIdentitySave() {
+  if (
+    !clientState.childProfileIdentityEditing ||
+    !clientState.childProfileIdentityDirty ||
+    currentChildProfileSource() === null ||
+    clientState.childProfileBusy ||
+    !clientState.authenticated ||
+    !clientState.childProfileCanEdit ||
+    clientState.childProfileLoadState !== 'ready'
+  ) {
+    return;
+  }
+  const formValue = childProfileIdentityFromForm();
+  if (formValue.identity === undefined) {
+    setText(elements.childProfileFormStatus, formValue.error);
+    showToast(formValue.error, true);
+    return;
+  }
+
+  const generation = ++clientState.childProfileRequestGeneration;
+  clientState.childProfileBusy = true;
+  elements.childProfileSection.setAttribute('aria-busy', 'true');
+  setText(elements.childProfileSaveIdentityButton, '正在保存…');
+  setText(elements.childProfileFormStatus, '正在单独保存基础资料草稿…');
+  updateChildProfileControlAvailability();
+  try {
+    const payload = await requestJson('/pilot/v1/child-profile/identity-draft', {
+      method: 'PUT',
+      headers: postHeaders(clientState.csrfToken, undefined),
+      body: JSON.stringify({
+        expectedVersion: clientState.childProfileVersion,
+        identity: formValue.identity,
+      }),
+    });
+    if (!clientState.authenticated || generation !== clientState.childProfileRequestGeneration)
+      return;
+    const state = childProfileStateFromPayload(payload);
+    if (state === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '保存响应缺少有效宝宝资料状态。');
+    }
+    applyChildProfileState(state);
+    showToast(`基础资料草稿 v${state.draft?.version ?? state.version} 已保存。`);
+  } catch (error) {
+    if (!clientState.authenticated || generation !== clientState.childProfileRequestGeneration)
+      return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      showToast(normalized.publicMessage, true);
+    } else if (normalized.status === 409) {
+      markChildProfileConflict();
+      showToast('资料版本有冲突；当前输入已保留，请重新载入后核对。', true);
+    } else {
+      setText(elements.childProfileFormStatus, `${normalized.publicMessage} 当前输入仍保留。`);
+      showToast(normalized.publicMessage, true);
+    }
+  } finally {
+    if (generation === clientState.childProfileRequestGeneration) {
+      clientState.childProfileBusy = false;
+      elements.childProfileSection.setAttribute('aria-busy', 'false');
+      setText(elements.childProfileSaveIdentityButton, '保存基础资料草稿');
+      updateChildProfileControlAvailability();
+    }
+  }
 }
 
 function markChildProfileConflict() {
@@ -1493,8 +1753,11 @@ async function handleChildProfileSave(event) {
   ) {
     return;
   }
-  const formValue = childProfileFromForm();
-  if (formValue.profile === undefined) {
+  if (clientState.childProfileIdentityEditing) return;
+  const source = currentChildProfileSource();
+  const formValue =
+    source === null ? childProfileFromForm() : childProfileObservationFromForm(source.birthDate);
+  if (formValue.profile === undefined && formValue.observation === undefined) {
     setText(elements.childProfileFormStatus, formValue.error);
     showToast(formValue.error, true);
     return;
@@ -1507,14 +1770,27 @@ async function handleChildProfileSave(event) {
   setText(elements.childProfileFormStatus, '正在加密保存资料草稿…');
   updateChildProfileControlAvailability();
   try {
-    const payload = await requestJson('/pilot/v1/child-profile/draft', {
-      method: 'PUT',
-      headers: postHeaders(clientState.csrfToken, undefined),
-      body: JSON.stringify({
-        expectedVersion: clientState.childProfileVersion,
-        profile: formValue.profile,
-      }),
-    });
+    const initialProfile = formValue.profile;
+    const payload = await requestJson(
+      source === null
+        ? '/pilot/v1/child-profile/draft'
+        : '/pilot/v1/child-profile/observation-draft',
+      {
+        method: 'PUT',
+        headers: postHeaders(clientState.csrfToken, undefined),
+        body: JSON.stringify(
+          source === null
+            ? {
+                expectedVersion: clientState.childProfileVersion,
+                profile: initialProfile,
+              }
+            : {
+                expectedVersion: clientState.childProfileVersion,
+                observation: formValue.observation,
+              },
+        ),
+      },
+    );
     if (!clientState.authenticated || generation !== clientState.childProfileRequestGeneration)
       return;
     const state = childProfileStateFromPayload(payload);
@@ -1522,7 +1798,11 @@ async function handleChildProfileSave(event) {
       throw new AlphaRequestError(500, 'invalid_response', '保存响应缺少有效宝宝资料状态。');
     }
     applyChildProfileState(state);
-    showToast(`宝宝资料草稿 v${state.draft?.version ?? state.version} 已保存。`);
+    showToast(
+      source === null
+        ? `宝宝初始资料草稿 v${state.draft?.version ?? state.version} 已保存。`
+        : `兴趣与作息阶段草稿 v${state.draft?.version ?? state.version} 已保存。`,
+    );
   } catch (error) {
     if (!clientState.authenticated || generation !== clientState.childProfileRequestGeneration)
       return;
@@ -1541,7 +1821,10 @@ async function handleChildProfileSave(event) {
     if (generation === clientState.childProfileRequestGeneration) {
       clientState.childProfileBusy = false;
       elements.childProfileSection.setAttribute('aria-busy', 'false');
-      setText(elements.childProfileSaveButton, '保存草稿');
+      setText(
+        elements.childProfileSaveButton,
+        currentChildProfileSource() === null ? '保存初始资料草稿' : '保存阶段记录草稿',
+      );
       updateChildProfileControlAvailability();
     }
   }
@@ -1736,7 +2019,25 @@ function testConfirmedChildProfile() {
   );
 }
 
-function markChildProfileDirty() {
+function markChildProfileIdentityDirty() {
+  if (
+    !clientState.childProfileIdentityEditing ||
+    !clientState.authenticated ||
+    clientState.childProfileLoadState !== 'ready' ||
+    clientState.childProfileBusy
+  ) {
+    return;
+  }
+  clientState.childProfileIdentityDirty = true;
+  syncChildProfileDirtyState();
+  setText(
+    elements.childProfileFormStatus,
+    '基础资料有尚未保存的修改；阶段记录不会随本次提交改变。',
+  );
+  updateChildProfileControlAvailability();
+}
+
+function markChildProfileObservationDirty() {
   updateChildProfileRoutineCount();
   if (
     !clientState.authenticated ||
@@ -1745,10 +2046,13 @@ function markChildProfileDirty() {
   ) {
     return;
   }
-  clientState.childProfileDirty = true;
+  clientState.childProfileObservationDirty = true;
+  syncChildProfileDirtyState();
   setText(
     elements.childProfileFormStatus,
-    '表单有尚未保存的修改；只有保存后的草稿才能由妻子确认。',
+    currentChildProfileSource() === null
+      ? '初始资料有尚未保存的修改；首次建档会一并保存基础资料和第一条阶段记录。'
+      : '阶段记录有尚未保存的修改；昵称和出生日期不会随本次提交改变。',
   );
   updateChildProfileControlAvailability();
 }
@@ -1787,6 +2091,431 @@ function selectChildProfileTab(tabName, focusTab = false) {
           : elements.childProfileTabBasic;
     target.focus();
   }
+}
+
+function documentIntakeResultFromPayload(value) {
+  if (
+    !isRecord(value) ||
+    value.intakeVersion !== 'local-document-intake-v1' ||
+    value.registryVersion !== 'local-business-schema-registry-v1' ||
+    !Array.isArray(value.stages) ||
+    value.stages.join(',') !== 'extract,classify,map,evidence,review,persist' ||
+    !isRecord(value.documentParsing) ||
+    !DOCUMENT_PARSER_IDS.has(value.documentParsing.selectedParser) ||
+    !DOCUMENT_PARSER_IDS.has(value.documentParsing.appliedParser) ||
+    !['applied', 'fallback'].includes(value.documentParsing.status) ||
+    !isRecord(value.routing) ||
+    !DOCUMENT_INTAKE_TYPES.has(value.routing.documentType) ||
+    !DOCUMENT_INTAKE_ROUTE_SOURCES.has(value.routing.source) ||
+    typeof value.routing.confidence !== 'number' ||
+    !Number.isFinite(value.routing.confidence) ||
+    value.routing.confidence < 0 ||
+    value.routing.confidence > 100 ||
+    typeof value.routing.targetAvailable !== 'boolean' ||
+    !isRecord(value.model) ||
+    !ASQ_SEMANTIC_MODEL_STATUSES.has(value.model.status) ||
+    !Number.isSafeInteger(value.recognizedLineCount) ||
+    value.recognizedLineCount < 0 ||
+    !Number.isSafeInteger(value.candidateCount) ||
+    value.candidateCount < 0 ||
+    value.candidateCount > 12 ||
+    !Array.isArray(value.fields) ||
+    !Array.isArray(value.uncertainFields) ||
+    !Array.isArray(value.missingFields)
+  ) {
+    return undefined;
+  }
+  const expectedPaths =
+    value.routing.documentType === 'asq3_report'
+      ? [...ASQ_OCR_FIELD_NAMES]
+      : value.routing.documentType === 'child_health_exam'
+        ? [...HEALTH_EXAM_FIELD_PATHS]
+        : [];
+  if (
+    value.fields.length !== expectedPaths.length ||
+    value.routing.targetAvailable !== (value.routing.documentType !== 'unknown') ||
+    (value.routing.documentType === 'asq3_report' &&
+      (value.routing.schemaId !== 'asq3-report/v1' ||
+        value.routing.storageTarget !== 'asq3_report_draft')) ||
+    (value.routing.documentType === 'child_health_exam' &&
+      (value.routing.schemaId !== 'child-health-exam/v1' ||
+        value.routing.storageTarget !== 'child_health_exam_draft')) ||
+    (value.routing.documentType === 'unknown' &&
+      (value.routing.schemaId !== null || value.routing.storageTarget !== null))
+  ) {
+    return undefined;
+  }
+  const fields = [];
+  const paths = new Set();
+  for (const field of value.fields) {
+    if (
+      !isRecord(field) ||
+      !expectedPaths.includes(field.path) ||
+      paths.has(field.path) ||
+      typeof field.label !== 'string' ||
+      !DOCUMENT_INTAKE_FIELD_STATUSES.has(field.status) ||
+      !DOCUMENT_INTAKE_FIELD_SOURCES.has(field.source) ||
+      (field.value !== null &&
+        typeof field.value !== 'string' &&
+        (typeof field.value !== 'number' || !Number.isFinite(field.value))) ||
+      (field.confidence !== null &&
+        (typeof field.confidence !== 'number' ||
+          !Number.isFinite(field.confidence) ||
+          field.confidence < 0 ||
+          field.confidence > 100)) ||
+      !Array.isArray(field.evidence) ||
+      field.evidence.length > 3
+    ) {
+      return undefined;
+    }
+    const evidence = [];
+    for (const item of field.evidence) {
+      if (
+        !isRecord(item) ||
+        typeof item.id !== 'string' ||
+        !/^[LH][0-9]{4}$/u.test(item.id) ||
+        typeof item.text !== 'string' ||
+        item.text.length < 1 ||
+        item.text.length > 1_000 ||
+        (item.page !== null && (!Number.isSafeInteger(item.page) || item.page < 1)) ||
+        (item.confidence !== null &&
+          (typeof item.confidence !== 'number' ||
+            !Number.isFinite(item.confidence) ||
+            item.confidence < 0 ||
+            item.confidence > 100))
+      ) {
+        return undefined;
+      }
+      evidence.push(Object.freeze({ ...item }));
+    }
+    paths.add(field.path);
+    fields.push(Object.freeze({ ...field, evidence: Object.freeze(evidence) }));
+  }
+  return Object.freeze({
+    provider: value.provider,
+    documentParsing: Object.freeze({ ...value.documentParsing }),
+    routing: Object.freeze({ ...value.routing }),
+    model: Object.freeze({ ...value.model }),
+    recognizedLineCount: value.recognizedLineCount,
+    candidateCount: value.candidateCount,
+    uncertainFields: Object.freeze([...value.uncertainFields]),
+    missingFields: Object.freeze([...value.missingFields]),
+    fields: Object.freeze(fields),
+  });
+}
+
+function clearDocumentIntake() {
+  clientState.documentIntakeAbortController?.abort();
+  clientState.documentIntakeAbortController = undefined;
+  clientState.documentIntakeBusy = false;
+  clientState.documentIntakeFile = undefined;
+  clientState.documentIntakeResult = undefined;
+  clientState.documentIntakeReviewStartedAt = undefined;
+  elements.documentIntakeFile.value = '';
+  elements.documentIntakeTarget.value = 'auto';
+  elements.documentIntakeResult.hidden = true;
+  elements.documentIntakeFields.replaceChildren();
+  elements.documentIntake.setAttribute('aria-busy', 'false');
+  setText(elements.documentIntakeRoute, '尚未识别');
+  setText(
+    elements.documentIntakeStatus,
+    clientState.authenticated
+      ? '请选择一份资料；点击解析前不会读取或上传文件。'
+      : '登录后可使用当前已应用的资料解析方式。',
+  );
+  updateDocumentIntakeAvailability();
+}
+
+function updateDocumentIntakeAvailability() {
+  const parser = selectedDocumentParser();
+  const parserLabel = parser?.label ?? documentParserPresentations.local_pipeline.label;
+  setText(
+    elements.documentIntakeParser,
+    clientState.authenticated ? `当前：${parserLabel}` : '等待登录',
+  );
+  elements.documentIntakeParser.className = `connection-state${
+    clientState.authenticated && parser?.available !== false ? ' is-ready' : ''
+  }`;
+  const available =
+    clientState.authenticated && !clientState.documentIntakeBusy && !clientState.busy;
+  elements.documentIntakeFile.disabled = !available;
+  elements.documentIntakeTarget.disabled = !available;
+  elements.documentIntakeAnalyze.disabled =
+    !available ||
+    clientState.documentIntakeFile === undefined ||
+    !validAsqSourceFile(clientState.documentIntakeFile);
+  const routed = clientState.documentIntakeResult?.routing.documentType !== 'unknown';
+  elements.documentIntakeOpenTarget.disabled = !available || !routed;
+  elements.documentIntakeExportFeedback.disabled =
+    !available || clientState.documentIntakeResult === undefined;
+}
+
+function updateDocumentIntakeFile() {
+  clientState.documentIntakeAbortController?.abort();
+  clientState.documentIntakeResult = undefined;
+  clientState.documentIntakeReviewStartedAt = undefined;
+  elements.documentIntakeResult.hidden = true;
+  elements.documentIntakeFields.replaceChildren();
+  const file = elements.documentIntakeFile.files?.[0];
+  clientState.documentIntakeFile = file;
+  setText(
+    elements.documentIntakeStatus,
+    file === undefined
+      ? '请选择一份资料；点击解析前不会读取或上传文件。'
+      : validAsqSourceFile(file)
+        ? `已选择 ${file.name}；将使用当前资料解析方式，尚未开始解析。`
+        : '文件类型、名称或大小不符合要求，请选择不超过 8 MiB 的 PDF、JPG 或 PNG。',
+  );
+  updateDocumentIntakeAvailability();
+}
+
+function documentIntakeTypeLabel(documentType) {
+  if (documentType === 'asq3_report') return 'ASQ-3 评测报告';
+  if (documentType === 'child_health_exam') return '儿童健康体检报告';
+  return '未能确定资料类型';
+}
+
+function renderDocumentIntakeResult(result) {
+  const parsing = asqDocumentParsingResultLabel(result.documentParsing);
+  setText(
+    elements.documentIntakeRoute,
+    `${documentIntakeTypeLabel(result.routing.documentType)} · ${result.routing.confidence}% · ${parsing}`,
+  );
+  const rows = result.fields.map((field) => {
+    const row = createElement('li', 'document-intake__field');
+    row.dataset.intakeField = field.path;
+    const heading = createElement('strong', undefined, field.label);
+    const value = createElement(
+      'span',
+      undefined,
+      field.value === null ? '未识别到候选值' : `建议：${String(field.value)}`,
+    );
+    const evidenceText =
+      field.evidence.length === 0
+        ? '没有可展示的直接文字证据'
+        : field.evidence
+            .map(
+              (item) => `${item.page === null ? '页码未知' : `第 ${item.page} 页`}：${item.text}`,
+            )
+            .join('；');
+    const evidence = createElement('small', undefined, evidenceText);
+    value.append(evidence);
+    const decision = createElement('select');
+    decision.dataset.intakeDecision = field.path;
+    decision.setAttribute('aria-label', `${field.label}处理方式`);
+    for (const [key, label] of [
+      ['accept', '接受建议'],
+      ['modify', '预填后修改'],
+      ['reject', '拒绝建议'],
+    ]) {
+      const option = createElement('option', undefined, label);
+      option.value = key;
+      decision.append(option);
+    }
+    decision.value = field.status === 'suggested' ? 'accept' : 'reject';
+    row.append(heading, value, decision);
+    return row;
+  });
+  elements.documentIntakeFields.replaceChildren(
+    ...(rows.length > 0
+      ? rows
+      : [
+          createElement(
+            'li',
+            'document-intake__field',
+            '当前无法自动确定资料类型。请在上方手工选择 ASQ-3 或儿童健康体检后重新解析。',
+          ),
+        ]),
+  );
+  elements.documentIntakeResult.hidden = false;
+  updateDocumentIntakeAvailability();
+}
+
+async function handleDocumentIntakeAnalyze() {
+  if (!clientState.authenticated || clientState.documentIntakeBusy) return;
+  const file = clientState.documentIntakeFile;
+  const targetDocumentType = elements.documentIntakeTarget.value;
+  const parser = selectedDocumentParser();
+  if (
+    file === undefined ||
+    !validAsqSourceFile(file) ||
+    !DOCUMENT_INTAKE_TARGETS.has(targetDocumentType) ||
+    parser === undefined ||
+    !DOCUMENT_PARSER_IDS.has(parser.id)
+  ) {
+    setText(elements.documentIntakeStatus, '请选择有效资料，并等待当前解析方式载入。');
+    return;
+  }
+  const cloudDisclosureConsent =
+    parser.id !== 'qwen_ocr' ||
+    globalThis.confirm('这一次会把完整报告原件发送给已配置的 Qwen3.5-OCR。是否继续？');
+  if (!cloudDisclosureConsent) {
+    setText(elements.documentIntakeStatus, '已取消：报告原件没有发送给云端。');
+    return;
+  }
+  const semanticAnalysisConsent =
+    clientState.selectedProviderId !== null &&
+    globalThis.confirm('是否允许当前所选模型读取本次解析出的文字，用于资料分类和近义字段匹配？');
+  const controller = new globalThis.AbortController();
+  clientState.documentIntakeAbortController?.abort();
+  clientState.documentIntakeAbortController = controller;
+  clientState.documentIntakeBusy = true;
+  elements.documentIntake.setAttribute('aria-busy', 'true');
+  setText(elements.documentIntakeStatus, '正在解析一次原件并匹配已注册的业务 Schema…');
+  updateDocumentIntakeAvailability();
+  let dataBase64 = '';
+  try {
+    dataBase64 = await asqFileToBase64(file);
+    const payload = await requestJson('/pilot/v1/documents/intake-preview', {
+      method: 'POST',
+      headers: postHeaders(clientState.csrfToken),
+      body: JSON.stringify({
+        parser: parser.id,
+        targetDocumentType,
+        source: {
+          fileName: file.name,
+          mimeType: normalizedAsqSourceMimeType(file),
+          dataBase64,
+        },
+        cloudDisclosureConsent,
+        semanticAnalysisConsent,
+      }),
+      timeoutMs: OCR_REQUEST_TIMEOUT_MS,
+      signal: controller.signal,
+    });
+    if (file !== clientState.documentIntakeFile || controller.signal.aborted) return;
+    const result = documentIntakeResultFromPayload(payload);
+    if (result === undefined || result.documentParsing.selectedParser !== parser.id) {
+      throw new AlphaRequestError(500, 'invalid_response', '统一资料导入响应缺少必要字段。');
+    }
+    clientState.documentIntakeResult = result;
+    clientState.documentIntakeReviewStartedAt = new Date().toISOString();
+    renderDocumentIntakeResult(result);
+    setText(
+      elements.documentIntakeStatus,
+      result.routing.documentType === 'unknown'
+        ? `已识别 ${result.recognizedLineCount} 行文字，但无法确定资料类型；请选择目标类型后重新解析。`
+        : `已路由到${documentIntakeTypeLabel(result.routing.documentType)}，得到 ${result.candidateCount} 个字段候选；尚未保存。`,
+    );
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    const normalizedError = normalizeError(error);
+    if (normalizedError.status === 401) {
+      clearSession(true);
+      return;
+    }
+    setText(elements.documentIntakeStatus, normalizedError.publicMessage);
+    showToast(normalizedError.publicMessage, true);
+  } finally {
+    dataBase64 = '';
+    if (clientState.documentIntakeAbortController === controller) {
+      clientState.documentIntakeAbortController = undefined;
+      clientState.documentIntakeBusy = false;
+      elements.documentIntake.setAttribute('aria-busy', 'false');
+      updateDocumentIntakeAvailability();
+    }
+  }
+}
+
+function documentIntakeDecision(path) {
+  return [...elements.documentIntakeFields.querySelectorAll('[data-intake-decision]')].find(
+    (control) => control.dataset.intakeDecision === path,
+  )?.value;
+}
+
+function documentIntakeControl(documentType, path) {
+  return documentType === 'asq3_report' ? asqOcrControl(path) : healthExamControls[path];
+}
+
+function openDocumentIntakeTarget() {
+  const result = clientState.documentIntakeResult;
+  const file = clientState.documentIntakeFile;
+  if (result === undefined || file === undefined || result.routing.documentType === 'unknown')
+    return;
+  const documentType = result.routing.documentType;
+  let applied = 0;
+  if (documentType === 'asq3_report') {
+    clientState.asqFormSourceFile = file;
+    setText(elements.asqSelectedFile, `统一导入原件：${file.name}`);
+    showAsqSourcePreview(file, file.name);
+  } else {
+    clientState.healthExamSourceFile = file;
+    setText(elements.healthExamSelectedFile, `统一导入原件：${file.name}`);
+    showHealthExamPreview(file);
+  }
+  for (const field of result.fields) {
+    const decision = documentIntakeDecision(field.path);
+    const control = documentIntakeControl(documentType, field.path);
+    if (
+      decision === 'reject' ||
+      control === undefined ||
+      control.value !== '' ||
+      field.status !== 'suggested' ||
+      field.value === null ||
+      ['conflict', 'semantic_rejected', 'none'].includes(field.source)
+    ) {
+      continue;
+    }
+    control.value = String(field.value);
+    control.classList.add('is-ocr-suggested');
+    control.setAttribute('data-ocr-suggestion', 'true');
+    applied += 1;
+  }
+  selectChildProfileTab(documentType === 'asq3_report' ? 'asq' : 'health');
+  const targetForm =
+    documentType === 'asq3_report' ? elements.asqReportForm : elements.healthExamForm;
+  targetForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  setText(
+    documentType === 'asq3_report' ? elements.asqFormStatus : elements.healthExamFormStatus,
+    `统一资料导入已预填 ${applied} 项；请对照原件逐项核对，勾选确认后再保存草稿。`,
+  );
+  updateAsqControlAvailability();
+  updateHealthExamControlAvailability();
+}
+
+function exportDocumentIntakeFeedback() {
+  const result = clientState.documentIntakeResult;
+  if (result === undefined) return;
+  const feedback = {
+    format: 'local-document-intake-feedback/v1',
+    intakeVersion: 'local-document-intake-v1',
+    reviewedAt: new Date().toISOString(),
+    reviewStartedAt: clientState.documentIntakeReviewStartedAt ?? null,
+    documentType: result.routing.documentType,
+    schemaId: result.routing.schemaId,
+    parser: result.documentParsing.appliedParser,
+    fields: result.fields.map((field) => {
+      const selectedDecision = documentIntakeDecision(field.path) ?? 'reject';
+      const control = documentIntakeControl(result.routing.documentType, field.path);
+      const finalValue = control?.value ?? '';
+      const decision =
+        selectedDecision === 'reject'
+          ? 'reject'
+          : finalValue.length > 0 && finalValue !== String(field.value ?? '')
+            ? 'modify'
+            : selectedDecision;
+      return {
+        path: field.path,
+        source: field.source,
+        suggestedValue: field.value,
+        finalValue: finalValue.length === 0 ? null : finalValue,
+        decision,
+        evidence: field.evidence.map(({ text, page }) => ({ text, page })),
+      };
+    }),
+  };
+  const blob = new globalThis.Blob([JSON.stringify(feedback, null, 2)], {
+    type: 'application/json',
+  });
+  const url = globalThis.URL.createObjectURL(blob);
+  const link = createElement('a');
+  link.href = url;
+  link.download = `document-intake-feedback-${Date.now()}.json`;
+  documentRef.body.append(link);
+  link.click();
+  link.remove();
+  globalThis.URL.revokeObjectURL(url);
+  showToast('字段接受、修改和拒绝反馈已导出为 JSON；原件本身不包含在文件中。');
 }
 
 function handleChildProfileTabKeydown(event) {
@@ -6047,6 +6776,7 @@ function updateProviderControlAvailability() {
     chosenParser === undefined ||
     !chosenParser.available ||
     chosenParser.id === clientState.selectedDocumentParserId;
+  updateDocumentIntakeAvailability();
 }
 
 function setProviderControlsBusy(busy, activeButton, busyLabel) {
@@ -7066,6 +7796,7 @@ function activateSession(session, source) {
   clearChildProfile();
   clearAsqReports();
   clearHealthExam();
+  clearDocumentIntake();
 
   elements.loginMethods.hidden = true;
   elements.identitySummary.hidden = false;
@@ -7119,6 +7850,7 @@ function clearSession(showExpired) {
   clearChildProfile();
   clearAsqReports();
   clearHealthExam();
+  clearDocumentIntake();
   elements.loginMethods.hidden = false;
   elements.identitySummary.hidden = true;
   elements.logoutButton.hidden = true;
@@ -7386,6 +8118,19 @@ function validAsq3ReportContext(value) {
   return Object.freeze({ ...reference, disclosure: value.disclosure });
 }
 
+function validHealthExamContext(value) {
+  if (value === null) return null;
+  const reference = validAsq3ReportReference(value);
+  if (
+    reference === undefined ||
+    !isRecord(value) ||
+    !['disclosed', 'not_disclosed'].includes(value.disclosure)
+  ) {
+    return undefined;
+  }
+  return Object.freeze({ ...reference, disclosure: value.disclosure });
+}
+
 function validTurnPayload(payload, expectedConversationId) {
   if (!isRecord(payload)) return undefined;
   const conversationId = validConversationIdentifier(payload.conversationId);
@@ -7398,6 +8143,8 @@ function validTurnPayload(payload, expectedConversationId) {
   const childProfileVersionUsed = payload.childProfileVersionUsed ?? null;
   const hasAsq3ReportContext = Object.hasOwn(payload, 'asq3ReportContext');
   const asq3ReportContext = validAsq3ReportContext(payload.asq3ReportContext);
+  const hasHealthExamContext = Object.hasOwn(payload, 'healthExamContext');
+  const healthExamContext = validHealthExamContext(payload.healthExamContext);
   if (
     conversationId === undefined ||
     (expectedConversationId !== undefined && conversationId !== expectedConversationId) ||
@@ -7409,6 +8156,8 @@ function validTurnPayload(payload, expectedConversationId) {
     typeof replayed !== 'boolean' ||
     !hasAsq3ReportContext ||
     asq3ReportContext === undefined ||
+    !hasHealthExamContext ||
+    healthExamContext === undefined ||
     (childProfileVersionUsed !== null &&
       (!Number.isSafeInteger(childProfileVersionUsed) || childProfileVersionUsed < 1))
   ) {
@@ -7439,6 +8188,7 @@ function validTurnPayload(payload, expectedConversationId) {
     feedbackReason: feedback.feedbackReason,
     childProfileVersionUsed,
     asq3ReportContext,
+    healthExamContext,
     ...(providerFailureCode === undefined ? {} : { providerFailureCode }),
   });
 }
@@ -8128,13 +8878,27 @@ function createAsq3DisclosureBadge(context) {
   return badge;
 }
 
+function createHealthExamDisclosureBadge(context) {
+  if (context === null) return undefined;
+  const disclosed = context.disclosure === 'disclosed';
+  const badge = createElement(
+    'span',
+    `health-disclosure-badge${disclosed ? '' : ' is-not-disclosed'}`,
+    `体检 v${context.version} ${disclosed ? '已带入生成请求' : '未带入生成请求'}`,
+  );
+  badge.title = disclosed
+    ? '本轮已将该版已确认体检的日期、月龄和有限测量值交给当前生成适配器；不包含原件、OCR 文本或医生结论。'
+    : '本轮由本地逻辑完成，未把该版体检数据带入生成请求。';
+  return badge;
+}
+
 function markMessagePending(article) {
   article.classList.remove('is-error');
   article.classList.add('is-pending');
   const bubble = article.querySelector('.message__bubble');
   if (bubble !== null) setText(bubble, '正在重试原请求…');
   for (const badge of article.querySelectorAll(
-    '.reply-source, .message-binding, .profile-usage-badge, .asq-disclosure-badge',
+    '.reply-source, .message-binding, .profile-usage-badge, .asq-disclosure-badge, .health-disclosure-badge',
   ))
     badge.remove();
   article.querySelector('.message-feedback')?.remove();
@@ -8166,7 +8930,7 @@ function completeAssistantMessage(article, turn, reply, conversation) {
   const meta = article.querySelector('.message__meta');
   if (meta !== null) {
     for (const badge of meta.querySelectorAll(
-      '.reply-source, .message-binding, .profile-usage-badge, .asq-disclosure-badge',
+      '.reply-source, .message-binding, .profile-usage-badge, .asq-disclosure-badge, .health-disclosure-badge',
     ))
       badge.remove();
     const badges = [
@@ -8176,6 +8940,8 @@ function completeAssistantMessage(article, turn, reply, conversation) {
     ];
     const asq3DisclosureBadge = createAsq3DisclosureBadge(turn.asq3ReportContext);
     if (asq3DisclosureBadge !== undefined) badges.push(asq3DisclosureBadge);
+    const healthExamDisclosureBadge = createHealthExamDisclosureBadge(turn.healthExamContext);
+    if (healthExamDisclosureBadge !== undefined) badges.push(healthExamDisclosureBadge);
     meta.append(...badges);
     if (turn.replayed) meta.append(createReplayBadge());
   }
@@ -8772,6 +9538,15 @@ elements.childProfileTabHealth.addEventListener('click', () => selectChildProfil
 elements.childProfileTabBasic.addEventListener('keydown', handleChildProfileTabKeydown);
 elements.childProfileTabAsq.addEventListener('keydown', handleChildProfileTabKeydown);
 elements.childProfileTabHealth.addEventListener('keydown', handleChildProfileTabKeydown);
+elements.documentIntakeFile.addEventListener('change', updateDocumentIntakeFile);
+elements.documentIntakeTarget.addEventListener('change', () => {
+  clientState.documentIntakeResult = undefined;
+  elements.documentIntakeResult.hidden = true;
+  updateDocumentIntakeAvailability();
+});
+elements.documentIntakeAnalyze.addEventListener('click', () => void handleDocumentIntakeAnalyze());
+elements.documentIntakeOpenTarget.addEventListener('click', openDocumentIntakeTarget);
+elements.documentIntakeExportFeedback.addEventListener('click', exportDocumentIntakeFeedback);
 elements.childProfileForm.addEventListener('submit', handleChildProfileSave);
 elements.childProfileConfirmButton.addEventListener(
   'click',
@@ -8780,15 +9555,33 @@ elements.childProfileConfirmButton.addEventListener(
 elements.childProfileDiscardButton.addEventListener('click', handleChildProfileDiscard);
 elements.childProfileDeactivateButton.addEventListener('click', handleChildProfileDeactivate);
 elements.childProfileTestButton.addEventListener('click', testConfirmedChildProfile);
+elements.childProfileNewStageButton.addEventListener('click', startNewChildProfileStage);
+elements.childProfileEditIdentityButton.addEventListener('click', beginChildProfileIdentityEdit);
+elements.childProfileSaveIdentityButton.addEventListener(
+  'click',
+  () => void handleChildProfileIdentitySave(),
+);
+elements.childProfileCancelIdentityButton.addEventListener('click', cancelChildProfileIdentityEdit);
 elements.childProfileReloadButton.addEventListener('click', () => void loadChildProfile(true));
+for (const control of [elements.childProfileNickname, elements.childProfileBirthDate]) {
+  control.addEventListener('input', () => {
+    if (currentChildProfileSource() === null) {
+      markChildProfileObservationDirty();
+    } else {
+      markChildProfileIdentityDirty();
+    }
+  });
+}
 for (const control of [
-  elements.childProfileNickname,
-  elements.childProfileBirthDate,
+  elements.childProfileObservedAt,
   elements.childProfileInterests,
   elements.childProfileRoutineNotes,
 ]) {
-  control.addEventListener('input', markChildProfileDirty);
+  control.addEventListener('input', markChildProfileObservationDirty);
 }
+elements.childProfileBirthDate.addEventListener('input', () => {
+  elements.childProfileObservedAt.min = elements.childProfileBirthDate.value;
+});
 elements.asqReportForm.addEventListener('submit', handleAsqSave);
 elements.asqSourceFile.addEventListener('change', updateAsqSelectedFile);
 elements.asqOcrButton.addEventListener('click', () => void handleAsqOcr());
@@ -8848,6 +9641,7 @@ elements.documentParserSaveButton.addEventListener(
 elements.refreshProvidersButton.addEventListener('click', () => void loadProviderSettings(true));
 globalThis.addEventListener('pagehide', clearAsqTransientBrowserState);
 globalThis.addEventListener('pagehide', clearHealthExamTransientBrowserState);
+globalThis.addEventListener('pagehide', clearDocumentIntake);
 
 clientState.storageAvailable = storageIsAvailable();
 elements.childProfileBirthDate.max = currentUtcDateString();

@@ -80,6 +80,11 @@ test('web assets expose the server-restored private conversation workspace', asy
     'child-profile-deactivate-button',
     'child-profile-test-button',
     'child-profile-history-list',
+    'child-profile-observed-at',
+    'child-profile-new-stage-button',
+    'child-profile-edit-identity-button',
+    'child-profile-save-identity-button',
+    'child-profile-cancel-identity-button',
   ]) {
     assert.match(html, new RegExp(`id="${id}"`, 'u'));
   }
@@ -141,6 +146,13 @@ test('web assets expose the server-restored private conversation workspace', asy
   assert.match(script, /已有对话正文是独立上下文/u);
   assert.match(script, /根据宝宝现在的年龄和兴趣，推荐一个十分钟亲子活动。/u);
   assert.match(script, /childProfileDifferenceSummary/u);
+  assert.match(script, /function childAgeMonthsAt\(birthDate, observedAt\)/u);
+  assert.match(script, /function startNewChildProfileStage\(\)/u);
+  assert.match(script, /\/pilot\/v1\/child-profile\/identity-draft/u);
+  assert.match(script, /\/pilot\/v1\/child-profile\/observation-draft/u);
+  assert.match(script, /function beginChildProfileIdentityEdit\(\)/u);
+  assert.match(script, /right\.profile\.observedAt\.localeCompare\(left\.profile\.observedAt\)/u);
+  assert.match(html, /兴趣与作息时间线/u);
   assert.match(script, /clientState\.childProfileRequestGeneration/u);
   assert.doesNotMatch(html, /id="clear-view-button"/u);
   assert.doesNotMatch(script, /localStorage/u);
@@ -182,6 +194,7 @@ test('runtime environment enables browser provider setup and removes injected cr
   assert.equal(environment.PORT, '3444');
   assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA, 'true');
   assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN, 'true');
+  assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED, 'true');
   assert.equal(environment.PA_LOCAL_DEMO, 'false');
   assert.equal(environment.PA_LOCAL_DURABLE, 'false');
   assert.equal(environment.GENERATION_PROVIDER, 'local_admin');
@@ -243,6 +256,22 @@ test('runtime environment admits only an explicitly selected and approved cloud 
   assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER, undefined);
 });
 
+test('runtime environment enables local health answers by default and accepts an explicit off switch', () => {
+  const enabled = buildLocalRealTextAlphaRuntimeEnvironment(
+    operatorEnvironment(),
+    DATABASE_URL,
+    VERSIONS,
+  );
+  const disabled = buildLocalRealTextAlphaRuntimeEnvironment(
+    operatorEnvironment({ PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: 'false' }),
+    DATABASE_URL,
+    VERSIONS,
+  );
+
+  assert.equal(enabled.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED, 'true');
+  assert.equal(disabled.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED, 'false');
+});
+
 test('runtime environment requires only the private bundle path and pinned tools', () => {
   const cases = [
     {
@@ -259,6 +288,11 @@ test('runtime environment requires only the private bundle path and pinned tools
       override: { PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER: 'automatic' },
       versions: VERSIONS,
       code: 'ALPHA_OCR_PROVIDER_INVALID',
+    },
+    {
+      override: { PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: 'automatic' },
+      versions: VERSIONS,
+      code: 'ALPHA_HEALTH_ANSWERS_INVALID',
     },
   ];
 
@@ -313,6 +347,7 @@ test('doctor validates secret custody, configuration, database and port without 
   assert.deepEqual(calls, ['versions', 'load-secrets', 'configuration', 'database', 'port']);
   assert.match(output.value(), /productionReady=false/u);
   assert.match(output.value(), /OCR 使用本机 macOS Vision/u);
+  assert.match(output.value(), /实验性普通健康回答已开启/u);
   for (const secret of [OPENAI_KEY, DATABASE_URL, 'runtime-password', SECRET_ROOT]) {
     assert.doesNotMatch(output.value(), new RegExp(escapeRegExp(secret), 'u'));
   }

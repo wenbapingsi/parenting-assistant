@@ -49,6 +49,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('id="quick-login-panel"');
     expect(html).toContain('id="quick-login-husband"');
     expect(html).toContain('id="quick-login-wife"');
+    expect(html).toContain('id="health-answer-state"');
     expect(html).toContain('<details class="proof-login-details" id="proof-login-details" open>');
     expect(html).toContain('高级：使用一次性成员 proof');
     expect(html).toContain('任何能访问本机服务的进程都可能选择丈夫管理员或妻子身份');
@@ -58,7 +59,8 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain("handleQuickLogin('husband')");
     expect(script).toContain("handleQuickLogin('wife')");
     expect(script).toContain('elements.proofLoginDetails.open = !quickLoginEnabled');
-    expect(script).toContain('applyLoginOptions(false)');
+    expect(script).toContain('applyLoginOptions(false, false)');
+    expect(script).toContain("'实验性健康回答：已开启'");
     expect(script).toContain('elements.quickLoginHusband.disabled = quickLoginDisabled');
     expect(script).toContain('elements.quickLoginWife.disabled = quickLoginDisabled');
     expect(script).toContain('body: JSON.stringify({ proof })');
@@ -95,6 +97,10 @@ describe('local real-text Alpha browser assets', () => {
       'child-profile-form',
       'child-profile-nickname',
       'child-profile-birth-date',
+      'child-profile-edit-identity-button',
+      'child-profile-save-identity-button',
+      'child-profile-cancel-identity-button',
+      'child-profile-observed-at',
       'child-profile-interests',
       'child-profile-routine-notes',
       'child-profile-save-button',
@@ -112,20 +118,26 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('aria-describedby="child-profile-nickname-help"');
     expect(html).toContain('aria-describedby="child-profile-interests-help"');
     expect(html).toContain('aria-describedby="child-profile-routine-count"');
-    expect(html.match(/type="file"/gu)).toHaveLength(3);
+    expect(html.match(/type="file"/gu)).toHaveLength(4);
 
     expect(script).toContain("requestJson('/pilot/v1/child-profile', { method: 'GET' })");
-    expect(script).toContain("requestJson('/pilot/v1/child-profile/draft'");
+    expect(script).toContain("? '/pilot/v1/child-profile/draft'");
+    expect(script).toContain("requestJson('/pilot/v1/child-profile/identity-draft'");
+    expect(script).toContain("'/pilot/v1/child-profile/observation-draft'");
     expect(script).toContain("requestJson('/pilot/v1/child-profile/confirm'");
     expect(script).toContain("method: 'PUT'");
     expect(script).toContain("method: 'POST'");
     expect(script).toContain('expectedVersion: clientState.childProfileVersion');
-    expect(script).toContain('profile: formValue.profile');
+    expect(script).toContain('identity: formValue.identity');
+    expect(script).toContain('observation: formValue.observation');
+    expect(script).toContain('profile: initialProfile');
     expect(script).toContain('state.canConfirm');
     expect(script).toContain('value.status !== expectedStatus');
     expect(script).toContain("expectedStatus === 'draft' && confirmedAt !== null");
     expect(script).toContain('state.draft?.profile ?? state.confirmed?.profile');
     expect(script).toContain('clientState.childProfileDirty');
+    expect(script).toContain('clientState.childProfileIdentityEditing');
+    expect(script).toContain('昵称和出生日期不会随本次提交改变');
     expect(script).toContain('当前输入仍保留在表单中');
     expect(script).toContain('function utf8ByteLength(value)');
     expect(script).toContain('CHILD_PROFILE_NICKNAME_MAX_BYTES');
@@ -137,6 +149,38 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).not.toMatch(
       /(?:localStorage|sessionStorage)[\s\S]{0,120}childProfile|childProfile[\s\S]{0,120}(?:localStorage|sessionStorage)/u,
     );
+  });
+
+  it('offers one evidence-first document intake that routes to ASQ or health review forms', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+    for (const id of [
+      'document-intake',
+      'document-intake-file',
+      'document-intake-target',
+      'document-intake-analyze',
+      'document-intake-result',
+      'document-intake-route',
+      'document-intake-fields',
+      'document-intake-open-target',
+      'document-intake-export-feedback',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('上传一次，自动识别资料类型并路由');
+    expect(script).toContain("'/pilot/v1/documents/intake-preview'");
+    expect(script).toContain("format: 'local-document-intake-feedback/v1'");
+    expect(html).toContain('<option value="auto">自动识别</option>');
+    expect(script).toContain('targetDocumentType,');
+    expect(script).toContain('openDocumentIntakeTarget');
+    expect(script).toContain('exportDocumentIntakeFeedback');
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,120}documentIntake|documentIntake[\s\S]{0,120}(?:localStorage|sessionStorage)/u,
+    );
+    expect(styles).toContain('.document-intake__field');
   });
 
   it('supports reviewed ASQ-3 reports, transient OCR suggestions and a longitudinal matrix', async () => {
@@ -501,7 +545,7 @@ describe('local real-text Alpha browser assets', () => {
       expect(html).toContain(`id="${id}"`);
     }
     expect(html).toContain('child-health-exam/v1');
-    expect(html).toContain('妻子确认的最新一份记录会向后续问答提供最小测量上下文');
+    expect(html).toContain('已确认记录仅在未来明确启用的健康问答中按意图提供最小测量上下文');
     expect(html).toContain('id="health-exam-save-button"');
     expect(html).toContain('id="health-exam-report-list"');
     expect(script).toContain("requestJson('/pilot/v1/health-exams'");
@@ -663,6 +707,15 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('clientState.newConversationAsq3Report = null');
     expect(styles).toContain('.conversation-asq-binding');
     expect(styles).toContain('.asq-disclosure-badge.is-not-disclosed');
+    expect(script).toContain('function validHealthExamContext(value)');
+    expect(script).toContain('createHealthExamDisclosureBadge(turn.healthExamContext)');
+    expect(script).toContain(
+      "体检 v${context.version} ${disclosed ? '已带入生成请求' : '未带入生成请求'}",
+    );
+    expect(styles).toContain('.health-disclosure-badge.is-not-disclosed');
+    expect(html).toContain('本地健康回答试验默认开启，实际状态以页面顶部为准');
+    expect(html).not.toContain('当前健康回答仍关闭，不会发送给模型');
+    expect(html).toContain('普通问答不会读取');
 
     const turnHandler = script.slice(
       script.indexOf('async function handleTurn'),

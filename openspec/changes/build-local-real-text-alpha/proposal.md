@@ -20,8 +20,8 @@ long as the product keeps provider disclosure explicit and production readiness 
 - Send only the current request plus a small same-member context projection. Exclude spouse-private
   text, unrestricted history, raw database rows, credentials, tools, web access, streaming, and
   fallback providers.
-- Keep ordinary health answers disabled and apply local input safety, strict output parsing, and
-  post-generation safety validation.
+- Add a local-Alpha-only experimental ordinary-health-answer switch, while retaining local input
+  safety, strict output parsing, post-generation validation, and fixed high-risk escalation.
 - Store member-private turns with field protection and FORCE-RLS isolation for a short approved
   period no longer than seven days. Default to no family-data backup and disclose that local data may
   be lost.
@@ -33,7 +33,7 @@ long as the product keeps provider disclosure explicit and production readiness 
   encrypted-storage check, retention/no-backup choice, and deletion drill. It is an operator checklist
   for this local Alpha, not a signed release artifact or production approval.
 - Keep WeChat, outbound channels, proactive messages, voice/ASR, OCR, images/files, web retrieval,
-  executable Skills, queues/workers, object storage, multiple providers, ordinary health answers,
+  executable Skills, queues/workers, object storage, multiple/fallback providers,
   LAN/Internet exposure, and multi-household operation absent.
 
 ### Non-goals
@@ -45,8 +45,8 @@ long as the product keeps provider disclosure explicit and production readiness 
   on-call system.
 - No official WeChat, channel send, proactive reminder, family-shared timeline, child account,
   multimodal input, web retrieval, provider tools, dynamic Skill, or external action.
-- No ordinary medical or health answer. Urgent or health-related input receives only the fixed
-  safety response and escalation guidance.
+- No diagnosis, prescription, dosage recommendation, emergency substitution, or claim of medical
+  authority. The loopback Alpha may experimentally answer routine development/health questions.
 - No activation from this specification alone. Real family text remains prohibited until the small
   Alpha implementation and its local readiness checklist are complete.
 

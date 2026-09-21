@@ -26,6 +26,7 @@ import {
 import {
   createSafetyAuditRecord,
   evaluateSafety,
+  runSafetyPreCheck,
   validateGeneratedSafety,
   type SafetyAuditRecord,
   type SafetyEvaluationOptions,
@@ -34,6 +35,33 @@ import {
 
 import { classifyAgentIntents, primaryIntent, requiresModel } from './intents.js';
 import { renderAgentDecision } from './render.js';
+
+const LOCAL_ONLY_INTENTS = new Set<AgentIntent>([
+  'privacy_request',
+  'correction',
+  'document_submission',
+  'set_reminder',
+  'create_plan',
+  'record',
+]);
+
+/**
+ * A synchronous, storage-free guard used before the conversation layer reads
+ * a confirmed health exam. The orchestrator still performs the authoritative
+ * safety evaluation before any provider call.
+ */
+export function shouldLoadHealthExamContext(text: string, healthAnswersEnabled: boolean): boolean {
+  if (!healthAnswersEnabled) return false;
+  const intents = classifyAgentIntents(text);
+  if (
+    !intents.includes('health_description') ||
+    intents.some((intent) => LOCAL_ONLY_INTENTS.has(intent))
+  ) {
+    return false;
+  }
+  const safety = runSafetyPreCheck(text);
+  return safety.riskLevel === 'routine' && safety.prohibitedCapabilities.length === 0;
+}
 
 export type AgentAsq3ResultZone = 'on_schedule' | 'above_cutoff' | 'monitoring' | 'below_cutoff';
 
@@ -354,7 +382,10 @@ function deterministicProposalDecision(
   return undefined;
 }
 
-function minimalProviderContext(context: AgentContext): Readonly<Record<string, unknown>> {
+function minimalProviderContext(
+  context: AgentContext,
+  includeLatestConfirmedHealthExam: boolean,
+): Readonly<Record<string, unknown>> {
   return {
     confirmedChildFacts: context.confirmedChildFacts,
     recentSharedEvents: context.recentSharedEvents.slice(-5),
@@ -391,7 +422,7 @@ function minimalProviderContext(context: AgentContext): Readonly<Record<string, 
             },
           },
         }),
-    ...(context.latestConfirmedHealthExam === undefined
+    ...(!includeLatestConfirmedHealthExam || context.latestConfirmedHealthExam === undefined
       ? {}
       : {
           latestConfirmedHealthExam: {
@@ -406,7 +437,9 @@ function minimalProviderContext(context: AgentContext): Readonly<Record<string, 
 function providerInstructions(
   intent: AgentIntent,
   riskLevel: AgentDecision['riskLevel'],
+  hasTimedChildProfile: boolean,
   hasSelectedAsq3Report: boolean,
+  hasLatestConfirmedHealthExam: boolean,
 ): string {
   const outputShapeExample = JSON.stringify({
     schemaVersion: '1',
@@ -424,11 +457,25 @@ function providerInstructions(
     '你是私人家庭育儿助手。先给结论，再给简短解释、行动和观察点。',
     '不得诊断、开处方、调整处方或计算个性化药物剂量。',
     '只使用给定上下文；不得引用不在 allowedSourceIds 中的来源。',
+    ...(hasTimedChildProfile
+      ? [
+          'confirmedChildFacts 中的 interests 与 routineNotes 只代表 observationDate、observationAgeMonths 所标记阶段的已确认记录。',
+          '如果记录月龄明显早于当前 ageMonths，不得把当时的兴趣或作息表述成当前事实；应明确记录时间并提示家长补充近期情况。',
+        ]
+      : []),
     ...(hasSelectedAsq3Report
       ? [
           'selectedAsq3Report 是家长人工核对的单份 ASQ-3 筛查结果；ASQ-3 是筛查工具，不是诊断。',
           '只能使用 selectedAsq3Report 中给定的阶段、评测日期和五个领域的分数/分区；不得重算、改写或补全分区。',
           '当前只提供一份报告；不得推断跨阶段成长趋势，不得声称看到未提供的报告或原始文件。',
+        ]
+      : []),
+    ...(hasLatestConfirmedHealthExam
+      ? [
+          'latestConfirmedHealthExam 只包含家长已确认的最近一次体检测量；它不是诊断，也不包含医生结论。',
+          'latestConfirmedHealthExam 存在即表示系统有一份已确认的最近体检记录；用户询问上次或最近体检时，不得声称没有相关报告。',
+          '如果用户询问完整体检结论，明确说明当前只能看到给定的结构化测量，不得编造未提供的结论。',
+          '只能使用给定的体检日期、月龄和测量值；不得推断百分位、诊断、治疗方案或未提供的历史趋势。',
         ]
       : []),
     '不得提出原始数据库、任意网络、权限修改或消息发送行动。',
@@ -584,6 +631,9 @@ export async function orchestrateAssist(
   let decisionSource: OrchestratorResult['decisionSource'] = 'provider';
   let providerFailureCode: ProviderFallbackFailureCode | undefined;
   let providerMetadata: ProviderMetadata | undefined;
+  const includeLatestConfirmedHealthExam =
+    shouldLoadHealthExamContext(request.input.text, options.healthAnswersEnabled === true) &&
+    input.context.latestConfirmedHealthExam !== undefined;
   try {
     if (!options.generationProvider.approvedForSensitiveData) {
       throw new ProviderPolicyError(
@@ -596,15 +646,24 @@ export async function orchestrateAssist(
       systemInstructions: providerInstructions(
         intent,
         safetyEvaluation.riskLevel,
+        typeof input.context.confirmedChildFacts['observationDate'] === 'string',
         input.context.selectedAsq3Report !== undefined,
+        includeLatestConfirmedHealthExam,
       ),
       userInput: request.input.text,
-      context: minimalProviderContext(input.context),
+      context: minimalProviderContext(input.context, includeLatestConfirmedHealthExam),
       classification: 'family_sensitive',
       correlationId,
       schemaName: 'read_only_generation_output',
       schemaVersion: '1',
-      promptTemplateVersion: input.context.selectedAsq3Report === undefined ? '2' : '3',
+      promptTemplateVersion:
+        typeof input.context.confirmedChildFacts['observationDate'] === 'string'
+          ? '6'
+          : includeLatestConfirmedHealthExam
+            ? '5'
+            : input.context.selectedAsq3Report === undefined
+              ? '2'
+              : '3',
       timeoutMs: 8_000,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });

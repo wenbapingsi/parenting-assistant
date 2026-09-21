@@ -12,9 +12,12 @@
 选择。Web UI 会列出当前成员最近 20 个对话，并在刷新后恢复最新对话；每个新对话在首轮固定当时的
 provider/model，后续最多只把同一对话、同一绑定的 4 个既有 provider turn 作为上下文。两份单次
 proof 仍保留用于高级严格登录测试；快速模式不证明 proof 持有，只适用于受监督的可信单用户机器。
-最新切片还支持夫妻手工保存一个宝宝基本档案草稿，由妻子确认后把昵称、UTC 月龄、兴趣和作息备注
-用于后续新问题；出生日期和未确认草稿不会发送给模型。夫妻可放弃待确认草稿，妻子可停用当前资料；
-页面显示最近 10 个版本的确认和退役状态；更早版本仍加密保留到家庭整体清除。每条工作区回答还会
+最新切片还支持夫妻手工保存一个宝宝基本档案草稿，由妻子确认后把昵称、UTC 月龄、带阶段日期/月龄的
+兴趣和作息备注用于后续新问题；出生日期和未确认草稿不会发送给模型。首次建档后，昵称/出生日期默认
+只读并由独立“修改基础资料”入口维护，兴趣/作息阶段表单只能保存观察日期和阶段内容，两个严格 API
+合同都不能夹带修改另一组字段。夫妻可放弃待确认草稿，妻子可停用当前资料；页面把最近 10 个版本按
+观察日期显示为兴趣与作息时间线，并可保留基础资料新建当天阶段；
+更早版本仍加密保留到家庭整体清除。旧四字段加密资料会按原确认/更新时间兼容读取。每条工作区回答还会
 明确显示本次生成适配器输入是否记录了结构化宝宝资料版本，资料更新不会改写旧回答的来源。回复的
 原始来源与幂等重放状态分别展示，普通
 对话支持固定赞踩原因、撤回反馈和单对话活动数据库行删除；旧 turn 只会成为来源未知、可查看/删除但
@@ -41,17 +44,34 @@ Qwen 文档解析可接收不超过 7 MiB 的单张图片或不超过 8 MiB 的 
 出牙数、原报告结论和复查日期。字段别名、类型、单位与范围属于版本化 schema；当前所选模型只会在
 逐次同意后接收有界识别文字，帮助匹配未登记的近义名称。识别仍只预填空字段，不会自动保存；夫妻
 对照原件并勾选核对后，可把原件和结构化字段加密保存为草稿、继续修订或放弃，妻子可确认或停用。
-页面保留历史并按体检日期展示已确认测量值。每次新模型请求还会读取最近一份当前已确认记录，但只
-发送体检日期、月龄、身高、体重及可选头围/出牙数；原件、文件名、报告结论、复查日期、草稿和停用
-记录不会进入该上下文。当前已知阻断是“发育情况”等表达尚可能被关键词安全规则误分为非健康问题，
-同时体检最小投影还没有 turn 级版本徽标；修复前不得把这类模型解释当作健康建议或产品验收结果。
-基础资料文件、通用资料收件箱和批量上传仍未接入。可执行步骤见
+页面保留历史并按体检日期展示已确认测量值。阶段 B1 已把发育、生长测量和出牙解释纳入健康门控；
+阶段 B2 后续切片为 `alpha:web` 增加本地专用实验开关，默认开启普通发育/健康回答，可通过
+`PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED=false` 在启动时关闭。只有健康意图才读取最近一份
+当前已确认记录，并只发送体检日期、月龄、身高、体重及可选头围/出牙数；普通咨询不读取体检。使用的
+体检 ID/版本和是否进入生成路径保存在加密 turn envelope 中，WebUI 显示版本徽标；原件、文件名、报告
+结论、复查日期、草稿和停用记录仍不会进入对话上下文。急症、诊断、处方和剂量边界继续由本地 safety
+拦截。“上次体检”“最近一次健康检查”等历史问法也属于健康意图，会读取最新已确认体检；模型只会
+看到上述结构化测量，不能查看或复述原报告结论。这不是医疗服务或生产批准。
+
+MiniMax M3 当前聊天接口没有协议级 JSON Schema 保证。对话适配器仍先执行完整严格校验；仅当
+MiniMax 返回可由提示修复的 JSON/Schema 格式错误时，才在同一供应商、同一输入和同一总超时内自动
+补发一次格式修复请求。第二次仍不合格就保存固定本地回退，不接收宽松字段，也不会改投其他供应商。
+
+阶段 B2 新增宝宝资料区顶部的“导入资料”统一入口。用户选择一次 PDF/JPG/PNG 后，可复用当前
+`local_pipeline`、`docling_local` 或 `qwen_ocr` 解析方式；后端只提取一次原件，再用同一份瞬态证据
+同时运行 ASQ-3 与体检 Business Schema adapter，自动选择目标表单并显示逐字段原文/页码证据。自动
+分类为 `unknown` 时不写入，可手工指定目标 schema 重试。点击“打开目标表单并预填”只填空字段并
+保留原件预览，不勾选人工核对、不自动保存。用户还可逐字段标记接受、修改或拒绝，下载不含原件的
+版本化 JSON 反馈样本，用于后续优化 schema alias；反馈不自动上传或持久化。基础资料文件、更多资料
+schema、Word、批量上传和通用持久收件箱仍未接入。可执行步骤见
 [本地真实文字 Alpha 手册](docs/runbooks/local-real-text-alpha.md)；持久对话边界见
 [`add-local-alpha-conversation-workspace`](openspec/changes/add-local-alpha-conversation-workspace/)，完整范围与
 仍未实现的自动保留、同意撤回、家庭级 purge 和 readiness 任务见
 [`build-local-real-text-alpha`](openspec/changes/build-local-real-text-alpha/)，宝宝档案切片见
 [`add-local-child-profile-alpha`](openspec/changes/add-local-child-profile-alpha/)，资料生命周期与逐轮版本
 来源见 [`add-local-alpha-child-profile-lifecycle`](openspec/changes/add-local-alpha-child-profile-lifecycle/)。
+兴趣/作息的年龄时间线与模型时态边界见
+[`add-local-alpha-profile-timeline`](openspec/changes/add-local-alpha-profile-timeline/)。
 ASQ-3 草稿修订、预览、OCR 与单报告对话的边界见
 [`extend-local-alpha-asq3-guided-workflow`](openspec/changes/extend-local-alpha-asq3-guided-workflow/) 和
 [`local-alpha-ocr-selection`](docs/adr/local-alpha-ocr-selection.md)；OCR 后的资料分类、模糊字段匹配和
@@ -87,12 +107,15 @@ ASQ mapper，并可在逐次同意识别文字外发后由当前所选模型做�
 得到 1 页、3 个 element/文字 element、48 个字符和 0 个表格；未记录识别正文。该证据只证明最小 live
 互操作，不代表真实报告提取质量。Docling 只是 supervised local Alpha 的显式 OCR 例外，默认和生产
 composition 继续禁止。独立 `child-health-exam/v1` 已从临时预览扩展到人工核对后的加密草稿、妻子
-确认/停用、历史、测量比较和最近已确认记录的最小回答投影；OCR/模型本身仍无写权限，也未形成通用
-资料管线。基础与产品接线边界见
+确认/停用、历史、测量比较和最近已确认记录的最小回答投影；OCR/模型本身仍无写权限。阶段 B2 在两套
+既有生命周期之前增加了一次解析、自动分类、证据核对和反馈导出的统一入口，但仍不是可任意注册类型、
+自动入库或批量处理的通用资料管线。基础与产品接线边界见
 [`add-local-alpha-docling-raw-document`](openspec/changes/add-local-alpha-docling-raw-document/) 和
 [`enable-local-alpha-docling-document-flow`](openspec/changes/enable-local-alpha-docling-document-flow/)，
 [`add-local-alpha-health-exam-schema-preview`](openspec/changes/add-local-alpha-health-exam-schema-preview/)，
 [`add-local-alpha-health-exam-lifecycle`](openspec/changes/add-local-alpha-health-exam-lifecycle/)，
+阶段 B 的意图门控、上下文最小化、turn 来源及统一资料导入路线见
+[`build-local-alpha-real-data-loop`](openspec/changes/build-local-alpha-real-data-loop/)，
 以及 [`local-alpha-docling-raw-document`](docs/adr/local-alpha-docling-raw-document.md) 和
 [`local-alpha-docling-document-flow`](docs/adr/local-alpha-docling-document-flow.md)。
 
@@ -297,8 +320,9 @@ npm run local:smoke
 20 个持久对话。另一个“健康体检”页签允许用本机 Docling 或本机 OCR 对受限 PDF/JPG/PNG 做
 `child-health-exam/v1` 识别；可逐次同意当前模型对有界文字做近义匹配，但原件不发给聊天模型。
 它只预填当前页面空字段；人工核对后可加密保存草稿、修订或放弃，由妻子确认/停用，并显示历史和
-已确认测量表。最新已确认记录的最小测量投影会进入新请求，但当前尚无 turn 级体检版本展示，且
-“发育情况”等表达存在健康意图漏判阻断，修复前只允许验证资料流转，不得把模型解释作为健康结论。
+已确认测量表。阶段 B1 后，体检只在健康回答开启且本轮为健康意图时读取，普通咨询不读取体检；
+`alpha:web` 的本地实验开关现默认开启，也可在启动环境显式设为 `false`。精确体检版本会写入加密
+turn envelope 并在回答旁显示。任何模型输出都只是本地实验结果，不作为诊断或健康结论。
 新对话可固定零或一份已确认
 ASQ-3 报告，首轮固定
 provider/model，后续不会因后台选择变化而改用另一家，只会发送最多 4 个同对话、同绑定的既有

@@ -39,6 +39,7 @@
         <span>本地加密入库</span>
         <span>无备份保证</span>
         <span id="provider-state">当前模型：等待登录</span>
+        <span id="health-answer-state">健康回答状态加载中</span>
         <span id="reply-state">回复来源待验证</span>
       </div>
     </header>
@@ -357,13 +358,86 @@
             ASQ-3 原件由本机后端加密保存，本页不会把内容写入 localStorage 或 sessionStorage。当前
             ASQ-3 数据仍需对照原报告人工核对；OCR
             只会在你明确点击后提供临时建议，不会自动保存或解读。健康体检原件也会由本机后端加密保存；
-            妻子确认后，助手只会收到最新确认记录中的体检日期、月龄与测量值，不会收到原件、检查结论或复查日期。
+            妻子确认后，记录才具备后续健康问答的候选资格；本地健康回答试验默认开启，实际状态以页面顶部为准。只有开关已开启且本轮属于普通健康或发育意图时，助手才会收到最新确认记录中的体检日期、月龄与有限测量值，不会收到原件、检查结论或复查日期；急症、诊断、处方和剂量请求仍由本地规则拦截。
             基础资料中的出生日期不会发送给模型。
           </p>
         </div>
         <p class="child-profile-panel-note" id="child-profile-panel-note">
           登录后，页面会读取当前草稿与已经确认的资料版本。
         </p>
+
+        <section
+          class="document-intake"
+          id="document-intake"
+          aria-labelledby="document-intake-title"
+          aria-busy="false"
+        >
+          <div class="document-intake__heading">
+            <div>
+              <p class="section-kicker">阶段 B2 · 统一资料导入</p>
+              <h3 id="document-intake-title">上传一次，自动识别资料类型并路由</h3>
+              <p>
+                支持 ASQ-3 与儿童健康体检。系统先解析一次原件，再按业务 Schema
+                映射字段并展示证据；只有进入对应表单、人工核对并保存后才会写入数据库。
+              </p>
+            </div>
+            <span class="connection-state" id="document-intake-parser">等待登录</span>
+          </div>
+          <div class="document-intake__controls">
+            <label class="asq-file-picker" for="document-intake-file">
+              <span class="asq-file-picker__mark" aria-hidden="true">入</span>
+              <span class="asq-file-picker__copy">
+                <strong>选择任意宝宝资料</strong>
+                <small>单份 PDF、JPG 或 PNG，最大 8 MiB；不会在选择文件时自动上传。</small>
+              </span>
+              <input
+                id="document-intake-file"
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                disabled
+              />
+            </label>
+            <label class="document-parser-field" for="document-intake-target">
+              <span>资料类型</span>
+              <select id="document-intake-target" disabled>
+                <option value="auto">自动识别</option>
+                <option value="asq3_report">手工指定：ASQ-3 评测</option>
+                <option value="child_health_exam">手工指定：儿童健康体检</option>
+              </select>
+            </label>
+            <button class="primary-button" id="document-intake-analyze" type="button" disabled>
+              解析并路由
+            </button>
+          </div>
+          <p id="document-intake-status" role="status" aria-live="polite">
+            登录后可使用当前已应用的资料解析方式。
+          </p>
+          <div class="document-intake__result" id="document-intake-result" hidden>
+            <div class="document-intake__route">
+              <strong id="document-intake-route">尚未识别</strong>
+              <span>字段建议必须逐项对照下方证据；未知类型请手工选择后重新解析。</span>
+            </div>
+            <ul class="document-intake__fields" id="document-intake-fields"></ul>
+            <div class="child-profile-form__actions">
+              <button
+                class="secondary-button"
+                id="document-intake-open-target"
+                type="button"
+                disabled
+              >
+                打开目标表单并预填
+              </button>
+              <button
+                class="text-button"
+                id="document-intake-export-feedback"
+                type="button"
+                disabled
+              >
+                导出本次字段反馈
+              </button>
+            </div>
+          </div>
+        </section>
 
         <div
           class="child-record-tabs"
@@ -416,12 +490,46 @@
               <div class="child-profile-form__heading">
                 <div>
                   <strong>资料草稿</strong>
-                  <small>昵称与出生日期必填；兴趣可用逗号或换行分隔。</small>
+                  <small>固定基础资料与阶段记录分开维护；两类修改都需要保存草稿并确认。</small>
                 </div>
                 <span class="child-profile-version" id="child-profile-draft-version">尚未载入</span>
               </div>
 
               <div class="child-profile-fields">
+                <div class="child-profile-subsection child-profile-field--wide">
+                  <div>
+                    <strong>固定基础资料</strong>
+                    <small>昵称和出生日期默认只读，只在资料确实需要纠正时单独修改。</small>
+                  </div>
+                  <div class="child-profile-subsection__actions">
+                    <button
+                      class="secondary-button"
+                      id="child-profile-edit-identity-button"
+                      type="button"
+                      disabled
+                    >
+                      修改基础资料
+                    </button>
+                    <button
+                      class="primary-button"
+                      id="child-profile-save-identity-button"
+                      type="button"
+                      hidden
+                      disabled
+                    >
+                      保存基础资料草稿
+                    </button>
+                    <button
+                      class="text-button"
+                      id="child-profile-cancel-identity-button"
+                      type="button"
+                      hidden
+                      disabled
+                    >
+                      取消修改
+                    </button>
+                  </div>
+                </div>
                 <label class="child-profile-field">
                   <span>宝宝昵称</span>
                   <input
@@ -447,6 +555,27 @@
                     required
                     disabled
                   />
+                </label>
+                <div class="child-profile-subsection child-profile-field--wide">
+                  <div>
+                    <strong>兴趣与作息阶段记录</strong>
+                    <small>这里只维护对应日期的兴趣、偏好和作息，不会修改昵称或出生日期。</small>
+                  </div>
+                </div>
+                <label class="child-profile-field">
+                  <span>阶段记录日期</span>
+                  <input
+                    id="child-profile-observed-at"
+                    name="observedAt"
+                    type="date"
+                    autocomplete="off"
+                    required
+                    disabled
+                    aria-describedby="child-profile-observed-at-help"
+                  />
+                  <small id="child-profile-observed-at-help"
+                    >兴趣与作息对应的日期；系统会据此计算当时月龄。</small
+                  >
                 </label>
                 <label class="child-profile-field child-profile-field--wide">
                   <span>兴趣与偏好</span>
@@ -487,12 +616,20 @@
               </p>
               <div class="child-profile-form__actions">
                 <button
+                  class="secondary-button"
+                  id="child-profile-new-stage-button"
+                  type="button"
+                  disabled
+                >
+                  新建阶段记录
+                </button>
+                <button
                   class="primary-button"
                   id="child-profile-save-button"
                   type="submit"
                   disabled
                 >
-                  保存草稿
+                  保存阶段记录草稿
                 </button>
                 <button
                   class="secondary-button"
@@ -553,10 +690,10 @@
           <div class="child-profile-history" aria-labelledby="child-profile-history-title">
             <div class="child-profile-form__heading">
               <div>
-                <strong id="child-profile-history-title">最近版本</strong>
+                <strong id="child-profile-history-title">兴趣与作息时间线</strong>
                 <small
-                  >页面显示最近 10
-                  个版本；更早版本仍加密保留到家庭整体清除。展开可查看内容及与相邻版本的差异。</small
+                  >页面按阶段记录日期展示最近 10
+                  个版本；已确认记录构成成长时间线，草稿与退役原因仍会如实标记。</small
                 >
               </div>
             </div>
@@ -1046,7 +1183,7 @@
             <p>
               上传真实 PDF、JPG 或 PNG 后，可使用本地 OCR 或本地 Docling
               解析，再按需由当前模型匹配近义字段。
-              识别结果只负责预填，必须对照原件确认后保存草稿；妻子确认的最新一份记录会向后续问答提供最小测量上下文。
+              识别结果只负责预填，必须对照原件确认后保存草稿；已确认记录仅在未来明确启用的健康问答中按意图提供最小测量上下文，普通问答不会读取。
             </p>
           </div>
 
@@ -1282,7 +1419,9 @@
             <div class="asq-report-library__heading">
               <div>
                 <strong id="health-exam-trend-title">已确认生长测量轨迹</strong>
-                <small>按体检日期展示；仅最新确认记录会用于新问答。</small>
+                <small
+                  >按体检日期展示；开关已开启且属于普通健康或发育意图时，才可使用最新确认记录。</small
+                >
               </div>
             </div>
             <div class="asq-trend-table-wrap" id="health-exam-trend-container" aria-live="polite">

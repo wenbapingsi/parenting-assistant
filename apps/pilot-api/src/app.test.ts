@@ -699,11 +699,66 @@ describe('local real-text Alpha private turns', () => {
     });
 
     expect(options.statusCode).toBe(200);
-    expect(options.json()).toEqual({ quickLogin: false, proofLogin: true });
+    expect(options.json()).toEqual({
+      quickLogin: false,
+      proofLogin: true,
+      healthAnswers: false,
+    });
     expect(quickLogin.statusCode).toBe(404);
     expect(quickLogin.json()).toEqual({ code: 'not_found', message: 'Resource not found' });
     expect(harness.consume).not.toHaveBeenCalled();
     await harness.app.close();
+  });
+
+  it('advertises the local experimental health-answer state before login', async () => {
+    const repository = new MemoryTurns();
+    const proof = await registeredProofConsumer(PRINCIPAL, repository);
+    const sessionCodec = new HmacLocalPilotSessionCodec({
+      signingKey: new Uint8Array(32).fill(7),
+      audience: AUDIENCE,
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns: repository,
+      childProfiles: proof.runtimeDatabase.childProfiles,
+      asq3Reports: proof.runtimeDatabase.asq3Reports,
+      healthExams: proof.runtimeDatabase.healthExams,
+      generationProvider: approvedAlphaProvider().provider,
+      healthAnswersEnabled: true,
+    });
+    const tlsApp = Fastify({ logger: false, exposeHeadRoutes: false });
+    vi.spyOn(httpsHostBoundary, 'claimExactLocalPilotHttpsHost').mockReturnValueOnce(tlsApp);
+    vi.spyOn(httpsHostBoundary, 'isExactLocalPilotTlsSocket').mockReturnValue(true);
+    const app = await buildLocalPilotRealTextAlphaHttpsApp(
+      {} as httpsHostBoundary.LocalPilotHttpsHost,
+      {
+        audience: AUDIENCE,
+        proofConsumer: proof.consumer,
+        sessionCodec,
+        requestIdDeriver: requestIdDeriver(),
+        runtimeDatabase: proof.runtimeDatabase,
+      },
+      conversation,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+
+    const options = await app.inject({
+      method: 'GET',
+      url: '/pilot/v1/auth/login-options',
+      headers: transportHeaders(false),
+    });
+
+    expect(options.statusCode).toBe(200);
+    expect(options.json()).toEqual({
+      quickLogin: false,
+      proofLogin: true,
+      healthAnswers: true,
+    });
+    await app.close();
   });
 
   it('recovers a browser session with fresh credentials without extending its expiry', async () => {
@@ -1693,6 +1748,7 @@ describe('local Alpha child profile', () => {
   const profile = Object.freeze({
     nickname: '小树',
     birthDate: '2025-11-03',
+    observedAt: '2026-08-20',
     interests: Object.freeze(['积木', '绘本']),
     routineNotes: '午睡通常在 13:00 左右。',
   });
@@ -1790,11 +1846,11 @@ describe('local Alpha child profile', () => {
 
     const secondDraft = await husband.app.inject({
       method: 'PUT',
-      url: '/pilot/v1/child-profile/draft',
+      url: '/pilot/v1/child-profile/identity-draft',
       headers: providerMutationHeaders(husbandCredentials),
       payload: {
         expectedVersion: 1,
-        profile: { ...profile, nickname: '未采用的新草稿' },
+        identity: { nickname: '未采用的新草稿', birthDate: profile.birthDate },
       },
     });
     expect(secondDraft.statusCode).toBe(200);
@@ -1875,6 +1931,91 @@ describe('local Alpha child profile', () => {
     await wife.app.close();
   });
 
+  it('keeps stable identity and dated observations on separate mutation contracts', async () => {
+    const profiles = new MemoryChildProfiles();
+    const harness = await createChildProfileHarness(alphaPrincipal('wife'), profiles);
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+
+    const initial = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers,
+      payload: { expectedVersion: 0, profile },
+    });
+    expect(initial.statusCode).toBe(200);
+
+    const observation = Object.freeze({
+      observedAt: '2026-09-01',
+      interests: ['音乐'],
+      routineNotes: '晚上 20:30 入睡。',
+    });
+    const observationSave = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/observation-draft',
+      headers,
+      payload: { expectedVersion: 1, observation },
+    });
+    expect(observationSave.statusCode).toBe(200);
+    expect(observationSave.json()).toMatchObject({
+      version: 2,
+      draft: {
+        profile: {
+          nickname: profile.nickname,
+          birthDate: profile.birthDate,
+          ...observation,
+        },
+      },
+    });
+
+    const identity = Object.freeze({ nickname: '小树苗', birthDate: '2025-11-02' });
+    const identitySave = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/identity-draft',
+      headers,
+      payload: { expectedVersion: 2, identity },
+    });
+    expect(identitySave.statusCode).toBe(200);
+    expect(identitySave.json()).toMatchObject({
+      version: 3,
+      draft: { profile: { ...identity, ...observation } },
+    });
+
+    const crossFieldObservation = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/observation-draft',
+      headers,
+      payload: {
+        expectedVersion: 3,
+        observation: { ...observation, nickname: '不得顺带修改' },
+      },
+    });
+    const crossFieldIdentity = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/identity-draft',
+      headers,
+      payload: {
+        expectedVersion: 3,
+        identity: { ...identity, routineNotes: '不得顺带修改' },
+      },
+    });
+    const combinedUpdate = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers,
+      payload: {
+        expectedVersion: 3,
+        profile: { ...profile, ...identity, ...observation },
+      },
+    });
+    expect(crossFieldObservation.statusCode).toBe(400);
+    expect(crossFieldIdentity.statusCode).toBe(400);
+    expect(combinedUpdate.statusCode).toBe(400);
+    expect(profiles.state.draft?.profile).toMatchObject({ ...identity, ...observation });
+    expect(harness.providerCalls).toHaveLength(0);
+    await harness.app.close();
+  });
+
   it('requires session, CSRF, strict input, and the current optimistic version', async () => {
     const profiles = new MemoryChildProfiles();
     const harness = await createChildProfileHarness(alphaPrincipal('wife'), profiles);
@@ -1896,6 +2037,20 @@ describe('local Alpha child profile', () => {
       url: '/pilot/v1/child-profile/draft',
       headers: providerMutationHeaders(credentials),
       payload: { expectedVersion: 0, profile: { ...profile, medicalNotes: '不应接收' } },
+    });
+    const missingObservedAt = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers: providerMutationHeaders(credentials),
+      payload: {
+        expectedVersion: 0,
+        profile: {
+          nickname: profile.nickname,
+          birthDate: profile.birthDate,
+          interests: profile.interests,
+          routineNotes: profile.routineNotes,
+        },
+      },
     });
     const saved = await harness.app.inject({
       method: 'PUT',
@@ -1919,6 +2074,7 @@ describe('local Alpha child profile', () => {
     expect(noSession.statusCode).toBe(401);
     expect(noCsrf.statusCode).toBe(403);
     expect(extraField.statusCode).toBe(400);
+    expect(missingObservedAt.statusCode).toBe(400);
     expect(saved.statusCode).toBe(200);
     expect(stale.statusCode).toBe(409);
     expect(extraLifecycleField.statusCode).toBe(400);
@@ -2004,11 +2160,11 @@ describe('local Alpha child profile', () => {
     const draftOnlyNickname = '只存在于未确认草稿';
     const draft = await harness.app.inject({
       method: 'PUT',
-      url: '/pilot/v1/child-profile/draft',
+      url: '/pilot/v1/child-profile/identity-draft',
       headers: mutationHeaders,
       payload: {
         expectedVersion: 1,
-        profile: { ...profile, nickname: draftOnlyNickname, birthDate: '2025-12-04' },
+        identity: { nickname: draftOnlyNickname, birthDate: '2025-12-04' },
       },
     });
     expect(draft.statusCode).toBe(200);
@@ -2038,12 +2194,16 @@ describe('local Alpha child profile', () => {
     const firstTurn = first.json<{
       conversationId: string;
       childProfileVersionUsed: number | null;
+      healthExamContext: { id: string; version: number; disclosure: string } | null;
     }>();
     expect(firstTurn.childProfileVersionUsed).toBe(1);
+    expect(firstTurn.healthExamContext).toBeNull();
     expect(provider.calls).toHaveLength(1);
     expect(provider.calls[0]?.context['confirmedChildFacts']).toEqual({
       nickname: '小树',
       ageMonths: 9,
+      observationDate: '2026-08-20',
+      observationAgeMonths: 9,
       interests: '积木、绘本',
       routineNotes: '午睡通常在 13:00 左右。',
     });
@@ -3155,6 +3315,81 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
     });
     expect(preview.body).not.toContain('儿童健康检查记录');
     expect(harness.asq3Reports.createCalls).toHaveLength(0);
+  });
+
+  it('extracts once, auto-routes through the unified intake API, and returns review evidence', async () => {
+    const ocr = new TestOcrProvider({
+      execution: 'local',
+      supportedMimeTypes: ['image/jpeg', 'image/png', 'application/pdf'],
+      lines: [
+        { text: '儿童健康检查记录', confidence: 98, page: 1 },
+        { text: '检查日期 2026-09-20', confidence: 97, page: 1 },
+        { text: '身长 88.5 cm', confidence: 96, page: 1 },
+        { text: '体重 12.6 kg', confidence: 95, page: 1 },
+        { text: '头围 47.3 cm', confidence: 94, page: 1 },
+      ],
+    });
+    const harness = await createOcrHarness(ocr);
+    const credentials = credentialsFrom(await login(harness.app));
+
+    const preview = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/documents/intake-preview',
+      headers: providerMutationHeaders(credentials),
+      payload: {
+        parser: 'local_pipeline',
+        targetDocumentType: 'auto',
+        source: previewPayload().source,
+        semanticAnalysisConsent: false,
+      },
+    });
+
+    expect(preview.statusCode, preview.body).toBe(200);
+    expect(preview.json()).toMatchObject({
+      provider: { id: 'test-local-ocr', execution: 'local', sourceLeavesDevice: false },
+      documentParsing: {
+        selectedParser: 'local_pipeline',
+        appliedParser: 'local_pipeline',
+        status: 'applied',
+        failureCode: null,
+      },
+      intakeVersion: 'local-document-intake-v1',
+      registryVersion: 'local-business-schema-registry-v1',
+      stages: ['extract', 'classify', 'map', 'evidence', 'review', 'persist'],
+      routing: {
+        documentType: 'child_health_exam',
+        source: 'deterministic',
+        schemaId: 'child-health-exam/v1',
+        storageTarget: 'child_health_exam_draft',
+        targetAvailable: true,
+      },
+    });
+    expect(preview.json<{ fields: unknown[] }>().fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: 'measurements.heightCm',
+          value: 88.5,
+          status: 'suggested',
+          evidence: [expect.objectContaining({ text: '身长 88.5 cm', page: 1, confidence: 96 })],
+        }),
+      ]),
+    );
+    expect(ocr.calls).toHaveLength(1);
+    expect(harness.asq3Reports.createCalls).toHaveLength(0);
+
+    const parserMismatch = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/documents/intake-preview',
+      headers: providerMutationHeaders(credentials),
+      payload: {
+        parser: 'docling_local',
+        targetDocumentType: 'auto',
+        source: previewPayload().source,
+        semanticAnalysisConsent: false,
+      },
+    });
+    expect(parserMismatch.statusCode, parserMismatch.body).toBe(400);
+    expect(ocr.calls).toHaveLength(1);
   });
 
   it('previews a child health exam through Docling RawDocument without invoking OCR', async () => {
@@ -5525,6 +5760,7 @@ class MemoryChildProfiles {
       profile: Object.freeze({
         nickname: input.profile.nickname,
         birthDate: input.profile.birthDate,
+        observedAt: input.profile.observedAt,
         interests: Object.freeze([...input.profile.interests]),
         routineNotes: input.profile.routineNotes,
       }),
@@ -5714,6 +5950,7 @@ class MemoryTurns implements LocalPilotTurnRepositoryPort {
       replySource: 'legacy' as const,
       childProfileVersionUsed: null,
       asq3ReportContext: null,
+      healthExamContext: null,
       feedback: null,
       feedbackReason: null,
       feedbackAt: null,
@@ -5918,6 +6155,7 @@ class MemoryTurns implements LocalPilotTurnRepositoryPort {
       replySource: 'replySource' in input ? input.replySource : ('legacy' as const),
       childProfileVersionUsed: input.childProfileVersionUsed ?? null,
       asq3ReportContext: input.asq3ReportContext ?? null,
+      healthExamContext: input.healthExamContext ?? null,
       ...('providerMetadata' in input && input.providerMetadata !== undefined
         ? { providerMetadata: input.providerMetadata }
         : {}),

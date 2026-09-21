@@ -49,7 +49,8 @@ requests/responses, PDF data URLs, bounded auxiliary `processed_text` (which may
 rather than full-document OCR), extracted values, the returned
 provider-attested evidence corpus and local row reconstruction remain transient; only a
 later, fully reviewed ordinary ASQ-3 draft save persists the source and user-approved fields. The
-direct Qwen parser is not currently selected by the health-exam preview. Any
+legacy health-exam preview does not directly select Qwen, but the phase-B2 unified intake may use the
+currently selected Qwen parser to classify either registered schema in one request. Any
 provider-side processing or retention still follows the exact reviewed Model Studio account, region,
 and contractual terms. This supervised exception does not resolve the production retention table.
 
@@ -77,15 +78,46 @@ separate source-review acknowledgement; drafts and deactivated records remain ex
 context. If semantic classification/matching is available, bounded recognized evidence reaches the
 currently selected approved cloud generation provider only after a separate per-request
 acknowledgement; the Docling source itself is not included. Docling failure invokes only one local OCR
-fallback and never escalates the source to a cloud parser. A new generation request may read the latest
-active confirmed health record, but exposes only exam date, age, height, weight, optional head
-circumference and optional tooth count. It never exposes the source, filename, printed assessment,
-follow-up date, IDs, drafts, inactive records, RawDocument or OCR evidence. This narrow supervised
+fallback and never escalates the source to a cloud parser. A generation request may read the latest
+active confirmed health record only when the local Alpha experiment switch enables health answers and
+the current text is classified as a health intent. `alpha:web` now defaults this local-only switch to
+enabled; the operator may explicitly disable it at startup. Ordinary requests still do not read the
+health repository. A permitted health request exposes only exam date, age, height, weight,
+optional head circumference and optional tooth count. The exact exam ID, version and whether the
+generation path used it are retained only inside the encrypted turn request envelope; the Web UI
+receives a redacted ID/version/disclosure projection. It never exposes the source, filename, printed
+assessment, follow-up date, IDs inside provider context, drafts, inactive records, RawDocument or OCR
+evidence. This narrow supervised
 exception still does not resolve the `Parsed/OCR derivatives` row below or approve production OCR. On
 2026-09-11, the actual pinned sidecar processed only the generated in-memory non-PII canary;
 the content-free result recorded provider version `1.10.0`, 2,590 source bytes, one page, three text
 elements, 48 text characters, and zero tables. No family document was used, so family-document
 execution and its quality remain unclaimed.
+
+The phase-B2 unified intake endpoint does not add a retained server-side derivative. One admitted
+source is parsed once, and both registered schema adapters reuse the same request-local evidence.
+Normalized field suggestions and at most three bounded evidence lines per field are returned to the
+authenticated same-origin Web UI solely for human review. They remain in page memory and are cleared
+on refresh, logout, account switch, or page close; they are not written to PostgreSQL, browser
+persistent storage, cache, logs, or telemetry. Opening the target form only fills empty fields and
+does not save. A user may explicitly download a `local-document-intake-feedback/v1` JSON file with
+schema ID, suggested/final values, accept/modify/reject choices, and evidence text; it excludes the
+source binary and is not uploaded or automatically retained by the application. The downloaded file
+is an operator-controlled local export containing family-derived text and must be protected or
+deleted under the same unresolved household decision.
+
+Basic-profile interests and routine notes are now retained as dated profile revisions under the same
+`Confirmed child facts/versions` category. New protected envelope v2 payloads add `observedAt`; legacy
+four-field envelopes are not rewritten and receive an in-memory observation date from their original
+confirmation/update timestamp. The Web exposes only the newest ten revisions, while older encrypted
+revisions remain retained until the existing household purge. A provider request receives only the
+latest active confirmed observation's date, derived observation age, interests, and routine—not the
+older timeline, birth date, draft, or lifecycle metadata.
+
+Stable identity and dated observations have separate post-creation mutation contracts but retain one
+combined encrypted immutable revision for exact version provenance. The identity contract preserves
+the current observation; the observation contract preserves nickname and birth date. This separation
+does not create a new retention category or an additional plaintext copy.
 
 The system supports category-specific retention and immediate stop-use semantics, but no production duration is approved yet. The following values must be agreed and dated:
 

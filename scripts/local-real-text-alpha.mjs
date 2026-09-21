@@ -42,6 +42,7 @@ const INERT_RUNTIME_ENVIRONMENT = Object.freeze({
   PA_OPENAI_SYNTHETIC_SMOKE: 'false',
   PA_LOCAL_REAL_TEXT_ALPHA: 'true',
   PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: 'true',
+  PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: 'true',
   LOG_LEVEL: 'silent',
   WECHAT_ADAPTER: 'mock',
   WECHAT_PRODUCTION_VERIFIED: 'false',
@@ -128,6 +129,7 @@ export function buildLocalRealTextAlphaRuntimeEnvironment(
     ...sourceEnvironment,
     ...INERT_RUNTIME_ENVIRONMENT,
     OCR_PROVIDER: input.ocrProvider,
+    PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: input.healthAnswersEnabled ? 'true' : 'false',
     ...(input.ocrProvider === 'aliyun'
       ? Object.fromEntries(
           OCR_CLOUD_ENVIRONMENT.flatMap((name) =>
@@ -338,10 +340,17 @@ function requiredOperatorInput(environment) {
       ? DEFAULT_ALPHA_SECRET_ROOT
       : requiredValue(environment, 'PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT');
   const ocrProvider = environment['PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER'] ?? 'local';
+  const healthAnswers = environment['PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED'] ?? 'true';
   if (ocrProvider !== 'local' && ocrProvider !== 'aliyun') {
     fail(
       'ALPHA_OCR_PROVIDER_INVALID',
       'PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER 仅支持 local 或 aliyun。',
+    );
+  }
+  if (healthAnswers !== 'true' && healthAnswers !== 'false') {
+    fail(
+      'ALPHA_HEALTH_ANSWERS_INVALID',
+      'PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED 仅支持 true 或 false。',
     );
   }
   if (
@@ -357,7 +366,11 @@ function requiredOperatorInput(environment) {
     );
   }
 
-  return Object.freeze({ secretRoot, ocrProvider });
+  return Object.freeze({
+    secretRoot,
+    ocrProvider,
+    healthAnswersEnabled: healthAnswers === 'true',
+  });
 }
 
 function requiredValue(environment, name) {
@@ -418,6 +431,11 @@ function writeDoctorSuccess(output, prepared) {
       : '- OCR 使用已显式配置并批准的阿里云服务\n',
   );
   output.write('- 本地快速登录已启用；Web UI 可直接选择丈夫或妻子身份\n');
+  output.write(
+    prepared.environment.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED === 'true'
+      ? '- 实验性普通健康回答已开启；急症、诊断、处方和剂量请求仍由本地安全规则拦截\n'
+      : '- 实验性普通健康回答已关闭\n',
+  );
   output.write('- 私有 runtime bundle 的文件、权限和证书有效\n');
   output.write('- PostgreSQL runtime 身份与当前数据库契约有效\n');
   output.write('- 127.0.0.1:3444 可用于本次 HTTPS 服务\n');

@@ -11,8 +11,7 @@
 - [ ] 1.3 Add clear participant disclosure for provider access, same-member context use, health limits,
       short retention, no-backup/data-loss risk, consent withdrawal, and deletion behavior
 - [ ] 1.4 Keep WeChat/channels, proactive messaging, voice/ASR, OCR/images/files, web, queues/workers,
-      object storage, Skills, tools/streaming, fallback providers, child accounts, remote access, and
-      ordinary health answers absent
+      object storage, Skills, tools/streaming, fallback providers, child accounts, and remote access absent
 
 ## 2. Record the minimum human decisions
 
@@ -24,7 +23,7 @@
 - [ ] 2.3 Set prompt/reply retention to an approved value no longer than seven days plus shorter proof/
       session lifetimes and one bounded active-purge deadline
 - [ ] 2.4 Freeze and test fixed urgent, health, abuse, violence, and self-harm refusal/escalation behavior
-      while keeping ordinary health answers disabled
+      while keeping routine local health answers behind the Alpha-only experiment switch
 
 ## 3. Implement the private product flow
 
@@ -95,4 +94,4 @@
       provider portability outside the Alpha
 - [ ] 8.2 Require a later OpenSpec and readiness model before adding multimodal input, web retrieval,
       proactive behavior, queue/worker/object storage, Skills, multiple providers, family sharing,
-      ordinary health answers, backup, or production deployment
+      production health answers, backup, or production deployment

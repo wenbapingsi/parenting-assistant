@@ -15,7 +15,7 @@ The design minimizes features and retained data instead of importing a productio
 - Deliver one coherent spouse-private question-and-reply journey over authenticated loopback HTTPS.
 - Accept free-form family text under fixed request, context, output, rate, cost, and storage bounds.
 - Use one provider that is explicitly approved for the exact family-sensitive projection.
-- Keep health answers off and make safety refusal deterministic.
+- Keep health answers behind a local-only experiment switch and make high-risk refusal deterministic.
 - Retain encrypted turns briefly, default to no backup, and make consent withdrawal/deletion usable.
 - Use a small code-versioned readiness record that a trusted local operator can understand and
   complete without release-signing infrastructure.
@@ -57,17 +57,17 @@ no tools, streaming, browsing, file access, redirects, or fallback provider. Fai
 local fallback reply or error and is not blindly retried; a persisted fallback contains no provider
 body or provider-specific detail.
 
-### 3. Keep ordinary health answers off
+### 3. Keep ordinary health answers locally gated
 
 Local safety checks run before provider disclosure. Health-critical, self-harm, violence, abuse, and
 emergency input follows fixed reviewed refusal/escalation copy rather than ordinary generation. A
 provider reply must pass strict schema, size, visibility, and safety validation before encrypted
 persistence.
 
-The Alpha may offer general parenting reflection or communication suggestions. It cannot diagnose,
-triage, prescribe, recommend dosage, interpret symptoms, or imply medical authority. This boundary is
-recorded in the readiness checklist and tested with a focused negative corpus; it is not clinical
-approval.
+The supervised loopback Alpha may answer routine development, growth, and health questions only when
+its dedicated experiment switch is enabled. It cannot diagnose, prescribe, recommend dosage, replace
+emergency care, or imply medical authority. The input and provider output both pass the code-owned
+safety boundary; this experiment is not clinical approval.
 
 ### 4. Prefer short retention and no backup
 
@@ -95,7 +95,7 @@ operator completes the checklist. It contains:
 - one-household/two-member scope and literal-loopback HTTPS mode;
 - husband and wife consent receipt references and dates;
 - provider approval reference plus exact adapter/provider/model/region identifiers;
-- `ordinaryHealthAnswers=false` and the safety-policy version;
+- the local experimental health-answer state and the safety-policy version;
 - authentication, member-isolation, encrypted-storage, and minimal-context check results;
 - prompt/reply retention duration and `backupMode=none`;
 - deletion stop-use/purge drill date and result;
@@ -116,7 +116,7 @@ The record has eight named checks rather than a general release-gate framework:
 
 1. both spouses explicitly consented;
 2. the exact provider is approved for the exact family-sensitive projection;
-3. ordinary health answers are off and fixed safety behavior passed focused tests;
+3. the experimental health state is explicit and fixed high-risk behavior passed focused tests;
 4. HTTPS is literal-loopback and authentication is active;
 5. spouse isolation and encrypted private storage passed the exact local test;
 6. retention is at most seven days and host/local backup mode is none;
@@ -132,7 +132,7 @@ The following stay outside the Alpha: multi-household scale; Internet/LAN/mobile
 WeChat and outbound delivery; high availability, replicas, off-host backup and disaster recovery;
 production KMS/HSM and centralized secret operations; voice/ASR, OCR, images/files, web retrieval,
 proactive messages, queues/workers, object storage, executable Skills, multiple/fallback providers,
-ordinary health answers, compliance certification, production SLO/on-call, billing, and support.
+production health answers, compliance certification, production SLO/on-call, billing, and support.
 
 These are described as production work not implemented by the Alpha. They are not checklist failures,
 passes, or N/A decisions. Adding any of them requires a later OpenSpec change and a new readiness

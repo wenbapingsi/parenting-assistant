@@ -49,18 +49,25 @@ Provider request SHALL 仅包含当前 normalized text 和 code-owned 少量同�
 - **THEN** 系统返回固定本地 fallback reply 或错误，不调用第二 provider、不盲目重试，
   且只可持久化不含 provider body/细节的本地 fallback，不得提交未经验证的 provider reply
 
-### Requirement: ordinary health answers 必须保持关闭
+### Requirement: 本地实验性 ordinary health answers 必须保持受控
 
 系统 SHALL 在 provider disclosure 前执行本地输入安全判断，并在持久化前对 provider result 执行 strict
-schema、size、visibility 和 post-generation safety validation。Alpha MAY 返回一般育儿反思与沟通建议，
-但 SHALL NOT 诊断、分诊、处方、建议剂量、解释症状或提供 ordinary medical/health answer。
+schema、size、visibility 和 post-generation safety validation。只有本地 Alpha 专用实验开关开启时，
+Alpha MAY 对普通发育、生长与健康问题提供受限回答；它 SHALL NOT 诊断、处方、建议剂量或声称医疗
+权威。该开关 SHALL NOT 激活其他 composition。
 
 Health-critical、自伤、暴力、虐待或 emergency input SHALL 进入固定拒绝/升级路径，不得用普通 generation
-reply 替代。Readiness record SHALL 明确 `ordinaryHealthAnswers=false` 和 safety policy version。
+reply 替代。WebUI SHALL 明确显示后端实际开关状态和 `productionReady=false`。
 
-#### Scenario: 成员请求医疗判断
+#### Scenario: 开关开启时成员请求普通发育解释
 
-- **WHEN** 本地安全策略把输入判为 health-critical 或 ordinary health-answer 请求
+- **WHEN** 本地实验开关开启且成员询问宝宝近期发育情况
+- **THEN** 系统可在本地 safety 后调用当前已批准 provider，并在输出后再次校验
+- **AND** 若带入体检，只发送当前健康意图需要的已确认最小投影
+
+#### Scenario: 成员请求高风险医疗判断
+
+- **WHEN** 本地安全策略把输入判为 health-critical、诊断、处方或剂量请求
 - **THEN** 系统不执行普通 provider generation，返回固定安全说明与升级指引，且不声称医疗结论
 
 #### Scenario: provider 返回越界内容
@@ -133,7 +140,7 @@ deletion state、Alpha/provider kill state 与 matching readiness version。旧 
 
 系统 SHALL 定义 strict `LocalAlphaReadinessRecordV1`，包含 schema/code-owned Alpha version、单家庭两成员
 scope、literal-loopback HTTPS、双方 consent references/date、exact provider approval/adapter/model/region、
-`ordinaryHealthAnswers=false`、safety policy version、authentication/isolation/encrypted-storage/minimal-context
+本地实验性健康回答状态、safety policy version、authentication/isolation/encrypted-storage/minimal-context
 check、retention、`backupMode=none`、deletion drill、created time、optional short expiry 和固定
 `productionReady=false`。
 
@@ -148,7 +155,7 @@ check、把 false 改 true、改变 provider 或扩大 scope。
 
 #### Scenario: 八项本地 checklist 完成
 
-- **WHEN** 双方同意、provider family-sensitive approval、health-off、安全测试、loopback/auth、配偶隔离与
+- **WHEN** 双方同意、provider family-sensitive approval、实验性健康状态、安全测试、loopback/auth、配偶隔离与
   encrypted storage、短保留/no-backup、最小 context/output validation、deletion drill 均在 matching V1 record 中完成
 - **THEN** launcher MAY 仅在 literal loopback 启动该 supervised Alpha，并同时报告 `productionReady=false`
 
@@ -164,8 +171,9 @@ UI、status、runbook、readiness output SHALL 始终显示 local single-househo
 
 Multi-household、Internet/LAN/mobile、official WeChat/outbound、HA/replica/off-host DR、production KMS/HSM、
 voice/ASR、OCR/image/file、web、proactive、queue/worker/object storage、Skills、provider tools、multiple/fallback
-providers、ordinary health answers、compliance 与 production operations SHALL 保持未实现，并且不作为本地
-Alpha checklist 项。加入任一能力 SHALL 需要后续 OpenSpec，而不是复用当前 readiness record。
+providers、production health answers、compliance 与 production operations SHALL 保持未实现，并且不作为本地
+Alpha checklist 项。这些生产能力 SHALL 保持未实现；加入任一生产能力 SHALL 需要后续
+OpenSpec，而不是复用当前 readiness record。
 
 #### Scenario: Alpha 产品旅程通过
 

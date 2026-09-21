@@ -1,6 +1,7 @@
 import {
   orchestrateAssist,
   renderAgentDecision,
+  shouldLoadHealthExamContext,
   type AgentContext,
   type ProviderFallbackFailureCode,
 } from '@parenting-assistant/agent';
@@ -139,6 +140,8 @@ export type LocalRealTextAlphaConversationOptions = Readonly<{
   asq3Reports: LocalRealTextAlphaAsq3ReportStore;
   healthExams?: LocalRealTextAlphaHealthExamStore;
   generationProvider: GenerationProvider;
+  /** Defaults off; only explicit health intents may read or project a confirmed exam. */
+  healthAnswersEnabled?: boolean;
   /**
    * Compatibility switch for the legacy isolated-turn API. Workspace
    * continuations independently use only provenance-matched turns from their
@@ -188,6 +191,7 @@ type ConversationState = Readonly<{
   asq3Reports: LocalRealTextAlphaAsq3ReportStore;
   healthExams?: LocalRealTextAlphaHealthExamStore;
   generationProvider: GenerationProvider;
+  healthAnswersEnabled: boolean;
   includeRecentProviderContext: boolean;
   now: () => Date;
   operationTails: Map<string, Promise<void>>;
@@ -291,10 +295,9 @@ export class LocalRealTextAlphaConversation {
     );
     signal?.throwIfAborted();
 
-    const latestConfirmedHealthExam = await state.healthExams?.getLatestConfirmed(
-      normalized.principal,
-      signal,
-    );
+    const latestConfirmedHealthExam = shouldResolveHealthExam(state, normalized.request)
+      ? await state.healthExams?.getLatestConfirmed(normalized.principal, signal)
+      : undefined;
     signal?.throwIfAborted();
 
     const recent = state.includeRecentProviderContext
@@ -341,7 +344,7 @@ export class LocalRealTextAlphaConversation {
       },
       {
         generationProvider: state.generationProvider,
-        healthAnswersEnabled: false,
+        healthAnswersEnabled: state.healthAnswersEnabled,
         ...(signal === undefined ? {} : { signal }),
       },
     );
@@ -587,6 +590,14 @@ export class LocalRealTextAlphaConversation {
       CONVERSATION_STATES.get(value)?.healthExams === healthExams
     );
   }
+
+  static hasHealthAnswersEnabled(value: unknown, expected: boolean): boolean {
+    return (
+      typeof expected === 'boolean' &&
+      LocalRealTextAlphaConversation.isRuntimeInstance(value) &&
+      CONVERSATION_STATES.get(value)?.healthAnswersEnabled === expected
+    );
+  }
 }
 
 async function storeWorkspaceTurn(
@@ -643,11 +654,25 @@ async function storeWorkspaceTurn(
   );
   signal?.throwIfAborted();
 
-  const latestConfirmedHealthExam = await state.healthExams?.getLatestConfirmed(
-    normalized.principal,
-    signal,
-  );
+  const latestConfirmedHealthExam = shouldResolveHealthExam(state, normalized.request)
+    ? await state.healthExams?.getLatestConfirmed(normalized.principal, signal)
+    : undefined;
   signal?.throwIfAborted();
+
+  assertStorableRequest(
+    normalized.requestId,
+    normalized.request,
+    target.asq3Report === undefined
+      ? undefined
+      : { ...target.asq3Report, usedForGeneration: false },
+    latestConfirmedHealthExam === undefined
+      ? undefined
+      : {
+          examId: latestConfirmedHealthExam.examId,
+          version: latestConfirmedHealthExam.version,
+          usedForGeneration: false,
+        },
+  );
 
   const recent =
     target.kind === 'existing'
@@ -701,7 +726,7 @@ async function storeWorkspaceTurn(
     },
     {
       generationProvider: target.generationProvider,
-      healthAnswersEnabled: false,
+      healthAnswersEnabled: state.healthAnswersEnabled,
       ...(signal === undefined ? {} : { signal }),
     },
   );
@@ -743,6 +768,16 @@ async function storeWorkspaceTurn(
           asq3ReportContext: {
             reportId: target.asq3Report.reportId,
             version: target.asq3Report.version,
+            usedForGeneration:
+              result.decisionSource === 'provider' || result.decisionSource === 'provider_fallback',
+          },
+        }),
+    ...(latestConfirmedHealthExam === undefined
+      ? {}
+      : {
+          healthExamContext: {
+            examId: latestConfirmedHealthExam.examId,
+            version: latestConfirmedHealthExam.version,
             usedForGeneration:
               result.decisionSource === 'provider' || result.decisionSource === 'provider_fallback',
           },
@@ -857,7 +892,7 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
   const keys = Reflect.ownKeys(options);
   if (
     keys.length < 4 ||
-    keys.length > 7 ||
+    keys.length > 8 ||
     !keys.includes('turns') ||
     !keys.includes('childProfiles') ||
     !keys.includes('asq3Reports') ||
@@ -869,6 +904,7 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
         key !== 'asq3Reports' &&
         key !== 'healthExams' &&
         key !== 'generationProvider' &&
+        key !== 'healthAnswersEnabled' &&
         key !== 'includeRecentProviderContext' &&
         key !== 'now',
     ) ||
@@ -881,6 +917,7 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
   const asq3Reports = options.asq3Reports;
   const healthExams = options.healthExams;
   const provider = options.generationProvider;
+  const healthAnswersEnabled = options.healthAnswersEnabled ?? false;
   const includeRecentProviderContext = options.includeRecentProviderContext ?? true;
   const now = options.now ?? defaultNow;
   if (
@@ -899,6 +936,7 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
     provider.descriptor.region.length < 1 ||
     !['none', 'contractual'].includes(provider.descriptor.retention) ||
     provider.descriptor.approvalPolicyId.length < 1 ||
+    typeof healthAnswersEnabled !== 'boolean' ||
     typeof includeRecentProviderContext !== 'boolean' ||
     typeof now !== 'function'
   ) {
@@ -910,10 +948,18 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
     asq3Reports,
     ...(healthExams === undefined ? {} : { healthExams }),
     generationProvider: provider,
+    healthAnswersEnabled,
     includeRecentProviderContext,
     now,
     operationTails: new Map<string, Promise<void>>(),
   });
+}
+
+function shouldResolveHealthExam(state: ConversationState, request: string): boolean {
+  return (
+    state.healthExams !== undefined &&
+    shouldLoadHealthExamContext(request, state.healthAnswersEnabled)
+  );
 }
 
 async function serializeConversationOperation<T>(
@@ -1104,10 +1150,18 @@ function confirmedChildFacts(
 ): Readonly<Record<string, string | number | boolean>> {
   if (snapshot === undefined || snapshot.status !== 'confirmed') return Object.freeze({});
   const ageMonths = utcCalendarAgeMonths(snapshot.profile.birthDate, now);
-  if (ageMonths === undefined) throw new LocalPilotTurnPersistenceError();
+  const observationAgeMonths = utcCalendarAgeMonths(
+    snapshot.profile.birthDate,
+    new Date(`${snapshot.profile.observedAt}T00:00:00.000Z`),
+  );
+  if (ageMonths === undefined || observationAgeMonths === undefined) {
+    throw new LocalPilotTurnPersistenceError();
+  }
   return Object.freeze({
     nickname: snapshot.profile.nickname,
     ageMonths,
+    observationDate: snapshot.profile.observedAt,
+    observationAgeMonths,
     interests: snapshot.profile.interests.join('、'),
     routineNotes: snapshot.profile.routineNotes,
   });
@@ -1173,20 +1227,43 @@ function assertStorableRequest(
     version: number;
     usedForGeneration: boolean;
   }>,
+  healthExamContext?: Readonly<{
+    examId: string;
+    version: number;
+    usedForGeneration: boolean;
+  }>,
 ): void {
   const requestBytes = Buffer.from(request, 'utf8');
   const envelopeBytes = Buffer.from(
     JSON.stringify(
-      asq3ReportContext === undefined
-        ? [1, requestId, request]
-        : [
-            2,
+      healthExamContext !== undefined
+        ? [
+            3,
             requestId,
             request,
-            asq3ReportContext.reportId,
-            asq3ReportContext.version,
-            asq3ReportContext.usedForGeneration,
-          ],
+            asq3ReportContext === undefined
+              ? null
+              : [
+                  asq3ReportContext.reportId,
+                  asq3ReportContext.version,
+                  asq3ReportContext.usedForGeneration,
+                ],
+            [
+              healthExamContext.examId,
+              healthExamContext.version,
+              healthExamContext.usedForGeneration,
+            ],
+          ]
+        : asq3ReportContext === undefined
+          ? [1, requestId, request]
+          : [
+              2,
+              requestId,
+              request,
+              asq3ReportContext.reportId,
+              asq3ReportContext.version,
+              asq3ReportContext.usedForGeneration,
+            ],
     ),
     'utf8',
   );
