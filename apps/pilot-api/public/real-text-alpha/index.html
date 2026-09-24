@@ -1479,7 +1479,7 @@
       >
         <div class="section-heading section-heading--wide provider-section__heading">
           <div>
-            <p class="section-kicker">07 · 知识库 C1</p>
+            <p class="section-kicker">07 · 知识库 C2</p>
             <h2 id="knowledge-title">接入本地知识引擎</h2>
           </div>
           <div class="provider-section__actions">
@@ -1494,7 +1494,9 @@
           <p>
             默认使用可直接运行在 ARM64 Mac 上的 AnythingLLM，也可切换 RAGFlow。当前连接固定为
             <code id="knowledge-endpoint">http://127.0.0.1:3001</code>；API Key
-            保存在后端本地私有文件中且不会回显。C1 检索结果只用于人工预览，尚不会自动进入模型回答。
+            保存在后端本地私有文件中且不会回显。C2 会在需要模型回答的会话中检索最多 4 个有界片段，
+            并在回复末尾列出实际召回的资料；宝宝报告原件不会写入知识引擎。连接地址在本机，但如果你
+            在知识引擎内另行配置了云端 embedding 或 reranker，检索问题仍可能由该引擎发送到云端。
           </p>
         </div>
         <form class="provider-form knowledge-form" id="knowledge-form" novalidate>
@@ -1534,7 +1536,10 @@
           </label>
           <label class="provider-confirmation">
             <input id="knowledge-approval" type="checkbox" disabled required />
-            <span>我确认该知识范围只放已获准的育儿知识资料，并理解当前连接仅限本机。</span>
+            <span
+              >我确认只放已获准的育儿知识资料，且知识引擎的 embedding/reranker
+              已获准处理可能含宝宝信息的检索问题。</span
+            >
           </label>
           <div class="provider-card__buttons">
             <button class="primary-button" id="knowledge-save-button" type="submit" disabled>
@@ -1549,7 +1554,7 @@
         <div class="knowledge-preview">
           <div>
             <strong>检索预览</strong>
-            <small>用于检查切分与召回效果；内容不会自动注入聊天。</small>
+            <small>用于检查切分与召回效果；相同知识引擎也会用于需要模型回答的会话。</small>
           </div>
           <label class="provider-field provider-field--wide">
             <span>测试问题</span>

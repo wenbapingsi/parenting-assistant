@@ -1,9 +1,9 @@
 # ADR: AnythingLLM default with RAGFlow optional
 
-- Status: accepted for supervised local C1 preview
-- Date: 2026-09-22
+- Status: accepted for supervised local C2 preview and conversation retrieval
+- Date: 2026-09-22; amended 2026-09-24 for C2
 - Owner: repository maintainers
-- Revisit when: C2 publishes governed sources, retrieval evaluation shows a material quality gap, or
+- Revisit when: C3 publishes governed sources, retrieval evaluation shows a material quality gap, or
   the local runtime moves beyond a single attended ARM64 Mac
 
 ## Context
@@ -22,7 +22,7 @@ report intake; AnythingLLM/RAGFlow own knowledge-document ingestion, chunking, i
 
 ## Decision
 
-Use AnythingLLM as the default C1 knowledge engine on ARM64 Mac. Keep RAGFlow as an explicitly
+Use AnythingLLM as the default C1/C2 knowledge engine on ARM64 Mac. Keep RAGFlow as an explicitly
 selectable advanced engine behind the same `KnowledgeRetrievalProvider` contract.
 
 - AnythingLLM is fixed to `http://127.0.0.1:3001` and one Workspace Slug.
@@ -33,8 +33,10 @@ selectable advanced engine behind the same `KnowledgeRetrievalProvider` contract
   keys are never returned to the browser.
 - AnythingLLM calls only `POST /api/v1/workspace/{slug}/vector-search`; RAGFlow calls only
   `POST /api/v1/retrieval`. Both responses are normalized into bounded candidate chunks.
-- Retrieval remains transient preview data. It is not injected into chat, persisted as product
-  knowledge, or treated as an approved citation.
+- Preview retrieval remains transient. In C2, only a model-required turn that already passed local gates
+  may inject up to four bounded candidates as untrusted reference context. Local code persists document
+  names/similarities in the existing encrypted reply; candidate bodies are not product knowledge versions
+  or approved citations and are not separately persisted.
 
 The repository provides a dedicated AnythingLLM Compose profile and lifecycle commands. The official
 multi-architecture image is pinned by manifest digest, the UI is bound only to loopback, telemetry is
@@ -45,10 +47,13 @@ knowledge engine.
 
 The external engine owns parsing, chunking, embedding/indexes and retrieval diagnostics. The product
 must own source identity, immutable versions, publisher/jurisdiction/authority metadata, review state,
-conflicts, family publication, citation locators, authorization and the final allowlist. Those C2/C3
-controls must exist before any retrieved chunk may influence a model answer.
+conflicts, family publication, citation locators, authorization and the final allowlist. C2 permits only
+attended retrieval from a fixed loopback workspace containing public or explicitly authorized material,
+with prompt-injection handling, strict bounds and a deterministic source note. C3 must add the governed
+source/version directory and structured citation回查 before this can be treated as a published knowledge
+system.
 
-Family-private reports, conversations, child profiles and notes must not be uploaded during C1. The
+Family-private reports, conversations, child profiles and notes must never be uploaded in C1/C2. The
 current family deletion flow does not delete content stored by either external engine.
 
 ## Consequences

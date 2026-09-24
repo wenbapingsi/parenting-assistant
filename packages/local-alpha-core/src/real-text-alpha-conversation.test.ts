@@ -30,6 +30,8 @@ import {
   type GenerationProviderDescriptor,
   type GenerationRequest,
   type GenerationResult,
+  type KnowledgeRetrievalProvider,
+  type KnowledgeRetrievalRequest,
   type OpenAIResponsesFetch,
 } from '@parenting-assistant/providers';
 import { describe, expect, it, vi } from 'vitest';
@@ -532,6 +534,115 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(provider.calls).toHaveLength(1);
     expect(provider.calls[0]?.classification).toBe('family_sensitive');
     expect(provider.calls[0]?.userInput).toBe(result.request);
+  });
+
+  it('stores deterministic knowledge references with a provider-backed conversation reply', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const knowledgeProvider: KnowledgeRetrievalProvider = Object.freeze({
+      provider: 'anythingllm',
+      approvedForSensitiveData: true,
+      async retrieve(input: KnowledgeRetrievalRequest) {
+        return Object.freeze({
+          provider: 'anythingllm',
+          scopeId: 'parenting-standards',
+          total: 2,
+          chunks: Object.freeze([
+            Object.freeze({
+              id: 'chunk-1',
+              scopeId: 'parenting-standards',
+              documentId: 'a'.repeat(64),
+              documentName: '儿童发育标准 2026',
+              content: '18～24 月龄可以通过适龄互动活动观察语言、动作和社会性发展。',
+              similarity: 0.91,
+              termSimilarity: null,
+              vectorSimilarity: 0.91,
+            }),
+            Object.freeze({
+              id: 'chunk-2',
+              scopeId: 'parenting-standards',
+              documentId: 'a'.repeat(64),
+              documentName: '儿童发育标准 2026',
+              content: '活动应简短、可重复并由照护者陪同。',
+              similarity: 0.84,
+              termSimilarity: null,
+              vectorSimilarity: 0.84,
+            }),
+          ]),
+          latencyMs: 2,
+          correlationId: input.correlationId,
+        });
+      },
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+      knowledgeProvider,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '18～24 月龄适合什么亲子活动？',
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(provider.calls[0]?.context['knowledgeSources']).toEqual([
+      {
+        documentId: 'a'.repeat(64),
+        documentName: '儿童发育标准 2026',
+        content: '18～24 月龄可以通过适龄互动活动观察语言、动作和社会性发展。',
+        similarity: 0.91,
+      },
+      {
+        documentId: 'a'.repeat(64),
+        documentName: '儿童发育标准 2026',
+        content: '活动应简短、可重复并由照护者陪同。',
+        similarity: 0.84,
+      },
+    ]);
+    expect(stored.reply).toContain('参考知识库：');
+    expect(stored.reply).toContain('- 儿童发育标准 2026（匹配度 91%）');
+    expect(stored.reply.match(/儿童发育标准 2026（匹配度/gu)).toHaveLength(1);
+    expect(
+      LocalRealTextAlphaConversation.isBoundToKnowledgeProvider(conversation, knowledgeProvider),
+    ).toBe(true);
+  });
+
+  it('keeps a knowledge outage non-blocking and records that the reply used no knowledge', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const knowledgeProvider: KnowledgeRetrievalProvider = Object.freeze({
+      provider: 'anythingllm',
+      approvedForSensitiveData: true,
+      async retrieve() {
+        throw new Error('private anythingllm detail');
+      },
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+      knowledgeProvider,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '今天适合安排什么亲子活动？',
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(stored.reply).toContain('知识库：本次检索不可用，回答未使用知识库资料。');
+    expect(stored.reply).not.toContain('private anythingllm detail');
+    expect(provider.calls).toHaveLength(1);
   });
 
   it('projects only confirmed child facts and derives age in UTC calendar months', async () => {

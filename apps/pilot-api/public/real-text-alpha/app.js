@@ -7692,7 +7692,7 @@ function knowledgeSettingsFromPayload(payload) {
     payload.endpoint !== presentation.endpoint ||
     payload.targetLabel !== presentation.targetLabel ||
     payload.persistence !== 'local_private_file' ||
-    payload.usage !== 'retrieval_preview_only' ||
+    payload.usage !== 'conversation_and_preview' ||
     !Array.isArray(payload.engines) ||
     payload.engines.length !== KNOWLEDGE_ENGINE_IDS.size ||
     !validKnowledgeTarget(payload.engineId, payload.targetId, true) ||

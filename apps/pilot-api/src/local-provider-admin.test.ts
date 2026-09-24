@@ -157,7 +157,7 @@ describe('local Alpha provider administration', () => {
         },
       ],
       persistence: 'local_private_file',
-      usage: 'retrieval_preview_only',
+      usage: 'conversation_and_preview',
     });
 
     await admin.configureKnowledgeEngine({
@@ -185,6 +185,13 @@ describe('local Alpha provider administration', () => {
     vi.stubGlobal('fetch', fetcher);
     await admin.testKnowledgeEngine();
     const preview = await admin.previewKnowledge('18 月龄发育里程碑');
+    const conversationRetrieval = await admin.retrieve({
+      query: '小朋友适合什么亲子活动？',
+      limit: 4,
+      classification: 'family_sensitive',
+      correlationId: '018f2b6c-7a00-7000-8000-000000000004',
+      timeoutMs: 4_000,
+    });
 
     expect(preview).toMatchObject({
       provider: 'anythingllm',
@@ -192,7 +199,12 @@ describe('local Alpha provider administration', () => {
       total: 0,
       chunks: [],
     });
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(conversationRetrieval).toMatchObject({
+      provider: 'anythingllm',
+      scopeId: KNOWLEDGE_WORKSPACE_SLUG,
+      chunks: [],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(3);
     const requestInit = fetcher.mock.calls[0]?.[1];
     expect(requestInit?.headers).toEqual({
       authorization: `Bearer ${KNOWLEDGE_API_KEY}`,

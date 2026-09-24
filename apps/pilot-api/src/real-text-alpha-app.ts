@@ -55,7 +55,11 @@ export async function buildLocalPilotRealTextAlphaApp(
       !LocalRealTextAlphaConversation.hasHealthAnswersEnabled(conversation, healthAnswersEnabled) ||
       (providerAdmin !== undefined &&
         (!LocalAlphaProviderAdmin.isRuntimeInstance(providerAdmin) ||
-          !LocalRealTextAlphaConversation.isBoundToGenerationProvider(conversation, providerAdmin)))
+          !LocalRealTextAlphaConversation.isBoundToGenerationProvider(
+            conversation,
+            providerAdmin,
+          ) ||
+          !LocalRealTextAlphaConversation.isBoundToKnowledgeProvider(conversation, providerAdmin)))
     ) {
       throw new LocalPilotRealTextAlphaAppCompositionError();
     }
@@ -107,6 +111,10 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
       (providerAdmin !== undefined &&
         (!LocalAlphaProviderAdmin.isRuntimeInstance(providerAdmin) ||
           !LocalRealTextAlphaConversation.isBoundToGenerationProvider(
+            conversation,
+            providerAdmin,
+          ) ||
+          !LocalRealTextAlphaConversation.isBoundToKnowledgeProvider(
             conversation,
             providerAdmin,
           ))) ||
