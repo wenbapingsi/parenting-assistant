@@ -1117,6 +1117,122 @@ describe('local Alpha generation provider administration', () => {
     expect(wifeState.json()).toEqual({ ...husbandBody, canManage: false });
   });
 
+  it('configures RAGFlow and exposes bounded retrieval preview without echoing its key', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const datasetId = 'c7ee74067a2c11efb21d0242ac120006';
+    const apiKey = 'ragflow-route-secret-do-not-echo';
+
+    const initial = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/knowledge-engine',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json()).toEqual({
+      engineId: 'anythingllm',
+      label: 'AnythingLLM',
+      configured: false,
+      canManage: true,
+      endpoint: 'http://127.0.0.1:3001',
+      targetId: null,
+      targetLabel: 'Workspace Slug',
+      engines: [
+        {
+          id: 'anythingllm',
+          label: 'AnythingLLM',
+          endpoint: 'http://127.0.0.1:3001',
+          targetLabel: 'Workspace Slug',
+        },
+        {
+          id: 'ragflow',
+          label: 'RAGFlow',
+          endpoint: 'http://127.0.0.1:9380',
+          targetLabel: 'Dataset ID',
+        },
+      ],
+      persistence: 'local_private_file',
+      usage: 'retrieval_preview_only',
+    });
+
+    const configured = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/knowledge-engine',
+      headers,
+      payload: {
+        engineId: 'ragflow',
+        apiKey,
+        targetId: datasetId,
+        approvedForLocalKnowledge: true,
+      },
+    });
+    expect(configured.statusCode).toBe(200);
+    expect(configured.body).not.toContain(apiKey);
+    expect(configured.json()).toMatchObject({
+      engineId: 'ragflow',
+      configured: true,
+      targetId: datasetId,
+    });
+
+    const fetcher = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              total: 1,
+              chunks: [
+                {
+                  id: 'd78435d142bd5cf6704da62c778795c5',
+                  dataset_id: datasetId,
+                  document_id: '5c5999ec7be811ef9cab0242ac120005',
+                  document_keyword: '儿童健康检查服务技术规范.pdf',
+                  content: '18～24 月龄儿童应进行健康检查。',
+                  similarity: 0.91,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      const tested = await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/admin/knowledge-engine/test',
+        headers,
+        payload: {},
+      });
+      const preview = await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/admin/knowledge-retrieval-preview',
+        headers,
+        payload: { query: '18 月龄发育里程碑' },
+      });
+      expect(tested.statusCode).toBe(200);
+      expect(tested.json()).toEqual({ status: 'ok' });
+      expect(preview.statusCode).toBe(200);
+      expect(preview.json()).toEqual({
+        engine: 'ragflow',
+        targetId: datasetId,
+        total: 1,
+        chunks: [
+          {
+            id: 'd78435d142bd5cf6704da62c778795c5',
+            documentId: '5c5999ec7be811ef9cab0242ac120005',
+            documentName: '儿童健康检查服务技术规范.pdf',
+            content: '18～24 月龄儿童应进行健康检查。',
+            similarity: 0.91,
+          },
+        ],
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps provider mutation routes husband-only', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
     const credentials = credentialsFrom(await login(harness.app));

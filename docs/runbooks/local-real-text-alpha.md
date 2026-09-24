@@ -1,12 +1,13 @@
 # 本地真实文字 Alpha 手册
 
-更新日期：2026-09-21
+更新日期：2026-09-22
 
 适用范围：单机、单家庭、两位成年成员、受监督的本地文字 Alpha
 
 运行状态：**可用 fresh-only bootstrap、无 Key 启动、本地快速登录、供应商后台、手工宝宝基本资料、
 统一资料导入、ASQ-3 原件/可修订草稿/基础本机 OCR/本机 Docling/语义字段建议/独立 Qwen 文档解析、
 `child-health-exam/v1` 体检报告预填/加密草稿/确认/历史/最小回答投影、单报告对话、持久对话 Web UI、
+本地 AnythingLLM（ARM64 默认）/RAGFlow 私有配置、合成连接测试与只读检索预览、
 前台/后台服务管理和备用 CLI；始终
 `productionReady=false`**
 
@@ -95,6 +96,58 @@ npm run alpha:web:restart
 
 真实数据验收至少各跑一份 ASQ-3 与体检报告，并额外用一份无关文档确认自动结果为 `unknown`。验收
 重点是“一次提取、正确路由、有原件证据、无自动保存和可手工回退”，不是宣称 OCR 达到生产准确率。
+
+### 阶段 C1：启动 AnythingLLM 并预览知识召回
+
+C1 不自研文档切分、embedding 和索引工作台。默认使用可直接运行在 ARM64 Mac 上的 AnythingLLM
+及其内置 LanceDB；已实现的 RAGFlow adapter 继续作为高级选项。产品仍负责来源、版本、审核状态、
+冲突和最终引用。当前 WebUI 只人工预览检索片段，**不会把片段加入聊天，也不会写入宝宝档案或已
+发布家庭知识**。
+
+AnythingLLM 与 `alpha:web` 生命周期相互独立。第一次使用执行：
+
+```bash
+npm run alpha:anythingllm:up
+```
+
+命令使用官方多架构镜像的固定 digest，只发布 `http://127.0.0.1:3001`。首次下载可能较慢；成功后在
+该地址完成 AnythingLLM 初始化。正常停止、查看状态、诊断和日志分别使用：
+
+```bash
+npm run alpha:anythingllm:down
+npm run alpha:anythingllm:status
+npm run alpha:anythingllm:doctor
+npm run alpha:anythingllm:logs
+```
+
+`down` 不删除 `.local/anythingllm` 中的配置和资料。若要清除它们，必须由操作者另行做明确的备份与
+删除决定；仓库命令不会自动清理。
+
+建议使用以下测试流程：
+
+1. 打开 `http://127.0.0.1:3001`，完成 AnythingLLM 首次初始化。创建一个专用 Workspace，例如
+   `parenting-standards`，只上传公开或明确获授权的儿童健康标准/育儿理论资料。不要上传宝宝体检、
+   ASQ、对话、家庭笔记或其他私有资料。
+2. 等待文档完成解析，并把文档加入该 Workspace。在 AnythingLLM 设置中启用 Developer API、生成
+   API Key，同时记下浏览器 URL 中的 Workspace Slug；需要的是 slug，不是显示名称。
+3. 启动或重启 `alpha:web`，打开 `https://127.0.0.1:3444`，以丈夫/admin 登录并滚动到“知识库 C1”。
+   保持“AnythingLLM”，输入 API Key 与 Workspace Slug，确认资料边界后保存。Key 只发送到本机后端
+   私有 vault，保存后输入框清空且服务端不回显。
+4. 点击“合成连接测试”。它只发送固定合成检索词，不读取聊天或家庭资料；成功只表示 Key 与
+   Workspace 可以检索，不表示资料可信或已审核。
+5. 在“检索预览”输入公开知识问题，例如“18～24 月龄儿童发育需要关注哪些方面？”。页面显示最多
+   6 个文档片段及相似度，可据此在 AnythingLLM 优化文档、chunk 与 embedding。退出、切换账号或
+   刷新会清除当前预览。
+
+如需继续测试 RAGFlow，在同一面板切换为“RAGFlow（高级）”，提交 API Key 与 32 位小写十六进制
+Dataset ID；adapter 固定连接 `http://127.0.0.1:9380`。应用不会在失败时自动切换引擎，也不会迁移两边
+的文档或索引。RAGFlow 官方栈资源较重且当前没有官方 ARM64 镜像，Apple Silicon 不再把它作为默认
+本地路径。
+
+若认证失败，检查 Key 是否能访问当前 Workspace/Dataset；若上游错误或超时，先运行 doctor/status
+并检查相应引擎。AnythingLLM 和 RAGFlow 都是独立数据系统，现有家庭级删除流程不会清除其中的资料；
+这正是 C1 禁止放入家庭私有资料的原因。C2 完成本地来源/版本/审核目录前，不应依据预览内容回答真实
+育儿问题。
 
 Qwen 文档解析的代码、API 和页面组合已通过仓库合成图片与 injected transport 验证；2026-09-10 还用
 非个人合成/官方公开材料完成了一次公共 endpoint live canary，确认配置的 Key、官方最小 image-only

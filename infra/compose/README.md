@@ -51,3 +51,21 @@ command deletes volumes or clears PostgreSQL/Redis.
 This retained profile still accepts synthetic data only and has no persistent Web
 UI. See [the local durable runbook](../../docs/runbooks/local-durable-development.md)
 for the exact boundaries and verification flow.
+
+## Optional ARM64 knowledge engine
+
+The supervised local Alpha has a separate AnythingLLM profile for public or otherwise explicitly
+authorized parenting knowledge. It is not part of the durable application stack and is not started by
+`alpha:web`:
+
+```bash
+npm run alpha:anythingllm:up
+npm run alpha:anythingllm:doctor
+npm run alpha:anythingllm:down
+```
+
+The profile pins the official multi-architecture image by manifest digest and publishes only
+`127.0.0.1:3001`. Local state lives under the gitignored `.local/anythingllm` directory and normal
+`down` preserves it. C1 must not contain child reports, conversations, profiles or family notes; its
+retrieval results are transient previews and do not enter model context. See
+[the local real-text runbook](../../docs/runbooks/local-real-text-alpha.md) for setup and testing.

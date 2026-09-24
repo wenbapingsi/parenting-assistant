@@ -38,6 +38,8 @@ import {
 } from './local-provider-vault.js';
 
 const API_KEY = 'fixture-local-provider-credential-do-not-echo';
+const KNOWLEDGE_API_KEY = 'fixture-anythingllm-key-do-not-echo';
+const KNOWLEDGE_WORKSPACE_SLUG = 'parenting-standards';
 const roots: string[] = [];
 const admins: LocalAlphaProviderAdmin[] = [];
 const responseSchema = z.object({ answer: z.string().min(1) }).strict();
@@ -130,6 +132,74 @@ describe('local Alpha provider administration', () => {
     expect(JSON.stringify(state)).not.toContain(API_KEY);
   });
 
+  it('configures, preserves, tests, and previews the local AnythingLLM engine', async () => {
+    const { admin } = await createAdmin();
+    expect(admin.publicKnowledgeState(false)).toEqual({
+      engineId: 'anythingllm',
+      label: 'AnythingLLM',
+      configured: false,
+      canManage: false,
+      endpoint: 'http://127.0.0.1:3001',
+      targetId: null,
+      targetLabel: 'Workspace Slug',
+      engines: [
+        {
+          id: 'anythingllm',
+          label: 'AnythingLLM',
+          endpoint: 'http://127.0.0.1:3001',
+          targetLabel: 'Workspace Slug',
+        },
+        {
+          id: 'ragflow',
+          label: 'RAGFlow',
+          endpoint: 'http://127.0.0.1:9380',
+          targetLabel: 'Dataset ID',
+        },
+      ],
+      persistence: 'local_private_file',
+      usage: 'retrieval_preview_only',
+    });
+
+    await admin.configureKnowledgeEngine({
+      engineId: 'anythingllm',
+      apiKey: KNOWLEDGE_API_KEY,
+      targetId: KNOWLEDGE_WORKSPACE_SLUG,
+      approvedForLocalKnowledge: true,
+    });
+    await admin.configure(configuration('minimax'));
+    const state = admin.publicKnowledgeState(true);
+    expect(state).toMatchObject({
+      configured: true,
+      canManage: true,
+      targetId: KNOWLEDGE_WORKSPACE_SLUG,
+    });
+    expect(JSON.stringify(state)).not.toContain(KNOWLEDGE_API_KEY);
+
+    const fetcher = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ results: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetcher);
+    await admin.testKnowledgeEngine();
+    const preview = await admin.previewKnowledge('18 月龄发育里程碑');
+
+    expect(preview).toMatchObject({
+      provider: 'anythingllm',
+      scopeId: KNOWLEDGE_WORKSPACE_SLUG,
+      total: 0,
+      chunks: [],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const requestInit = fetcher.mock.calls[0]?.[1];
+    expect(requestInit?.headers).toEqual({
+      authorization: `Bearer ${KNOWLEDGE_API_KEY}`,
+      'content-type': 'application/json',
+    });
+  });
+
   it('configures and explicitly selects a provider without echoing its API key', async () => {
     const { admin } = await createAdmin();
 
@@ -179,6 +249,9 @@ describe('local Alpha provider administration', () => {
     const vault: LocalAlphaProviderVault = {
       load() {
         throw new Error('No previous credentials');
+      },
+      loadKnowledgeEngine() {
+        throw new Error('No knowledge credentials');
       },
       snapshot: () => ({
         version: 1,

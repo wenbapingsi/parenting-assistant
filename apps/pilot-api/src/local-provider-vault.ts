@@ -20,15 +20,20 @@ export const LOCAL_ALPHA_DOCUMENT_PARSERS = Object.freeze([
   'qwen_ocr',
 ] as const);
 export const LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER = 'local_pipeline' as const;
+export const LOCAL_ALPHA_KNOWLEDGE_ENGINES = Object.freeze(['anythingllm', 'ragflow'] as const);
+export const LOCAL_ALPHA_DEFAULT_KNOWLEDGE_ENGINE = 'anythingllm' as const;
 
 const ERROR_MESSAGE = LOCAL_ALPHA_PROVIDER_VAULT_ERROR_CODE;
 const PROVIDERS = LOCAL_ALPHA_GENERATION_PROVIDERS;
 const PROVIDER_SET = new Set<string>(PROVIDERS);
 const DOCUMENT_PARSER_SET = new Set<string>(LOCAL_ALPHA_DOCUMENT_PARSERS);
+const KNOWLEDGE_ENGINE_SET = new Set<string>(LOCAL_ALPHA_KNOWLEDGE_ENGINES);
 const MAX_FILE_BYTES = 32_768;
 const MAX_API_KEY_BYTES = 4_096;
 const MAX_MODEL_BYTES = 256;
 const MAX_WORKSPACE_ID_BYTES = 512;
+const MAX_KNOWLEDGE_ENDPOINT_BYTES = 256;
+const MAX_KNOWLEDGE_TARGET_ID_BYTES = 128;
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
 const INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom');
 const ORPHAN_TEMPORARY_BASENAME_PATTERN =
@@ -37,6 +42,14 @@ const ORPHAN_TEMPORARY_BASENAME_PATTERN =
 export type LocalAlphaGenerationProvider = (typeof PROVIDERS)[number];
 export type LocalAlphaDocumentParser = (typeof LOCAL_ALPHA_DOCUMENT_PARSERS)[number];
 export type LocalAlphaProviderRetention = 'none' | 'contractual';
+export type LocalAlphaKnowledgeEngine = (typeof LOCAL_ALPHA_KNOWLEDGE_ENGINES)[number];
+
+export type LocalAlphaKnowledgeEngineReplacementEntry = Readonly<{
+  id: LocalAlphaKnowledgeEngine;
+  apiKey: Uint8Array;
+  endpoint: string;
+  targetId: string;
+}>;
 
 export type LocalAlphaProviderReplacementEntry = Readonly<{
   apiKey: Uint8Array;
@@ -54,6 +67,7 @@ export type LocalAlphaProviderVaultReplacement = Readonly<{
   providers: Readonly<
     Partial<Record<LocalAlphaGenerationProvider, LocalAlphaProviderReplacementEntry>>
   >;
+  knowledgeEngine?: LocalAlphaKnowledgeEngineReplacementEntry;
 }>;
 
 export type LocalAlphaProviderSnapshotEntry = Readonly<{
@@ -64,6 +78,13 @@ export type LocalAlphaProviderSnapshotEntry = Readonly<{
   approvedForFamilyData: boolean;
 }>;
 
+export type LocalAlphaKnowledgeEngineSnapshotEntry = Readonly<{
+  id: LocalAlphaKnowledgeEngine;
+  apiKeyConfigured: true;
+  endpoint: string;
+  targetId: string;
+}>;
+
 export type LocalAlphaProviderVaultSnapshot = Readonly<{
   version: 1;
   selectedProvider: LocalAlphaGenerationProvider | null;
@@ -71,6 +92,7 @@ export type LocalAlphaProviderVaultSnapshot = Readonly<{
   providers: Readonly<
     Partial<Record<LocalAlphaGenerationProvider, LocalAlphaProviderSnapshotEntry>>
   >;
+  knowledgeEngine?: LocalAlphaKnowledgeEngineSnapshotEntry;
 }>;
 
 export class LocalAlphaProviderVaultError extends Error {
@@ -164,6 +186,57 @@ export class LocalAlphaProviderCredential {
   }
 }
 
+/** Owned, redacted access to the optional local knowledge-engine credential. */
+export class LocalAlphaKnowledgeEngineCredential {
+  readonly id: LocalAlphaKnowledgeEngine;
+  readonly endpoint: string;
+  readonly targetId: string;
+  readonly #apiKey: Buffer;
+  #disposed = false;
+
+  constructor(entry: OwnedKnowledgeEngineEntry) {
+    this.id = entry.id;
+    this.endpoint = entry.endpoint;
+    this.targetId = entry.targetId;
+    this.#apiKey = Buffer.from(entry.apiKey);
+    Object.freeze(this);
+  }
+
+  copyApiKey(): Uint8Array {
+    this.#assertActive();
+    return Uint8Array.from(this.#apiKey);
+  }
+
+  snapshot(): LocalAlphaKnowledgeEngineSnapshotEntry {
+    this.#assertActive();
+    return freezeKnowledgeSnapshotEntry(this);
+  }
+
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#apiKey.fill(0);
+    this.#disposed = true;
+  }
+
+  toJSON(): LocalAlphaKnowledgeEngineSnapshotEntry {
+    return this.snapshot();
+  }
+
+  toString(): string {
+    return '[LocalAlphaKnowledgeEngineCredential]';
+  }
+
+  [INSPECT_CUSTOM](): string {
+    return this.#disposed
+      ? 'LocalAlphaKnowledgeEngineCredential { disposed: true }'
+      : `LocalAlphaKnowledgeEngineCredential { id: ${this.id}, apiKey: [REDACTED] }`;
+  }
+
+  #assertActive(): void {
+    if (this.#disposed) invalid();
+  }
+}
+
 function providerConfigurationId(
   provider: LocalAlphaGenerationProvider,
   entry: OwnedProviderEntry,
@@ -195,6 +268,7 @@ function providerConfigurationId(
 
 export interface LocalAlphaProviderVault {
   load(provider?: LocalAlphaGenerationProvider): LocalAlphaProviderCredential;
+  loadKnowledgeEngine(): LocalAlphaKnowledgeEngineCredential;
   snapshot(): LocalAlphaProviderVaultSnapshot;
   replace(
     replacement: LocalAlphaProviderVaultReplacement,
@@ -212,10 +286,18 @@ type OwnedProviderEntry = {
   readonly approvedForFamilyData: boolean;
 };
 
+type OwnedKnowledgeEngineEntry = {
+  readonly id: LocalAlphaKnowledgeEngine;
+  readonly apiKey: Buffer;
+  readonly endpoint: string;
+  readonly targetId: string;
+};
+
 type OwnedVaultState = {
   readonly selectedProvider: LocalAlphaGenerationProvider | null;
   readonly selectedDocumentParser: LocalAlphaDocumentParser;
   readonly providers: Partial<Record<LocalAlphaGenerationProvider, OwnedProviderEntry>>;
+  readonly knowledgeEngine?: OwnedKnowledgeEngineEntry;
 };
 
 type FileIdentity = Readonly<{
@@ -258,6 +340,12 @@ class LocalAlphaProviderVaultImpl implements LocalAlphaProviderVault {
     const entry = this.#state.providers[provider];
     if (entry === undefined) invalid();
     return new LocalAlphaProviderCredential(provider, entry);
+  }
+
+  loadKnowledgeEngine(): LocalAlphaKnowledgeEngineCredential {
+    this.#assertReady();
+    if (this.#state.knowledgeEngine === undefined) invalid();
+    return new LocalAlphaKnowledgeEngineCredential(this.#state.knowledgeEngine);
   }
 
   snapshot(): LocalAlphaProviderVaultSnapshot {
@@ -776,7 +864,7 @@ function assertStableIdentity(left: FileIdentity | undefined, right: FileIdentit
 function parseReplacement(input: unknown): OwnedVaultState {
   const record = exactPlainRecord(
     input,
-    ['version', 'selectedProvider', 'selectedDocumentParser', 'providers'],
+    ['version', 'selectedProvider', 'selectedDocumentParser', 'providers', 'knowledgeEngine'],
     true,
   );
   if (dataProperty(record, 'version') !== 1) invalid();
@@ -785,13 +873,23 @@ function parseReplacement(input: unknown): OwnedVaultState {
     ? validDocumentParser(dataProperty(record, 'selectedDocumentParser'))
     : LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER;
   const providers = parseProviderRecord(dataProperty(record, 'providers'), false);
-  const state = { selectedProvider, selectedDocumentParser, providers };
+  let knowledgeEngine: OwnedKnowledgeEngineEntry | undefined;
   try {
+    knowledgeEngine = Object.hasOwn(record, 'knowledgeEngine')
+      ? parseKnowledgeEngine(dataProperty(record, 'knowledgeEngine'), false)
+      : undefined;
+    const state: OwnedVaultState = {
+      selectedProvider,
+      selectedDocumentParser,
+      providers,
+      ...(knowledgeEngine === undefined ? {} : { knowledgeEngine }),
+    };
     if (selectedProvider !== null && providers[selectedProvider] === undefined) invalid();
     assertDocumentParserAvailable(selectedDocumentParser, providers);
     return state;
   } catch (error) {
-    clearState(state);
+    for (const entry of Object.values(providers)) entry?.apiKey.fill(0);
+    knowledgeEngine?.apiKey.fill(0);
     throw error;
   }
 }
@@ -805,7 +903,7 @@ function parsePersisted(raw: Buffer): OwnedVaultState {
   }
   const record = exactPlainRecord(
     parsed,
-    ['version', 'selectedProvider', 'selectedDocumentParser', 'providers'],
+    ['version', 'selectedProvider', 'selectedDocumentParser', 'providers', 'knowledgeEngine'],
     true,
   );
   if (dataProperty(record, 'version') !== 1) invalid();
@@ -815,11 +913,31 @@ function parsePersisted(raw: Buffer): OwnedVaultState {
     ? validDocumentParser(dataProperty(record, 'selectedDocumentParser'))
     : LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER;
   const providers = parseProviderRecord(dataProperty(record, 'providers'), true);
-  const state = { selectedProvider, selectedDocumentParser, providers };
+  const knowledgeInput = Object.hasOwn(record, 'knowledgeEngine')
+    ? dataProperty(record, 'knowledgeEngine')
+    : undefined;
+  const legacyKnowledgeEngine =
+    knowledgeInput !== undefined &&
+    typeof knowledgeInput === 'object' &&
+    knowledgeInput !== null &&
+    Object.hasOwn(knowledgeInput, 'datasetId');
+  let knowledgeEngine: OwnedKnowledgeEngineEntry | undefined;
   try {
+    knowledgeEngine =
+      knowledgeInput === undefined ? undefined : parseKnowledgeEngine(knowledgeInput, true);
+    const state: OwnedVaultState = {
+      selectedProvider,
+      selectedDocumentParser,
+      providers,
+      ...(knowledgeEngine === undefined ? {} : { knowledgeEngine }),
+    };
     if (selectedProvider !== null && providers[selectedProvider] === undefined) invalid();
     assertDocumentParserAvailable(selectedDocumentParser, providers);
-    const canonical = hasDocumentParser ? serializeState(state) : serializeLegacyState(state);
+    const canonical = !hasDocumentParser
+      ? serializeLegacyState(state)
+      : legacyKnowledgeEngine
+        ? serializeLegacyKnowledgeState(state)
+        : serializeState(state);
     try {
       if (!canonical.equals(raw)) invalid();
     } finally {
@@ -827,9 +945,76 @@ function parsePersisted(raw: Buffer): OwnedVaultState {
     }
     return state;
   } catch (error) {
-    clearState(state);
+    for (const entry of Object.values(providers)) entry?.apiKey.fill(0);
+    knowledgeEngine?.apiKey.fill(0);
     throw error;
   }
+}
+
+function parseKnowledgeEngine(input: unknown, persisted: boolean): OwnedKnowledgeEngineEntry {
+  const entry = exactPlainRecord(
+    input,
+    ['id', 'apiKey', 'endpoint', 'targetId', 'datasetId'],
+    true,
+  );
+  const legacy =
+    Object.hasOwn(entry, 'datasetId') &&
+    !Object.hasOwn(entry, 'id') &&
+    !Object.hasOwn(entry, 'targetId');
+  const current =
+    Object.hasOwn(entry, 'id') &&
+    Object.hasOwn(entry, 'targetId') &&
+    !Object.hasOwn(entry, 'datasetId');
+  if (
+    (!legacy && !current) ||
+    !Object.hasOwn(entry, 'apiKey') ||
+    !Object.hasOwn(entry, 'endpoint')
+  ) {
+    invalid();
+  }
+  const apiKey = persisted
+    ? apiKeyFromPersisted(dataProperty(entry, 'apiKey'))
+    : apiKeyFromReplacement(dataProperty(entry, 'apiKey'));
+  try {
+    const id = legacy ? 'ragflow' : validKnowledgeEngine(dataProperty(entry, 'id'));
+    const endpoint = validText(dataProperty(entry, 'endpoint'), MAX_KNOWLEDGE_ENDPOINT_BYTES);
+    const targetId = validText(
+      dataProperty(entry, legacy ? 'datasetId' : 'targetId'),
+      MAX_KNOWLEDGE_TARGET_ID_BYTES,
+    );
+    assertKnowledgeCoordinates(id, endpoint, targetId);
+    return {
+      id,
+      apiKey,
+      endpoint,
+      targetId,
+    };
+  } catch (error) {
+    apiKey.fill(0);
+    throw error;
+  }
+}
+
+function validKnowledgeEngine(input: unknown): LocalAlphaKnowledgeEngine {
+  if (typeof input !== 'string' || !KNOWLEDGE_ENGINE_SET.has(input)) invalid();
+  return input as LocalAlphaKnowledgeEngine;
+}
+
+function assertKnowledgeCoordinates(
+  id: LocalAlphaKnowledgeEngine,
+  endpoint: string,
+  targetId: string,
+): void {
+  if (id === 'anythingllm') {
+    if (
+      endpoint !== 'http://127.0.0.1:3001' ||
+      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(targetId)
+    ) {
+      invalid();
+    }
+    return;
+  }
+  if (endpoint !== 'http://127.0.0.1:9380' || !/^[0-9a-f]{32}$/u.test(targetId)) invalid();
 }
 
 function parseProviderRecord(
@@ -980,6 +1165,52 @@ function serializeState(state: OwnedVaultState): Buffer {
       selectedProvider: state.selectedProvider,
       selectedDocumentParser: state.selectedDocumentParser,
       providers,
+      ...(state.knowledgeEngine === undefined
+        ? {}
+        : {
+            knowledgeEngine: {
+              id: state.knowledgeEngine.id,
+              apiKey: state.knowledgeEngine.apiKey.toString('utf8'),
+              endpoint: state.knowledgeEngine.endpoint,
+              targetId: state.knowledgeEngine.targetId,
+            },
+          }),
+    })}\n`,
+    'utf8',
+  );
+  if (serialized.byteLength < 1 || serialized.byteLength > MAX_FILE_BYTES) {
+    serialized.fill(0);
+    invalid();
+  }
+  return serialized;
+}
+
+/** Exact serializer for accepting the pre-AnythingLLM RAGFlow-only C1 wire shape. */
+function serializeLegacyKnowledgeState(state: OwnedVaultState): Buffer {
+  if (state.knowledgeEngine?.id !== 'ragflow') invalid();
+  const providers: Record<string, unknown> = {};
+  for (const provider of PROVIDERS) {
+    const entry = state.providers[provider];
+    if (entry === undefined) continue;
+    providers[provider] = {
+      apiKey: entry.apiKey.toString('utf8'),
+      model: entry.model,
+      ...(entry.workspaceId === undefined ? {} : { workspaceId: entry.workspaceId }),
+      retention: entry.retention,
+      approvedForFamilyData: entry.approvedForFamilyData,
+    };
+  }
+  const serialized = Buffer.from(
+    `${JSON.stringify({
+      version: 1,
+      selectedProvider: state.selectedProvider,
+      selectedDocumentParser: state.selectedDocumentParser,
+      providers,
+      knowledgeEngine: {
+        apiKey: state.knowledgeEngine.apiKey.toString('utf8'),
+        endpoint: state.knowledgeEngine.endpoint,
+        datasetId: state.knowledgeEngine.targetId,
+      },
     })}\n`,
     'utf8',
   );
@@ -1029,6 +1260,22 @@ function snapshotState(state: OwnedVaultState): LocalAlphaProviderVaultSnapshot 
     selectedProvider: state.selectedProvider,
     selectedDocumentParser: state.selectedDocumentParser,
     providers: Object.freeze(providers),
+    ...(state.knowledgeEngine === undefined
+      ? {}
+      : { knowledgeEngine: freezeKnowledgeSnapshotEntry(state.knowledgeEngine) }),
+  });
+}
+
+function freezeKnowledgeSnapshotEntry(entry: {
+  readonly id: LocalAlphaKnowledgeEngine;
+  readonly endpoint: string;
+  readonly targetId: string;
+}): LocalAlphaKnowledgeEngineSnapshotEntry {
+  return Object.freeze({
+    id: entry.id,
+    apiKeyConfigured: true as const,
+    endpoint: entry.endpoint,
+    targetId: entry.targetId,
   });
 }
 
@@ -1069,6 +1316,7 @@ function emptyState(): OwnedVaultState {
 
 function clearState(state: OwnedVaultState): void {
   for (const entry of Object.values(state.providers)) entry?.apiKey.fill(0);
+  state.knowledgeEngine?.apiKey.fill(0);
 }
 
 function exactPlainRecord(

@@ -26,6 +26,8 @@ import {
 import type { LocalAlphaProviderVaultReplacement } from './local-provider-vault.js';
 
 const API_KEY = 'fixture-alpha-provider-credential-do-not-log';
+const KNOWLEDGE_API_KEY = 'fixture-anythingllm-credential-do-not-log';
+const KNOWLEDGE_WORKSPACE_SLUG = 'parenting-standards';
 const roots: string[] = [];
 
 afterEach(async () => {
@@ -99,6 +101,41 @@ describe('local Alpha provider vault', () => {
     const apiKey = credential.copyApiKey();
     expect(Buffer.from(apiKey).toString('utf8')).toBe(API_KEY);
     apiKey.fill(0);
+    credential.dispose();
+    restarted.dispose();
+  });
+
+  it('persists the independent AnythingLLM connection without exposing its API key', async () => {
+    const { root } = await paths();
+    const first = await openLocalAlphaProviderVault({ root });
+    await first.replace({
+      ...replacement(),
+      knowledgeEngine: {
+        id: 'anythingllm',
+        apiKey: Buffer.from(KNOWLEDGE_API_KEY),
+        endpoint: 'http://127.0.0.1:3001',
+        targetId: KNOWLEDGE_WORKSPACE_SLUG,
+      },
+    });
+    expect(first.snapshot().knowledgeEngine).toEqual({
+      id: 'anythingllm',
+      apiKeyConfigured: true,
+      endpoint: 'http://127.0.0.1:3001',
+      targetId: KNOWLEDGE_WORKSPACE_SLUG,
+    });
+    expect(JSON.stringify(first.snapshot())).not.toContain(KNOWLEDGE_API_KEY);
+    first.dispose();
+
+    const restarted = await openLocalAlphaProviderVault({ root });
+    const credential = restarted.loadKnowledgeEngine();
+    const key = credential.copyApiKey();
+    expect(Buffer.from(key).toString('utf8')).toBe(KNOWLEDGE_API_KEY);
+    expect(credential.snapshot()).toMatchObject({
+      id: 'anythingllm',
+      targetId: KNOWLEDGE_WORKSPACE_SLUG,
+    });
+    expect(inspect(credential)).not.toContain(KNOWLEDGE_API_KEY);
+    key.fill(0);
     credential.dispose();
     restarted.dispose();
   });
@@ -261,6 +298,57 @@ describe('local Alpha provider vault', () => {
       selectedProvider: null,
       selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
       providers: {},
+    });
+    vault.dispose();
+  });
+
+  it('reads the canonical pre-AnythingLLM RAGFlow entry and migrates it on save', async () => {
+    const { root } = await existingRoot();
+    const providerFile = join(root, LOCAL_ALPHA_PROVIDER_VAULT_BASENAME);
+    const legacy = {
+      version: 1,
+      selectedProvider: null,
+      selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+      providers: {},
+      knowledgeEngine: {
+        apiKey: 'legacy-ragflow-key-do-not-echo',
+        endpoint: 'http://127.0.0.1:9380',
+        datasetId: 'c7ee74067a2c11efb21d0242ac120006',
+      },
+    };
+    await writeFile(providerFile, `${JSON.stringify(legacy)}\n`, { mode: 0o600 });
+
+    const vault = await openLocalAlphaProviderVault({ root });
+    expect(vault.snapshot().knowledgeEngine).toMatchObject({
+      id: 'ragflow',
+      targetId: legacy.knowledgeEngine.datasetId,
+    });
+    const credential = vault.loadKnowledgeEngine();
+    const key = credential.copyApiKey();
+    expect(Buffer.from(key).toString('utf8')).toBe(legacy.knowledgeEngine.apiKey);
+    key.fill(0);
+    credential.dispose();
+
+    await vault.replace({
+      version: 1,
+      selectedProvider: null,
+      selectedDocumentParser: LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
+      providers: {},
+      knowledgeEngine: {
+        id: 'anythingllm',
+        apiKey: Buffer.from(KNOWLEDGE_API_KEY),
+        endpoint: 'http://127.0.0.1:3001',
+        targetId: KNOWLEDGE_WORKSPACE_SLUG,
+      },
+    });
+    const persisted: unknown = JSON.parse(await readFile(providerFile, 'utf8'));
+    expect(persisted).toMatchObject({
+      knowledgeEngine: {
+        id: 'anythingllm',
+        apiKey: KNOWLEDGE_API_KEY,
+        endpoint: 'http://127.0.0.1:3001',
+        targetId: KNOWLEDGE_WORKSPACE_SLUG,
+      },
     });
     vault.dispose();
   });

@@ -1,0 +1,28 @@
+name: parenting-assistant-local-anythingllm-v1
+
+services:
+  anythingllm:
+    image: mintplexlabs/anythingllm@sha256:7c55ad7d9e99ab763e0792d8f38a593f34eb6b0b453134395e4e3417696ae485
+    environment:
+      STORAGE_DIR: /app/server/storage
+      DISABLE_TELEMETRY: 'true'
+    ports:
+      - '127.0.0.1:3001:3001'
+    volumes:
+      - ../../.local/anythingllm/storage:/app/server/storage
+      - ../../.local/anythingllm/.env:/app/server/.env
+    networks:
+      - anythingllm-loopback
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    cpus: '4.0'
+    mem_limit: 4g
+    restart: 'no'
+
+networks:
+  anythingllm-loopback:
+    driver: bridge

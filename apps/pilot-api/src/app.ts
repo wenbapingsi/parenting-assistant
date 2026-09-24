@@ -121,6 +121,7 @@ import {
 } from './local-document-intake.js';
 import {
   LocalAlphaProviderAdmin,
+  type ConfigureLocalAlphaKnowledgeEngineInput,
   type ConfigureLocalAlphaProviderInput,
   type LocalAlphaProviderPublicState,
 } from './local-provider-admin.js';
@@ -2779,6 +2780,124 @@ function registerLocalAlphaProviderAdminRoutes(
           throw mapProviderTestError(error);
         }
         return { status: 'ok' as const };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/admin/knowledge-engine',
+    {
+      schema: {
+        response: { 200: knowledgeEngineStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        return providerAdmin.publicKnowledgeState(isProviderAdministrator(session.principal));
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.put(
+    '/pilot/v1/admin/knowledge-engine',
+    {
+      schema: {
+        body: knowledgeEngineConfigurationBodySchema,
+        response: { 200: knowledgeEngineStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        const configuration: ConfigureLocalAlphaKnowledgeEngineInput = Object.freeze({
+          engineId: requiredBodyString(request, 'engineId', 1, 32) as 'anythingllm' | 'ragflow',
+          apiKey: requiredBodyString(request, 'apiKey', 1, 4_096),
+          targetId: requiredBodyString(request, 'targetId', 1, 128),
+          approvedForLocalKnowledge: requiredBodyTrue(request, 'approvedForLocalKnowledge'),
+        });
+        try {
+          await providerAdmin.configureKnowledgeEngine(configuration);
+        } catch (error) {
+          throw mapProviderConfigurationError(error);
+        }
+        return providerAdmin.publicKnowledgeState(true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/knowledge-engine/test',
+    {
+      schema: {
+        body: emptyBodySchema,
+        response: { 200: providerTestResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        try {
+          await providerAdmin.testKnowledgeEngine(operation.signal);
+        } catch (error) {
+          throw mapProviderTestError(error);
+        }
+        return { status: 'ok' as const };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/knowledge-retrieval-preview',
+    {
+      schema: {
+        body: knowledgeRetrievalPreviewBodySchema,
+        response: { 200: knowledgeRetrievalPreviewResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        let result;
+        try {
+          result = await providerAdmin.previewKnowledge(
+            requiredBodyString(request, 'query', 1, 4_000),
+            operation.signal,
+          );
+        } catch (error) {
+          throw mapProviderTestError(error);
+        }
+        return {
+          engine: result.provider,
+          targetId: result.scopeId,
+          total: result.total,
+          chunks: result.chunks.map((chunk) => ({
+            id: chunk.id,
+            documentId: chunk.documentId,
+            documentName: chunk.documentName,
+            content: chunk.content,
+            similarity: chunk.similarity,
+          })),
+        };
       } finally {
         operation.dispose();
       }
@@ -6027,6 +6146,98 @@ const providerAdminStateResponseSchema = strictObjectSchema(
 const providerTestResponseSchema = strictObjectSchema(['status'], {
   status: { type: 'string', const: 'ok' },
 });
+
+const knowledgeEngineConfigurationBodySchema = strictObjectSchema(
+  ['engineId', 'apiKey', 'targetId', 'approvedForLocalKnowledge'],
+  {
+    engineId: { type: 'string', enum: ['anythingllm', 'ragflow'] },
+    apiKey: { type: 'string', minLength: 1, maxLength: 4_096, pattern: '^[!-~]+$' },
+    targetId: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$',
+    },
+    approvedForLocalKnowledge: { type: 'boolean', const: true },
+  },
+);
+
+const knowledgeEngineCatalogEntryResponseSchema = strictObjectSchema(
+  ['id', 'label', 'endpoint', 'targetLabel'],
+  {
+    id: { type: 'string', enum: ['anythingllm', 'ragflow'] },
+    label: { type: 'string', enum: ['AnythingLLM', 'RAGFlow'] },
+    endpoint: {
+      type: 'string',
+      enum: ['http://127.0.0.1:3001', 'http://127.0.0.1:9380'],
+    },
+    targetLabel: { type: 'string', enum: ['Workspace Slug', 'Dataset ID'] },
+  },
+);
+
+const knowledgeEngineStateResponseSchema = strictObjectSchema(
+  [
+    'engineId',
+    'label',
+    'configured',
+    'canManage',
+    'endpoint',
+    'targetId',
+    'targetLabel',
+    'engines',
+    'persistence',
+    'usage',
+  ],
+  {
+    engineId: { type: 'string', enum: ['anythingllm', 'ragflow'] },
+    label: { type: 'string', enum: ['AnythingLLM', 'RAGFlow'] },
+    configured: { type: 'boolean' },
+    canManage: { type: 'boolean' },
+    endpoint: {
+      type: 'string',
+      enum: ['http://127.0.0.1:3001', 'http://127.0.0.1:9380'],
+    },
+    targetId: { anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'null' }] },
+    targetLabel: { type: 'string', enum: ['Workspace Slug', 'Dataset ID'] },
+    engines: {
+      type: 'array',
+      minItems: 2,
+      maxItems: 2,
+      items: knowledgeEngineCatalogEntryResponseSchema,
+    },
+    persistence: { type: 'string', const: 'local_private_file' },
+    usage: { type: 'string', const: 'retrieval_preview_only' },
+  },
+);
+
+const knowledgeRetrievalPreviewBodySchema = strictObjectSchema(['query'], {
+  query: { type: 'string', minLength: 1, maxLength: 4_000 },
+});
+
+const knowledgeRetrievalChunkResponseSchema = strictObjectSchema(
+  ['id', 'documentId', 'documentName', 'content', 'similarity'],
+  {
+    id: { type: 'string', minLength: 1, maxLength: 256 },
+    documentId: { type: 'string', minLength: 1, maxLength: 64 },
+    documentName: { type: 'string', minLength: 1, maxLength: 1_024 },
+    content: { type: 'string', minLength: 1, maxLength: 24_000 },
+    similarity: { type: 'number', minimum: 0, maximum: 1 },
+  },
+);
+
+const knowledgeRetrievalPreviewResponseSchema = strictObjectSchema(
+  ['engine', 'targetId', 'total', 'chunks'],
+  {
+    engine: { type: 'string', enum: ['anythingllm', 'ragflow'] },
+    targetId: { type: 'string', minLength: 1, maxLength: 128 },
+    total: { type: 'integer', minimum: 0 },
+    chunks: {
+      type: 'array',
+      maxItems: 6,
+      items: knowledgeRetrievalChunkResponseSchema,
+    },
+  },
+);
 
 const childProfileDataSchema = strictObjectSchema(
   ['nickname', 'birthDate', 'observedAt', 'interests', 'routineNotes'],

@@ -19,6 +19,23 @@ const PROVIDER_MODEL_MAX_LENGTH = 128;
 const PROVIDER_WORKSPACE_MAX_LENGTH = 63;
 const PROVIDER_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u;
 const PROVIDER_WORKSPACE_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
+const KNOWLEDGE_ENGINE_IDS = new Set(['anythingllm', 'ragflow']);
+const ANYTHINGLLM_WORKSPACE_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
+const RAGFLOW_DATASET_ID_PATTERN = /^[0-9a-f]{32}$/u;
+const knowledgeEnginePresentations = Object.freeze({
+  anythingllm: Object.freeze({
+    label: 'AnythingLLM',
+    endpoint: 'http://127.0.0.1:3001',
+    targetLabel: 'Workspace Slug',
+    targetPlaceholder: '例如 parenting-standards',
+  }),
+  ragflow: Object.freeze({
+    label: 'RAGFlow',
+    endpoint: 'http://127.0.0.1:9380',
+    targetLabel: 'Dataset ID',
+    targetPlaceholder: '32 位小写十六进制 Dataset ID',
+  }),
+});
 const DOCUMENT_PARSER_IDS = new Set(['local_pipeline', 'docling_local', 'qwen_ocr']);
 const CHILD_PROFILE_NICKNAME_MAX_BYTES = 64;
 const CHILD_PROFILE_INTEREST_MAX_COUNT = 12;
@@ -470,6 +487,21 @@ const elements = Object.freeze({
   healthExamWeight: requiredElement('health-exam-weight'),
   healthAnswerState: requiredElement('health-answer-state'),
   identitySummary: requiredElement('identity-summary'),
+  knowledgeAccessState: requiredElement('knowledge-access-state'),
+  knowledgeApiKey: requiredElement('knowledge-api-key'),
+  knowledgeApproval: requiredElement('knowledge-approval'),
+  knowledgeEndpoint: requiredElement('knowledge-endpoint'),
+  knowledgeEngine: requiredElement('knowledge-engine'),
+  knowledgeForm: requiredElement('knowledge-form'),
+  knowledgePreviewButton: requiredElement('knowledge-preview-button'),
+  knowledgePreviewResults: requiredElement('knowledge-preview-results'),
+  knowledgeQuery: requiredElement('knowledge-query'),
+  knowledgeResult: requiredElement('knowledge-result'),
+  knowledgeSaveButton: requiredElement('knowledge-save-button'),
+  knowledgeSection: requiredElement('knowledge-section'),
+  knowledgeTargetId: requiredElement('knowledge-target-id'),
+  knowledgeTargetLabel: requiredElement('knowledge-target-label'),
+  knowledgeTestButton: requiredElement('knowledge-test-button'),
   lastSource: requiredElement('last-source'),
   loginButton: requiredElement('login-button'),
   loginMethods: requiredElement('login-methods'),
@@ -494,6 +526,7 @@ const elements = Object.freeze({
   quickLoginWife: requiredElement('quick-login-wife'),
   quickLoginWifeLabel: requiredElement('quick-login-wife-label'),
   refreshConversationsButton: requiredElement('refresh-conversations-button'),
+  refreshKnowledgeButton: requiredElement('refresh-knowledge-button'),
   refreshProvidersButton: requiredElement('refresh-providers-button'),
   replyState: requiredElement('reply-state'),
   selectedFile: requiredElement('selected-file'),
@@ -605,6 +638,13 @@ const clientState = {
   healthExamStatusGeneration: 0,
   healthExamStatusState: 'idle',
   healthAnswersEnabled: false,
+  knowledgeBusy: false,
+  knowledgeCanManage: false,
+  knowledgeConfigured: false,
+  knowledgeEngineId: 'anythingllm',
+  knowledgeLoadState: 'idle',
+  knowledgeRequestGeneration: 0,
+  knowledgeTargetId: null,
   memberLabel: '已登录成员',
   newConversation: false,
   newConversationAsq3Report: null,
@@ -7639,6 +7679,511 @@ async function handleProviderTest(providerId, button) {
   }
 }
 
+function knowledgeSettingsFromPayload(payload) {
+  const presentation = isRecord(payload)
+    ? knowledgeEnginePresentations[stringValue(payload.engineId)]
+    : undefined;
+  if (
+    !isRecord(payload) ||
+    presentation === undefined ||
+    payload.label !== presentation.label ||
+    typeof payload.configured !== 'boolean' ||
+    typeof payload.canManage !== 'boolean' ||
+    payload.endpoint !== presentation.endpoint ||
+    payload.targetLabel !== presentation.targetLabel ||
+    payload.persistence !== 'local_private_file' ||
+    payload.usage !== 'retrieval_preview_only' ||
+    !Array.isArray(payload.engines) ||
+    payload.engines.length !== KNOWLEDGE_ENGINE_IDS.size ||
+    !validKnowledgeTarget(payload.engineId, payload.targetId, true) ||
+    payload.configured !== (payload.targetId !== null)
+  ) {
+    return undefined;
+  }
+  const catalogIds = new Set();
+  for (const value of payload.engines) {
+    const catalogPresentation = isRecord(value)
+      ? knowledgeEnginePresentations[stringValue(value.id)]
+      : undefined;
+    if (
+      !isRecord(value) ||
+      catalogPresentation === undefined ||
+      value.label !== catalogPresentation.label ||
+      value.endpoint !== catalogPresentation.endpoint ||
+      value.targetLabel !== catalogPresentation.targetLabel ||
+      catalogIds.has(value.id)
+    ) {
+      return undefined;
+    }
+    catalogIds.add(value.id);
+  }
+  return Object.freeze({
+    engineId: payload.engineId,
+    label: payload.label,
+    configured: payload.configured,
+    canManage: payload.canManage,
+    targetId: payload.targetId,
+  });
+}
+
+function validKnowledgeTarget(engineId, value, nullable = false) {
+  if (nullable && value === null) return true;
+  if (typeof value !== 'string') return false;
+  if (engineId === 'anythingllm') return ANYTHINGLLM_WORKSPACE_PATTERN.test(value);
+  return engineId === 'ragflow' && RAGFLOW_DATASET_ID_PATTERN.test(value);
+}
+
+function applyKnowledgeEnginePresentation(engineId) {
+  const presentation = knowledgeEnginePresentations[engineId];
+  if (presentation === undefined) return false;
+  clientState.knowledgeEngineId = engineId;
+  elements.knowledgeEngine.value = engineId;
+  setText(elements.knowledgeEndpoint, presentation.endpoint);
+  setText(elements.knowledgeTargetLabel, presentation.targetLabel);
+  elements.knowledgeTargetId.placeholder = presentation.targetPlaceholder;
+  elements.knowledgeTargetId.maxLength = engineId === 'anythingllm' ? 63 : 32;
+  elements.knowledgeTargetId.pattern =
+    engineId === 'anythingllm' ? '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?' : '[0-9a-f]{32}';
+  return true;
+}
+
+function handleKnowledgeEngineChange() {
+  const engineId = elements.knowledgeEngine.value;
+  if (!KNOWLEDGE_ENGINE_IDS.has(engineId) || engineId === clientState.knowledgeEngineId) return;
+  applyKnowledgeEnginePresentation(engineId);
+  clientState.knowledgeConfigured = false;
+  clientState.knowledgeTargetId = null;
+  elements.knowledgeApiKey.value = '';
+  elements.knowledgeTargetId.value = '';
+  elements.knowledgeApproval.checked = false;
+  elements.knowledgePreviewResults.replaceChildren(
+    createElement(
+      'p',
+      undefined,
+      `保存 ${knowledgeEnginePresentations[engineId].label} 配置后可检索。`,
+    ),
+  );
+  setKnowledgeResult(`已切换到 ${knowledgeEnginePresentations[engineId].label}；保存后生效。`);
+  updateKnowledgeAvailability();
+}
+
+function updateKnowledgeAvailability() {
+  const unavailable =
+    !clientState.authenticated ||
+    clientState.busy ||
+    clientState.turnBusy ||
+    clientState.knowledgeBusy ||
+    clientState.knowledgeLoadState !== 'ready';
+  elements.refreshKnowledgeButton.disabled =
+    !clientState.authenticated || clientState.busy || clientState.knowledgeBusy;
+  elements.knowledgeEngine.disabled = unavailable || !clientState.knowledgeCanManage;
+  elements.knowledgeApiKey.disabled = unavailable || !clientState.knowledgeCanManage;
+  elements.knowledgeTargetId.disabled = unavailable || !clientState.knowledgeCanManage;
+  elements.knowledgeApproval.disabled = unavailable || !clientState.knowledgeCanManage;
+  elements.knowledgeSaveButton.disabled = unavailable || !clientState.knowledgeCanManage;
+  elements.knowledgeTestButton.disabled =
+    unavailable || !clientState.knowledgeCanManage || !clientState.knowledgeConfigured;
+  elements.knowledgeQuery.disabled = unavailable || !clientState.knowledgeConfigured;
+  elements.knowledgePreviewButton.disabled = unavailable || !clientState.knowledgeConfigured;
+}
+
+function setKnowledgeResult(message, state = 'idle') {
+  setText(elements.knowledgeResult, message);
+  elements.knowledgeResult.className = `provider-test-result${
+    state === 'success' ? ' is-success' : ''
+  }${state === 'error' ? ' is-error' : ''}`;
+}
+
+function clearKnowledgeSettings() {
+  clientState.knowledgeRequestGeneration += 1;
+  clientState.knowledgeBusy = false;
+  clientState.knowledgeCanManage = false;
+  clientState.knowledgeConfigured = false;
+  clientState.knowledgeTargetId = null;
+  clientState.knowledgeLoadState = 'idle';
+  applyKnowledgeEnginePresentation('anythingllm');
+  elements.knowledgeApiKey.value = '';
+  elements.knowledgeTargetId.value = '';
+  elements.knowledgeApproval.checked = false;
+  elements.knowledgeQuery.value = '';
+  elements.knowledgeSection.setAttribute('aria-busy', 'false');
+  setText(elements.knowledgeAccessState, '等待登录');
+  elements.knowledgeAccessState.className = 'connection-state';
+  setKnowledgeResult('登录后读取知识库配置。');
+  elements.knowledgePreviewResults.replaceChildren(
+    createElement('p', undefined, '配置并测试知识引擎后，可以在这里查看最多 6 个召回片段。'),
+  );
+  updateKnowledgeAvailability();
+}
+
+function applyKnowledgeSettings(settings) {
+  clientState.knowledgeCanManage = settings.canManage;
+  clientState.knowledgeConfigured = settings.configured;
+  clientState.knowledgeTargetId = settings.targetId;
+  clientState.knowledgeLoadState = 'ready';
+  applyKnowledgeEnginePresentation(settings.engineId);
+  elements.knowledgeTargetId.value = settings.targetId ?? '';
+  setText(
+    elements.knowledgeAccessState,
+    settings.configured
+      ? settings.canManage
+        ? '已配置 · 管理员可编辑'
+        : '已配置 · 当前为只读'
+      : settings.canManage
+        ? '尚未配置'
+        : '尚未配置 · 当前为只读',
+  );
+  elements.knowledgeAccessState.className = `connection-state${
+    settings.configured ? ' is-ready' : ''
+  }`;
+  setKnowledgeResult(
+    settings.configured
+      ? `已连接 ${settings.label}：${knowledgeEnginePresentations[settings.engineId].targetLabel} ${settings.targetId}；API Key 不会返回页面。`
+      : settings.canManage
+        ? `填写本地 ${settings.label} API Key 与 ${knowledgeEnginePresentations[settings.engineId].targetLabel} 后保存。`
+        : `请由本地管理员完成 ${settings.label} 配置。`,
+    settings.configured ? 'success' : 'idle',
+  );
+  updateKnowledgeAvailability();
+}
+
+async function loadKnowledgeSettings(announce = false) {
+  if (!clientState.authenticated || clientState.knowledgeBusy) return;
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.knowledgeRequestGeneration;
+  clientState.knowledgeBusy = true;
+  clientState.knowledgeLoadState = 'loading';
+  elements.knowledgeSection.setAttribute('aria-busy', 'true');
+  setText(elements.knowledgeAccessState, '正在读取配置');
+  elements.knowledgeAccessState.className = 'connection-state';
+  updateKnowledgeAvailability();
+  try {
+    const payload = await requestJson('/pilot/v1/admin/knowledge-engine', { method: 'GET' });
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeRequestGeneration
+    ) {
+      return;
+    }
+    const settings = knowledgeSettingsFromPayload(payload);
+    if (settings === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '知识库配置响应缺少必要字段。');
+    }
+    applyKnowledgeSettings(settings);
+    if (announce) showToast('知识库配置已刷新。');
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeRequestGeneration
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    clientState.knowledgeLoadState = 'error';
+    setText(elements.knowledgeAccessState, '配置读取失败');
+    elements.knowledgeAccessState.className = 'connection-state is-error';
+    setKnowledgeResult(normalized.publicMessage, 'error');
+    if (announce) showToast(normalized.publicMessage, true);
+  } finally {
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeRequestGeneration
+    ) {
+      clientState.knowledgeBusy = false;
+      elements.knowledgeSection.setAttribute('aria-busy', 'false');
+      updateKnowledgeAvailability();
+    }
+  }
+}
+
+async function handleKnowledgeSave(event) {
+  event.preventDefault();
+  if (!clientState.authenticated || !clientState.knowledgeCanManage || clientState.knowledgeBusy) {
+    return;
+  }
+  let apiKey = elements.knowledgeApiKey.value;
+  const engineId = elements.knowledgeEngine.value;
+  const presentation = knowledgeEnginePresentations[engineId];
+  const targetId = elements.knowledgeTargetId.value;
+  if (presentation === undefined) {
+    showToast('请选择受支持的知识引擎。', true);
+    elements.knowledgeApiKey.value = '';
+    return;
+  }
+  if (!validProviderCredential(apiKey)) {
+    showToast(`请输入有效的 ${presentation.label} API Key。`, true);
+    elements.knowledgeApiKey.value = '';
+    return;
+  }
+  if (!validKnowledgeTarget(engineId, targetId)) {
+    showToast(
+      engineId === 'anythingllm'
+        ? 'Workspace Slug 只能包含小写字母、数字和中划线，且不能以中划线开头或结尾。'
+        : 'Dataset ID 必须是 32 位小写十六进制字符。',
+      true,
+    );
+    elements.knowledgeApiKey.value = '';
+    return;
+  }
+  if (!elements.knowledgeApproval.checked) {
+    showToast('保存前需要确认该知识范围只包含已获准知识资料。', true);
+    elements.knowledgeApiKey.value = '';
+    return;
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.knowledgeRequestGeneration;
+  clientState.knowledgeBusy = true;
+  elements.knowledgeSection.setAttribute('aria-busy', 'true');
+  updateKnowledgeAvailability();
+  setText(elements.knowledgeSaveButton, '正在保存…');
+  setKnowledgeResult(`正在将 ${presentation.label} 配置保存到后端本地私有文件…`);
+  const body = JSON.stringify({
+    engineId,
+    apiKey,
+    targetId,
+    approvedForLocalKnowledge: true,
+  });
+  elements.knowledgeApiKey.value = '';
+  apiKey = '';
+  try {
+    await requestJson('/pilot/v1/admin/knowledge-engine', {
+      method: 'PUT',
+      headers: postHeaders(clientState.csrfToken, undefined),
+      body,
+    });
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeRequestGeneration
+    ) {
+      return;
+    }
+    showToast(`${presentation.label} 配置已保存，API Key 已从页面清空。`);
+  } catch (error) {
+    if (
+      clientState.authenticated &&
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeRequestGeneration
+    ) {
+      const normalized = normalizeError(error);
+      setKnowledgeResult(normalized.publicMessage, 'error');
+      showToast(`${normalized.publicMessage} API Key 已从页面清空。`, true);
+    }
+  } finally {
+    apiKey = '';
+    elements.knowledgeApiKey.value = '';
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeRequestGeneration
+    ) {
+      clientState.knowledgeBusy = false;
+      elements.knowledgeSection.setAttribute('aria-busy', 'false');
+      setText(elements.knowledgeSaveButton, '保存知识引擎配置');
+      updateKnowledgeAvailability();
+      await loadKnowledgeSettings();
+    }
+  }
+}
+
+async function handleKnowledgeTest() {
+  if (
+    !clientState.authenticated ||
+    !clientState.knowledgeCanManage ||
+    !clientState.knowledgeConfigured ||
+    clientState.knowledgeBusy
+  ) {
+    return;
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.knowledgeRequestGeneration;
+  clientState.knowledgeBusy = true;
+  elements.knowledgeSection.setAttribute('aria-busy', 'true');
+  setText(elements.knowledgeTestButton, '正在测试…');
+  setKnowledgeResult('正在发送固定合成检索词，不会读取聊天或家庭资料。');
+  updateKnowledgeAvailability();
+  try {
+    await requestJson('/pilot/v1/admin/knowledge-engine/test', {
+      method: 'POST',
+      headers: postHeaders(clientState.csrfToken, undefined),
+      body: JSON.stringify({}),
+    });
+    if (
+      clientState.authenticated &&
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeRequestGeneration
+    ) {
+      const label = knowledgeEnginePresentations[clientState.knowledgeEngineId].label;
+      setKnowledgeResult('连接测试成功；知识范围可检索。', 'success');
+      showToast(`${label} 合成连接测试成功。`);
+    }
+  } catch (error) {
+    if (
+      clientState.authenticated &&
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeRequestGeneration
+    ) {
+      const normalized = normalizeError(error);
+      setKnowledgeResult(normalized.publicMessage, 'error');
+      showToast(normalized.publicMessage, true);
+    }
+  } finally {
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeRequestGeneration
+    ) {
+      clientState.knowledgeBusy = false;
+      elements.knowledgeSection.setAttribute('aria-busy', 'false');
+      setText(elements.knowledgeTestButton, '合成连接测试');
+      updateKnowledgeAvailability();
+    }
+  }
+}
+
+function knowledgePreviewFromPayload(payload) {
+  if (
+    !isRecord(payload) ||
+    !KNOWLEDGE_ENGINE_IDS.has(payload.engine) ||
+    !validKnowledgeTarget(payload.engine, payload.targetId) ||
+    !Number.isSafeInteger(payload.total) ||
+    payload.total < 0 ||
+    !Array.isArray(payload.chunks) ||
+    payload.chunks.length > 6
+  ) {
+    return undefined;
+  }
+  const chunks = [];
+  for (const value of payload.chunks) {
+    if (
+      !isRecord(value) ||
+      typeof value.id !== 'string' ||
+      value.id.length < 1 ||
+      value.id.length > 256 ||
+      typeof value.documentId !== 'string' ||
+      value.documentId.length < 1 ||
+      value.documentId.length > 64 ||
+      typeof value.documentName !== 'string' ||
+      value.documentName.length < 1 ||
+      value.documentName.length > 1_024 ||
+      typeof value.content !== 'string' ||
+      value.content.length < 1 ||
+      value.content.length > 24_000 ||
+      typeof value.similarity !== 'number' ||
+      !Number.isFinite(value.similarity) ||
+      value.similarity < 0 ||
+      value.similarity > 1
+    ) {
+      return undefined;
+    }
+    chunks.push(
+      Object.freeze({
+        id: value.id,
+        documentId: value.documentId,
+        documentName: value.documentName,
+        content: value.content,
+        similarity: value.similarity,
+      }),
+    );
+  }
+  return Object.freeze({
+    engine: payload.engine,
+    targetId: payload.targetId,
+    total: payload.total,
+    chunks: Object.freeze(chunks),
+  });
+}
+
+function renderKnowledgePreview(result) {
+  if (result.chunks.length === 0) {
+    elements.knowledgePreviewResults.replaceChildren(
+      createElement(
+        'p',
+        undefined,
+        '没有召回片段。请检查资料是否已完成解析并加入当前知识范围，或优化切分和测试问题。',
+      ),
+    );
+    return;
+  }
+  const cards = result.chunks.map((chunk, index) => {
+    const card = createElement('article', 'knowledge-chunk');
+    const meta = createElement('div', 'knowledge-chunk__meta');
+    meta.append(
+      createElement('strong', undefined, `${index + 1}. ${chunk.documentName}`),
+      createElement('span', undefined, `相似度 ${(chunk.similarity * 100).toFixed(1)}%`),
+    );
+    card.append(meta, createElement('p', undefined, chunk.content));
+    return card;
+  });
+  elements.knowledgePreviewResults.replaceChildren(...cards);
+}
+
+async function handleKnowledgePreview() {
+  if (!clientState.authenticated || !clientState.knowledgeConfigured || clientState.knowledgeBusy) {
+    return;
+  }
+  const query = elements.knowledgeQuery.value.trim();
+  if (query.length < 1 || query.length > 4_000 || hasAsciiControlCharacter(query)) {
+    showToast('请输入有效的知识库测试问题。', true);
+    return;
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.knowledgeRequestGeneration;
+  clientState.knowledgeBusy = true;
+  elements.knowledgeSection.setAttribute('aria-busy', 'true');
+  setText(elements.knowledgePreviewButton, '正在检索…');
+  elements.knowledgePreviewResults.replaceChildren(
+    createElement(
+      'p',
+      undefined,
+      `正在检索本地 ${knowledgeEnginePresentations[clientState.knowledgeEngineId].label}…`,
+    ),
+  );
+  updateKnowledgeAvailability();
+  try {
+    const payload = await requestJson('/pilot/v1/admin/knowledge-retrieval-preview', {
+      method: 'POST',
+      headers: postHeaders(clientState.csrfToken, undefined),
+      body: JSON.stringify({ query }),
+    });
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeRequestGeneration
+    ) {
+      return;
+    }
+    const result = knowledgePreviewFromPayload(payload);
+    if (result === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '知识库检索响应缺少必要字段。');
+    }
+    renderKnowledgePreview(result);
+    showToast(`知识库检索完成，显示 ${result.chunks.length} 个片段。`);
+  } catch (error) {
+    if (
+      clientState.authenticated &&
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeRequestGeneration
+    ) {
+      const normalized = normalizeError(error);
+      elements.knowledgePreviewResults.replaceChildren(
+        createElement('p', undefined, normalized.publicMessage),
+      );
+      showToast(normalized.publicMessage, true);
+    }
+  } finally {
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeRequestGeneration
+    ) {
+      clientState.knowledgeBusy = false;
+      elements.knowledgeSection.setAttribute('aria-busy', 'false');
+      setText(elements.knowledgePreviewButton, '预览检索结果');
+      updateKnowledgeAvailability();
+    }
+  }
+}
+
 function deriveMemberLabel(fileName) {
   const normalized = fileName.toLowerCase();
   if (normalized === 'husband.proof') return '丈夫';
@@ -7793,6 +8338,7 @@ function activateSession(session, source) {
   const persisted = persistSession(session);
   clearConversationWorkspace('loading');
   clearProviderSettings();
+  clearKnowledgeSettings();
   clearChildProfile();
   clearAsqReports();
   clearHealthExam();
@@ -7825,6 +8371,7 @@ function activateSession(session, source) {
   if (clientState.timer !== undefined) globalThis.clearInterval(clientState.timer);
   clientState.timer = globalThis.setInterval(updateCountdown, 1_000);
   void loadProviderSettings();
+  void loadKnowledgeSettings();
   void loadChildProfile();
   void loadAsqReports();
   void loadAsqOcrStatus();
@@ -7847,6 +8394,7 @@ function clearSession(showExpired) {
   clearStoredSession();
   clearConversationWorkspace('idle');
   clearProviderSettings();
+  clearKnowledgeSettings();
   clearChildProfile();
   clearAsqReports();
   clearHealthExam();
@@ -7956,6 +8504,7 @@ function setBusy(busy, scope) {
   if (scope === 'login') updateConversationAvailability();
   updateLoginMethodAvailability();
   updateProviderControlAvailability();
+  updateKnowledgeAvailability();
   updateChildProfileControlAvailability();
   updateAsqControlAvailability();
 }
@@ -9639,6 +10188,11 @@ elements.documentParserSaveButton.addEventListener(
   () => void handleDocumentParserSelection(),
 );
 elements.refreshProvidersButton.addEventListener('click', () => void loadProviderSettings(true));
+elements.knowledgeForm.addEventListener('submit', (event) => void handleKnowledgeSave(event));
+elements.knowledgeEngine.addEventListener('change', handleKnowledgeEngineChange);
+elements.knowledgeTestButton.addEventListener('click', () => void handleKnowledgeTest());
+elements.knowledgePreviewButton.addEventListener('click', () => void handleKnowledgePreview());
+elements.refreshKnowledgeButton.addEventListener('click', () => void loadKnowledgeSettings(true));
 globalThis.addEventListener('pagehide', clearAsqTransientBrowserState);
 globalThis.addEventListener('pagehide', clearHealthExamTransientBrowserState);
 globalThis.addEventListener('pagehide', clearDocumentIntake);

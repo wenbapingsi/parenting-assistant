@@ -1471,10 +1471,109 @@
         </div>
       </section>
 
+      <section
+        class="provider-section surface knowledge-section"
+        id="knowledge-section"
+        aria-labelledby="knowledge-title"
+        aria-busy="false"
+      >
+        <div class="section-heading section-heading--wide provider-section__heading">
+          <div>
+            <p class="section-kicker">07 · 知识库 C1</p>
+            <h2 id="knowledge-title">接入本地知识引擎</h2>
+          </div>
+          <div class="provider-section__actions">
+            <span class="connection-state" id="knowledge-access-state">等待登录</span>
+            <button class="icon-button" id="refresh-knowledge-button" type="button" disabled>
+              刷新配置
+            </button>
+          </div>
+        </div>
+        <div class="provider-disclosure" role="note">
+          <span aria-hidden="true">知</span>
+          <p>
+            默认使用可直接运行在 ARM64 Mac 上的 AnythingLLM，也可切换 RAGFlow。当前连接固定为
+            <code id="knowledge-endpoint">http://127.0.0.1:3001</code>；API Key
+            保存在后端本地私有文件中且不会回显。C1 检索结果只用于人工预览，尚不会自动进入模型回答。
+          </p>
+        </div>
+        <form class="provider-form knowledge-form" id="knowledge-form" novalidate>
+          <label class="provider-field provider-field--wide">
+            <span>知识引擎</span>
+            <select id="knowledge-engine" name="engineId" disabled required>
+              <option value="anythingllm">AnythingLLM（ARM64 默认）</option>
+              <option value="ragflow">RAGFlow（高级）</option>
+            </select>
+          </label>
+          <label class="provider-field provider-field--wide">
+            <span>API Key（保存后立即清空）</span>
+            <input
+              id="knowledge-api-key"
+              name="apiKey"
+              type="password"
+              autocomplete="new-password"
+              maxlength="4096"
+              placeholder="从本地知识引擎的 Developer API 设置中复制"
+              disabled
+              required
+            />
+          </label>
+          <label class="provider-field provider-field--wide">
+            <span id="knowledge-target-label">Workspace Slug</span>
+            <input
+              id="knowledge-target-id"
+              name="targetId"
+              type="text"
+              autocomplete="off"
+              maxlength="128"
+              pattern="[a-z0-9][a-z0-9-]*"
+              placeholder="例如 parenting-standards"
+              disabled
+              required
+            />
+          </label>
+          <label class="provider-confirmation">
+            <input id="knowledge-approval" type="checkbox" disabled required />
+            <span>我确认该知识范围只放已获准的育儿知识资料，并理解当前连接仅限本机。</span>
+          </label>
+          <div class="provider-card__buttons">
+            <button class="primary-button" id="knowledge-save-button" type="submit" disabled>
+              保存知识引擎配置
+            </button>
+            <button class="secondary-button" id="knowledge-test-button" type="button" disabled>
+              合成连接测试
+            </button>
+          </div>
+          <p class="provider-test-result" id="knowledge-result">登录后读取知识库配置。</p>
+        </form>
+        <div class="knowledge-preview">
+          <div>
+            <strong>检索预览</strong>
+            <small>用于检查切分与召回效果；内容不会自动注入聊天。</small>
+          </div>
+          <label class="provider-field provider-field--wide">
+            <span>测试问题</span>
+            <textarea
+              id="knowledge-query"
+              maxlength="4000"
+              rows="3"
+              placeholder="例如：18～24 月龄儿童发育需要关注哪些方面？"
+              disabled
+            ></textarea>
+          </label>
+          <button class="secondary-button" id="knowledge-preview-button" type="button" disabled>
+            预览检索结果
+          </button>
+          <div class="knowledge-preview__results" id="knowledge-preview-results" aria-live="polite">
+            <p>配置并测试知识引擎后，可以在这里查看最多 6 个召回片段。</p>
+          </div>
+        </div>
+      </section>
+
       <section class="source-section" aria-labelledby="source-title">
         <div class="section-heading section-heading--wide">
           <div>
-            <p class="section-kicker">07 · 可验证结果</p>
+            <p class="section-kicker">08 · 可验证结果</p>
             <h2 id="source-title">每条回复都标明处理来源</h2>
           </div>
           <p>来源字段缺失时页面会明确显示“来源未确认”，不会把任意回复误判为模型调用成功。</p>

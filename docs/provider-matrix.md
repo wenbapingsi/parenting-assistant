@@ -43,6 +43,8 @@ Docling/semantic preview itself remains transient and has no write authority.
 | Generation                 | GLM Chat Completions `glm-5.2`                                  | `https://open.bigmodel.cn/api/paas/v4/chat/completions`; not residency | reviewed `none`/`contractual`                               | bounded                         | JSON-only instruction + strict Zod    | default/production blocked; supervised local Alpha only after exact review                                                               |
 | Generation                 | Kimi Chat Completions `kimi-k3`                                 | `https://api.moonshot.cn/v1/chat/completions`; not a residency claim   | reviewed `none`/`contractual`                               | bounded                         | JSON-only instruction + strict Zod    | default/production blocked; supervised local Alpha only after exact review                                                               |
 | Embedding                  | not selected                                                    | unknown                                                                | unknown                                                     | unknown                         | n/a                                   | blocked                                                                                                                                  |
+| Knowledge retrieval        | AnythingLLM + built-in LanceDB (ARM64 default)                  | local `http://127.0.0.1:3001/api/v1/workspace/:slug/vector-search`     | engine-managed; product C1 stores no preview                | 15 s                            | bounded chunk candidates              | supervised local C1 preview only; public/authorized sources, no chat injection or default/production composition                         |
+| Knowledge retrieval        | RAGFlow external engine (advanced option)                       | local `http://127.0.0.1:9380/api/v1/retrieval`                         | engine-managed; product C1 stores no preview                | 15 s                            | bounded chunk candidates              | supervised local C1 preview only; no chat injection, no family source documents, no default/production composition                       |
 | ASR                        | Alibaba Cloud Intelligent Speech Interaction (preferred)        | cn-shanghai / cn-beijing / cn-shenzhen                                 | unreviewed                                                  | bounded                         | required                              | blocked                                                                                                                                  |
 | OCR                        | macOS Vision local adapter                                      | same supervised Mac; no network destination                            | none; transient                                             | bounded                         | field candidates                      | supervised local Alpha default only                                                                                                      |
 | OCR                        | Alibaba Cloud OCR `2021-07-07` RecognizeGeneral                 | allowlisted cn-hangzhou endpoint; residency unconfirmed                | reviewed `none`/`contractual`                               | bounded                         | field candidates                      | default/production blocked; Alpha only after independent approval                                                                        |
@@ -84,6 +86,16 @@ projection. It sends neither birth date nor older revisions; provider instructio
 an older stage's interests or routine as current facts. Post-creation identity correction and dated
 observation maintenance use separate local mutation contracts; this changes no provider field or
 disclosure boundary.
+
+On 2026-09-22, C1 first implemented Apache-2.0 RAGFlow, then selected MIT-licensed AnythingLLM as the
+ARM64 local default while keeping RAGFlow as an advanced option. AnythingLLM uses the official
+Workspace `vector-search` API at fixed loopback and its built-in LanceDB; RAGFlow keeps its official
+`/api/v1/retrieval` adapter and Dataset checks. The WebUI stores one selected engine/target and
+redacted credential, runs a synthetic test, and previews bounded chunks. These chunks are not sent to
+the conversation provider and are not product knowledge versions or approved citations. A dedicated
+digest-pinned AnythingLLM Compose profile is available, but neither engine is an implicit
+`alpha:web` dependency. See [the current selection ADR](adr/local-knowledge-engine-selection.md) and
+[the initial RAGFlow evaluation](adr/ragflow-knowledge-engine-selection.md).
 
 - The local Alpha catalog is code-owned. The Qwen default destination is
   `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions`; an optional strictly

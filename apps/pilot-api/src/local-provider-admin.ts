@@ -3,6 +3,8 @@ import { TextDecoder, TextEncoder } from 'node:util';
 import { z } from 'zod';
 
 import {
+  AnythingLlmKnowledgeProvider,
+  DEFAULT_ANYTHINGLLM_ENDPOINT,
   DOCLING_RAW_DOCUMENT_MODEL,
   KIMI_CHAT_COMPLETIONS_ENDPOINT,
   LOCAL_ALPHA_MAINLAND_PROVIDER_ADMIN_APPROVAL_ID,
@@ -13,6 +15,8 @@ import {
   OPENAI_SYNTHETIC_APPROVED_MODEL,
   OpenAIResponsesGenerationProvider,
   ProviderOperationError,
+  DEFAULT_RAGFLOW_ENDPOINT,
+  RagflowKnowledgeProvider,
   LOCAL_ALPHA_QWEN_DOCUMENT_ADMIN_APPROVAL_ID,
   QwenDocumentParsingProvider,
   type DocumentParsingProvider,
@@ -20,14 +24,21 @@ import {
   type GenerationProviderDescriptor,
   type GenerationRequest,
   type GenerationResult,
+  type KnowledgeRetrievalResult,
+  type KnowledgeRetrievalProvider,
 } from '@parenting-assistant/providers';
 
 import {
   LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
   LOCAL_ALPHA_DOCUMENT_PARSERS,
   LOCAL_ALPHA_GENERATION_PROVIDERS,
+  LOCAL_ALPHA_DEFAULT_KNOWLEDGE_ENGINE,
+  LOCAL_ALPHA_KNOWLEDGE_ENGINES,
   type LocalAlphaDocumentParser,
   type LocalAlphaGenerationProvider,
+  type LocalAlphaKnowledgeEngine,
+  type LocalAlphaKnowledgeEngineCredential,
+  type LocalAlphaKnowledgeEngineReplacementEntry,
   type LocalAlphaProviderCredential,
   type LocalAlphaProviderReplacementEntry,
   type LocalAlphaProviderRetention,
@@ -42,6 +53,9 @@ export const LOCAL_ALPHA_MINIMAX_MAX_OUTPUT_TOKENS = 4_096 as const;
 export const LOCAL_ALPHA_KIMI_MAX_OUTPUT_TOKENS = 4_096 as const;
 export const LOCAL_ALPHA_QWEN_OCR_MODEL = 'qwen3.5-ocr' as const;
 export const LOCAL_ALPHA_DOCLING_MODEL = DOCLING_RAW_DOCUMENT_MODEL;
+export const LOCAL_ALPHA_ANYTHINGLLM_ENDPOINT = DEFAULT_ANYTHINGLLM_ENDPOINT;
+export const LOCAL_ALPHA_RAGFLOW_ENDPOINT = DEFAULT_RAGFLOW_ENDPOINT;
+export const LOCAL_ALPHA_KNOWLEDGE_REQUEST_TIMEOUT_MS = 15_000 as const;
 
 type ProviderCatalogEntry = Readonly<{
   id: LocalAlphaGenerationProvider;
@@ -92,6 +106,43 @@ export type LocalAlphaProviderPublicState = Readonly<{
   documentParsers: readonly LocalAlphaDocumentParserPublicEntry[];
 }>;
 
+type KnowledgeEngineCatalogEntry = Readonly<{
+  id: LocalAlphaKnowledgeEngine;
+  label: string;
+  endpoint: string;
+  targetLabel: string;
+}>;
+
+export const LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG: Readonly<
+  Record<LocalAlphaKnowledgeEngine, KnowledgeEngineCatalogEntry>
+> = Object.freeze({
+  anythingllm: Object.freeze({
+    id: 'anythingllm',
+    label: 'AnythingLLM',
+    endpoint: LOCAL_ALPHA_ANYTHINGLLM_ENDPOINT,
+    targetLabel: 'Workspace Slug',
+  }),
+  ragflow: Object.freeze({
+    id: 'ragflow',
+    label: 'RAGFlow',
+    endpoint: LOCAL_ALPHA_RAGFLOW_ENDPOINT,
+    targetLabel: 'Dataset ID',
+  }),
+});
+
+export type LocalAlphaKnowledgeEnginePublicState = Readonly<{
+  engineId: LocalAlphaKnowledgeEngine;
+  label: string;
+  configured: boolean;
+  canManage: boolean;
+  endpoint: string;
+  targetId: string | null;
+  targetLabel: string;
+  engines: readonly KnowledgeEngineCatalogEntry[];
+  persistence: 'local_private_file';
+  usage: 'retrieval_preview_only';
+}>;
+
 export type LocalAlphaDocumentParserPublicEntry = Readonly<{
   id: LocalAlphaDocumentParser;
   label: string;
@@ -127,6 +178,13 @@ export type ConfigureLocalAlphaProviderInput = Readonly<{
   workspaceId?: string;
   retention: LocalAlphaProviderRetention;
   approvedForFamilyData: true;
+}>;
+
+export type ConfigureLocalAlphaKnowledgeEngineInput = Readonly<{
+  engineId: LocalAlphaKnowledgeEngine;
+  apiKey: string;
+  targetId: string;
+  approvedForLocalKnowledge: true;
 }>;
 
 const TEST_RESULT_SCHEMA = z
@@ -250,6 +308,27 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
     });
   }
 
+  publicKnowledgeState(canManage: boolean): LocalAlphaKnowledgeEnginePublicState {
+    this.#assertActive();
+    if (typeof canManage !== 'boolean') throw new TypeError('Management state is invalid');
+    const engineId = this.#snapshot.knowledgeEngine?.id ?? LOCAL_ALPHA_DEFAULT_KNOWLEDGE_ENGINE;
+    const catalog = LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG[engineId];
+    return Object.freeze({
+      engineId,
+      label: catalog.label,
+      configured: this.#snapshot.knowledgeEngine !== undefined,
+      canManage,
+      endpoint: catalog.endpoint,
+      targetId: this.#snapshot.knowledgeEngine?.targetId ?? null,
+      targetLabel: catalog.targetLabel,
+      engines: Object.freeze(
+        LOCAL_ALPHA_KNOWLEDGE_ENGINES.map((id) => LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG[id]),
+      ),
+      persistence: 'local_private_file' as const,
+      usage: 'retrieval_preview_only' as const,
+    });
+  }
+
   async readyForGeneration(): Promise<boolean> {
     await this.#mutation;
     this.#assertActive();
@@ -308,6 +387,49 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
         selectedDocumentParser: this.#snapshot.selectedDocumentParser,
         replacement: normalized,
       });
+    });
+  }
+
+  async configureKnowledgeEngine(input: ConfigureLocalAlphaKnowledgeEngineInput): Promise<void> {
+    const normalized = normalizeKnowledgeConfiguration(input);
+    await this.#serializeMutation(async () => {
+      await this.#replaceState({
+        selectedProvider: this.#snapshot.selectedProvider,
+        selectedDocumentParser: this.#snapshot.selectedDocumentParser,
+        knowledgeReplacement: normalized,
+      });
+    });
+  }
+
+  async testKnowledgeEngine(signal?: AbortSignal): Promise<void> {
+    const provider = await this.#knowledgeProvider();
+    await provider.retrieve({
+      query: 'parenting-assistant synthetic knowledge connection test',
+      limit: 1,
+      classification: 'synthetic',
+      correlationId: 'local-alpha-knowledge-test-v1',
+      timeoutMs: LOCAL_ALPHA_KNOWLEDGE_REQUEST_TIMEOUT_MS,
+      ...(signal === undefined ? {} : { signal }),
+    });
+  }
+
+  async previewKnowledge(query: string, signal?: AbortSignal): Promise<KnowledgeRetrievalResult> {
+    if (
+      typeof query !== 'string' ||
+      query.trim() !== query ||
+      query.length < 1 ||
+      query.length > 4_000
+    ) {
+      invalidConfiguration();
+    }
+    const provider = await this.#knowledgeProvider();
+    return await provider.retrieve({
+      query,
+      limit: 6,
+      classification: 'family_sensitive',
+      correlationId: `local-alpha-knowledge-preview-${Date.now()}`,
+      timeoutMs: LOCAL_ALPHA_KNOWLEDGE_REQUEST_TIMEOUT_MS,
+      ...(signal === undefined ? {} : { signal }),
     });
   }
 
@@ -417,9 +539,11 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
       selectedProvider: LocalAlphaGenerationProvider | null;
       selectedDocumentParser: LocalAlphaDocumentParser;
       replacement?: NormalizedProviderConfiguration;
+      knowledgeReplacement?: NormalizedKnowledgeConfiguration;
     }>,
   ): Promise<void> {
     const credentials: LocalAlphaProviderCredential[] = [];
+    let knowledgeCredential: LocalAlphaKnowledgeEngineCredential | undefined;
     const keyCopies: Uint8Array[] = [];
     try {
       const snapshot = this.#snapshot;
@@ -454,17 +578,73 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
           approvedForFamilyData: credential.approvedForFamilyData,
         });
       }
+      let knowledgeEngine: LocalAlphaKnowledgeEngineReplacementEntry | undefined;
+      if (input.knowledgeReplacement !== undefined) {
+        const apiKey = UTF8_ENCODER.encode(input.knowledgeReplacement.apiKey);
+        keyCopies.push(apiKey);
+        knowledgeEngine = Object.freeze({
+          id: input.knowledgeReplacement.engineId,
+          apiKey,
+          endpoint:
+            LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG[input.knowledgeReplacement.engineId].endpoint,
+          targetId: input.knowledgeReplacement.targetId,
+        });
+      } else if (snapshot.knowledgeEngine !== undefined) {
+        knowledgeCredential = this.#vault.loadKnowledgeEngine();
+        const apiKey = knowledgeCredential.copyApiKey();
+        keyCopies.push(apiKey);
+        knowledgeEngine = Object.freeze({
+          id: knowledgeCredential.id,
+          apiKey,
+          endpoint: knowledgeCredential.endpoint,
+          targetId: knowledgeCredential.targetId,
+        });
+      }
       this.#snapshot = await this.#vault.replace(
         Object.freeze({
           version: 1 as const,
           selectedProvider: input.selectedProvider,
           selectedDocumentParser: input.selectedDocumentParser,
           providers,
+          ...(knowledgeEngine === undefined ? {} : { knowledgeEngine }),
         }),
       );
     } finally {
       for (const key of keyCopies) key.fill(0);
       for (const credential of credentials) credential.dispose();
+      knowledgeCredential?.dispose();
+    }
+  }
+
+  async #knowledgeProvider(): Promise<KnowledgeRetrievalProvider> {
+    await this.#mutation;
+    this.#assertActive();
+    let credential: LocalAlphaKnowledgeEngineCredential;
+    try {
+      credential = this.#vault.loadKnowledgeEngine();
+    } catch {
+      return invalidConfiguration();
+    }
+    let keyBytes: Uint8Array | undefined;
+    try {
+      keyBytes = credential.copyApiKey();
+      if (credential.id === 'anythingllm') {
+        return new AnythingLlmKnowledgeProvider({
+          apiKey: UTF8.decode(keyBytes),
+          endpoint: credential.endpoint,
+          workspaceSlug: credential.targetId,
+          approvedForSensitiveData: true,
+        });
+      }
+      return new RagflowKnowledgeProvider({
+        apiKey: UTF8.decode(keyBytes),
+        endpoint: credential.endpoint,
+        datasetId: credential.targetId,
+        approvedForSensitiveData: true,
+      });
+    } finally {
+      keyBytes?.fill(0);
+      credential.dispose();
     }
   }
 
@@ -480,6 +660,49 @@ type NormalizedProviderConfiguration = Readonly<{
   workspaceId?: string;
   retention: LocalAlphaProviderRetention;
 }>;
+
+type NormalizedKnowledgeConfiguration = Readonly<{
+  engineId: LocalAlphaKnowledgeEngine;
+  apiKey: string;
+  targetId: string;
+}>;
+
+function normalizeKnowledgeConfiguration(
+  input: ConfigureLocalAlphaKnowledgeEngineInput,
+): NormalizedKnowledgeConfiguration {
+  if (
+    typeof input !== 'object' ||
+    input === null ||
+    Array.isArray(input) ||
+    Reflect.ownKeys(input).length !== 4 ||
+    !Object.hasOwn(input, 'engineId') ||
+    !Object.hasOwn(input, 'apiKey') ||
+    !Object.hasOwn(input, 'targetId') ||
+    !Object.hasOwn(input, 'approvedForLocalKnowledge') ||
+    typeof input.engineId !== 'string' ||
+    !LOCAL_ALPHA_KNOWLEDGE_ENGINES.includes(input.engineId) ||
+    typeof input.apiKey !== 'string' ||
+    input.apiKey.length < 1 ||
+    Buffer.byteLength(input.apiKey, 'utf8') > 4_096 ||
+    !API_KEY_PATTERN.test(input.apiKey) ||
+    typeof input.targetId !== 'string' ||
+    !validKnowledgeTarget(input.engineId, input.targetId) ||
+    input.approvedForLocalKnowledge !== true
+  ) {
+    invalidConfiguration();
+  }
+  return Object.freeze({
+    engineId: input.engineId,
+    apiKey: input.apiKey,
+    targetId: input.targetId,
+  });
+}
+
+function validKnowledgeTarget(engineId: LocalAlphaKnowledgeEngine, targetId: string): boolean {
+  return engineId === 'anythingllm'
+    ? /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(targetId)
+    : /^[0-9a-f]{32}$/u.test(targetId);
+}
 
 function normalizeConfiguration(
   input: ConfigureLocalAlphaProviderInput,
