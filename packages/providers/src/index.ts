@@ -2,8 +2,10 @@ import type { z } from 'zod';
 
 export * from './aliyun-nls.js';
 export * from './aliyun-ocr.js';
+export * from './anythingllm-knowledge.js';
 export * from './docling-raw-document.js';
 export * from './document-parsing.js';
+export * from './knowledge-retrieval.js';
 export * from './mainland-openai-compatible.js';
 export * from './macos-vision-ocr.js';
 export * from './media.js';
@@ -11,6 +13,7 @@ export * from './ocr-selection.js';
 export * from './openai-responses.js';
 export * from './provider-errors.js';
 export * from './qwen-document-ocr.js';
+export * from './ragflow-knowledge.js';
 export * from './raw-document.js';
 
 export type DataClassification = 'synthetic' | 'family_sensitive';

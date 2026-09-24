@@ -674,6 +674,50 @@ describe('local real-text Alpha browser assets', () => {
     }
   });
 
+  it('switches local knowledge engines and keeps C1 retrieval as a transient preview', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+
+    for (const id of [
+      'knowledge-section',
+      'knowledge-form',
+      'knowledge-engine',
+      'knowledge-api-key',
+      'knowledge-target-id',
+      'knowledge-approval',
+      'knowledge-save-button',
+      'knowledge-test-button',
+      'knowledge-query',
+      'knowledge-preview-button',
+      'knowledge-preview-results',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('AnythingLLM（ARM64 默认）');
+    expect(html).toContain('RAGFlow（高级）');
+    expect(html).toContain('<code id="knowledge-endpoint">http://127.0.0.1:3001</code>');
+    expect(html).toContain('C1 检索结果只用于人工预览，尚不会自动进入模型回答');
+    expect(script).toContain("requestJson('/pilot/v1/admin/knowledge-engine'");
+    expect(script).toContain("'/pilot/v1/admin/knowledge-engine/test'");
+    expect(script).toContain("'/pilot/v1/admin/knowledge-retrieval-preview'");
+    expect(script).toContain('approvedForLocalKnowledge: true');
+    expect(script).toContain('engineId,');
+    expect(script).toContain('targetId,');
+    expect(script).toContain('handleKnowledgeEngineChange');
+    expect(script).toContain("elements.knowledgeApiKey.value = ''");
+    expect(script).toContain("payload.usage !== 'retrieval_preview_only'");
+    expect(script).toContain('payload.chunks.length > 6');
+    expect(script).toContain('clearKnowledgeSettings();');
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,120}knowledge|knowledge[\s\S]{0,120}(?:localStorage|sessionStorage)/iu,
+    );
+    expect(styles).toContain('.knowledge-preview__results');
+    expect(styles).toContain('.knowledge-chunk__meta');
+  });
+
   it('binds at most one confirmed ASQ-3 report and shows generation-request use per turn', async () => {
     const [html, script, styles] = await Promise.all([
       asset('index.html'),
