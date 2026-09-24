@@ -674,7 +674,7 @@ describe('local real-text Alpha browser assets', () => {
     }
   });
 
-  it('switches local knowledge engines and keeps C1 retrieval as a transient preview', async () => {
+  it('switches local knowledge engines and explains C2 conversation retrieval', async () => {
     const [html, script, styles] = await Promise.all([
       asset('index.html'),
       asset('app.js'),
@@ -699,7 +699,11 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('AnythingLLM（ARM64 默认）');
     expect(html).toContain('RAGFlow（高级）');
     expect(html).toContain('<code id="knowledge-endpoint">http://127.0.0.1:3001</code>');
-    expect(html).toContain('C1 检索结果只用于人工预览，尚不会自动进入模型回答');
+    expect(html).toContain('C2 会在需要模型回答的会话中检索最多 4 个有界片段');
+    expect(html).toContain('在回复末尾列出实际召回的资料');
+    expect(html).toContain('宝宝报告原件不会写入知识引擎');
+    expect(html).toContain('知识引擎的 embedding/reranker');
+    expect(html).toContain('已获准处理可能含宝宝信息的检索问题');
     expect(script).toContain("requestJson('/pilot/v1/admin/knowledge-engine'");
     expect(script).toContain("'/pilot/v1/admin/knowledge-engine/test'");
     expect(script).toContain("'/pilot/v1/admin/knowledge-retrieval-preview'");
@@ -708,7 +712,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('targetId,');
     expect(script).toContain('handleKnowledgeEngineChange');
     expect(script).toContain("elements.knowledgeApiKey.value = ''");
-    expect(script).toContain("payload.usage !== 'retrieval_preview_only'");
+    expect(script).toContain("payload.usage !== 'conversation_and_preview'");
     expect(script).toContain('payload.chunks.length > 6');
     expect(script).toContain('clearKnowledgeSettings();');
     expect(script).not.toMatch(

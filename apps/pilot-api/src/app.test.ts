@@ -1153,7 +1153,7 @@ describe('local Alpha generation provider administration', () => {
         },
       ],
       persistence: 'local_private_file',
-      usage: 'retrieval_preview_only',
+      usage: 'conversation_and_preview',
     });
 
     const configured = await harness.app.inject({
@@ -4744,6 +4744,7 @@ async function createProviderAdminHarness(
       asq3Reports: proof.runtimeDatabase.asq3Reports,
       healthExams: proof.runtimeDatabase.healthExams,
       generationProvider: providerAdmin,
+      knowledgeProvider: providerAdmin,
       includeRecentProviderContext: false,
       now: () => new Date('2026-08-28T00:00:00.000Z'),
     });

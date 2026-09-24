@@ -290,6 +290,7 @@ async function createProviderAdminConversation(
       asq3Reports: runtimeDatabase.asq3Reports,
       healthExams: runtimeDatabase.healthExams,
       generationProvider: providerAdmin,
+      knowledgeProvider: providerAdmin,
       healthAnswersEnabled,
       includeRecentProviderContext: false,
     });

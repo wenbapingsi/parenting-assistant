@@ -3,6 +3,7 @@ import {
   renderAgentDecision,
   shouldLoadHealthExamContext,
   type AgentContext,
+  type AgentKnowledgeRetrievalTrace,
   type ProviderFallbackFailureCode,
 } from '@parenting-assistant/agent';
 import { AssistRequestSchema, type OpaqueId } from '@parenting-assistant/contracts';
@@ -35,7 +36,10 @@ import {
   type StoredLocalPilotTurn,
 } from '@parenting-assistant/db';
 import type { HouseholdMembership } from '@parenting-assistant/domain';
-import type { GenerationProvider } from '@parenting-assistant/providers';
+import type {
+  GenerationProvider,
+  KnowledgeRetrievalProvider,
+} from '@parenting-assistant/providers';
 
 export const LOCAL_REAL_TEXT_ALPHA_RECENT_TURN_LIMIT = 4 as const;
 export const LOCAL_REAL_TEXT_ALPHA_OVERSIZED_REPLY =
@@ -140,6 +144,8 @@ export type LocalRealTextAlphaConversationOptions = Readonly<{
   asq3Reports: LocalRealTextAlphaAsq3ReportStore;
   healthExams?: LocalRealTextAlphaHealthExamStore;
   generationProvider: GenerationProvider;
+  /** Optional public-knowledge retrieval capability; private reports never enter this provider. */
+  knowledgeProvider?: KnowledgeRetrievalProvider;
   /** Defaults off; only explicit health intents may read or project a confirmed exam. */
   healthAnswersEnabled?: boolean;
   /**
@@ -191,6 +197,7 @@ type ConversationState = Readonly<{
   asq3Reports: LocalRealTextAlphaAsq3ReportStore;
   healthExams?: LocalRealTextAlphaHealthExamStore;
   generationProvider: GenerationProvider;
+  knowledgeProvider?: KnowledgeRetrievalProvider;
   healthAnswersEnabled: boolean;
   includeRecentProviderContext: boolean;
   now: () => Date;
@@ -344,6 +351,9 @@ export class LocalRealTextAlphaConversation {
       },
       {
         generationProvider: state.generationProvider,
+        ...(state.knowledgeProvider === undefined
+          ? {}
+          : { knowledgeProvider: state.knowledgeProvider }),
         healthAnswersEnabled: state.healthAnswersEnabled,
         ...(signal === undefined ? {} : { signal }),
       },
@@ -364,7 +374,13 @@ export class LocalRealTextAlphaConversation {
         principal: normalized.principal,
         requestId: normalized.requestId,
         request: normalized.request,
-        reply: storableReply(renderAgentDecision(result.response.decision)),
+        reply: storableReply(
+          renderReplyWithKnowledgeTrace(
+            renderAgentDecision(result.response.decision),
+            result.decisionSource,
+            result.knowledgeRetrieval,
+          ),
+        ),
       },
       signal,
     );
@@ -561,6 +577,16 @@ export class LocalRealTextAlphaConversation {
     );
   }
 
+  static isBoundToKnowledgeProvider(
+    value: unknown,
+    knowledgeProvider: KnowledgeRetrievalProvider,
+  ): value is LocalRealTextAlphaConversation {
+    return (
+      LocalRealTextAlphaConversation.isRuntimeInstance(value) &&
+      CONVERSATION_STATES.get(value)?.knowledgeProvider === knowledgeProvider
+    );
+  }
+
   static isBoundToChildProfiles(
     value: unknown,
     childProfiles: LocalRealTextAlphaChildProfileStore,
@@ -726,6 +752,9 @@ async function storeWorkspaceTurn(
     },
     {
       generationProvider: target.generationProvider,
+      ...(state.knowledgeProvider === undefined
+        ? {}
+        : { knowledgeProvider: state.knowledgeProvider }),
       healthAnswersEnabled: state.healthAnswersEnabled,
       ...(signal === undefined ? {} : { signal }),
     },
@@ -756,7 +785,13 @@ async function storeWorkspaceTurn(
     principal: normalized.principal,
     requestId: normalized.requestId,
     request: normalized.request,
-    reply: storableReply(renderAgentDecision(result.response.decision)),
+    reply: storableReply(
+      renderReplyWithKnowledgeTrace(
+        renderAgentDecision(result.response.decision),
+        result.decisionSource,
+        result.knowledgeRetrieval,
+      ),
+    ),
     replySource: result.decisionSource,
     ...(confirmedChildProfile?.status === 'confirmed' &&
     (result.decisionSource === 'provider' || result.decisionSource === 'provider_fallback')
@@ -892,7 +927,7 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
   const keys = Reflect.ownKeys(options);
   if (
     keys.length < 4 ||
-    keys.length > 8 ||
+    keys.length > 9 ||
     !keys.includes('turns') ||
     !keys.includes('childProfiles') ||
     !keys.includes('asq3Reports') ||
@@ -904,6 +939,7 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
         key !== 'asq3Reports' &&
         key !== 'healthExams' &&
         key !== 'generationProvider' &&
+        key !== 'knowledgeProvider' &&
         key !== 'healthAnswersEnabled' &&
         key !== 'includeRecentProviderContext' &&
         key !== 'now',
@@ -917,6 +953,7 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
   const asq3Reports = options.asq3Reports;
   const healthExams = options.healthExams;
   const provider = options.generationProvider;
+  const knowledgeProvider = options.knowledgeProvider;
   const healthAnswersEnabled = options.healthAnswersEnabled ?? false;
   const includeRecentProviderContext = options.includeRecentProviderContext ?? true;
   const now = options.now ?? defaultNow;
@@ -936,6 +973,9 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
     provider.descriptor.region.length < 1 ||
     !['none', 'contractual'].includes(provider.descriptor.retention) ||
     provider.descriptor.approvalPolicyId.length < 1 ||
+    (knowledgeProvider !== undefined &&
+      (typeof knowledgeProvider.retrieve !== 'function' ||
+        knowledgeProvider.approvedForSensitiveData !== true)) ||
     typeof healthAnswersEnabled !== 'boolean' ||
     typeof includeRecentProviderContext !== 'boolean' ||
     typeof now !== 'function'
@@ -948,6 +988,7 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
     asq3Reports,
     ...(healthExams === undefined ? {} : { healthExams }),
     generationProvider: provider,
+    ...(knowledgeProvider === undefined ? {} : { knowledgeProvider }),
     healthAnswersEnabled,
     includeRecentProviderContext,
     now,
@@ -1290,6 +1331,60 @@ function storableReply(reply: string): string {
   } finally {
     encoded.fill(0);
   }
+}
+
+function renderReplyWithKnowledgeTrace(
+  reply: string,
+  decisionSource: 'local_safety' | 'local_policy' | 'provider' | 'provider_fallback',
+  trace: AgentKnowledgeRetrievalTrace | undefined,
+): string {
+  if (
+    trace === undefined ||
+    decisionSource === 'local_safety' ||
+    decisionSource === 'local_policy'
+  ) {
+    return reply;
+  }
+  if (trace.status === 'unavailable') {
+    return `${reply}\n\n知识库：本次检索不可用，回答未使用知识库资料。`;
+  }
+  if (trace.status === 'no_match') {
+    return `${reply}\n\n知识库：本次未检索到匹配的公共资料。`;
+  }
+  if (decisionSource !== 'provider') {
+    return `${reply}\n\n知识库：已检索到资料，但本次生成失败，回退回答未采用这些资料。`;
+  }
+  const references = uniqueKnowledgeReferences(trace)
+    .map(
+      (source) =>
+        `- ${safeKnowledgeReferenceName(source.documentName)}（匹配度 ${Math.round(source.similarity * 100)}%）`,
+    )
+    .join('\n');
+  return references.length === 0 ? reply : `${reply}\n\n参考知识库：\n${references}`;
+}
+
+function uniqueKnowledgeReferences(
+  trace: Extract<AgentKnowledgeRetrievalTrace, Readonly<{ status: 'retrieved' }>>,
+): readonly (typeof trace.sources)[number][] {
+  const retained = new Map<string, (typeof trace.sources)[number]>();
+  for (const source of trace.sources) {
+    const key = `${source.documentId}\0${source.documentName}`;
+    const current = retained.get(key);
+    if (current === undefined || source.similarity > current.similarity) retained.set(key, source);
+  }
+  return Object.freeze([...retained.values()].slice(0, 4));
+}
+
+function safeKnowledgeReferenceName(value: string): string {
+  const normalized = Array.from(value.replace(/\s+/gu, ' '))
+    .filter((character) => {
+      const codePoint = character.codePointAt(0);
+      return codePoint !== undefined && codePoint > 31 && codePoint !== 127;
+    })
+    .join('')
+    .trim();
+  const bounded = Array.from(normalized).slice(0, 180).join('');
+  return bounded.length === 0 ? '未命名资料' : bounded;
 }
 
 function fail(): never {

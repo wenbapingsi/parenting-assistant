@@ -314,6 +314,7 @@ describe('exact local real-text Alpha HTTPS composition', () => {
       asq3Reports: database?.asq3Reports,
       healthExams: database?.healthExams,
       generationProvider: providerAdmin,
+      knowledgeProvider: providerAdmin,
       healthAnswersEnabled: true,
       includeRecentProviderContext: false,
     });

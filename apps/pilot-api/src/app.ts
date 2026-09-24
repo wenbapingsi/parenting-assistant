@@ -6206,7 +6206,7 @@ const knowledgeEngineStateResponseSchema = strictObjectSchema(
       items: knowledgeEngineCatalogEntryResponseSchema,
     },
     persistence: { type: 'string', const: 'local_private_file' },
-    usage: { type: 'string', const: 'retrieval_preview_only' },
+    usage: { type: 'string', const: 'conversation_and_preview' },
   },
 );
 

@@ -24,6 +24,7 @@ import {
   type GenerationProviderDescriptor,
   type GenerationRequest,
   type GenerationResult,
+  type KnowledgeRetrievalRequest,
   type KnowledgeRetrievalResult,
   type KnowledgeRetrievalProvider,
 } from '@parenting-assistant/providers';
@@ -140,7 +141,7 @@ export type LocalAlphaKnowledgeEnginePublicState = Readonly<{
   targetLabel: string;
   engines: readonly KnowledgeEngineCatalogEntry[];
   persistence: 'local_private_file';
-  usage: 'retrieval_preview_only';
+  usage: 'conversation_and_preview';
 }>;
 
 export type LocalAlphaDocumentParserPublicEntry = Readonly<{
@@ -215,7 +216,7 @@ const UTF8_ENCODER = new TextEncoder();
  * The router snapshots one credential before each outbound call; it never
  * retries with, or falls through to, another provider.
  */
-export class LocalAlphaProviderAdmin implements GenerationProvider {
+export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRetrievalProvider {
   readonly provider = LOCAL_ALPHA_PROVIDER_ADMIN_ROUTER_ID;
   readonly approvedForSensitiveData = true;
   readonly descriptor: GenerationProviderDescriptor = Object.freeze({
@@ -325,7 +326,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
         LOCAL_ALPHA_KNOWLEDGE_ENGINES.map((id) => LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG[id]),
       ),
       persistence: 'local_private_file' as const,
-      usage: 'retrieval_preview_only' as const,
+      usage: 'conversation_and_preview' as const,
     });
   }
 
@@ -431,6 +432,12 @@ export class LocalAlphaProviderAdmin implements GenerationProvider {
       timeoutMs: LOCAL_ALPHA_KNOWLEDGE_REQUEST_TIMEOUT_MS,
       ...(signal === undefined ? {} : { signal }),
     });
+  }
+
+  /** Conversation retrieval uses the exact same independently selected local knowledge engine. */
+  async retrieve(request: KnowledgeRetrievalRequest): Promise<KnowledgeRetrievalResult> {
+    const provider = await this.#knowledgeProvider();
+    return await provider.retrieve(request);
   }
 
   async select(providerIdInput: LocalAlphaGenerationProvider): Promise<void> {
