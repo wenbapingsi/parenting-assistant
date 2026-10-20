@@ -1,0 +1,904 @@
+{
+  "$schema": "./strict-warning-baseline.schema.json",
+  "version": 2,
+  "changeIds": [
+    "add-anythingllm-local-knowledge-engine",
+    "add-local-alpha-asq3-report-deletion",
+    "add-local-alpha-asq3-reports",
+    "add-local-alpha-child-profile-lifecycle",
+    "add-local-alpha-child-resource-inventory-query",
+    "add-local-alpha-child-resource-library",
+    "add-local-alpha-conversation-workspace",
+    "add-local-alpha-docling-raw-document",
+    "add-local-alpha-grounded-resource-fallback",
+    "add-local-alpha-health-exam-lifecycle",
+    "add-local-alpha-health-exam-schema-preview",
+    "add-local-alpha-natural-language-reply-localization",
+    "add-local-alpha-profile-timeline",
+    "add-local-alpha-provider-admin",
+    "add-local-alpha-quick-login",
+    "add-local-alpha-qwen-document-parser",
+    "add-local-alpha-resource-photo-intake",
+    "add-local-alpha-scenario-aware-concise-replies",
+    "add-local-alpha-semantic-document-prefill",
+    "add-local-alpha-structured-report-correction-lineage",
+    "add-local-child-profile-alpha",
+    "build-family-parenting-agent-mvp",
+    "build-local-alpha-real-data-loop",
+    "build-local-pilot-auth-kernel",
+    "build-local-real-text-alpha",
+    "close-local-alpha-real-test-operations",
+    "complete-local-alpha-health-exam-deletion",
+    "complete-local-alpha-trusted-record-maintenance",
+    "compose-exact-unlistened-local-pilot",
+    "define-safe-skill-capability-architecture",
+    "enable-local-alpha-child-resource-conversation-context",
+    "enable-local-alpha-conversation-knowledge-retrieval",
+    "enable-local-alpha-docling-document-flow",
+    "enable-local-alpha-growth-journal-conversation-context",
+    "enable-local-alpha-targeted-child-resource-analysis",
+    "exercise-synthetic-local-pilot-purge-and-restore",
+    "extend-local-alpha-asq3-guided-workflow",
+    "fix-local-alpha-natural-toy-progress-query",
+    "implement-local-pilot-deletion-stop-use",
+    "implement-local-pilot-durable-auth",
+    "initialize-and-exercise-synthetic-local-pilot",
+    "integrate-local-ragflow-knowledge-preview",
+    "maintain-local-alpha-knowledge-source-lifecycle",
+    "manage-local-alpha-knowledge-sources",
+    "persist-local-alpha-independent-growth-journal",
+    "persist-local-alpha-review-inbox",
+    "prepare-local-real-text-pilot",
+    "reorganize-local-alpha-management-console",
+    "run-synthetic-only-local-pilot-shell",
+    "stabilize-local-alpha-operator-baseline"
+  ],
+  "warnings": [
+    {
+      "changeId": "add-local-alpha-asq3-reports",
+      "path": "local-alpha-asq3-reports/spec.md",
+      "message": "ADDED \"ASQ-3 persistence MUST respect local authority and purge boundaries\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d1d91328edf1fb456ef83072b02f9e5f20f3ef248eccc9dbfa46aa07d648f807"
+    },
+    {
+      "changeId": "add-local-alpha-asq3-reports",
+      "path": "local-alpha-asq3-reports/spec.md",
+      "message": "ADDED \"ASQ-3 reports MUST be independent child records\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d1d91328edf1fb456ef83072b02f9e5f20f3ef248eccc9dbfa46aa07d648f807"
+    },
+    {
+      "changeId": "add-local-alpha-asq3-reports",
+      "path": "local-alpha-asq3-reports/spec.md",
+      "message": "ADDED \"Every report MUST keep one protected source\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d1d91328edf1fb456ef83072b02f9e5f20f3ef248eccc9dbfa46aa07d648f807"
+    },
+    {
+      "changeId": "add-local-alpha-asq3-reports",
+      "path": "local-alpha-asq3-reports/spec.md",
+      "message": "ADDED \"Every report MUST retain a reviewed structured ASQ-3 result\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d1d91328edf1fb456ef83072b02f9e5f20f3ef248eccc9dbfa46aa07d648f807"
+    },
+    {
+      "changeId": "add-local-alpha-asq3-reports",
+      "path": "local-alpha-asq3-reports/spec.md",
+      "message": "ADDED \"Report lifecycle MUST require explicit family review\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d1d91328edf1fb456ef83072b02f9e5f20f3ef248eccc9dbfa46aa07d648f807"
+    },
+    {
+      "changeId": "add-local-alpha-child-profile-lifecycle",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"Every turn SHALL report child-profile version provenance\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1e48793169085ace8ae2c19e1468fb4ce068c09d238077e7656df0481a8ed4dd"
+    },
+    {
+      "changeId": "add-local-alpha-child-profile-lifecycle",
+      "path": "local-child-profile-alpha/spec.md",
+      "message": "ADDED \"Profile history SHALL retain truthful confirmation evidence\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b24fb7a0ffd0ceabd6f7f16d45cce34dc60c0f77cd65a34db5ee5480b351571e"
+    },
+    {
+      "changeId": "add-local-alpha-child-profile-lifecycle",
+      "path": "local-child-profile-alpha/spec.md",
+      "message": "ADDED \"Profile lifecycle SHALL be explicit and version-safe\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b24fb7a0ffd0ceabd6f7f16d45cce34dc60c0f77cd65a34db5ee5480b351571e"
+    },
+    {
+      "changeId": "add-local-alpha-child-resource-inventory-query",
+      "path": "local-alpha-child-resource-inventory-query/spec.md",
+      "message": "ADDED \"Exact inventory provenance SHALL survive replay and lifecycle changes\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "191542d750a54f80f8605e4f16127b130c6ee2f1082e5ae2c35eb8e864e0dca8"
+    },
+    {
+      "changeId": "add-local-alpha-child-resource-library",
+      "path": "local-alpha-child-resource-library/spec.md",
+      "message": "ADDED \"Book lookup SHALL support ISBN and bibliographic candidate review\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d49df256ad424f72366a18ddbfeea82cc11ee6879ca28edfb2b729986523d281"
+    },
+    {
+      "changeId": "add-local-alpha-child-resource-library",
+      "path": "local-alpha-child-resource-library/spec.md",
+      "message": "ADDED \"Catalog lookup lifecycle SHALL be bounded and recoverable\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d49df256ad424f72366a18ddbfeea82cc11ee6879ca28edfb2b729986523d281"
+    },
+    {
+      "changeId": "add-local-alpha-child-resource-library",
+      "path": "local-alpha-child-resource-library/spec.md",
+      "message": "ADDED \"Growth event persistence SHALL be local-only and driver-stable\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d49df256ad424f72366a18ddbfeea82cc11ee6879ca28edfb2b729986523d281"
+    },
+    {
+      "changeId": "add-local-alpha-child-resource-library",
+      "path": "local-alpha-child-resource-library/spec.md",
+      "message": "ADDED \"Toy lookup SHALL return reviewable candidates and sourced ability links\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d49df256ad424f72366a18ddbfeea82cc11ee6879ca28edfb2b729986523d281"
+    },
+    {
+      "changeId": "add-local-alpha-child-resource-library",
+      "path": "local-alpha-child-resource-library/spec.md",
+      "message": "ADDED \"WebUI SHALL keep toy and book management independent\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d49df256ad424f72366a18ddbfeea82cc11ee6879ca28edfb2b729986523d281"
+    },
+    {
+      "changeId": "add-local-alpha-conversation-workspace",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"A conversation MUST be created with its first complete turn\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d7b7fae6cffa2b063bafc7ce507c66ddc93eb453be6114ee052de4238ec16093"
+    },
+    {
+      "changeId": "add-local-alpha-conversation-workspace",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"Alpha MUST expose a bounded member-private conversation workspace\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d7b7fae6cffa2b063bafc7ce507c66ddc93eb453be6114ee052de4238ec16093"
+    },
+    {
+      "changeId": "add-local-alpha-conversation-workspace",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"Data controls MUST physically remove one private conversation from active storage\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d7b7fae6cffa2b063bafc7ce507c66ddc93eb453be6114ee052de4238ec16093"
+    },
+    {
+      "changeId": "add-local-alpha-conversation-workspace",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"Each workspace conversation MUST keep one provider/model boundary\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d7b7fae6cffa2b063bafc7ce507c66ddc93eb453be6114ee052de4238ec16093"
+    },
+    {
+      "changeId": "add-local-alpha-conversation-workspace",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"Every new turn MUST retain original reply provenance\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d7b7fae6cffa2b063bafc7ce507c66ddc93eb453be6114ee052de4238ec16093"
+    },
+    {
+      "changeId": "add-local-alpha-conversation-workspace",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"Turn feedback MUST be fixed, reversible, and member-private\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d7b7fae6cffa2b063bafc7ce507c66ddc93eb453be6114ee052de4238ec16093"
+    },
+    {
+      "changeId": "add-local-alpha-conversation-workspace",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"Web restoration MUST not cross session or identity boundaries\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d7b7fae6cffa2b063bafc7ce507c66ddc93eb453be6114ee052de4238ec16093"
+    },
+    {
+      "changeId": "add-local-alpha-conversation-workspace",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"Workspace persistence MUST preserve existing privacy and purge boundaries\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "d7b7fae6cffa2b063bafc7ce507c66ddc93eb453be6114ee052de4238ec16093"
+    },
+    {
+      "changeId": "add-local-alpha-docling-raw-document",
+      "path": "local-alpha-raw-document-parsing/spec.md",
+      "message": "ADDED \"Local Docling OCR MUST remain an explicit supervised-Alpha exception\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "8c73eb421674b0c2977df2e73a256c42910eb3cca390656b8de2a1bf96ac2574"
+    },
+    {
+      "changeId": "add-local-alpha-docling-raw-document",
+      "path": "local-alpha-raw-document-parsing/spec.md",
+      "message": "ADDED \"Raw document parsing MUST use a strict provider-neutral versioned contract\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "8c73eb421674b0c2977df2e73a256c42910eb3cca390656b8de2a1bf96ac2574"
+    },
+    {
+      "changeId": "add-local-alpha-docling-raw-document",
+      "path": "local-alpha-raw-document-parsing/spec.md",
+      "message": "ADDED \"RawDocument content MUST be transient and disclosure-safe\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "8c73eb421674b0c2977df2e73a256c42910eb3cca390656b8de2a1bf96ac2574"
+    },
+    {
+      "changeId": "add-local-alpha-docling-raw-document",
+      "path": "local-alpha-raw-document-parsing/spec.md",
+      "message": "ADDED \"RawDocument normalization MUST NOT imply business support or persistence\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "8c73eb421674b0c2977df2e73a256c42910eb3cca390656b8de2a1bf96ac2574"
+    },
+    {
+      "changeId": "add-local-alpha-docling-raw-document",
+      "path": "local-alpha-raw-document-parsing/spec.md",
+      "message": "ADDED \"The Docling adapter MUST remain a default-off bounded local sidecar\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "8c73eb421674b0c2977df2e73a256c42910eb3cca390656b8de2a1bf96ac2574"
+    },
+    {
+      "changeId": "add-local-alpha-grounded-resource-fallback",
+      "path": "local-alpha-child-resource-conversation-context/spec.md",
+      "message": "ADDED \"Grounded fallbacks SHALL preserve provider-attempt provenance while remaining visibly useful\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "15d4704a915f6dd046f0e7db644da805821a0bee8a7e1c2b6719f77440832e17"
+    },
+    {
+      "changeId": "add-local-alpha-grounded-resource-fallback",
+      "path": "local-alpha-child-resource-conversation-context/spec.md",
+      "message": "ADDED \"Retrieved resource turns SHALL degrade to a grounded local answer for eligible provider failures\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "15d4704a915f6dd046f0e7db644da805821a0bee8a7e1c2b6719f77440832e17"
+    },
+    {
+      "changeId": "add-local-alpha-grounded-resource-fallback",
+      "path": "local-alpha-scenario-aware-answer-style/spec.md",
+      "message": "ADDED \"Colloquial resource-progress evaluations SHALL use brief rather than direct or guided\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "e76f0eba315bc673c718520da38a87d22ca11b11e5dbfe25c79dc1098179778c"
+    },
+    {
+      "changeId": "add-local-alpha-grounded-resource-fallback",
+      "path": "local-alpha-scenario-aware-answer-style/spec.md",
+      "message": "ADDED \"Presentation hard-limit failure SHALL remain distinguishable from provider structure failure internally\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "e76f0eba315bc673c718520da38a87d22ca11b11e5dbfe25c79dc1098179778c"
+    },
+    {
+      "changeId": "add-local-alpha-health-exam-lifecycle",
+      "path": "local-alpha-health-exam-lifecycle/spec.md",
+      "message": "ADDED \"Health-exam persistence MUST begin only after explicit source review\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "152d6df87b76b81e64abb4c2216c4805d9a611830cef4813e27bda8324dde535"
+    },
+    {
+      "changeId": "add-local-alpha-health-exam-lifecycle",
+      "path": "local-alpha-health-exam-lifecycle/spec.md",
+      "message": "ADDED \"New assistant requests MUST use only minimal latest confirmed health context\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "152d6df87b76b81e64abb4c2216c4805d9a611830cef4813e27bda8324dde535"
+    },
+    {
+      "changeId": "add-local-alpha-health-exam-lifecycle",
+      "path": "local-alpha-health-exam-lifecycle/spec.md",
+      "message": "ADDED \"Structured health documents MUST remain household-scoped and purge-complete\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "152d6df87b76b81e64abb4c2216c4805d9a611830cef4813e27bda8324dde535"
+    },
+    {
+      "changeId": "add-local-alpha-health-exam-lifecycle",
+      "path": "local-alpha-health-exam-lifecycle/spec.md",
+      "message": "ADDED \"The health-exam lifecycle MUST preserve family review authority and history\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "152d6df87b76b81e64abb4c2216c4805d9a611830cef4813e27bda8324dde535"
+    },
+    {
+      "changeId": "add-local-alpha-health-exam-lifecycle",
+      "path": "local-alpha-health-exam-lifecycle/spec.md",
+      "message": "ADDED \"The Web UI MUST support attended health-exam maintenance\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "152d6df87b76b81e64abb4c2216c4805d9a611830cef4813e27bda8324dde535"
+    },
+    {
+      "changeId": "add-local-alpha-health-exam-schema-preview",
+      "path": "local-alpha-health-exam-schema-preview/spec.md",
+      "message": "ADDED \"A health-exam preview MUST support local OCR and RawDocument without persisting data\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b522114c6312d91d9091d27ddb72fcf65cb0ea11b97fcab993f7c8240b0fab15"
+    },
+    {
+      "changeId": "add-local-alpha-health-exam-schema-preview",
+      "path": "local-alpha-health-exam-schema-preview/spec.md",
+      "message": "ADDED \"Semantic synonym matching MUST be consented and evidence-grounded\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b522114c6312d91d9091d27ddb72fcf65cb0ea11b97fcab993f7c8240b0fab15"
+    },
+    {
+      "changeId": "add-local-alpha-health-exam-schema-preview",
+      "path": "local-alpha-health-exam-schema-preview/spec.md",
+      "message": "ADDED \"The local Alpha MUST use a versioned Business Schema for health-exam understanding\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b522114c6312d91d9091d27ddb72fcf65cb0ea11b97fcab993f7c8240b0fab15"
+    },
+    {
+      "changeId": "add-local-alpha-health-exam-schema-preview",
+      "path": "local-alpha-health-exam-schema-preview/spec.md",
+      "message": "ADDED \"The Web UI MUST keep health-exam review separate from durable child records\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b522114c6312d91d9091d27ddb72fcf65cb0ea11b97fcab993f7c8240b0fab15"
+    },
+    {
+      "changeId": "add-local-alpha-natural-language-reply-localization",
+      "path": "local-alpha-natural-language-reply-localization/spec.md",
+      "message": "ADDED \"Local code SHALL remove registered internal vocabulary before disclosure\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "fe390a9855656a53cf5b4aa9cc2f7255e9469a675c4df4cc37ddc9d1af99998f"
+    },
+    {
+      "changeId": "add-local-alpha-provider-admin",
+      "path": "local-alpha-provider-admin/spec.md",
+      "message": "ADDED \"Each new turn SHALL use exactly one selected-provider snapshot\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "7a8ebb016a4160e18c22aa80496d9c6b3f432b49549161cf724b58c9eca3565a"
+    },
+    {
+      "changeId": "add-local-alpha-quick-login",
+      "path": "local-alpha-quick-login/spec.md",
+      "message": "ADDED \"Quick login SHALL be an explicit exact-composition capability\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "73d4cc7ea24cb64fc3a41e865c16b0b48056837e5e77bebd76c34cf3bbd92fce"
+    },
+    {
+      "changeId": "add-local-alpha-quick-login",
+      "path": "local-alpha-quick-login/spec.md",
+      "message": "ADDED \"Quick login SHALL map a fixed identity enum on the server\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "73d4cc7ea24cb64fc3a41e865c16b0b48056837e5e77bebd76c34cf3bbd92fce"
+    },
+    {
+      "changeId": "add-local-alpha-quick-login",
+      "path": "local-alpha-quick-login/spec.md",
+      "message": "ADDED \"The product SHALL disclose that quick login is not member authentication\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "73d4cc7ea24cb64fc3a41e865c16b0b48056837e5e77bebd76c34cf3bbd92fce"
+    },
+    {
+      "changeId": "add-local-alpha-qwen-document-parser",
+      "path": "local-alpha-qwen-document-parser/spec.md",
+      "message": "ADDED \"Cloud parser failure MUST use one geometry-aware local OCR fallback\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b30684a6f1b45646d3d48a3aa8968eceb94ac1d539be4fb942123b0ad52812d1"
+    },
+    {
+      "changeId": "add-local-alpha-qwen-document-parser",
+      "path": "local-alpha-qwen-document-parser/spec.md",
+      "message": "ADDED \"Document parsing MUST be independently selected from chat\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b30684a6f1b45646d3d48a3aa8968eceb94ac1d539be4fb942123b0ad52812d1"
+    },
+    {
+      "changeId": "add-local-alpha-qwen-document-parser",
+      "path": "local-alpha-qwen-document-parser/spec.md",
+      "message": "ADDED \"Each cloud parse MUST require explicit source-byte disclosure\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b30684a6f1b45646d3d48a3aa8968eceb94ac1d539be4fb942123b0ad52812d1"
+    },
+    {
+      "changeId": "add-local-alpha-qwen-document-parser",
+      "path": "local-alpha-qwen-document-parser/spec.md",
+      "message": "ADDED \"Parser and fallback results MUST preserve review, privacy, and stale-result boundaries\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b30684a6f1b45646d3d48a3aa8968eceb94ac1d539be4fb942123b0ad52812d1"
+    },
+    {
+      "changeId": "add-local-alpha-qwen-document-parser",
+      "path": "local-alpha-qwen-document-parser/spec.md",
+      "message": "ADDED \"Qwen output MUST remain a bounded, untrusted ASQ-3 preview\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b30684a6f1b45646d3d48a3aa8968eceb94ac1d539be4fb942123b0ad52812d1"
+    },
+    {
+      "changeId": "add-local-alpha-resource-photo-intake",
+      "path": "local-alpha-resource-photo-intake/spec.md",
+      "message": "ADDED \"Catalog enrichment SHALL be the explicit primary completion path\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "58568652b738711c9057a7531765f71867fb66d6bb3076fccdd56d490122ae12"
+    },
+    {
+      "changeId": "add-local-alpha-resource-photo-intake",
+      "path": "local-alpha-resource-photo-intake/spec.md",
+      "message": "ADDED \"Clue and catalog adoption SHALL preserve user control and existing values\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "58568652b738711c9057a7531765f71867fb66d6bb3076fccdd56d490122ae12"
+    },
+    {
+      "changeId": "add-local-alpha-resource-photo-intake",
+      "path": "local-alpha-resource-photo-intake/spec.md",
+      "message": "ADDED \"Photo understanding SHALL extract lookup anchors rather than complete records\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "58568652b738711c9057a7531765f71867fb66d6bb3076fccdd56d490122ae12"
+    },
+    {
+      "changeId": "add-local-alpha-resource-photo-intake",
+      "path": "local-alpha-resource-photo-intake/spec.md",
+      "message": "ADDED \"Resource photos SHALL produce transient typed candidates only after explicit disclosure consent\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "58568652b738711c9057a7531765f71867fb66d6bb3076fccdd56d490122ae12"
+    },
+    {
+      "changeId": "add-local-alpha-resource-photo-intake",
+      "path": "local-real-text-alpha/spec.md",
+      "message": "ADDED \"Toy and book editors SHALL offer guided photo intake without automatic persistence\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1fc58889169df74d6177996415f09dda2bf65379536fa99454fba628bf595e3d"
+    },
+    {
+      "changeId": "add-local-alpha-scenario-aware-concise-replies",
+      "path": "local-alpha-scenario-aware-answer-style/spec.md",
+      "message": "ADDED \"Alpha SHALL choose a deterministic answer policy for each generated turn\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "9a9bd980b0018e2e6be00deccb550f5b4ae571b5ef60af50cad956ad068a189d"
+    },
+    {
+      "changeId": "add-local-alpha-scenario-aware-concise-replies",
+      "path": "local-alpha-scenario-aware-answer-style/spec.md",
+      "message": "ADDED \"Answer bodies SHALL not duplicate deterministic source details\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "9a9bd980b0018e2e6be00deccb550f5b4ae571b5ef60af50cad956ad068a189d"
+    },
+    {
+      "changeId": "add-local-alpha-scenario-aware-concise-replies",
+      "path": "local-alpha-scenario-aware-answer-style/spec.md",
+      "message": "ADDED \"Concision SHALL be structural and SHALL NOT truncate completed answers\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "9a9bd980b0018e2e6be00deccb550f5b4ae571b5ef60af50cad956ad068a189d"
+    },
+    {
+      "changeId": "add-local-alpha-scenario-aware-concise-replies",
+      "path": "local-alpha-scenario-aware-answer-style/spec.md",
+      "message": "ADDED \"Detailed answers SHALL require an explicit natural-language request\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "9a9bd980b0018e2e6be00deccb550f5b4ae571b5ef60af50cad956ad068a189d"
+    },
+    {
+      "changeId": "add-local-alpha-semantic-document-prefill",
+      "path": "local-alpha-semantic-document-prefill/spec.md",
+      "message": "ADDED \"Document kind and destination MUST come from a closed code-owned registry\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a272957964e26abc03e7169c3a3c28d80ba58884b70cd946e021b86c9b6bb435"
+    },
+    {
+      "changeId": "add-local-alpha-semantic-document-prefill",
+      "path": "local-alpha-semantic-document-prefill/spec.md",
+      "message": "ADDED \"Semantic analysis MUST be explicit and disclosure-aware\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a272957964e26abc03e7169c3a3c28d80ba58884b70cd946e021b86c9b6bb435"
+    },
+    {
+      "changeId": "add-local-alpha-semantic-document-prefill",
+      "path": "local-alpha-semantic-document-prefill/spec.md",
+      "message": "ADDED \"Semantic analysis MUST NOT cross the reviewed persistence boundary\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a272957964e26abc03e7169c3a3c28d80ba58884b70cd946e021b86c9b6bb435"
+    },
+    {
+      "changeId": "add-local-alpha-semantic-document-prefill",
+      "path": "local-alpha-semantic-document-prefill/spec.md",
+      "message": "ADDED \"Semantic candidates MUST merge conservatively with direct and manual values\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a272957964e26abc03e7169c3a3c28d80ba58884b70cd946e021b86c9b6bb435"
+    },
+    {
+      "changeId": "add-local-alpha-semantic-document-prefill",
+      "path": "local-alpha-semantic-document-prefill/spec.md",
+      "message": "ADDED \"Semantic failure, privacy, and stale-result handling MUST preserve recovery\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a272957964e26abc03e7169c3a3c28d80ba58884b70cd946e021b86c9b6bb435"
+    },
+    {
+      "changeId": "add-local-alpha-semantic-document-prefill",
+      "path": "local-alpha-semantic-document-prefill/spec.md",
+      "message": "ADDED \"Semantic field candidates MUST be schema-bounded and grounded in current evidence\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a272957964e26abc03e7169c3a3c28d80ba58884b70cd946e021b86c9b6bb435"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-asq3-reports/spec.md",
+      "message": "ADDED \"A current confirmed ASQ-3 report MUST create a protected correction draft\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "7810bda2a88199b489d497c254a8b5645cff46bf891754ea09896487b89d0ea7"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-asq3-reports/spec.md",
+      "message": "ADDED \"ASQ-3 active comparisons MUST use current confirmed revisions only\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "7810bda2a88199b489d497c254a8b5645cff46bf891754ea09896487b89d0ea7"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-asq3-reports/spec.md",
+      "message": "ADDED \"ASQ-3 correction confirmation MUST use an authoritative typed difference\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "7810bda2a88199b489d497c254a8b5645cff46bf891754ea09896487b89d0ea7"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-asq3-reports/spec.md",
+      "message": "ADDED \"ASQ-3 correction lineage MUST preserve every confirmed revision\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "7810bda2a88199b489d497c254a8b5645cff46bf891754ea09896487b89d0ea7"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"Historical exact report provenance MUST survive correction unchanged\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "8dc6f64e6bbd3a39d4f44b85edb5f77eb9ec89c35d4e40037800fb7065f0b40a"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-conversation-workspace/spec.md",
+      "message": "ADDED \"New structured-report context MUST resolve current confirmed revisions only\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "8dc6f64e6bbd3a39d4f44b85edb5f77eb9ec89c35d4e40037800fb7065f0b40a"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-health-exam-lifecycle/spec.md",
+      "message": "ADDED \"A current confirmed health exam MUST create a re-protected correction draft\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "119d264df869f7771f7358bda7b52e9e44678a89a5f0bf7e1ef0370b84c3552e"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-health-exam-lifecycle/spec.md",
+      "message": "ADDED \"Health correction confirmation MUST atomically apply a typed reviewed difference\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "119d264df869f7771f7358bda7b52e9e44678a89a5f0bf7e1ef0370b84c3552e"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-health-exam-lifecycle/spec.md",
+      "message": "ADDED \"Health measurement and latest selection MUST be current-only\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "119d264df869f7771f7358bda7b52e9e44678a89a5f0bf7e1ef0370b84c3552e"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-health-exam-lifecycle/spec.md",
+      "message": "ADDED \"Health-exam correction lineage MUST be immutable and type-local\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "119d264df869f7771f7358bda7b52e9e44678a89a5f0bf7e1ef0370b84c3552e"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-management-console/spec.md",
+      "message": "ADDED \"Report history MUST distinguish current, predecessor, and pending correction states\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "9dd65f528f9e55c53fca5cf4469320f0c13b82ed0233fcb7287d10492ac96dcf"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-management-console/spec.md",
+      "message": "ADDED \"Structured-report workspaces MUST expose correction as an explicit child workflow\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "9dd65f528f9e55c53fca5cf4469320f0c13b82ed0233fcb7287d10492ac96dcf"
+    },
+    {
+      "changeId": "add-local-alpha-structured-report-correction-lineage",
+      "path": "local-alpha-management-console/spec.md",
+      "message": "ADDED \"Wife confirmation MUST require a freshly loaded typed difference\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "9dd65f528f9e55c53fca5cf4469320f0c13b82ed0233fcb7287d10492ac96dcf"
+    },
+    {
+      "changeId": "add-local-child-profile-alpha",
+      "path": "local-child-profile-alpha/spec.md",
+      "message": "ADDED \"Alpha SHALL expose one bounded manual child profile\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "bf00c4eee29f518d5b488e7e784cd9e4996d9e6913fa94b291549b12f08ecb99"
+    },
+    {
+      "changeId": "add-local-child-profile-alpha",
+      "path": "local-child-profile-alpha/spec.md",
+      "message": "ADDED \"Only confirmed minimal facts SHALL enter model context\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "bf00c4eee29f518d5b488e7e784cd9e4996d9e6913fa94b291549b12f08ecb99"
+    },
+    {
+      "changeId": "build-local-pilot-auth-kernel",
+      "path": "local-pilot-auth-kernel/spec.md",
+      "message": "ADDED \"HTTP kernel 只允许 exact same-origin loopback HTTPS contract\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "ea1375f7a17caed5e2832cc8f98e4087fbb257039a3035e94fb3336bf954aacd"
+    },
+    {
+      "changeId": "build-local-pilot-auth-kernel",
+      "path": "local-pilot-auth-kernel/spec.md",
+      "message": "ADDED \"route kernel 没有外部 effect 或动态 Skill capability\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "ea1375f7a17caed5e2832cc8f98e4087fbb257039a3035e94fb3336bf954aacd"
+    },
+    {
+      "changeId": "build-local-pilot-auth-kernel",
+      "path": "local-pilot-auth-kernel/spec.md",
+      "message": "ADDED \"登录 proof 必须先持久、原子、单次消费\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "ea1375f7a17caed5e2832cc8f98e4087fbb257039a3035e94fb3336bf954aacd"
+    },
+    {
+      "changeId": "build-local-pilot-auth-kernel",
+      "path": "local-pilot-auth-kernel/spec.md",
+      "message": "ADDED \"离线初始化只能创建一个固定双成员 authority root\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "ea1375f7a17caed5e2832cc8f98e4087fbb257039a3035e94fb3336bf954aacd"
+    },
+    {
+      "changeId": "build-local-real-text-alpha",
+      "path": "local-real-text-alpha/spec.md",
+      "message": "ADDED \"Alpha 只能使用一个明确批准的 family-sensitive provider\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c1f4eec751b18603f9363da7d002e5d55930f69f81156ac5e479acc8e14a04a2"
+    },
+    {
+      "changeId": "build-local-real-text-alpha",
+      "path": "local-real-text-alpha/spec.md",
+      "message": "ADDED \"Alpha 成功不得被解释为生产发布\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c1f4eec751b18603f9363da7d002e5d55930f69f81156ac5e479acc8e14a04a2"
+    },
+    {
+      "changeId": "build-local-real-text-alpha",
+      "path": "local-real-text-alpha/spec.md",
+      "message": "ADDED \"启动只需代码版本化的本地 readiness record\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c1f4eec751b18603f9363da7d002e5d55930f69f81156ac5e479acc8e14a04a2"
+    },
+    {
+      "changeId": "complete-local-alpha-trusted-record-maintenance",
+      "path": "local-alpha-management-console/spec.md",
+      "message": "ADDED \"Dashboard MUST present an in-memory authoritative pending snapshot\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a4fb55f15fa4796a76eb77eae832601efff0c0c07c1b6704602fa1e806895100"
+    },
+    {
+      "changeId": "complete-local-alpha-trusted-record-maintenance",
+      "path": "local-alpha-management-console/spec.md",
+      "message": "ADDED \"Structured-record workspaces MUST open on authoritative saved collections\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a4fb55f15fa4796a76eb77eae832601efff0c0c07c1b6704602fa1e806895100"
+    },
+    {
+      "changeId": "compose-exact-unlistened-local-pilot",
+      "path": "exact-unlistened-local-pilot/spec.md",
+      "message": "ADDED \"runtime database 必须是 exact sealed bundle\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "891edc6b61bf55e1ab4e9ac8a2aefc3f7101e50ae138f9cd048fc6dfeb7b508d"
+    },
+    {
+      "changeId": "compose-exact-unlistened-local-pilot",
+      "path": "exact-unlistened-local-pilot/spec.md",
+      "message": "ADDED \"secret bundle 必须精确、独立且及时清除\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "891edc6b61bf55e1ab4e9ac8a2aefc3f7101e50ae138f9cd048fc6dfeb7b508d"
+    },
+    {
+      "changeId": "enable-local-alpha-child-resource-conversation-context",
+      "path": "local-alpha-child-resource-conversation-context/spec.md",
+      "message": "ADDED \"Explicit resource intents SHALL gate every family-library read\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "17d3ce78259fafbfc296a6b6a8e6780c1f2e6a0be4d6e2b5789a87d02d3128c3"
+    },
+    {
+      "changeId": "enable-local-alpha-child-resource-conversation-context",
+      "path": "local-alpha-child-resource-conversation-context/spec.md",
+      "message": "ADDED \"Provider projection SHALL preserve family facts without upgrading them to assessment\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "17d3ce78259fafbfc296a6b6a8e6780c1f2e6a0be4d6e2b5789a87d02d3128c3"
+    },
+    {
+      "changeId": "enable-local-alpha-child-resource-conversation-context",
+      "path": "local-alpha-child-resource-conversation-context/spec.md",
+      "message": "ADDED \"Turn provenance SHALL preserve the exact bounded source snapshot\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "17d3ce78259fafbfc296a6b6a8e6780c1f2e6a0be4d6e2b5789a87d02d3128c3"
+    },
+    {
+      "changeId": "enable-local-alpha-docling-document-flow",
+      "path": "local-alpha-docling-document-flow/spec.md",
+      "message": "ADDED \"A Docling ASQ-3 preview MUST pass through RawDocument and remain review-only\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "515bc4603b9e69c98c70d27afbe565bdd77412a67887d483df5c8f2c46bf4acc"
+    },
+    {
+      "changeId": "enable-local-alpha-docling-document-flow",
+      "path": "local-alpha-docling-document-flow/spec.md",
+      "message": "ADDED \"Docling failure MUST fall back once to the local OCR pipeline\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "515bc4603b9e69c98c70d27afbe565bdd77412a67887d483df5c8f2c46bf4acc"
+    },
+    {
+      "changeId": "enable-local-alpha-docling-document-flow",
+      "path": "local-alpha-docling-document-flow/spec.md",
+      "message": "ADDED \"Docling source locality and semantic disclosure MUST be independent\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "515bc4603b9e69c98c70d27afbe565bdd77412a67887d483df5c8f2c46bf4acc"
+    },
+    {
+      "changeId": "enable-local-alpha-docling-document-flow",
+      "path": "local-alpha-docling-document-flow/spec.md",
+      "message": "ADDED \"Real-data testing MUST remain an attended local ASQ-only exercise\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "515bc4603b9e69c98c70d27afbe565bdd77412a67887d483df5c8f2c46bf4acc"
+    },
+    {
+      "changeId": "enable-local-alpha-docling-document-flow",
+      "path": "local-alpha-docling-document-flow/spec.md",
+      "message": "ADDED \"The Docling sidecar MUST have a pinned attended lifecycle\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "515bc4603b9e69c98c70d27afbe565bdd77412a67887d483df5c8f2c46bf4acc"
+    },
+    {
+      "changeId": "enable-local-alpha-docling-document-flow",
+      "path": "local-alpha-docling-document-flow/spec.md",
+      "message": "ADDED \"The local Alpha MUST expose Docling as an independently selected ASQ-3 parser\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "515bc4603b9e69c98c70d27afbe565bdd77412a67887d483df5c8f2c46bf4acc"
+    },
+    {
+      "changeId": "exercise-synthetic-local-pilot-purge-and-restore",
+      "path": "synthetic-local-pilot-purge-restore/spec.md",
+      "message": "ADDED \"`pa_local_pilot_apply_purge_watermark` 必须幂等 replay stop-use 后再清除\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a1e72b674f7a49e95cb5024ed2a4d8d9ddd8ca8d7218cd268187fcf61f1b9c16"
+    },
+    {
+      "changeId": "exercise-synthetic-local-pilot-purge-and-restore",
+      "path": "synthetic-local-pilot-purge-restore/spec.md",
+      "message": "ADDED \"archive expiry 与 destructive cleanup 必须精确且不得冒充 purge\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a1e72b674f7a49e95cb5024ed2a4d8d9ddd8ca8d7218cd268187fcf61f1b9c16"
+    },
+    {
+      "changeId": "exercise-synthetic-local-pilot-purge-and-restore",
+      "path": "synthetic-local-pilot-purge-restore/spec.md",
+      "message": "ADDED \"maintenance 必须是仅 recovery 可用的第四个 direct LOGIN role\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a1e72b674f7a49e95cb5024ed2a4d8d9ddd8ca8d7218cd268187fcf61f1b9c16"
+    },
+    {
+      "changeId": "exercise-synthetic-local-pilot-purge-and-restore",
+      "path": "synthetic-local-pilot-purge-restore/spec.md",
+      "message": "ADDED \"monotonic authority watermark 必须位于 business backup 之外并 canonical append-only\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a1e72b674f7a49e95cb5024ed2a4d8d9ddd8ca8d7218cd268187fcf61f1b9c16"
+    },
+    {
+      "changeId": "exercise-synthetic-local-pilot-purge-and-restore",
+      "path": "synthetic-local-pilot-purge-restore/spec.md",
+      "message": "ADDED \"pilot `0003` up/down 文件必须冻结最小 purge receipt 与不可回退 catalog\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a1e72b674f7a49e95cb5024ed2a4d8d9ddd8ca8d7218cd268187fcf61f1b9c16"
+    },
+    {
+      "changeId": "exercise-synthetic-local-pilot-purge-and-restore",
+      "path": "synthetic-local-pilot-purge-restore/spec.md",
+      "message": "ADDED \"pre-stop business backup 必须 cold、加密且不可携带 recovery secret\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a1e72b674f7a49e95cb5024ed2a4d8d9ddd8ca8d7218cd268187fcf61f1b9c16"
+    },
+    {
+      "changeId": "exercise-synthetic-local-pilot-purge-and-restore",
+      "path": "synthetic-local-pilot-purge-restore/spec.md",
+      "message": "ADDED \"purge/restore checkpoint 不得改变 real-data release state\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a1e72b674f7a49e95cb5024ed2a4d8d9ddd8ca8d7218cd268187fcf61f1b9c16"
+    },
+    {
+      "changeId": "exercise-synthetic-local-pilot-purge-and-restore",
+      "path": "synthetic-local-pilot-purge-restore/spec.md",
+      "message": "ADDED \"restore 必须在无监听 quarantine 中先 replay/purge 再 attestation\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "a1e72b674f7a49e95cb5024ed2a4d8d9ddd8ca8d7218cd268187fcf61f1b9c16"
+    },
+    {
+      "changeId": "extend-local-alpha-asq3-guided-workflow",
+      "path": "local-alpha-asq3-guided-workflow/spec.md",
+      "message": "ADDED \"A new conversation MAY bind one confirmed ASQ-3 report\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1131d053d450601ff65ccccb53534c893e2514a7348c81c439fc757cb0a0bb93"
+    },
+    {
+      "changeId": "extend-local-alpha-asq3-guided-workflow",
+      "path": "local-alpha-asq3-guided-workflow/spec.md",
+      "message": "ADDED \"ASQ-3 drafts MUST be atomically editable\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1131d053d450601ff65ccccb53534c893e2514a7348c81c439fc757cb0a0bb93"
+    },
+    {
+      "changeId": "extend-local-alpha-asq3-guided-workflow",
+      "path": "local-alpha-asq3-guided-workflow/spec.md",
+      "message": "ADDED \"Combined workflow MUST retain existing authority and purge boundaries\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1131d053d450601ff65ccccb53534c893e2514a7348c81c439fc757cb0a0bb93"
+    },
+    {
+      "changeId": "extend-local-alpha-asq3-guided-workflow",
+      "path": "local-alpha-asq3-guided-workflow/spec.md",
+      "message": "ADDED \"Every bound turn MUST record ASQ-3 generation-path provenance\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1131d053d450601ff65ccccb53534c893e2514a7348c81c439fc757cb0a0bb93"
+    },
+    {
+      "changeId": "extend-local-alpha-asq3-guided-workflow",
+      "path": "local-alpha-asq3-guided-workflow/spec.md",
+      "message": "ADDED \"OCR assistance MUST be explicit and provider-neutral\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1131d053d450601ff65ccccb53534c893e2514a7348c81c439fc757cb0a0bb93"
+    },
+    {
+      "changeId": "extend-local-alpha-asq3-guided-workflow",
+      "path": "local-alpha-asq3-guided-workflow/spec.md",
+      "message": "ADDED \"OCR candidates MUST preserve uncertainty\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1131d053d450601ff65ccccb53534c893e2514a7348c81c439fc757cb0a0bb93"
+    },
+    {
+      "changeId": "extend-local-alpha-asq3-guided-workflow",
+      "path": "local-alpha-asq3-guided-workflow/spec.md",
+      "message": "ADDED \"OCR MUST NOT cross the human review boundary\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1131d053d450601ff65ccccb53534c893e2514a7348c81c439fc757cb0a0bb93"
+    },
+    {
+      "changeId": "extend-local-alpha-asq3-guided-workflow",
+      "path": "local-alpha-asq3-guided-workflow/spec.md",
+      "message": "ADDED \"Source preview MUST remain local and transient\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1131d053d450601ff65ccccb53534c893e2514a7348c81c439fc757cb0a0bb93"
+    },
+    {
+      "changeId": "fix-local-alpha-natural-toy-progress-query",
+      "path": "local-alpha-child-resource-conversation-context/spec.md",
+      "message": "ADDED \"Natural toy-progress questions SHALL reach recent family observations\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "b334eff94f27d83d2a4aa5d59ab965770ef3dc6132ccb3b6e9081d3b9b075acd"
+    },
+    {
+      "changeId": "implement-local-pilot-deletion-stop-use",
+      "path": "local-pilot-deletion-stop-use/spec.md",
+      "message": "ADDED \"exact E2E 必须证明 post-stop-use 拒绝和精确清理\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "6c0e257ba66655e3fe3cb6472fb5d2f405788b913564fb9cf5e8ba218a11ca5f"
+    },
+    {
+      "changeId": "implement-local-pilot-deletion-stop-use",
+      "path": "local-pilot-deletion-stop-use/spec.md",
+      "message": "ADDED \"HTTPS deletion route 必须在 commit 后返回最小 receipt\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "6c0e257ba66655e3fe3cb6472fb5d2f405788b913564fb9cf5e8ba218a11ca5f"
+    },
+    {
+      "changeId": "implement-local-pilot-deletion-stop-use",
+      "path": "local-pilot-deletion-stop-use/spec.md",
+      "message": "ADDED \"pilot `0002` 必须以不可逆状态和不可变 receipt 扩展 exact catalog\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "6c0e257ba66655e3fe3cb6472fb5d2f405788b913564fb9cf5e8ba218a11ca5f"
+    },
+    {
+      "changeId": "implement-local-pilot-deletion-stop-use",
+      "path": "local-pilot-deletion-stop-use/spec.md",
+      "message": "ADDED \"runtime bundle 必须只暴露同 bundle 的 deletion capability\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "6c0e257ba66655e3fe3cb6472fb5d2f405788b913564fb9cf5e8ba218a11ca5f"
+    },
+    {
+      "changeId": "implement-local-pilot-deletion-stop-use",
+      "path": "local-pilot-deletion-stop-use/spec.md",
+      "message": "ADDED \"完整 stop-use 必须只通过狭窄 definer routine 原子提交\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "6c0e257ba66655e3fe3cb6472fb5d2f405788b913564fb9cf5e8ba218a11ca5f"
+    },
+    {
+      "changeId": "implement-local-pilot-durable-auth",
+      "path": "local-pilot-durable-auth/spec.md",
+      "message": "ADDED \"durable-auth change 不得激活 runtime\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "e31a634b3484a13c9fffc9991a4b5c8113d8bbf97e41cd46a34b0ba378f14e8e"
+    },
+    {
+      "changeId": "implement-local-pilot-durable-auth",
+      "path": "local-pilot-durable-auth/spec.md",
+      "message": "ADDED \"proof redemption 必须持久且原子单次\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "e31a634b3484a13c9fffc9991a4b5c8113d8bbf97e41cd46a34b0ba378f14e8e"
+    },
+    {
+      "changeId": "implement-local-pilot-durable-auth",
+      "path": "local-pilot-durable-auth/spec.md",
+      "message": "ADDED \"本地回复处理必须处于 authority lock 内\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "e31a634b3484a13c9fffc9991a4b5c8113d8bbf97e41cd46a34b0ba378f14e8e"
+    },
+    {
+      "changeId": "initialize-and-exercise-synthetic-local-pilot",
+      "path": "synthetic-local-pilot-bootstrap/spec.md",
+      "message": "ADDED \"bootstrap authority 必须与 runtime 镜像和网络隔离\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "3aaf9a297646f9ce13e0eb367666b7b0e58f6f97abf26260956a9f8387ef0823"
+    },
+    {
+      "changeId": "initialize-and-exercise-synthetic-local-pilot",
+      "path": "synthetic-local-pilot-bootstrap/spec.md",
+      "message": "ADDED \"full-stack evidence 必须保持 synthetic-only 且诚实失败\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "3aaf9a297646f9ce13e0eb367666b7b0e58f6f97abf26260956a9f8387ef0823"
+    },
+    {
+      "changeId": "initialize-and-exercise-synthetic-local-pilot",
+      "path": "synthetic-local-pilot-bootstrap/spec.md",
+      "message": "ADDED \"PostgreSQL role graph 与 runtime HBA 必须精确\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "3aaf9a297646f9ce13e0eb367666b7b0e58f6f97abf26260956a9f8387ef0823"
+    },
+    {
+      "changeId": "initialize-and-exercise-synthetic-local-pilot",
+      "path": "synthetic-local-pilot-bootstrap/spec.md",
+      "message": "ADDED \"runtime topology 必须精确分离 data、app-ingress 与 frontend\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "3aaf9a297646f9ce13e0eb367666b7b0e58f6f97abf26260956a9f8387ef0823"
+    },
+    {
+      "changeId": "initialize-and-exercise-synthetic-local-pilot",
+      "path": "synthetic-local-pilot-bootstrap/spec.md",
+      "message": "ADDED \"volume 初始化必须由 nonce 与 completion marker 双重证明\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "3aaf9a297646f9ce13e0eb367666b7b0e58f6f97abf26260956a9f8387ef0823"
+    },
+    {
+      "changeId": "persist-local-alpha-review-inbox",
+      "path": "local-alpha-management-console/spec.md",
+      "message": "ADDED \"Management-console overview SHALL use the authoritative review inbox\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "1831bf90fb4809aa7f3187cf1f01a7259f8296a982339e05c4b157f99abaf6dd"
+    },
+    {
+      "changeId": "persist-local-alpha-review-inbox",
+      "path": "local-alpha-review-inbox/spec.md",
+      "message": "ADDED \"Authoritative inbox reads MUST preserve partial-source uncertainty\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c547e7244c6b44ef8ddd676354b53129ed087757cc3b0018d5b5cbe60c61270e"
+    },
+    {
+      "changeId": "persist-local-alpha-review-inbox",
+      "path": "local-alpha-review-inbox/spec.md",
+      "message": "ADDED \"Management overview MUST render the server-authoritative review inbox safely\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c547e7244c6b44ef8ddd676354b53129ed087757cc3b0018d5b5cbe60c61270e"
+    },
+    {
+      "changeId": "persist-local-alpha-review-inbox",
+      "path": "local-alpha-review-inbox/spec.md",
+      "message": "ADDED \"Marking one item read MUST NOT resolve its business action\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c547e7244c6b44ef8ddd676354b53129ed087757cc3b0018d5b5cbe60c61270e"
+    },
+    {
+      "changeId": "persist-local-alpha-review-inbox",
+      "path": "local-alpha-review-inbox/spec.md",
+      "message": "ADDED \"Review actions and role hints MUST be closed and non-authorizing\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c547e7244c6b44ef8ddd676354b53129ed087757cc3b0018d5b5cbe60c61270e"
+    },
+    {
+      "changeId": "persist-local-alpha-review-inbox",
+      "path": "local-alpha-review-inbox/spec.md",
+      "message": "ADDED \"Review inbox MUST persist only minimal source-domain task state\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c547e7244c6b44ef8ddd676354b53129ed087757cc3b0018d5b5cbe60c61270e"
+    },
+    {
+      "changeId": "reorganize-local-alpha-management-console",
+      "path": "local-alpha-management-console/spec.md",
+      "message": "ADDED \"Stable profile and growth journal SHALL have separate query and edit tasks\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "6820963ef6b602aabb5935bc29e4027b95281e6643432f52856add648d851d41"
+    },
+    {
+      "changeId": "run-synthetic-only-local-pilot-shell",
+      "path": "synthetic-only-local-pilot-shell/spec.md",
+      "message": "ADDED \"runtime image 与 Compose 必须是最小隔离边界\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c7e03575f64c29a182d46a43e356c8c1c9d5f5764aad1142f536093dcce0d8fa"
+    },
+    {
+      "changeId": "run-synthetic-only-local-pilot-shell",
+      "path": "synthetic-only-local-pilot-shell/spec.md",
+      "message": "ADDED \"secret bootstrap 必须形成稳定且最短生命周期的 exact snapshot\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c7e03575f64c29a182d46a43e356c8c1c9d5f5764aad1142f536093dcce0d8fa"
+    },
+    {
+      "changeId": "run-synthetic-only-local-pilot-shell",
+      "path": "synthetic-only-local-pilot-shell/spec.md",
+      "message": "ADDED \"三网络 trust boundary 必须精确并有 daemon-backed evidence\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "c7e03575f64c29a182d46a43e356c8c1c9d5f5764aad1142f536093dcce0d8fa"
+    },
+    {
+      "changeId": "stabilize-local-alpha-operator-baseline",
+      "path": "local-alpha-operator-baseline/spec.md",
+      "message": "ADDED \"Managed Alpha lifecycle SHALL preserve the exact foreground composition\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
+      "specSha256": "42e232fdeab9a6f8c303b8813678a07245850acdea984a039169ba232249bcd1"
+    }
+  ]
+}

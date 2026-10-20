@@ -3914,9 +3914,11 @@ type D1BookRepositoryMethod =
   | 'updateReadingEvent'
   | 'deleteReadingEvent';
 
+type D1AsyncRepositoryMock = ReturnType<typeof vi.fn<(...args: unknown[]) => Promise<unknown>>>;
+
 type D1RepositoryMocks = Readonly<{
-  toys: Record<D1ToyRepositoryMethod, ReturnType<typeof vi.fn>>;
-  books: Record<D1BookRepositoryMethod, ReturnType<typeof vi.fn>>;
+  toys: Record<D1ToyRepositoryMethod, D1AsyncRepositoryMock>;
+  books: Record<D1BookRepositoryMethod, D1AsyncRepositoryMock>;
 }>;
 
 function d1RepositoryMocks(runtimeDatabase: LocalPilotRuntimeDatabaseBundle): D1RepositoryMocks {
@@ -4214,8 +4216,8 @@ describe('local Alpha toy and book routes', () => {
     const harness = await createProviderAdminHarness(principal);
     const credentials = credentialsFrom(await login(harness.app));
     const database = harness.runtimeDatabase as unknown as {
-      toys: { create: ReturnType<typeof vi.fn>; createPlayEvent: ReturnType<typeof vi.fn> };
-      books: { create: ReturnType<typeof vi.fn>; createReadingEvent: ReturnType<typeof vi.fn> };
+      toys: { create: D1AsyncRepositoryMock; createPlayEvent: D1AsyncRepositoryMock };
+      books: { create: D1AsyncRepositoryMock; createReadingEvent: D1AsyncRepositoryMock };
     };
     database.toys.create.mockImplementation(async (...args: unknown[]) => {
       const input = args[0] as Readonly<{ toyId: string; toy: unknown }>;

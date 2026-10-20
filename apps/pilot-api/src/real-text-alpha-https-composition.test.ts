@@ -33,7 +33,7 @@ const compositionMocks = vi.hoisted(() => {
   }
 
   class TestRuntimeDatabase {
-    readonly dispose: ReturnType<typeof vi.fn>;
+    readonly dispose: ReturnType<typeof vi.fn<() => Promise<void>>>;
     readonly turns = Object.freeze({
       findExact: vi.fn(),
       hasActiveAuthority: vi.fn(),
@@ -134,7 +134,7 @@ const compositionMocks = vi.hoisted(() => {
   }
 
   class TestProviderAdmin {
-    readonly close: ReturnType<typeof vi.fn>;
+    readonly close: ReturnType<typeof vi.fn<() => Promise<void>>>;
     #closed = false;
 
     constructor(

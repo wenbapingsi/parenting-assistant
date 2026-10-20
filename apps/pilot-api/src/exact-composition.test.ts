@@ -28,7 +28,7 @@ const compositionMocks = vi.hoisted(() => {
   type SecretState = { active: boolean; readonly dispose: ReturnType<typeof vi.fn> };
   const secretStates = new WeakMap<object, SecretState>();
   const activeDatabases = new WeakSet<object>();
-  const databaseDisposals = new WeakMap<object, ReturnType<typeof vi.fn>>();
+  const databaseDisposals = new WeakMap<object, ReturnType<typeof vi.fn<() => void>>>();
   const consume =
     vi.fn<
       (
@@ -53,7 +53,7 @@ const compositionMocks = vi.hoisted(() => {
       this.protector = protector;
       this.turns = turns;
       activeDatabases.add(this);
-      databaseDisposals.set(this, vi.fn());
+      databaseDisposals.set(this, vi.fn<() => void>());
       Object.freeze(this);
     }
 

@@ -118,10 +118,3 @@ SHALL 将 code-owned reply policy 放入同一 authority-locked critical transac
 
 - **WHEN** 所有 route/unit/database tests 通过
 - **THEN** 这只构成未组合 preparation evidence，不关闭任何 real-data gate，也不允许录入家庭文字
-
-## Superseded implementation note (2026-08-28)
-
-本 spec 的历史 port/kernel 语义不回写。后续 `implement-local-pilot-durable-auth` 已实现四业务表+ledger、
-15 policies、migrator/issuer/runtime direct roles、concrete durable proof consumer、principal HMAC
-request-ID、authority-locked reply policy 与固定取消；但 session/turn/provider exact composition、
-index/listener/HTTPS/Compose/secret bootstrap 仍缺，14 个 real-data gates 均未关闭。

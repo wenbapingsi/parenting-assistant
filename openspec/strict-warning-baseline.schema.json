@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://parenting-assistant.local/schemas/openspec-strict-warning-baseline.schema.json",
+  "title": "OpenSpec strict warning baseline",
+  "description": "Exact historical OpenSpec long-requirement warnings temporarily accepted by the strict validation gate.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "changeIds", "warnings"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 2
+    },
+    "changeIds": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(?!archive$)[a-z0-9]+(?:-[a-z0-9]+)*$"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["changeId", "path", "message", "specSha256"],
+        "properties": {
+          "changeId": {
+            "type": "string",
+            "pattern": "^(?!archive$)[a-z0-9]+(?:-[a-z0-9]+)*$"
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*$"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "specSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      }
+    }
+  }
+}

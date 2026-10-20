@@ -808,10 +808,10 @@ class RecordingIsolatedPrincipalPort implements IsolatedPrincipalTransactionPort
 }
 
 function providerFor(client: MigrationClient): {
-  connect: ReturnType<typeof vi.fn>;
+  connect: ReturnType<typeof vi.fn<MigrationConnectionProvider['connect']>>;
   provider: MigrationConnectionProvider;
 } {
-  const connect = vi.fn().mockResolvedValue(client);
+  const connect = vi.fn<MigrationConnectionProvider['connect']>().mockResolvedValue(client);
   return { connect, provider: { connect } };
 }
 
