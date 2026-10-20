@@ -1,9 +1,16 @@
 # Release gates
 
-The repository is currently suitable only for synthetic development. The sole planned
-external-provider exception is a separately protected, manual, one-request OpenAI cloud-smoke
-campaign using one public synthetic fixture; its required GitHub protection controls are not yet
-available, so the live exception is currently closed.
+The default and production compositions remain suitable only for synthetic development. The
+repository also contains a separately gated, supervised local real-text Alpha for one household,
+two adults and one loopback-only machine. That Alpha may process explicitly admitted family data
+and call only operator-configured providers under its own disclosure, consent, retention,
+stop-use, provider-vault and `productionReady=false` boundaries; it is not a production release and
+does not close any production-family gate below. Its current scope and operating requirements are
+defined in the [local real-text Alpha runbook](runbooks/local-real-text-alpha.md).
+
+Outside that Alpha, the sole planned external-provider exception is a separately protected,
+manual, one-request OpenAI cloud-smoke campaign using one public synthetic fixture; its required
+GitHub protection controls are not yet available, so the live exception is currently closed.
 
 ## Executable checks
 
@@ -16,7 +23,9 @@ available, so the live exception is currently closed.
 - `npm run pilot:preflight` is a read-only inventory, not a release gate. Exit zero means the fixed
   JSON was produced; the result remains not ready, not runnable, and unable to accept family data.
 
-Passing the development gate never implies that real family data or production outbound messaging is allowed.
+Passing the development gate never authorizes real family data by itself. Real family data is
+admitted only by the supervised local Alpha's separate runtime and human prerequisites; production
+family data and production outbound messaging remain prohibited.
 
 `npm run demo` is an explicitly enabled M0 synthetic, in-memory walkthrough bound to
 `127.0.0.1`. It clears state on reset/restart and has no official WeChat, cloud provider,
@@ -267,7 +276,11 @@ provider behavior, provider region/retention approval, production composition, a
 WeChat, pediatric sign-off, or any real-family release gate. It closes no new OpenSpec task. See the
 [cloud-smoke runbook](runbooks/openai-synthetic-cloud-smoke.md).
 
-## Hard blockers for real family data
+## Hard blockers for production or unsupervised real-family use
+
+These blockers govern the default/production composition and any use outside the exact supervised
+local Alpha boundary. They do not retroactively prohibit the separately documented loopback Alpha,
+and passing Alpha checks does not satisfy them.
 
 - Official WeChat account capabilities and adapter are verified with dated evidence.
 - Every external provider used with sensitive data has an approved region and retention configuration.
@@ -304,7 +317,10 @@ The P1 repositories, deterministic processor, authorized mock sender, onboarding
   and production configuration gate do not provide those operations or approvals;
 - a reviewed migration path for non-empty databases, because governance migration `0003` and durable-delivery migration `0007` are bootstrap/empty-boundary only.
 
-## Default-off capabilities
+## Default/production-off capabilities
+
+The list below describes the default and production compositions. A capability available in the
+separately gated local Alpha remains confined to that Alpha and does not change these defaults.
 
 - Real WeChat outbound messaging
 - Model generation for arbitrary input or any real family data

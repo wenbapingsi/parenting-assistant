@@ -260,7 +260,11 @@ export class DoclingRawDocumentProvider implements RawDocumentProvider {
     return await runAbortable(
       parsed.timeoutMs,
       async (signal) => {
-        const body = doclingRequestBody(parsed.source.bytes, parsed.source.mimeType);
+        const body = doclingRequestBody(
+          parsed.source.bytes,
+          parsed.source.mimeType,
+          parsed.processing,
+        );
         const releaseRequestBody = (): void => body.delete('files');
         signal.addEventListener('abort', releaseRequestBody, { once: true });
         let response: Response;
@@ -345,7 +349,11 @@ function parseLoopbackEndpoint(value: string): string {
   return parsed.toString();
 }
 
-function doclingRequestBody(bytes: Uint8Array, mimeType: RawDocumentMimeType): FormData {
+function doclingRequestBody(
+  bytes: Uint8Array,
+  mimeType: RawDocumentMimeType,
+  processing: RawDocumentRequest['processing'],
+): FormData {
   const body = new FormData();
   const filename =
     mimeType === 'application/pdf'
@@ -359,8 +367,13 @@ function doclingRequestBody(bytes: Uint8Array, mimeType: RawDocumentMimeType): F
   body.append('force_ocr', 'false');
   body.append('ocr_preset', 'rapidocr');
   body.append('ocr_lang', 'ch');
-  body.append('do_table_structure', 'true');
-  body.append('table_mode', 'accurate');
+  if (processing?.pageRange !== undefined) {
+    body.append('page_range', String(processing.pageRange[0]));
+    body.append('page_range', String(processing.pageRange[1]));
+  }
+  const tableStructure = processing?.tableStructure ?? 'accurate';
+  body.append('do_table_structure', tableStructure === 'disabled' ? 'false' : 'true');
+  body.append('table_mode', tableStructure === 'accurate' ? 'accurate' : 'fast');
   body.append('image_export_mode', 'placeholder');
   body.append('abort_on_error', 'true');
   return body;

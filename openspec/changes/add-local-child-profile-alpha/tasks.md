@@ -1,7 +1,7 @@
 ## 1. Profile persistence (`local-child-profile-alpha`)
 
-- [x] 1.1 Add strict four-field profile contracts, limits, non-future UTC date validation, state
-      projections, and fixed content-free errors
+- [x] 1.1 Add strict four-field profile contracts, limits, non-future local-process calendar date
+      validation, state projections, and fixed content-free errors
 - [x] 1.2 Add the ordered profile-revision migration with constraints, indexes, RLS, least-privilege
       grants, exact schema attestation, and migration tests
 - [x] 1.3 Implement principal-scoped PAF2-protected read, CAS draft-save, wife-only confirm, lost-response

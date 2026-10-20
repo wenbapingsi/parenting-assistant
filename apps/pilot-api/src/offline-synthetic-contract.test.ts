@@ -39,7 +39,23 @@ const RECEIPT =
   '{"name":"0009_local_pilot_asq3_guided_workflow.up.sql",' +
   '"sha256":"250fd7cec19525bd6db3c9a710ff3f4cb02b4fdba4c747c2447a0b8175bd69c0"},' +
   '{"name":"0010_local_pilot_structured_document_kinds.up.sql",' +
-  '"sha256":"2da44825a429f45969c16d63310cfa22f4bc650d51085e85f5c764efce0fc633"}],' +
+  '"sha256":"2da44825a429f45969c16d63310cfa22f4bc650d51085e85f5c764efce0fc633"},' +
+  '{"name":"0011_local_pilot_asq3_report_deletion.up.sql",' +
+  '"sha256":"2bdf15ae409e6bdbd14a12496425e23e1fc54c9c3605c4360347e7a9e24308a3"},' +
+  '{"name":"0012_local_pilot_child_toys_and_books.up.sql",' +
+  '"sha256":"09f9df371ac854eb9406744a2129ba72bffdd94e1195c961ccb40c71f4225edb"},' +
+  '{"name":"0013_local_pilot_child_resource_owner_privileges.up.sql",' +
+  '"sha256":"f6fecf11c5cb64a776cc239904be295b89e791b3087fb97975a28e6ce0714242"},' +
+  '{"name":"0014_local_pilot_health_exam_deletion.up.sql",' +
+  '"sha256":"17d3c73080b67e980691887ab89cb52f861f5ae0392ef167bfae6963e9ff0d89"},' +
+  '{"name":"0015_local_pilot_presentation_failure_code.up.sql",' +
+  '"sha256":"199ccc186cd6bb7920ee819e581cbea8dce03850e99a4ba5f7c20efd2054c6da"},' +
+  '{"name":"0016_local_pilot_child_growth_journals.up.sql",' +
+  '"sha256":"d1ad4210d051db9d0f7469b67397f358617969ef6ec9cd2003dca939d5f521c3"},' +
+  '{"name":"0017_local_pilot_structured_document_lineage.up.sql",' +
+  '"sha256":"3ca14b7cfa9c4fa4eef8c4da4dc1d80d64109e313dc6fe425a67d94ce7805033"},' +
+  '{"name":"0018_local_pilot_review_work_items.up.sql",' +
+  '"sha256":"e556de01a918ed67608dad741bf36f7338e4419fd2bf811ea631bb2cd3b15c51"}],' +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -62,7 +78,7 @@ describe('offline synthetic initialization contract', () => {
     expect(receipt).toBe(RECEIPT);
     expect(parseLocalPilotOfflineReceipt(receipt, IMAGE_ID, NONCE)).toEqual(JSON.parse(RECEIPT));
     expect(localPilotReceiptSha256(receipt)).toBe(
-      'ba4a76e9dfda3ac1d5c2c07afe9d963db12ef114a9fd8e5400183c0ac1855199',
+      '7cc09742838e0357ec190af9d4a9bb59c2ef9420b650000bd83fe9ab24ad7684',
     );
   });
 
@@ -94,7 +110,23 @@ describe('offline synthetic initialization contract', () => {
         '{"name":"0009_local_pilot_asq3_guided_workflow.up.sql",' +
         '"sha256":"250fd7cec19525bd6db3c9a710ff3f4cb02b4fdba4c747c2447a0b8175bd69c0"},' +
         '{"name":"0010_local_pilot_structured_document_kinds.up.sql",' +
-        '"sha256":"2da44825a429f45969c16d63310cfa22f4bc650d51085e85f5c764efce0fc633"}],' +
+        '"sha256":"2da44825a429f45969c16d63310cfa22f4bc650d51085e85f5c764efce0fc633"},' +
+        '{"name":"0011_local_pilot_asq3_report_deletion.up.sql",' +
+        '"sha256":"2bdf15ae409e6bdbd14a12496425e23e1fc54c9c3605c4360347e7a9e24308a3"},' +
+        '{"name":"0012_local_pilot_child_toys_and_books.up.sql",' +
+        '"sha256":"09f9df371ac854eb9406744a2129ba72bffdd94e1195c961ccb40c71f4225edb"},' +
+        '{"name":"0013_local_pilot_child_resource_owner_privileges.up.sql",' +
+        '"sha256":"f6fecf11c5cb64a776cc239904be295b89e791b3087fb97975a28e6ce0714242"},' +
+        '{"name":"0014_local_pilot_health_exam_deletion.up.sql",' +
+        '"sha256":"17d3c73080b67e980691887ab89cb52f861f5ae0392ef167bfae6963e9ff0d89"},' +
+        '{"name":"0015_local_pilot_presentation_failure_code.up.sql",' +
+        '"sha256":"199ccc186cd6bb7920ee819e581cbea8dce03850e99a4ba5f7c20efd2054c6da"},' +
+        '{"name":"0016_local_pilot_child_growth_journals.up.sql",' +
+        '"sha256":"d1ad4210d051db9d0f7469b67397f358617969ef6ec9cd2003dca939d5f521c3"},' +
+        '{"name":"0017_local_pilot_structured_document_lineage.up.sql",' +
+        '"sha256":"3ca14b7cfa9c4fa4eef8c4da4dc1d80d64109e313dc6fe425a67d94ce7805033"},' +
+        '{"name":"0018_local_pilot_review_work_items.up.sql",' +
+        '"sha256":"e556de01a918ed67608dad741bf36f7338e4419fd2bf811ea631bb2cd3b15c51"}],' +
         `"receiptSha256":"${DIGEST}",` +
         '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
         '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +

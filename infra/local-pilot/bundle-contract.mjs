@@ -69,7 +69,7 @@ export function localPilotInitializationReceipt(
 }
 
 export function parseLocalPilotInitializationReceipt(value) {
-  if (typeof value !== 'string' || value.length > 2_048 || value.includes('\n')) invalid();
+  if (typeof value !== 'string' || value.length > 4_096 || value.includes('\n')) invalid();
   let parsed;
   try {
     parsed = JSON.parse(value);

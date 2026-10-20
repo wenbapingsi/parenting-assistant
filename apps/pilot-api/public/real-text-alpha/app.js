@@ -8,6 +8,76 @@ const PROOF_MAX_BYTES = 2_048;
 const TURN_MAX_LENGTH = 16_000;
 const TURN_MAX_BODY_BYTES = 17 * 1_024;
 const REQUEST_TIMEOUT_MS = 35_000;
+const STRUCTURED_REPORT_SAVE_TIMEOUT_MS = 35_000;
+const CATALOG_LOOKUP_REQUEST_TIMEOUT_MS = 45_000;
+const ADMIN_DEFAULT_ROUTE = 'overview';
+const ADMIN_ROUTE_DEFINITIONS = Object.freeze({
+  overview: Object.freeze({ path: 'overview', module: 'overview', title: '工作台' }),
+  assistant: Object.freeze({ path: 'assistant', module: 'assistant', title: 'AI 助手' }),
+  'child/basic': Object.freeze({
+    path: 'child/basic',
+    module: 'child-profile',
+    tab: 'basic',
+    title: '宝宝档案 · 基础资料',
+  }),
+  'child/journal': Object.freeze({
+    path: 'child/journal',
+    module: 'child-profile',
+    tab: 'journal',
+    title: '宝宝档案 · 成长日志',
+  }),
+  'child/asq': Object.freeze({
+    path: 'child/asq',
+    module: 'child-profile',
+    tab: 'asq',
+    title: '宝宝档案 · ASQ-3',
+  }),
+  'child/health': Object.freeze({
+    path: 'child/health',
+    module: 'child-profile',
+    tab: 'health',
+    title: '宝宝档案 · 健康体检',
+  }),
+  'resources/toys': Object.freeze({
+    path: 'resources/toys',
+    module: 'resources',
+    tab: 'toys',
+    title: '成长资源 · 玩具库',
+  }),
+  'resources/books': Object.freeze({
+    path: 'resources/books',
+    module: 'resources',
+    tab: 'books',
+    title: '成长资源 · 图书库',
+  }),
+  knowledge: Object.freeze({ path: 'knowledge', module: 'knowledge', title: '知识资料' }),
+  lab: Object.freeze({ path: 'lab', module: 'lab', title: '测试实验室' }),
+  settings: Object.freeze({ path: 'settings', module: 'settings', title: '系统设置' }),
+});
+const ADMIN_ROUTE_ALIASES = Object.freeze({
+  dashboard: 'overview',
+  child: 'child/basic',
+  'child-profile': 'child/basic',
+  resources: 'resources/toys',
+});
+const ADMIN_LEGACY_HASH_ROUTES = Object.freeze({
+  '#child-profile-section': 'child/basic',
+  '#child-profile-panel-basic': 'child/basic',
+  '#child-profile-panel-journal': 'child/journal',
+  '#child-profile-panel-asq': 'child/asq',
+  '#child-profile-panel-health': 'child/health',
+  '#child-profile-panel-resources': 'resources/toys',
+  '#resource-library-panel-toys': 'resources/toys',
+  '#resource-library-panel-books': 'resources/books',
+  '#provider-section': 'settings',
+  '#knowledge-section': 'knowledge',
+  '#runtime-dependency-section': 'lab',
+});
+const RESOURCE_PHOTO_REQUEST_TIMEOUT_MS = 150_000;
+const RESOURCE_PHOTO_DEFAULT_MAX_IMAGES = 3;
+const RESOURCE_PHOTO_DEFAULT_MAX_IMAGE_BYTES = 8 * 1_024 * 1_024;
+const RESOURCE_PHOTO_DEFAULT_MAX_TOTAL_BYTES = 16 * 1_024 * 1_024;
+const RESOURCE_PHOTO_MIME_TYPES = new Set(['image/jpeg', 'image/png']);
 const ALPHA_API_PATHS = Object.freeze({
   conversations: '/pilot/v1/private-conversations',
   legacyPrivateTurns: '/pilot/v1/private-turns',
@@ -22,6 +92,40 @@ const PROVIDER_WORKSPACE_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const KNOWLEDGE_ENGINE_IDS = new Set(['anythingllm', 'ragflow']);
 const ANYTHINGLLM_WORKSPACE_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const RAGFLOW_DATASET_ID_PATTERN = /^[0-9a-f]{32}$/u;
+const KNOWLEDGE_SOURCE_KEY_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u;
+const KNOWLEDGE_SOURCE_VERSION_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const KNOWLEDGE_SOURCE_TYPES = new Set([
+  'official_standard',
+  'clinical_guideline',
+  'parenting_method',
+  'research_review',
+  'other',
+]);
+const KNOWLEDGE_SOURCE_STATUSES = new Set(['draft', 'published', 'superseded', 'withdrawn']);
+const KNOWLEDGE_SOURCE_PUBLISH_STATES = new Set(['publish_pending']);
+const KNOWLEDGE_SOURCE_LIVE_SYNC_STATES = new Set([
+  'indexed',
+  'remote_missing',
+  'ambiguous',
+  'unavailable',
+]);
+const KNOWLEDGE_SOURCE_CLEANUP_STATES = new Set([
+  'cleanup_pending',
+  'cleanup_failed',
+  'cleanup_complete',
+]);
+const KNOWLEDGE_SOURCE_MIME_TYPES = new Set(['application/pdf', 'text/markdown', 'text/plain']);
+const KNOWLEDGE_SOURCE_MAX_BYTES = 8 * 1_024 * 1_024;
+const KNOWLEDGE_PUBLISH_TIMEOUT_MS = 130_000;
+const KNOWLEDGE_MAINTENANCE_TIMEOUT_MS = 130_000;
+const KNOWLEDGE_METADATA_TIMEOUT_MS = 155_000;
+const KNOWLEDGE_METADATA_MODEL_STATUSES = new Set([
+  'applied',
+  'not_requested',
+  'not_configured',
+  'failed',
+]);
 const knowledgeEnginePresentations = Object.freeze({
   anythingllm: Object.freeze({
     label: 'AnythingLLM',
@@ -122,6 +226,101 @@ const healthExamFieldPresentations = Object.freeze({
 const CONVERSATION_LIST_LIMIT = 20;
 const CONVERSATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
+const RESOURCE_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const RESOURCE_LIST_LIMIT = 50;
+const CHILD_GROWTH_JOURNAL_LIST_LIMIT = 20;
+const REVIEW_INBOX_LIST_LIMIT = 50;
+const REVIEW_INBOX_SUBJECT_KINDS = new Set([
+  'child_profile',
+  'asq3_report',
+  'health_exam',
+  'knowledge_source',
+]);
+const REVIEW_INBOX_ACTIONS = new Set([
+  'confirm_child_profile',
+  'review_asq3_report',
+  'review_health_exam',
+  'publish_knowledge_source',
+  'resume_knowledge_publication',
+  'retry_knowledge_cleanup',
+  'repair_knowledge_index',
+]);
+const REVIEW_INBOX_REQUIRED_ROLES = new Set(['family_steward', 'system_admin']);
+const REVIEW_INBOX_ITEM_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const REVIEW_INBOX_SUBJECT_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const RESOURCE_EVENT_MAX_ITEMS = 5_000;
+const RESOURCE_SOURCE_NAVIGATION_MAX_PAGES = Math.ceil(
+  RESOURCE_EVENT_MAX_ITEMS / RESOURCE_LIST_LIMIT,
+);
+const CHILD_RESOURCE_CONTEXT_INTENTS = new Set([
+  'toy_progress',
+  'book_reading',
+  'book_comprehension',
+  'mixed_progress',
+  'toy_inventory',
+  'book_inventory',
+  'mixed_inventory',
+]);
+const CHILD_RESOURCE_INVENTORY_INTENTS = new Set([
+  'toy_inventory',
+  'book_inventory',
+  'mixed_inventory',
+]);
+const CHILD_RESOURCE_CONTEXT_STATUSES = new Set(['retrieved', 'no_match', 'unavailable']);
+const CHILD_RESOURCE_CONTEXT_DISCLOSURES = new Set(['provider_context', 'not_disclosed']);
+const CHILD_RESOURCE_CONTEXT_SOURCE_LIMIT = 5;
+const CHILD_RESOURCE_CONTEXT_EVENT_LIMIT = 5;
+const GROWTH_JOURNAL_CONTEXT_STATUSES = new Set(['retrieved', 'no_match', 'unavailable']);
+const GROWTH_JOURNAL_CONTEXT_SOURCE_LIMIT = 5;
+const TOY_LOOKUP_PROVIDER = 'qwen_web_toy_lookup';
+const BOOK_LOOKUP_PROVIDERS = new Set([
+  'open_library_book_lookup',
+  'google_books_book_lookup',
+  'qwen_web_book_enrichment',
+]);
+const TOY_ABILITY_DOMAINS = new Set([
+  'fine_motor',
+  'gross_motor_coordination',
+  'visual_spatial',
+  'cognitive_problem_solving',
+  'language_communication',
+  'attention_executive_function',
+  'social_emotional_cooperation',
+  'imagination_creativity',
+  'sensory_exploration',
+]);
+const TOY_ABILITY_EVIDENCE_LEVELS = new Set([
+  'professional',
+  'manufacturer',
+  'general_web',
+  'inference_only',
+]);
+const TOY_EVENT_STAGES = new Set([
+  'introduced',
+  'exploring',
+  'completed_with_support',
+  'completed_independently',
+  'repeated_independently',
+]);
+const TOY_PLAY_MODES = new Set(['guided', 'independent', 'shared', 'other']);
+const BOOK_GOAL_TYPES = new Set(['reading', 'comprehension']);
+const BOOK_READING_MODES = new Set([
+  'co_reading',
+  'listening',
+  'independent_browsing',
+  'independent_reading',
+  'discussion',
+]);
+const BOOK_COMPREHENSION_SIGNALS = new Set([
+  'recognition',
+  'recall',
+  'retell',
+  'explanation',
+  'connection_application',
+]);
 
 const providerPresentations = Object.freeze({
   openai: Object.freeze({ label: 'OpenAI', mark: 'OA' }),
@@ -240,11 +439,40 @@ const providerFailurePresentations = Object.freeze({
   }),
 });
 
+const catalogFailurePresentations = Object.freeze({
+  catalog_authentication_failed: '联网资料服务认证失败，请管理员检查对应 API Key 后重试。',
+  catalog_rate_limited: '联网资料服务请求过多或额度不足，请稍后重试或切换查询服务。',
+  catalog_timeout: '联网资料查询超时，当前表单未改变；可以稍后重试。',
+  catalog_cancelled: '联网资料查询已取消，当前表单未改变。',
+  catalog_configuration_invalid: '联网资料服务配置无效，请管理员检查配置后重试。',
+  catalog_response_invalid: '联网资料服务返回了无法采用的候选，当前表单未改变。',
+  catalog_upstream_error: '联网资料服务暂时不可用，请稍后重试或切换查询服务。',
+});
+
 const genericProviderFallbackPresentation = Object.freeze({
   assistantMessage:
     '当前模型未能生成可采用的回答。本次本地回退已保存；原输入已保留，请稍后重新发送或切换模型。',
   toast: '模型回答未完成：原输入已保留，请重新发送或切换模型。',
 });
+
+const genericStoredProviderFallbackPrefixes = Object.freeze([
+  '当前智能回答暂时不可用，已停止本次生成；请稍后重试。',
+  '当前无法可靠完成健康相关回答，',
+]);
+
+const groundedChildResourceFallbackPrefixes = Object.freeze([
+  '家庭记录显示：',
+  '已找到已保存的玩具“',
+  '已找到已保存的图书《',
+  '已找到家庭玩具或图书资料',
+]);
+
+const groundedChildResourcePublicFailureCodes = new Set([
+  'provider_timeout',
+  'provider_response_invalid',
+  'provider_upstream_error',
+  'intent_mismatch',
+]);
 
 const feedbackReasonPresentations = Object.freeze({
   incorrect: '内容不正确',
@@ -285,6 +513,12 @@ const asqOcrFieldPresentations = Object.freeze({
   'domains.personalSocial.result': '个人-社会报告区间',
 });
 const ASQ_OCR_FIELD_NAMES = new Set(Object.keys(asqOcrFieldPresentations));
+const asqCorrectionFieldPresentations = Object.freeze({
+  ...asqOcrFieldPresentations,
+  notes: '报告备注',
+});
+const ASQ_CORRECTION_FIELD_NAMES = new Set(Object.keys(asqCorrectionFieldPresentations));
+const HEALTH_EXAM_CORRECTION_FIELD_NAMES = new Set(HEALTH_EXAM_FIELD_PATHS);
 const asqDocumentTypePresentations = Object.freeze({
   asq3_report: 'ASQ-3 评测报告',
   unknown: '未能确定资料类型',
@@ -332,8 +566,15 @@ const asqDoclingFailurePresentations = Object.freeze({
 });
 
 const elements = Object.freeze({
+  adminImportAction: requiredElement('admin-import-action'),
+  adminPendingCount: requiredElement('admin-pending-count'),
+  adminPendingList: requiredElement('admin-pending-list'),
+  adminPendingRefresh: requiredElement('admin-pending-refresh'),
+  adminPendingStatus: requiredElement('admin-pending-status'),
+  adminReviewInbox: requiredElement('admin-review-inbox'),
   asqAccessState: requiredElement('asq-access-state'),
   asqAssessmentDate: requiredElement('asq-assessment-date'),
+  asqCorrectionParentButton: requiredElement('asq-correction-parent-button'),
   asqDomains: requiredElement('asq-domains'),
   asqDetectedDocumentType: requiredElement('asq-detected-document-type'),
   asqDocumentParserOutcome: requiredElement('asq-document-parser-outcome'),
@@ -343,6 +584,9 @@ const elements = Object.freeze({
   asqFormStatus: requiredElement('asq-form-status'),
   asqFormTitle: requiredElement('asq-form-title'),
   asqImagePreview: requiredElement('asq-source-image-preview'),
+  asqImportNote: requiredElement('asq-import-note'),
+  asqImportViewTab: requiredElement('asq-import-view-tab'),
+  asqLibraryViewTab: requiredElement('asq-library-view-tab'),
   asqNotes: requiredElement('asq-notes'),
   asqNotesCount: requiredElement('asq-notes-count'),
   asqOcrButton: requiredElement('asq-ocr-button'),
@@ -357,6 +601,7 @@ const elements = Object.freeze({
   asqReloadButton: requiredElement('asq-reload-button'),
   asqReportCount: requiredElement('asq-report-count'),
   asqReportForm: requiredElement('asq-report-form'),
+  asqReportLibrary: requiredElement('asq-report-library'),
   asqReportList: requiredElement('asq-report-list'),
   asqResetButton: requiredElement('asq-reset-button'),
   asqResultCommunication: requiredElement('asq-result-communication'),
@@ -380,14 +625,21 @@ const elements = Object.freeze({
   asqStage: requiredElement('asq-stage'),
   asqSuggestedStorageTarget: requiredElement('asq-suggested-storage-target'),
   asqTrendContainer: requiredElement('asq-trend-container'),
+  asqTrendView: requiredElement('asq-trend-view'),
   characterCount: requiredElement('character-count'),
   chatFeed: requiredElement('chat-feed'),
   childProfileAccessState: requiredElement('child-profile-access-state'),
   childProfileBirthDate: requiredElement('child-profile-birth-date'),
+  childProfileBasicEditTab: requiredElement('child-basic-edit-tab'),
+  childProfileBasicEditView: requiredElement('child-basic-edit-view'),
+  childProfileBasicQueryTab: requiredElement('child-basic-query-tab'),
+  childProfileBasicQueryView: requiredElement('child-basic-query-view'),
+  childProfileCancelStageButton: requiredElement('child-profile-cancel-stage-button'),
   childProfileCancelIdentityButton: requiredElement('child-profile-cancel-identity-button'),
   childProfileConfirmedSummary: requiredElement('child-profile-confirmed-summary'),
   childProfileConfirmButton: requiredElement('child-profile-confirm-button'),
   childProfileDeactivateButton: requiredElement('child-profile-deactivate-button'),
+  childProfileDraftSummary: requiredElement('child-profile-draft-summary'),
   childProfileDiscardButton: requiredElement('child-profile-discard-button'),
   childProfileDraftVersion: requiredElement('child-profile-draft-version'),
   childProfileEditIdentityButton: requiredElement('child-profile-edit-identity-button'),
@@ -395,6 +647,7 @@ const elements = Object.freeze({
   childProfileFormStatus: requiredElement('child-profile-form-status'),
   childProfileInterests: requiredElement('child-profile-interests'),
   childProfileHistoryList: requiredElement('child-profile-history-list'),
+  childProfileIdentityForm: requiredElement('child-profile-identity-form'),
   childProfileNewStageButton: requiredElement('child-profile-new-stage-button'),
   childProfileNickname: requiredElement('child-profile-nickname'),
   childProfileObservedAt: requiredElement('child-profile-observed-at'),
@@ -406,12 +659,40 @@ const elements = Object.freeze({
   childProfileSaveIdentityButton: requiredElement('child-profile-save-identity-button'),
   childProfileSection: requiredElement('child-profile-section'),
   childProfilePanelBasic: requiredElement('child-profile-panel-basic'),
+  childProfilePanelJournal: requiredElement('child-profile-panel-journal'),
+  childProfileJournalCreateTab: requiredElement('child-journal-create-tab'),
+  childProfileJournalCreateView: requiredElement('child-journal-create-view'),
+  childProfileJournalQueryTab: requiredElement('child-journal-query-tab'),
+  childProfileJournalQueryView: requiredElement('child-journal-query-view'),
+  childProfileJournalSummary: requiredElement('child-profile-journal-summary'),
+  childGrowthJournalDelete: requiredElement('child-growth-journal-delete'),
+  childGrowthJournalDetail: requiredElement('child-growth-journal-detail'),
+  childGrowthJournalDetailBody: requiredElement('child-growth-journal-detail-body'),
+  childGrowthJournalDetailClose: requiredElement('child-growth-journal-detail-close'),
+  childGrowthJournalDetailMeta: requiredElement('child-growth-journal-detail-meta'),
+  childGrowthJournalEdit: requiredElement('child-growth-journal-edit'),
+  childGrowthJournalFilterForm: requiredElement('child-growth-journal-filter-form'),
+  childGrowthJournalFilterReset: requiredElement('child-growth-journal-filter-reset'),
+  childGrowthJournalFormDescription: requiredElement('child-growth-journal-form-description'),
+  childGrowthJournalFormTitle: requiredElement('child-growth-journal-form-title'),
+  childGrowthJournalFormVersion: requiredElement('child-growth-journal-form-version'),
+  childGrowthJournalFromFilter: requiredElement('child-growth-journal-from-filter'),
+  childGrowthJournalLifecycle: requiredElement('child-growth-journal-lifecycle'),
+  childGrowthJournalList: requiredElement('child-growth-journal-list'),
+  childGrowthJournalLoadMore: requiredElement('child-growth-journal-load-more'),
+  childGrowthJournalReload: requiredElement('child-growth-journal-reload'),
+  childGrowthJournalStatusFilter: requiredElement('child-growth-journal-status-filter'),
+  childGrowthJournalToFilter: requiredElement('child-growth-journal-to-filter'),
   childProfileTabAsq: requiredElement('child-profile-tab-asq'),
   childProfileTabBasic: requiredElement('child-profile-tab-basic'),
   childProfileTabHealth: requiredElement('child-profile-tab-health'),
+  childProfileTabJournal: requiredElement('child-profile-tab-journal'),
   childProfileTestButton: requiredElement('child-profile-test-button'),
   connectionState: requiredElement('connection-state'),
   conversationBinding: requiredElement('conversation-binding'),
+  conversationResourceTarget: requiredElement('conversation-resource-target'),
+  conversationResourceTargetClear: requiredElement('conversation-resource-target-clear'),
+  conversationResourceTargetLabel: requiredElement('conversation-resource-target-label'),
   conversationAsqBinding: requiredElement('conversation-asq-binding'),
   conversationAsqReport: requiredElement('conversation-asq-report'),
   conversationAsqReportState: requiredElement('conversation-asq-report-state'),
@@ -455,6 +736,7 @@ const elements = Object.freeze({
   healthExamAnalysisSummary: requiredElement('health-exam-analysis-summary'),
   healthExamAnalyzeButton: requiredElement('health-exam-analyze-button'),
   healthExamAssessment: requiredElement('health-exam-assessment'),
+  healthExamCorrectionParentButton: requiredElement('health-exam-correction-parent-button'),
   healthExamDate: requiredElement('health-exam-date'),
   healthExamDocumentType: requiredElement('health-exam-document-type'),
   healthExamFollowUpDate: requiredElement('health-exam-follow-up-date'),
@@ -465,6 +747,9 @@ const elements = Object.freeze({
   healthExamHeadCircumference: requiredElement('health-exam-head-circumference'),
   healthExamHeight: requiredElement('health-exam-height'),
   healthExamImagePreview: requiredElement('health-exam-source-image-preview'),
+  healthImportNote: requiredElement('health-import-note'),
+  healthImportViewTab: requiredElement('health-import-view-tab'),
+  healthLibraryViewTab: requiredElement('health-library-view-tab'),
   healthExamPanel: requiredElement('child-profile-panel-health'),
   healthExamParserOutcome: requiredElement('health-exam-parser-outcome'),
   healthExamParserSelect: requiredElement('health-exam-parser-select'),
@@ -473,6 +758,7 @@ const elements = Object.freeze({
   healthExamProcessingStatus: requiredElement('health-exam-processing-status'),
   healthExamReloadButton: requiredElement('health-exam-reload-button'),
   healthExamReportCount: requiredElement('health-exam-report-count'),
+  healthReportLibrary: requiredElement('health-report-library'),
   healthExamReportList: requiredElement('health-exam-report-list'),
   healthExamReviewedAgainstSource: requiredElement('health-exam-reviewed-against-source'),
   healthExamResetButton: requiredElement('health-exam-reset-button'),
@@ -484,8 +770,191 @@ const elements = Object.freeze({
   healthExamSourcePreview: requiredElement('health-exam-source-preview'),
   healthExamTeethCount: requiredElement('health-exam-teeth-count'),
   healthExamTrendContainer: requiredElement('health-exam-trend-container'),
+  healthTrendView: requiredElement('health-trend-view'),
   healthExamWeight: requiredElement('health-exam-weight'),
   healthAnswerState: requiredElement('health-answer-state'),
+  catalogLookupProviderStatusList: requiredElement('catalog-lookup-provider-status-list'),
+  googleBooksConfigForm: requiredElement('google-books-config-form'),
+  googleBooksApiKey: requiredElement('google-books-api-key'),
+  googleBooksConfigSaveButton: requiredElement('google-books-config-save-button'),
+  resourceLibraryPanel: requiredElement('child-profile-panel-resources'),
+  resourceLibraryReloadButton: requiredElement('resource-library-reload-button'),
+  resourceLibraryState: requiredElement('resource-library-state'),
+  resourceLibraryTabBooks: requiredElement('resource-library-tab-books'),
+  resourceLibraryTabToys: requiredElement('resource-library-tab-toys'),
+  resourceLibraryPanelBooks: requiredElement('resource-library-panel-books'),
+  resourceLibraryPanelToys: requiredElement('resource-library-panel-toys'),
+  toyLibraryViewTab: requiredElement('toy-library-view-tab'),
+  toyImportViewTab: requiredElement('toy-import-view-tab'),
+  toyLibraryView: requiredElement('toy-library-view'),
+  toyImportView: requiredElement('toy-import-view'),
+  bookLibraryViewTab: requiredElement('book-library-view-tab'),
+  bookImportViewTab: requiredElement('book-import-view-tab'),
+  bookLibraryView: requiredElement('book-library-view'),
+  bookImportView: requiredElement('book-import-view'),
+  toyPhotoIntake: requiredElement('toy-photo-intake'),
+  toyPhotoProvider: requiredElement('toy-photo-provider'),
+  toyPhotoInput: requiredElement('toy-photo-input'),
+  toyPhotoPreviews: requiredElement('toy-photo-previews'),
+  toyPhotoDisclosure: requiredElement('toy-photo-disclosure'),
+  toyPhotoAnalyze: requiredElement('toy-photo-analyze'),
+  toyPhotoCancel: requiredElement('toy-photo-cancel'),
+  toyPhotoStatus: requiredElement('toy-photo-status'),
+  toyPhotoResult: requiredElement('toy-photo-result'),
+  toyPhotoFields: requiredElement('toy-photo-fields'),
+  toyPhotoApply: requiredElement('toy-photo-apply'),
+  toyPhotoLookup: requiredElement('toy-photo-lookup'),
+  bookPhotoIntake: requiredElement('book-photo-intake'),
+  bookPhotoProvider: requiredElement('book-photo-provider'),
+  bookPhotoInput: requiredElement('book-photo-input'),
+  bookPhotoPreviews: requiredElement('book-photo-previews'),
+  bookPhotoDisclosure: requiredElement('book-photo-disclosure'),
+  bookPhotoAnalyze: requiredElement('book-photo-analyze'),
+  bookPhotoCancel: requiredElement('book-photo-cancel'),
+  bookPhotoStatus: requiredElement('book-photo-status'),
+  bookPhotoResult: requiredElement('book-photo-result'),
+  bookPhotoFields: requiredElement('book-photo-fields'),
+  bookPhotoApply: requiredElement('book-photo-apply'),
+  bookPhotoLookup: requiredElement('book-photo-lookup'),
+  bookPhotoLookupProviderHint: requiredElement('book-photo-lookup-provider-hint'),
+  toyLookupForm: requiredElement('toy-lookup-form'),
+  toyLookupName: requiredElement('toy-lookup-name'),
+  toyLookupBrand: requiredElement('toy-lookup-brand'),
+  toyLookupModel: requiredElement('toy-lookup-model'),
+  toyLookupBarcode: requiredElement('toy-lookup-barcode'),
+  toyLookupButton: requiredElement('toy-lookup-button'),
+  toyLookupCancelButton: requiredElement('toy-lookup-cancel-button'),
+  toyLookupProvider: requiredElement('toy-lookup-provider'),
+  toyLookupStatus: requiredElement('toy-lookup-status'),
+  toyLookupCandidates: requiredElement('toy-lookup-candidates'),
+  toyForm: requiredElement('toy-form'),
+  toyFormTitle: requiredElement('toy-form-title'),
+  toyFormVersion: requiredElement('toy-form-version'),
+  toyName: requiredElement('toy-name'),
+  toyBrand: requiredElement('toy-brand'),
+  toySeries: requiredElement('toy-series'),
+  toyModel: requiredElement('toy-model'),
+  toyBarcode: requiredElement('toy-barcode'),
+  toyManufacturer: requiredElement('toy-manufacturer'),
+  toyType: requiredElement('toy-type'),
+  toyAgeMin: requiredElement('toy-age-min'),
+  toyAgeMax: requiredElement('toy-age-max'),
+  toyPlaySummary: requiredElement('toy-play-summary'),
+  toyMaterialSummary: requiredElement('toy-material-summary'),
+  toySafetyNotes: requiredElement('toy-safety-notes'),
+  toyImageUrl: requiredElement('toy-image-url'),
+  toyAcquiredOn: requiredElement('toy-acquired-on'),
+  toyAcquisitionSource: requiredElement('toy-acquisition-source'),
+  toyTags: requiredElement('toy-tags'),
+  toyNotes: requiredElement('toy-notes'),
+  toyFieldReview: requiredElement('toy-field-review'),
+  toyFieldSources: requiredElement('toy-field-sources'),
+  toyCandidateConfirmed: requiredElement('toy-candidate-confirmed'),
+  toyFormStatus: requiredElement('toy-form-status'),
+  toySaveButton: requiredElement('toy-save-button'),
+  toyFormResetButton: requiredElement('toy-form-reset-button'),
+  toyArchiveButton: requiredElement('toy-archive-button'),
+  toyDeleteButton: requiredElement('toy-delete-button'),
+  toyListSearch: requiredElement('toy-list-search'),
+  toyListStatus: requiredElement('toy-list-status'),
+  toyListCount: requiredElement('toy-list-count'),
+  toyList: requiredElement('toy-list'),
+  toyDetail: requiredElement('toy-detail'),
+  toyDetailSummary: requiredElement('toy-detail-summary'),
+  toyAnalyzeButton: requiredElement('toy-analyze-button'),
+  toyAbilityForm: requiredElement('toy-ability-form'),
+  toyAbilityDomain: requiredElement('toy-ability-domain'),
+  toyAbilityMechanism: requiredElement('toy-ability-mechanism'),
+  toyAbilitySourceType: requiredElement('toy-ability-source-type'),
+  toyAbilitySourceUrl: requiredElement('toy-ability-source-url'),
+  toyAbilitySaveButton: requiredElement('toy-ability-save-button'),
+  toyAbilityList: requiredElement('toy-ability-list'),
+  toyChallengeForm: requiredElement('toy-challenge-form'),
+  toyChallengeName: requiredElement('toy-challenge-name'),
+  toyChallengeCriteria: requiredElement('toy-challenge-criteria'),
+  toyChallengeSaveButton: requiredElement('toy-challenge-save-button'),
+  toyChallengeList: requiredElement('toy-challenge-list'),
+  toyEventForm: requiredElement('toy-event-form'),
+  toyEventDate: requiredElement('toy-event-date'),
+  toyEventChallenge: requiredElement('toy-event-challenge'),
+  toyEventStage: requiredElement('toy-event-stage'),
+  toyEventMode: requiredElement('toy-event-mode'),
+  toyEventNotes: requiredElement('toy-event-notes'),
+  toyEventSaveButton: requiredElement('toy-event-save-button'),
+  toyEventList: requiredElement('toy-event-list'),
+  bookLookupForm: requiredElement('book-lookup-form'),
+  bookLookupProviderSelect: requiredElement('book-lookup-provider-select'),
+  bookLookupIsbn: requiredElement('book-lookup-isbn'),
+  bookLookupTitleInput: requiredElement('book-lookup-title-input'),
+  bookLookupAuthor: requiredElement('book-lookup-author'),
+  bookLookupPublisher: requiredElement('book-lookup-publisher'),
+  bookLookupButton: requiredElement('book-lookup-button'),
+  bookLookupCancelButton: requiredElement('book-lookup-cancel-button'),
+  bookLookupProvider: requiredElement('book-lookup-provider'),
+  bookLookupStatus: requiredElement('book-lookup-status'),
+  bookLookupCandidates: requiredElement('book-lookup-candidates'),
+  bookForm: requiredElement('book-form'),
+  bookFormTitle: requiredElement('book-form-title'),
+  bookFormVersion: requiredElement('book-form-version'),
+  bookTitle: requiredElement('book-title'),
+  bookSubtitle: requiredElement('book-subtitle'),
+  bookAuthors: requiredElement('book-authors'),
+  bookTranslators: requiredElement('book-translators'),
+  bookIllustrators: requiredElement('book-illustrators'),
+  bookPublisher: requiredElement('book-publisher'),
+  bookPublishedOn: requiredElement('book-published-on'),
+  bookEdition: requiredElement('book-edition'),
+  bookBinding: requiredElement('book-binding'),
+  bookIsbn10: requiredElement('book-isbn10'),
+  bookIsbn13: requiredElement('book-isbn13'),
+  bookLanguage: requiredElement('book-language'),
+  bookPageCount: requiredElement('book-page-count'),
+  bookSeries: requiredElement('book-series'),
+  bookVolume: requiredElement('book-volume'),
+  bookType: requiredElement('book-type'),
+  bookSubjects: requiredElement('book-subjects'),
+  bookAgeMin: requiredElement('book-age-min'),
+  bookAgeMax: requiredElement('book-age-max'),
+  bookDescription: requiredElement('book-description'),
+  bookCoverUrl: requiredElement('book-cover-url'),
+  bookAcquiredOn: requiredElement('book-acquired-on'),
+  bookAcquisitionSource: requiredElement('book-acquisition-source'),
+  bookTags: requiredElement('book-tags'),
+  bookNotes: requiredElement('book-notes'),
+  bookFieldReview: requiredElement('book-field-review'),
+  bookFieldSources: requiredElement('book-field-sources'),
+  bookCandidateConfirmed: requiredElement('book-candidate-confirmed'),
+  bookFormStatus: requiredElement('book-form-status'),
+  bookSaveButton: requiredElement('book-save-button'),
+  bookFormResetButton: requiredElement('book-form-reset-button'),
+  bookArchiveButton: requiredElement('book-archive-button'),
+  bookDeleteButton: requiredElement('book-delete-button'),
+  bookListSearch: requiredElement('book-list-search'),
+  bookListStatus: requiredElement('book-list-status'),
+  bookListCount: requiredElement('book-list-count'),
+  bookList: requiredElement('book-list'),
+  bookDetail: requiredElement('book-detail'),
+  bookDetailSummary: requiredElement('book-detail-summary'),
+  bookAnalyzeButton: requiredElement('book-analyze-button'),
+  bookGoalForm: requiredElement('book-goal-form'),
+  bookGoalType: requiredElement('book-goal-type'),
+  bookGoalName: requiredElement('book-goal-name'),
+  bookGoalCriteria: requiredElement('book-goal-criteria'),
+  bookGoalSaveButton: requiredElement('book-goal-save-button'),
+  bookGoalList: requiredElement('book-goal-list'),
+  bookEventForm: requiredElement('book-event-form'),
+  bookEventDate: requiredElement('book-event-date'),
+  bookEventMode: requiredElement('book-event-mode'),
+  bookEventGoal: requiredElement('book-event-goal'),
+  bookEventStage: requiredElement('book-event-stage'),
+  bookSignalRecognition: requiredElement('book-signal-recognition'),
+  bookSignalRecall: requiredElement('book-signal-recall'),
+  bookSignalRetell: requiredElement('book-signal-retell'),
+  bookSignalExplanation: requiredElement('book-signal-explanation'),
+  bookSignalApplication: requiredElement('book-signal-application'),
+  bookEventNotes: requiredElement('book-event-notes'),
+  bookEventSaveButton: requiredElement('book-event-save-button'),
+  bookEventList: requiredElement('book-event-list'),
   identitySummary: requiredElement('identity-summary'),
   knowledgeAccessState: requiredElement('knowledge-access-state'),
   knowledgeApiKey: requiredElement('knowledge-api-key'),
@@ -499,6 +968,27 @@ const elements = Object.freeze({
   knowledgeResult: requiredElement('knowledge-result'),
   knowledgeSaveButton: requiredElement('knowledge-save-button'),
   knowledgeSection: requiredElement('knowledge-section'),
+  knowledgeSourceApproval: requiredElement('knowledge-source-approval'),
+  knowledgeSourceCreateButton: requiredElement('knowledge-source-create-button'),
+  knowledgeSourceDocumentNumber: requiredElement('knowledge-source-document-number'),
+  knowledgeSourceEffectiveOn: requiredElement('knowledge-source-effective-on'),
+  knowledgeSourceFile: requiredElement('knowledge-source-file'),
+  knowledgeSourceForm: requiredElement('knowledge-source-form'),
+  knowledgeImportViewTab: requiredElement('knowledge-import-view-tab'),
+  knowledgeSourceKey: requiredElement('knowledge-source-key'),
+  knowledgeSourceList: requiredElement('knowledge-source-list'),
+  knowledgeLibraryViewTab: requiredElement('knowledge-library-view-tab'),
+  knowledgeSourceModelConsent: requiredElement('knowledge-source-model-consent'),
+  knowledgeSourcePublishedOn: requiredElement('knowledge-source-published-on'),
+  knowledgeSourcePublisher: requiredElement('knowledge-source-publisher'),
+  knowledgeSourceRecognizeButton: requiredElement('knowledge-source-recognize-button'),
+  knowledgeSourceResult: requiredElement('knowledge-source-result'),
+  knowledgeSources: requiredElement('knowledge-sources'),
+  knowledgeSourcesState: requiredElement('knowledge-sources-state'),
+  knowledgeSourceTitle: requiredElement('knowledge-source-title'),
+  knowledgeSourceType: requiredElement('knowledge-source-type'),
+  knowledgeSourceUrl: requiredElement('knowledge-source-url'),
+  knowledgeSourceVersion: requiredElement('knowledge-source-version'),
   knowledgeTargetId: requiredElement('knowledge-target-id'),
   knowledgeTargetLabel: requiredElement('knowledge-target-label'),
   knowledgeTestButton: requiredElement('knowledge-test-button'),
@@ -528,7 +1018,11 @@ const elements = Object.freeze({
   refreshConversationsButton: requiredElement('refresh-conversations-button'),
   refreshKnowledgeButton: requiredElement('refresh-knowledge-button'),
   refreshProvidersButton: requiredElement('refresh-providers-button'),
+  refreshRuntimeDependenciesButton: requiredElement('refresh-runtime-dependencies-button'),
   replyState: requiredElement('reply-state'),
+  runtimeDependencyList: requiredElement('runtime-dependency-list'),
+  runtimeDependencySection: requiredElement('runtime-dependency-section'),
+  runtimeDependencyState: requiredElement('runtime-dependency-state'),
   selectedFile: requiredElement('selected-file'),
   sendButton: requiredElement('send-button'),
   sessionDescription: requiredElement('session-description'),
@@ -572,12 +1066,15 @@ const healthExamControls = Object.freeze({
 });
 
 const clientState = {
+  adminRoutePath: null,
   authenticated: false,
   activeConversation: null,
   asqBusy: false,
   asqCanConfirm: false,
   asqCanDeactivate: false,
+  asqCanDelete: false,
   asqCanEdit: false,
+  asqCorrectingReport: null,
   asqEditingReport: null,
   asqFormSourceFile: undefined,
   asqLoadState: 'idle',
@@ -590,25 +1087,63 @@ const clientState = {
   asqPreviewObjectUrl: undefined,
   asqRetainedSourceFile: undefined,
   asqReports: Object.freeze([]),
+  asqReviewedCorrection: null,
   asqRequestGeneration: 0,
   asqRetry: undefined,
+  asqSaveAbortController: undefined,
+  asqRecordView: 'library',
+  bookBusy: false,
+  bookDetail: null,
+  bookEditing: null,
+  bookEventEditing: null,
+  bookGoalEditing: null,
+  bookLookupAbortController: undefined,
+  bookLookupCandidates: Object.freeze([]),
+  bookLookupGeneration: 0,
+  bookLookupProviderDescriptor: undefined,
+  bookLookupProviderId: undefined,
+  bookLookupProviderUserSelected: false,
+  bookCandidatePrefill: undefined,
+  bookSelectedCandidate: undefined,
+  bookRequestGeneration: 0,
+  books: Object.freeze([]),
   busy: false,
   childProfileBusy: false,
   childProfileCanConfirm: false,
   childProfileCanDeactivateConfirmed: false,
   childProfileCanDiscardDraft: false,
   childProfileCanEdit: false,
+  childProfileBasicView: 'query',
   childProfileConflict: false,
   childProfileConfirmed: null,
   childProfileDraft: null,
   childProfileHistory: Object.freeze([]),
   childProfileDirty: false,
+  childProfileIdentityBaseline: '',
   childProfileIdentityDirty: false,
   childProfileIdentityEditing: false,
+  childProfileJournalView: 'query',
   childProfileLoadState: 'idle',
+  childProfileObservationBaseline: '',
   childProfileObservationDirty: false,
   childProfileRequestGeneration: 0,
   childProfileVersion: 0,
+  childGrowthJournalConflict: false,
+  childGrowthJournalCreateAttempt: undefined,
+  childGrowthJournalDetail: null,
+  childGrowthJournalDetailAbortController: undefined,
+  childGrowthJournalDetailGeneration: 0,
+  childGrowthJournalDirty: false,
+  childGrowthJournalEditing: null,
+  childGrowthJournalFilter: Object.freeze({ status: 'active', from: '', to: '' }),
+  childGrowthJournalItems: Object.freeze([]),
+  childGrowthJournalListAbortController: undefined,
+  childGrowthJournalListGeneration: 0,
+  childGrowthJournalLoadState: 'idle',
+  childGrowthJournalMutationAbortController: undefined,
+  childGrowthJournalMutationGeneration: 0,
+  childGrowthJournalNextCursor: null,
+  childGrowthJournalObservationBaseline: '',
   csrfToken: '',
   conversationDeleteBusy: false,
   conversationBindingVerified: false,
@@ -618,6 +1153,7 @@ const clientState = {
   conversationListBusy: false,
   conversationListGeneration: 0,
   conversationLoadState: 'idle',
+  childResourceTarget: null,
   conversations: Object.freeze([]),
   expiresAt: '',
   feedbackBusyRequestIds: new Set(),
@@ -625,7 +1161,9 @@ const clientState = {
   healthExamBusy: false,
   healthExamCanConfirm: false,
   healthExamCanDeactivate: false,
+  healthExamCanDelete: false,
   healthExamCanEdit: false,
+  healthExamCorrectingReport: null,
   healthExamEditingReport: null,
   healthExamLoadState: 'idle',
   healthExamPreviewObjectUrl: undefined,
@@ -633,17 +1171,29 @@ const clientState = {
   healthExamSourceFile: undefined,
   healthExamRetainedSourceFile: undefined,
   healthExamReports: Object.freeze([]),
+  healthExamReviewedCorrection: null,
   healthExamRetry: undefined,
+  healthExamSaveAbortController: undefined,
   healthExamStatus: undefined,
   healthExamStatusGeneration: 0,
   healthExamStatusState: 'idle',
+  healthRecordView: 'library',
   healthAnswersEnabled: false,
   knowledgeBusy: false,
   knowledgeCanManage: false,
   knowledgeConfigured: false,
+  knowledgeConfiguredEngineId: null,
   knowledgeEngineId: 'anythingllm',
   knowledgeLoadState: 'idle',
   knowledgeRequestGeneration: 0,
+  knowledgeSourceBusy: false,
+  knowledgeSourceAbortController: undefined,
+  knowledgeSourceCanManage: false,
+  knowledgeSourceLoadState: 'idle',
+  knowledgeSourcePublishSupported: false,
+  knowledgeSourceRequestGeneration: 0,
+  knowledgeSourceView: 'library',
+  knowledgeSources: Object.freeze([]),
   knowledgeTargetId: null,
   memberLabel: '已登录成员',
   newConversation: false,
@@ -654,6 +1204,17 @@ const clientState = {
   providerLoadState: 'idle',
   providerRequestGeneration: 0,
   providers: Object.freeze([]),
+  reviewInboxAbortController: undefined,
+  reviewInboxIncompleteSources: Object.freeze([]),
+  reviewInboxItems: Object.freeze([]),
+  reviewInboxLoadingMore: false,
+  reviewInboxLoadState: 'idle',
+  reviewInboxNextCursor: null,
+  reviewInboxReadAbortControllers: new Map(),
+  reviewInboxRequestGeneration: 0,
+  runtimeDependencyBusy: false,
+  runtimeDependencyLoadState: 'idle',
+  runtimeDependencyRequestGeneration: 0,
   documentParsers: Object.freeze([]),
   documentIntakeAbortController: undefined,
   documentIntakeBusy: false,
@@ -661,12 +1222,47 @@ const clientState = {
   documentIntakeResult: undefined,
   documentIntakeReviewStartedAt: undefined,
   retry: undefined,
+  visibleFailedTurn: false,
+  catalogLookupCanManage: false,
+  catalogLookupProviders: Object.freeze([]),
+  catalogLookupStatusGeneration: 0,
+  resourcePhotoStatus: undefined,
+  resourcePhotoStatusGeneration: 0,
+  toyPhotoAbortController: undefined,
+  toyPhotoFiles: Object.freeze([]),
+  toyPhotoGeneration: 0,
+  toyPhotoObjectUrls: Object.freeze([]),
+  toyPhotoResult: undefined,
+  bookPhotoAbortController: undefined,
+  bookPhotoFiles: Object.freeze([]),
+  bookPhotoGeneration: 0,
+  bookPhotoObjectUrls: Object.freeze([]),
+  bookPhotoResult: undefined,
+  resourceLibraryActiveTab: 'toys',
+  toyResourceView: 'library',
+  bookResourceView: 'library',
+  resourceCreateAttempts: new Map(),
   selectedProviderId: null,
   selectedDocumentParserId: 'local_pipeline',
   sessionGeneration: 0,
   storageAvailable: false,
   timer: undefined,
   toastTimer: undefined,
+  toyAbilityEditing: null,
+  toyBusy: false,
+  toyChallengeEditing: null,
+  toyDetail: null,
+  toyEditing: null,
+  toyEventEditing: null,
+  toyLookupAbortController: undefined,
+  toyLookupCandidates: Object.freeze([]),
+  toyLookupGeneration: 0,
+  toyLookupProviderDescriptor: undefined,
+  toyLookupProviderId: undefined,
+  toyCandidatePrefill: undefined,
+  toySelectedCandidate: undefined,
+  toyRequestGeneration: 0,
+  toys: Object.freeze([]),
   turnBusy: false,
   turnGeneration: 0,
 };
@@ -835,39 +1431,49 @@ async function requestJson(path, options = {}) {
   const abortFromCaller = () => controller.abort();
   if (externalSignal?.aborted) controller.abort();
   else externalSignal?.addEventListener('abort', abortFromCaller, { once: true });
-  let response;
   try {
-    response = await globalThis.fetch(path, {
-      credentials: 'same-origin',
-      cache: 'no-store',
-      ...fetchOptions,
-      signal: controller.signal,
-    });
-  } catch {
-    if (timedOut) {
-      throw new AlphaRequestError(0, 'request_timeout', 'OCR 在限定时间内没有完成。', true);
+    let response;
+    try {
+      response = await globalThis.fetch(path, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        ...fetchOptions,
+        signal: controller.signal,
+      });
+    } catch {
+      if (timedOut) {
+        throw new AlphaRequestError(0, 'request_timeout', '本地请求在限定时间内没有完成。', true);
+      }
+      throw new AlphaRequestError(0, 'network_failure', '无法连接本地 Alpha 服务。', true);
     }
-    throw new AlphaRequestError(0, 'network_failure', '无法连接本地 Alpha 服务。', true);
+
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      if (timedOut) {
+        throw new AlphaRequestError(0, 'request_timeout', '本地请求在限定时间内没有完成。', true);
+      }
+      if (externalSignal?.aborted) {
+        throw new AlphaRequestError(0, 'network_failure', '本地请求已取消。', true);
+      }
+      throw new AlphaRequestError(response.status, 'invalid_response', '本地服务返回了无效响应。');
+    }
+
+    if (!response.ok) {
+      const code = isRecord(payload)
+        ? stringValue(payload.code, 'request_failed')
+        : 'request_failed';
+      throw new AlphaRequestError(response.status, code, errorMessage(response.status, code));
+    }
+    if (!isRecord(payload)) {
+      throw new AlphaRequestError(response.status, 'invalid_response', '本地服务返回了无效响应。');
+    }
+    return payload;
   } finally {
     globalThis.clearTimeout(timeout);
     externalSignal?.removeEventListener('abort', abortFromCaller);
   }
-
-  let payload;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new AlphaRequestError(response.status, 'invalid_response', '本地服务返回了无效响应。');
-  }
-
-  if (!response.ok) {
-    const code = isRecord(payload) ? stringValue(payload.code, 'request_failed') : 'request_failed';
-    throw new AlphaRequestError(response.status, code, errorMessage(response.status, code));
-  }
-  if (!isRecord(payload)) {
-    throw new AlphaRequestError(response.status, 'invalid_response', '本地服务返回了无效响应。');
-  }
-  return payload;
 }
 
 function errorMessage(status, code) {
@@ -882,6 +1488,32 @@ function errorMessage(status, code) {
     return '供应商配置无效，请检查 Key 和 Qwen Workspace ID。';
   if (code === 'provider_response_invalid') return '供应商返回内容不符合当前模型的结构化输出契约。';
   if (code === 'provider_upstream_error') return '供应商服务暂时不可用，请稍后重试。';
+  if (code === 'knowledge_source_invalid')
+    return '知识资料或版本元数据无效；请检查文件格式、资料标识和版本是否重复。';
+  if (code === 'knowledge_source_version_exists')
+    return '相同资料标识和版本已经存在；无需重复保存。上传新版时请保留资料标识并填写新的版本号。';
+  if (code === 'knowledge_metadata_unavailable')
+    return '资料信息识别暂不可用；仍可手工填写后保存草稿。';
+  if (code === 'knowledge_metadata_timeout')
+    return '资料信息识别超过 125 秒，当前表单未改变；可重试或手工填写。';
+  if (code === 'knowledge_source_publish_unavailable')
+    return '知识资料发布尚不可用；请先配置并选择 AnythingLLM。';
+  if (code === 'knowledge_source_target_invalid')
+    return '发布目标不可用；请核对 AnythingLLM Workspace Slug（不是工作区显示名称），保存后先运行合成连接测试。';
+  if (code === 'knowledge_source_target_in_use')
+    return '当前 AnythingLLM Workspace 已绑定产品管理的知识资料；请先安全撤回相关资料，再切换目标。';
+  if (code === 'knowledge_source_version_conflict')
+    return '这份知识资料已被其他操作更新；请刷新目录后再操作。';
+  if (code === 'knowledge_source_action_invalid')
+    return '当前资料状态不允许这项操作；请刷新目录后核对。';
+  if (code === 'knowledge_source_cleanup_incomplete')
+    return '资料已停止用于回答，但 AnythingLLM 外部清理尚未完成；可刷新后重试。';
+  if (code === 'knowledge_source_sync_incomplete')
+    return '暂时无法确认知识资料的同步状态；请刷新后重试检查或重建索引。';
+  if (code === 'knowledge_source_remote_ambiguous')
+    return 'AnythingLLM 中的候选不唯一，系统没有猜测或修改任何外部文档。';
+  if (code === 'knowledge_source_source_unavailable') return '这份知识资料的本机原件已不可用。';
+  if (code === 'review_inbox_unavailable') return '审核收件箱暂时不可用，请稍后刷新重试。';
   if (code === 'asq3_report_capacity_reached')
     return 'ASQ-3 报告最多保留 256 份，请先整理已有报告；放弃草稿或停用报告仍算保留历史，不会释放名额。';
   if (code === 'asq3_report_version_conflict')
@@ -891,6 +1523,25 @@ function errorMessage(status, code) {
   if (code === 'health_exam_capacity_reached') return '体检报告最多保留 256 份，请先整理已有记录。';
   if (code === 'health_exam_version_conflict')
     return '这份体检报告已被其他操作更新；当前输入仍保留，请重新载入后核对。';
+  if (code === 'report_lineage_conflict')
+    return '这条报告修正链已发生变化，或该历史版本必须保留；请重新载入后再操作。';
+  if (code === 'toy_version_conflict')
+    return '这条玩具记录已被其他操作更新；当前输入仍保留，请重新载入后核对。';
+  if (code === 'book_version_conflict')
+    return '这条图书记录已被其他操作更新；当前输入仍保留，请重新载入后核对。';
+  if (code === 'child_growth_journal_version_conflict')
+    return '这条成长日志已被其他操作更新；当前输入仍保留，请重新载入后核对。';
+  if (code === 'child_growth_journal_capacity_reached')
+    return '成长日志已达到当前本地保留上限；请先归档整理，确认不再需要时再永久删除旧记录。';
+  if (code === 'child_growth_journal_unavailable')
+    return '成长日志服务暂时不可用；本次操作未保存，请重新载入后重试。';
+  if (code === 'resource_capacity_reached')
+    return '玩具、图书或成长事件已达到当前本地上限，请先整理现有记录。';
+  if (code === 'resource_referenced')
+    return '这项目标或挑战已被成长事件引用，不能改写或删除；可以改为停用。';
+  if (code === 'child_profile_required') return '保存成长记录前，请先确认宝宝的昵称和出生日期。';
+  if (code === 'child_resource_unavailable')
+    return '成长资料服务暂时不可用；本次操作未保存，请重新载入后重试。';
   if (code === 'ocr_disabled') return '当前未启用 OCR，仍可以对照原件手工录入。';
   if (code === 'ocr_local_unavailable') return '本地 OCR 引擎暂不可用，请检查本机环境或手工录入。';
   if (code === 'ocr_pdf_unsupported') return '当前云端 OCR 只支持 JPG/PNG，PDF 原件不会上传。';
@@ -924,10 +1575,6 @@ function postHeaders(csrfToken, idempotencyKey) {
     ...(csrfToken.length > 0 ? { 'x-csrf-token': csrfToken } : {}),
     ...(idempotencyKey === undefined ? {} : { 'idempotency-key': idempotencyKey }),
   };
-}
-
-function currentUtcDateString(date = new Date()) {
-  return date.toISOString().slice(0, 10);
 }
 
 function currentLocalDateString(date = new Date()) {
@@ -966,7 +1613,7 @@ function validChildProfileBirthDate(value) {
     date.getUTCFullYear() === year &&
     date.getUTCMonth() === month - 1 &&
     date.getUTCDate() === day &&
-    value <= currentUtcDateString()
+    value <= currentLocalDateString()
   );
 }
 
@@ -983,9 +1630,39 @@ function childAgeMonthsAt(birthDate, observedAt) {
   return months - (observedDay < birthDay ? 1 : 0);
 }
 
-function childProfileStageLabel(profile) {
-  const ageMonths = childAgeMonthsAt(profile.birthDate, profile.observedAt);
+function childResourceEventDateLabel(event) {
+  const occurredOn = namedValue(event, ['occurredOn', 'eventDate']);
+  if (!validChildProfileBirthDate(occurredOn)) return occurredOn || '日期未知';
+  const birthDate = clientState.childProfileConfirmed?.profile?.birthDate;
+  const ageMonths = childAgeMonthsAt(birthDate, occurredOn);
+  return ageMonths === undefined ? occurredOn : `${occurredOn} · ${ageMonths} 月龄`;
+}
+
+function refreshResourceEventDateLabels() {
+  for (const [events, container] of [
+    [clientState.toyDetail?.playEvents, elements.toyEventList],
+    [clientState.bookDetail?.readingEvents, elements.bookEventList],
+  ]) {
+    if (!Array.isArray(events)) continue;
+    const labels = container.querySelectorAll('.resource-event-date');
+    if (labels.length !== events.length) continue;
+    labels.forEach((label, index) => setText(label, childResourceEventDateLabel(events[index])));
+  }
+}
+
+function childProfileStageLabel(profile, birthDate = profile.birthDate) {
+  if (!hasLegacyChildProfileObservation(profile)) return '没有旧版阶段记录';
+  const ageMonths = childAgeMonthsAt(birthDate, profile.observedAt);
   return ageMonths === undefined ? profile.observedAt : `${profile.observedAt} · ${ageMonths} 月龄`;
+}
+
+function hasLegacyChildProfileObservation(profile) {
+  return (
+    isRecord(profile) &&
+    typeof profile.observedAt === 'string' &&
+    Array.isArray(profile.interests) &&
+    typeof profile.routineNotes === 'string'
+  );
 }
 
 function validAsqAssessmentDate(value) {
@@ -1014,13 +1691,24 @@ function childProfileFromPayload(value) {
   if (!isRecord(value)) return undefined;
   const nickname = stringValue(value.nickname).trim();
   const birthDate = stringValue(value.birthDate);
-  const observedAt = stringValue(value.observedAt);
-  const routineNotes = stringValue(value.routineNotes).replaceAll('\r\n', '\n').trim();
   if (
     nickname.length < 1 ||
     utf8ByteLength(nickname) > CHILD_PROFILE_NICKNAME_MAX_BYTES ||
     hasDisallowedProfileControlCharacter(nickname) ||
-    !validChildProfileBirthDate(birthDate) ||
+    !validChildProfileBirthDate(birthDate)
+  ) {
+    return undefined;
+  }
+  const observationFields = ['observedAt', 'interests', 'routineNotes'];
+  const observationFieldCount = observationFields.filter((field) =>
+    Object.hasOwn(value, field),
+  ).length;
+  if (observationFieldCount === 0) return Object.freeze({ nickname, birthDate });
+  if (observationFieldCount !== observationFields.length) return undefined;
+
+  const observedAt = stringValue(value.observedAt);
+  const routineNotes = stringValue(value.routineNotes).replaceAll('\r\n', '\n').trim();
+  if (
     !validChildProfileObservedAt(observedAt, birthDate) ||
     !Array.isArray(value.interests) ||
     value.interests.length > CHILD_PROFILE_INTEREST_MAX_COUNT ||
@@ -1198,7 +1886,7 @@ function emptyChildProfile() {
   return Object.freeze({
     nickname: '',
     birthDate: '',
-    observedAt: currentUtcDateString(),
+    observedAt: currentLocalDateString(),
     interests: Object.freeze([]),
     routineNotes: '',
   });
@@ -1210,19 +1898,98 @@ function currentChildProfileSource() {
   );
 }
 
+function childProfileIdentity(profile) {
+  return profile === null || profile === undefined
+    ? null
+    : Object.freeze({ nickname: profile.nickname, birthDate: profile.birthDate });
+}
+
+function childProfileIdentitySignature(identity) {
+  return JSON.stringify([identity?.nickname?.trim() ?? '', identity?.birthDate ?? '']);
+}
+
+function childProfileIdentityFormSignature() {
+  return childProfileIdentitySignature({
+    nickname: elements.childProfileNickname.value,
+    birthDate: elements.childProfileBirthDate.value,
+  });
+}
+
+function childProfileObservationSignature(profile) {
+  if (!hasLegacyChildProfileObservation(profile)) return 'identity-only';
+  return JSON.stringify([profile.observedAt, profile.interests, profile.routineNotes]);
+}
+
+function childProfileObservationFormSignature() {
+  const interests = [
+    ...new Set(
+      elements.childProfileInterests.value
+        .split(/[,，\n]+/u)
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0),
+    ),
+  ];
+  const routineNotes = elements.childProfileRoutineNotes.value
+    .replaceAll('\r\n', '\n')
+    .replaceAll('\r', '\n')
+    .trim();
+  return childProfileObservationSignature({
+    observedAt: elements.childProfileObservedAt.value,
+    interests,
+    routineNotes,
+  });
+}
+
+function childProfileDraftKind() {
+  const draft = clientState.childProfileDraft?.profile;
+  if (draft === undefined) return 'none';
+  const confirmed = clientState.childProfileConfirmed?.profile;
+  if (confirmed === undefined) return 'initial';
+  const identityChanged =
+    draft.nickname !== confirmed.nickname || draft.birthDate !== confirmed.birthDate;
+  const observationChanged =
+    hasLegacyChildProfileObservation(draft) &&
+    childProfileObservationSignature(draft) !== childProfileObservationSignature(confirmed);
+  if (identityChanged && observationChanged) return 'mixed';
+  if (identityChanged) return 'identity';
+  if (observationChanged) return 'journal';
+  return 'unchanged';
+}
+
+function childProfileDraftKindLabel(kind) {
+  return (
+    {
+      initial: '初始资料',
+      identity: '基础资料',
+      journal: '成长日志',
+      mixed: '基础资料与成长日志',
+      unchanged: '资料',
+    }[kind] ?? '资料'
+  );
+}
+
+function childProfileIdentityEditingAllowed() {
+  return ['none', 'initial', 'identity', 'unchanged'].includes(childProfileDraftKind());
+}
+
 function syncChildProfileDirtyState() {
-  clientState.childProfileDirty =
-    clientState.childProfileIdentityDirty || clientState.childProfileObservationDirty;
+  clientState.childProfileDirty = clientState.childProfileIdentityDirty;
 }
 
 function fillChildProfileForm(profile) {
   elements.childProfileNickname.value = profile.nickname;
   elements.childProfileBirthDate.value = profile.birthDate;
-  elements.childProfileObservedAt.value = profile.observedAt;
+  elements.childProfileObservedAt.value = hasLegacyChildProfileObservation(profile)
+    ? profile.observedAt
+    : currentLocalDateString();
   elements.childProfileObservedAt.min = profile.birthDate;
-  elements.childProfileObservedAt.max = currentUtcDateString();
-  elements.childProfileInterests.value = profile.interests.join('\n');
-  elements.childProfileRoutineNotes.value = profile.routineNotes;
+  elements.childProfileObservedAt.max = currentLocalDateString();
+  elements.childProfileInterests.value = hasLegacyChildProfileObservation(profile)
+    ? profile.interests.join('\n')
+    : '';
+  elements.childProfileRoutineNotes.value = hasLegacyChildProfileObservation(profile)
+    ? profile.routineNotes
+    : '';
   updateChildProfileRoutineCount();
 }
 
@@ -1251,18 +2018,42 @@ function renderChildProfileConfirmed(snapshot) {
   const facts = createElement('dl', 'child-profile-facts');
   appendChildProfileFact(facts, '昵称', snapshot.profile.nickname);
   appendChildProfileFact(facts, '出生日期', snapshot.profile.birthDate);
-  appendChildProfileFact(facts, '阶段记录', childProfileStageLabel(snapshot.profile));
-  appendChildProfileFact(
-    facts,
-    '兴趣与偏好',
-    snapshot.profile.interests.length === 0 ? '未填写' : snapshot.profile.interests.join('、'),
-  );
-  appendChildProfileFact(
-    facts,
-    '作息备注',
-    snapshot.profile.routineNotes.length === 0 ? '未填写' : snapshot.profile.routineNotes,
-  );
   elements.childProfileConfirmedSummary.replaceChildren(meta, facts);
+}
+
+function renderChildProfileDraft(snapshot) {
+  if (snapshot === null) {
+    const empty = createElement('div', 'child-profile-empty child-profile-empty--compact');
+    empty.append(
+      createElement('strong', undefined, '没有待确认资料'),
+      createElement('span', undefined, '新增或修改后，会先在这里显示完整草稿。'),
+    );
+    elements.childProfileDraftSummary.replaceChildren(empty);
+    return;
+  }
+
+  const meta = createElement('div', 'child-profile-confirmed__meta');
+  meta.append(
+    createElement('span', 'child-profile-version is-draft', `待确认 · v${snapshot.version}`),
+    createElement('time', undefined, `更新于 ${formatProfileTimestamp(snapshot.updatedAt)}`),
+  );
+  const facts = createElement('dl', 'child-profile-facts');
+  appendChildProfileFact(facts, '昵称', snapshot.profile.nickname);
+  appendChildProfileFact(facts, '出生日期', snapshot.profile.birthDate);
+  if (hasLegacyChildProfileObservation(snapshot.profile)) {
+    appendChildProfileFact(facts, '旧版阶段日期', childProfileStageLabel(snapshot.profile));
+    appendChildProfileFact(
+      facts,
+      '旧版兴趣与偏好',
+      snapshot.profile.interests.length === 0 ? '未填写' : snapshot.profile.interests.join('、'),
+    );
+    appendChildProfileFact(
+      facts,
+      '旧版作息备注',
+      snapshot.profile.routineNotes.length === 0 ? '未填写' : snapshot.profile.routineNotes,
+    );
+  }
+  elements.childProfileDraftSummary.replaceChildren(meta, facts);
 }
 
 const childProfileHistoryStatusLabels = Object.freeze({
@@ -1286,29 +2077,72 @@ function childProfileTimelineStatus(entry) {
 }
 
 function childProfileDifferenceSummary(current, adjacent) {
-  if (adjacent === undefined) return '这是列表中最早的版本';
+  if (adjacent === undefined) return '这是当前兼容时间线中最早的阶段记录';
   const changed = [];
-  if (current.nickname !== adjacent.nickname) changed.push('昵称');
-  if (current.birthDate !== adjacent.birthDate) changed.push('出生日期');
   if (current.observedAt !== adjacent.observedAt) changed.push('阶段日期');
   if (current.interests.join('\u0000') !== adjacent.interests.join('\u0000')) changed.push('兴趣');
   if (current.routineNotes !== adjacent.routineNotes) changed.push('作息备注');
-  return changed.length === 0 ? '与相邻版本内容相同' : `相较相邻版本变更：${changed.join('、')}`;
+  return changed.length === 0
+    ? '与相邻阶段记录内容相同'
+    : `相较上一条阶段记录变更：${changed.join('、')}`;
+}
+
+function childProfileJournalTimeline(history) {
+  const byVersion = history
+    .filter(
+      (entry) =>
+        entry.profile !== null &&
+        typeof entry.profile === 'object' &&
+        typeof entry.profile.observedAt === 'string' &&
+        Array.isArray(entry.profile.interests) &&
+        typeof entry.profile.routineNotes === 'string',
+    )
+    .sort((left, right) => right.version - left.version);
+  const consecutiveGroups = [];
+  for (const entry of byVersion) {
+    const signature = childProfileObservationSignature(entry.profile);
+    const previous = consecutiveGroups.at(-1);
+    if (previous?.signature === signature) previous.entries.push(entry);
+    else consecutiveGroups.push({ signature, entries: [entry] });
+  }
+  const statusPriority = Object.freeze({ confirmed: 3, draft: 2, superseded: 1 });
+  return consecutiveGroups
+    .map(
+      ({ entries }) =>
+        [...entries].sort(
+          (left, right) =>
+            (statusPriority[right.status] ?? 0) - (statusPriority[left.status] ?? 0) ||
+            right.version - left.version,
+        )[0],
+    )
+    .sort(
+      (left, right) =>
+        right.profile.observedAt.localeCompare(left.profile.observedAt) ||
+        right.version - left.version,
+    );
 }
 
 function renderChildProfileHistory(history) {
-  if (history.length === 0) {
+  const compatibleHistory = history.filter(
+    (entry) =>
+      entry.status === 'confirmed' ||
+      ['replaced_confirmed', 'deactivated_confirmed'].includes(entry.retirementReason),
+  );
+  const timeline = childProfileJournalTimeline(compatibleHistory);
+  if (timeline.length === 0) {
     const empty = createElement('div', 'child-profile-empty child-profile-empty--compact');
-    empty.append(createElement('strong', undefined, '还没有版本历史'));
+    empty.append(createElement('strong', undefined, '没有需要兼容展示的旧版阶段记录'));
     elements.childProfileHistoryList.replaceChildren(empty);
     return;
   }
   const fragment = documentRef.createDocumentFragment();
-  const timeline = [...history].sort(
-    (left, right) =>
-      right.profile.observedAt.localeCompare(left.profile.observedAt) ||
-      right.version - left.version,
-  );
+  const latestHistoricalBirthDate = [...compatibleHistory].sort(
+    (left, right) => right.version - left.version,
+  )[0]?.profile.birthDate;
+  const authoritativeBirthDate =
+    clientState.childProfileConfirmed?.profile.birthDate ??
+    clientState.childProfileDraft?.profile.birthDate ??
+    latestHistoricalBirthDate;
   for (const [index, entry] of timeline.entries()) {
     const details = createElement('details', 'child-profile-history-entry');
     const summary = createElement('summary');
@@ -1334,9 +2168,11 @@ function renderChildProfileHistory(history) {
       childProfileDifferenceSummary(entry.profile, timeline[index + 1]?.profile),
     );
     const facts = createElement('dl', 'child-profile-facts');
-    appendChildProfileFact(facts, '昵称', entry.profile.nickname);
-    appendChildProfileFact(facts, '出生日期', entry.profile.birthDate);
-    appendChildProfileFact(facts, '阶段记录', childProfileStageLabel(entry.profile));
+    appendChildProfileFact(
+      facts,
+      '阶段记录',
+      childProfileStageLabel(entry.profile, authoritativeBirthDate),
+    );
     appendChildProfileFact(
       facts,
       '兴趣与偏好',
@@ -1372,6 +2208,527 @@ function formatProfileTimestamp(value) {
   }).format(date);
 }
 
+function childGrowthJournalRecordFromPayload(value) {
+  if (
+    !isRecord(value) ||
+    resourceIdentifier(value, 'journalId') === undefined ||
+    resourceVersion(value) === undefined ||
+    resourceStatus(value) === undefined ||
+    !isRecord(value.journal) ||
+    !validChildProfileBirthDate(value.journal.observedAt) ||
+    !Array.isArray(value.journal.interests) ||
+    value.journal.interests.length > CHILD_PROFILE_INTEREST_MAX_COUNT ||
+    value.journal.interests.some(
+      (interest) =>
+        typeof interest !== 'string' ||
+        interest.length === 0 ||
+        utf8ByteLength(interest) > CHILD_PROFILE_INTEREST_MAX_BYTES ||
+        hasDisallowedProfileControlCharacter(interest),
+    ) ||
+    new Set(value.journal.interests).size !== value.journal.interests.length ||
+    typeof value.journal.routineNotes !== 'string' ||
+    utf8ByteLength(value.journal.routineNotes) > CHILD_PROFILE_ROUTINE_MAX_BYTES ||
+    hasDisallowedProfileControlCharacter(value.journal.routineNotes, true) ||
+    typeof value.createdAt !== 'string' ||
+    !Number.isFinite(Date.parse(value.createdAt)) ||
+    typeof value.updatedAt !== 'string' ||
+    !Number.isFinite(Date.parse(value.updatedAt)) ||
+    (value.archivedAt !== undefined &&
+      (typeof value.archivedAt !== 'string' || !Number.isFinite(Date.parse(value.archivedAt))))
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    journalId: value.journalId,
+    version: value.version,
+    status: value.status,
+    journal: Object.freeze({
+      observedAt: value.journal.observedAt,
+      interests: Object.freeze([...value.journal.interests]),
+      routineNotes: value.journal.routineNotes,
+    }),
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
+    ...(value.archivedAt === undefined ? {} : { archivedAt: value.archivedAt }),
+  });
+}
+
+function childGrowthJournalMutationFromPayload(payload) {
+  return isRecord(payload) ? childGrowthJournalRecordFromPayload(payload.journal) : undefined;
+}
+
+function childGrowthJournalPageFromPayload(payload) {
+  if (
+    !isRecord(payload) ||
+    !Array.isArray(payload.items) ||
+    payload.items.length > 50 ||
+    (payload.nextCursor !== null &&
+      (typeof payload.nextCursor !== 'string' ||
+        payload.nextCursor.length === 0 ||
+        payload.nextCursor.length > 512))
+  ) {
+    return undefined;
+  }
+  const items = payload.items.map(childGrowthJournalRecordFromPayload);
+  if (items.some((item) => item === undefined)) return undefined;
+  const identifiers = new Set(items.map((item) => item.journalId));
+  if (identifiers.size !== items.length) return undefined;
+  return Object.freeze({ items: Object.freeze(items), nextCursor: payload.nextCursor });
+}
+
+function childGrowthJournalStageLabel(record) {
+  const birthDate = clientState.childProfileConfirmed?.profile.birthDate;
+  const ageMonths =
+    birthDate === undefined ? undefined : childAgeMonthsAt(birthDate, record.journal.observedAt);
+  return ageMonths === undefined
+    ? record.journal.observedAt
+    : `${record.journal.observedAt} · ${ageMonths} 个月`;
+}
+
+function childGrowthJournalStatusLabel(status) {
+  return status === 'archived' ? '已归档' : '使用中';
+}
+
+function renderChildGrowthJournalSummary() {
+  const summary = createElement('div', 'child-growth-journal-summary');
+  if (clientState.childGrowthJournalLoadState === 'idle') {
+    summary.append(
+      createElement('strong', undefined, '尚未读取原生成长日志'),
+      createElement('span', undefined, '登录后会读取独立保存的成长日志。'),
+    );
+  } else if (clientState.childGrowthJournalLoadState === 'loading') {
+    summary.append(
+      createElement('strong', undefined, '正在读取成长日志…'),
+      createElement('span', undefined, '当前筛选条件会保持不变。'),
+    );
+  } else if (clientState.childGrowthJournalLoadState === 'error') {
+    summary.append(
+      createElement('strong', undefined, '成长日志读取失败'),
+      createElement('span', undefined, '请使用“重新载入”重试；旧版兼容记录仍可查看。'),
+    );
+  } else {
+    const statusLabel =
+      { active: '使用中', archived: '已归档', all: '全部状态' }[
+        clientState.childGrowthJournalFilter.status
+      ] ?? '使用中';
+    summary.append(
+      createElement(
+        'strong',
+        undefined,
+        `已载入 ${clientState.childGrowthJournalItems.length} 条 · ${statusLabel}`,
+      ),
+      createElement(
+        'span',
+        undefined,
+        clientState.childGrowthJournalNextCursor === null
+          ? '已到当前筛选结果末尾。'
+          : '还有更多记录，可继续加载。',
+      ),
+    );
+  }
+  elements.childProfileJournalSummary.replaceChildren(summary);
+}
+
+function renderChildGrowthJournalList() {
+  renderChildGrowthJournalSummary();
+  const fragment = documentRef.createDocumentFragment();
+  if (
+    clientState.childGrowthJournalLoadState === 'ready' &&
+    clientState.childGrowthJournalItems.length === 0
+  ) {
+    const empty = createElement('div', 'child-profile-empty child-profile-empty--compact');
+    empty.append(
+      createElement('strong', undefined, '当前筛选条件下没有成长日志'),
+      createElement('span', undefined, '可以调整状态或日期范围，或者新增一条成长日志。'),
+    );
+    fragment.append(empty);
+  } else {
+    for (const record of clientState.childGrowthJournalItems) {
+      const card = createElement('article', 'child-growth-journal-card');
+      const heading = createElement('div', 'child-growth-journal-card__heading');
+      const title = createElement('div');
+      title.append(
+        createElement('strong', undefined, childGrowthJournalStageLabel(record)),
+        createElement(
+          'span',
+          `child-profile-version ${record.status === 'active' ? 'is-confirmed' : ''}`,
+          `${childGrowthJournalStatusLabel(record.status)} · v${record.version}`,
+        ),
+      );
+      const open = createElement('button', 'text-button', '查看详情');
+      open.type = 'button';
+      open.addEventListener('click', () => void loadChildGrowthJournalDetail(record.journalId));
+      heading.append(title, open);
+      const facts = createElement('dl', 'child-profile-facts');
+      appendChildProfileFact(
+        facts,
+        '兴趣与偏好',
+        record.journal.interests.length === 0 ? '未填写' : record.journal.interests.join('、'),
+      );
+      appendChildProfileFact(
+        facts,
+        '作息备注',
+        record.journal.routineNotes.length === 0 ? '未填写' : record.journal.routineNotes,
+      );
+      card.append(heading, facts);
+      fragment.append(card);
+    }
+  }
+  elements.childGrowthJournalList.replaceChildren(fragment);
+  elements.childGrowthJournalLoadMore.hidden =
+    clientState.childGrowthJournalNextCursor === null ||
+    clientState.childGrowthJournalLoadState !== 'ready';
+  updateChildProfileControlAvailability();
+}
+
+function renderChildGrowthJournalDetail() {
+  const record = clientState.childGrowthJournalDetail;
+  elements.childGrowthJournalDetail.hidden = record === null;
+  if (record === null) {
+    elements.childGrowthJournalDetailBody.replaceChildren();
+    setText(elements.childGrowthJournalDetailMeta, '');
+    updateChildProfileControlAvailability();
+    return;
+  }
+  setText(
+    elements.childGrowthJournalDetailMeta,
+    `${childGrowthJournalStatusLabel(record.status)} · v${record.version} · 更新于 ${formatProfileTimestamp(record.updatedAt)}`,
+  );
+  const facts = createElement('dl', 'child-profile-facts');
+  appendChildProfileFact(facts, '记录日期', childGrowthJournalStageLabel(record));
+  appendChildProfileFact(
+    facts,
+    '兴趣与偏好',
+    record.journal.interests.length === 0 ? '未填写' : record.journal.interests.join('、'),
+  );
+  appendChildProfileFact(
+    facts,
+    '作息备注',
+    record.journal.routineNotes.length === 0 ? '未填写' : record.journal.routineNotes,
+  );
+  elements.childGrowthJournalDetailBody.replaceChildren(facts);
+  setText(elements.childGrowthJournalLifecycle, record.status === 'archived' ? '恢复使用' : '归档');
+  updateChildProfileControlAvailability();
+}
+
+function abortChildGrowthJournalRequests() {
+  clientState.childGrowthJournalListAbortController?.abort();
+  clientState.childGrowthJournalDetailAbortController?.abort();
+  clientState.childGrowthJournalMutationAbortController?.abort();
+  clientState.childGrowthJournalListAbortController = undefined;
+  clientState.childGrowthJournalDetailAbortController = undefined;
+  clientState.childGrowthJournalMutationAbortController = undefined;
+  clientState.childGrowthJournalListGeneration += 1;
+  clientState.childGrowthJournalDetailGeneration += 1;
+  clientState.childGrowthJournalMutationGeneration += 1;
+}
+
+function clearChildGrowthJournals() {
+  abortChildGrowthJournalRequests();
+  clientState.childGrowthJournalConflict = false;
+  clientState.childGrowthJournalDetail = null;
+  clientState.childGrowthJournalDirty = false;
+  clientState.childGrowthJournalEditing = null;
+  clientState.childGrowthJournalFilter = Object.freeze({ status: 'active', from: '', to: '' });
+  clientState.childGrowthJournalItems = Object.freeze([]);
+  clientState.childGrowthJournalLoadState = 'idle';
+  clientState.childGrowthJournalNextCursor = null;
+  clientState.childGrowthJournalObservationBaseline = '';
+  clientState.childGrowthJournalCreateAttempt = undefined;
+  elements.childGrowthJournalStatusFilter.value = 'active';
+  elements.childGrowthJournalFromFilter.value = '';
+  elements.childGrowthJournalToFilter.value = '';
+  elements.childGrowthJournalList.setAttribute('aria-busy', 'false');
+  renderChildGrowthJournalList();
+  renderChildGrowthJournalDetail();
+}
+
+function childGrowthJournalFilterFromForm() {
+  const status = elements.childGrowthJournalStatusFilter.value;
+  const from = elements.childGrowthJournalFromFilter.value;
+  const to = elements.childGrowthJournalToFilter.value;
+  if (!['active', 'archived', 'all'].includes(status)) {
+    return Object.freeze({ error: '请选择有效的成长日志状态。' });
+  }
+  if (
+    (from !== '' && !validChildProfileBirthDate(from)) ||
+    (to !== '' && !validChildProfileBirthDate(to))
+  ) {
+    return Object.freeze({ error: '请选择有效且不晚于今天的日期范围。' });
+  }
+  if (from !== '' && to !== '' && from > to) {
+    return Object.freeze({ error: '开始日期不能晚于结束日期。' });
+  }
+  return Object.freeze({ filter: Object.freeze({ status, from, to }) });
+}
+
+function childGrowthJournalListPath(filter, cursor = null) {
+  const query = new globalThis.URLSearchParams({
+    status: filter.status,
+    limit: String(CHILD_GROWTH_JOURNAL_LIST_LIMIT),
+  });
+  if (filter.from !== '') query.set('from', filter.from);
+  if (filter.to !== '') query.set('to', filter.to);
+  if (cursor !== null) query.set('cursor', cursor);
+  return `/pilot/v1/child-growth-journals?${query.toString()}`;
+}
+
+async function loadChildGrowthJournals({ append = false, announce = false } = {}) {
+  if (!clientState.authenticated) return;
+  if (append && clientState.childGrowthJournalNextCursor === null) return;
+  clientState.childGrowthJournalListAbortController?.abort();
+  const controller = new globalThis.AbortController();
+  clientState.childGrowthJournalListAbortController = controller;
+  const generation = ++clientState.childGrowthJournalListGeneration;
+  const filter = clientState.childGrowthJournalFilter;
+  const cursor = append ? clientState.childGrowthJournalNextCursor : null;
+  if (!append) clientState.childGrowthJournalLoadState = 'loading';
+  elements.childGrowthJournalList.setAttribute('aria-busy', 'true');
+  renderChildGrowthJournalList();
+  try {
+    const payload = await requestJson(childGrowthJournalListPath(filter, cursor), {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!clientState.authenticated || generation !== clientState.childGrowthJournalListGeneration)
+      return;
+    const page = childGrowthJournalPageFromPayload(payload);
+    if (page === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '成长日志列表响应缺少必要字段。');
+    }
+    const previous = append ? clientState.childGrowthJournalItems : [];
+    const identifiers = new Set(previous.map((record) => record.journalId));
+    if (page.items.some((record) => identifiers.has(record.journalId))) {
+      throw new AlphaRequestError(500, 'invalid_response', '成长日志分页响应包含重复记录。');
+    }
+    clientState.childGrowthJournalItems = Object.freeze([...previous, ...page.items]);
+    clientState.childGrowthJournalNextCursor = page.nextCursor;
+    clientState.childGrowthJournalLoadState = 'ready';
+    renderChildGrowthJournalList();
+    if (announce) showToast(append ? '已加载更多成长日志。' : '成长日志已重新载入。');
+  } catch (error) {
+    if (!clientState.authenticated || generation !== clientState.childGrowthJournalListGeneration)
+      return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      showToast(normalized.publicMessage, true);
+      return;
+    }
+    if (!append) clientState.childGrowthJournalLoadState = 'error';
+    renderChildGrowthJournalList();
+    showToast(`${normalized.publicMessage} 成长日志未改变。`, true);
+  } finally {
+    if (generation === clientState.childGrowthJournalListGeneration) {
+      clientState.childGrowthJournalListAbortController = undefined;
+      elements.childGrowthJournalList.setAttribute('aria-busy', 'false');
+      updateChildProfileControlAvailability();
+    }
+  }
+}
+
+async function loadChildGrowthJournalDetail(journalId, { edit = false, source = undefined } = {}) {
+  if (!clientState.authenticated || !RESOURCE_ID_PATTERN.test(journalId)) return;
+  if (
+    clientState.childGrowthJournalDirty &&
+    clientState.childGrowthJournalEditing?.journalId !== journalId &&
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm('打开其他日志会清除当前尚未保存的成长日志输入。确定继续吗？')
+  ) {
+    return;
+  }
+  clientState.childGrowthJournalDetailAbortController?.abort();
+  const controller = new globalThis.AbortController();
+  clientState.childGrowthJournalDetailAbortController = controller;
+  const generation = ++clientState.childGrowthJournalDetailGeneration;
+  const sessionGeneration = clientState.sessionGeneration;
+  setText(elements.childProfileFormStatus, '正在读取成长日志详情…');
+  updateChildProfileControlAvailability();
+  try {
+    const payload = await requestJson(
+      `/pilot/v1/child-growth-journals/${encodeURIComponent(journalId)}`,
+      { method: 'GET', signal: controller.signal },
+    );
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.childGrowthJournalDetailGeneration
+    )
+      return;
+    const record = childGrowthJournalMutationFromPayload(payload);
+    if (record === undefined || record.journalId !== journalId) {
+      throw new AlphaRequestError(500, 'invalid_response', '成长日志详情响应缺少必要字段。');
+    }
+    clientState.childGrowthJournalDetail = record;
+    clientState.childGrowthJournalConflict = false;
+    if (source !== undefined) {
+      navigateAdminRoute('child/journal');
+      selectChildProfileWorkspaceView('journal', 'query');
+    }
+    renderChildGrowthJournalDetail();
+    if (edit) beginChildGrowthJournalEdit(record);
+    if (source !== undefined) {
+      elements.childGrowthJournalDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (record.version !== source.version) {
+        showToast(
+          `已打开当前记录；回答时采用第 ${source.version} 版，现在是第 ${record.version} 版${record.status === 'archived' ? '且已归档' : ''}。`,
+        );
+      } else if (record.status === 'archived') {
+        showToast('已打开本轮参考的成长日志；这条记录现在已归档。');
+      } else {
+        showToast('已打开本轮参考的成长日志。');
+      }
+    }
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.childGrowthJournalDetailGeneration
+    )
+      return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    else if (normalized.status === 404) {
+      clientState.childGrowthJournalDetail = null;
+      renderChildGrowthJournalDetail();
+    }
+    showToast(
+      source !== undefined && normalized.status === 404
+        ? '这条成长日志现已删除或当前账号无法查看；系统不会用其他记录替代。'
+        : normalized.publicMessage,
+      true,
+    );
+  } finally {
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.childGrowthJournalDetailGeneration
+    ) {
+      clientState.childGrowthJournalDetailAbortController = undefined;
+      updateChildProfileControlAvailability();
+    }
+  }
+}
+
+async function openGrowthJournalSource(source) {
+  if (!clientState.authenticated) return;
+  await loadChildGrowthJournalDetail(source.journalId, { source });
+}
+
+function replaceChildGrowthJournalInList(record) {
+  const filter = clientState.childGrowthJournalFilter;
+  const matches =
+    (filter.status === 'all' || filter.status === record.status) &&
+    (filter.from === '' || record.journal.observedAt >= filter.from) &&
+    (filter.to === '' || record.journal.observedAt <= filter.to);
+  clientState.childGrowthJournalItems = Object.freeze(
+    clientState.childGrowthJournalItems.flatMap((item) =>
+      item.journalId === record.journalId ? (matches ? [record] : []) : [item],
+    ),
+  );
+  renderChildGrowthJournalList();
+}
+
+function beginChildGrowthJournalEdit(record) {
+  if (
+    record.status !== 'active' ||
+    clientState.childProfileConfirmed === null ||
+    clientState.childGrowthJournalMutationAbortController !== undefined
+  ) {
+    return;
+  }
+  if (
+    clientState.childGrowthJournalDirty &&
+    clientState.childGrowthJournalEditing?.journalId === record.journalId
+  ) {
+    selectChildProfileWorkspaceView('journal', 'create');
+    elements.childProfileObservedAt.focus();
+    return;
+  }
+  clientState.childGrowthJournalEditing = record;
+  clientState.childGrowthJournalConflict = false;
+  elements.childProfileObservedAt.min = clientState.childProfileConfirmed.profile.birthDate;
+  elements.childProfileObservedAt.max = currentLocalDateString();
+  elements.childProfileObservedAt.value = record.journal.observedAt;
+  elements.childProfileInterests.value = record.journal.interests.join('\n');
+  elements.childProfileRoutineNotes.value = record.journal.routineNotes;
+  clientState.childGrowthJournalObservationBaseline = childProfileObservationFormSignature();
+  clientState.childGrowthJournalDirty = false;
+  clientState.childGrowthJournalCreateAttempt = undefined;
+  updateChildProfileRoutineCount();
+  setText(elements.childGrowthJournalFormTitle, '编辑成长日志');
+  setText(elements.childGrowthJournalFormDescription, '修改只作用于这一条日志；基础资料不变。');
+  setText(elements.childGrowthJournalFormVersion, `使用中 · v${record.version}`);
+  setText(elements.childProfileFormStatus, '正在编辑成长日志；修改后需要保存才会生效。');
+  selectChildProfileWorkspaceView('journal', 'create');
+  elements.childProfileObservedAt.focus();
+}
+
+function childProfileWorkspaceElements(kind) {
+  return kind === 'journal'
+    ? Object.freeze({
+        stateKey: 'childProfileJournalView',
+        queryTab: elements.childProfileJournalQueryTab,
+        actionTab: elements.childProfileJournalCreateTab,
+        queryView: elements.childProfileJournalQueryView,
+        actionView: elements.childProfileJournalCreateView,
+        actionName: 'create',
+      })
+    : Object.freeze({
+        stateKey: 'childProfileBasicView',
+        queryTab: elements.childProfileBasicQueryTab,
+        actionTab: elements.childProfileBasicEditTab,
+        queryView: elements.childProfileBasicQueryView,
+        actionView: elements.childProfileBasicEditView,
+        actionName: 'edit',
+      });
+}
+
+function selectChildProfileWorkspaceView(kind, viewName, focusTab = false) {
+  const workspace = childProfileWorkspaceElements(kind);
+  const selected = viewName === workspace.actionName ? workspace.actionName : 'query';
+  clientState[workspace.stateKey] = selected;
+  for (const [tab, active] of [
+    [workspace.queryTab, selected === 'query'],
+    [workspace.actionTab, selected === workspace.actionName],
+  ]) {
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    tab.classList.toggle('is-active', active);
+  }
+  workspace.queryView.hidden = selected !== 'query';
+  workspace.actionView.hidden = selected !== workspace.actionName;
+  if (focusTab) {
+    (selected === 'query' ? workspace.queryTab : workspace.actionTab).focus();
+  }
+  updateChildProfileControlAvailability();
+}
+
+function activateChildProfileWorkspaceTab(kind, viewName, focusTab = false) {
+  if (viewName === 'query') {
+    selectChildProfileWorkspaceView(kind, 'query', focusTab);
+    return;
+  }
+  if (kind === 'journal') startNewChildProfileStage(focusTab);
+  else beginChildProfileIdentityEdit(focusTab);
+}
+
+function handleChildProfileWorkspaceKeydown(event, kind) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const workspace = childProfileWorkspaceElements(kind);
+  const actionName = workspace.actionName;
+  const selected = event.currentTarget === workspace.actionTab ? actionName : 'query';
+  const next =
+    event.key === 'Home'
+      ? 'query'
+      : event.key === 'End'
+        ? actionName
+        : selected === 'query'
+          ? actionName
+          : 'query';
+  activateChildProfileWorkspaceTab(kind, next, true);
+}
+
 function applyChildProfileState(state) {
   clientState.childProfileVersion = state.version;
   clientState.childProfileCanEdit = state.canEdit;
@@ -1383,14 +2740,31 @@ function applyChildProfileState(state) {
   clientState.childProfileHistory = state.history;
   clientState.childProfileConflict = false;
   clientState.childProfileDirty = false;
+  clientState.childProfileIdentityBaseline = '';
   clientState.childProfileIdentityDirty = false;
   clientState.childProfileIdentityEditing = false;
   clientState.childProfileLoadState = 'ready';
-  clientState.childProfileObservationDirty = false;
 
-  fillChildProfileForm(state.draft?.profile ?? state.confirmed?.profile ?? emptyChildProfile());
+  refreshResourceEventDateLabels();
+  const formProfile = state.draft?.profile ?? state.confirmed?.profile ?? emptyChildProfile();
+  elements.childProfileNickname.value = formProfile.nickname;
+  elements.childProfileBirthDate.value = formProfile.birthDate;
+  if (
+    clientState.childProfileJournalView !== 'create' &&
+    !clientState.childGrowthJournalDirty &&
+    clientState.childGrowthJournalEditing === null
+  ) {
+    fillChildProfileForm(formProfile);
+  } else {
+    elements.childProfileObservedAt.min = formProfile.birthDate;
+  }
+  clientState.childProfileIdentityBaseline = childProfileIdentitySignature(formProfile);
   renderChildProfileConfirmed(state.confirmed);
+  renderChildProfileDraft(state.draft);
   renderChildProfileHistory(state.history);
+  renderChildGrowthJournalList();
+  renderChildGrowthJournalDetail();
+  selectChildProfileWorkspaceView('basic', 'query');
   setText(
     elements.childProfileDraftVersion,
     state.draft === null ? '没有待确认草稿' : `待确认 · v${state.draft.version}`,
@@ -1407,15 +2781,16 @@ function applyChildProfileState(state) {
   }`;
 
   if (state.draft !== null) {
+    const draftLabel = childProfileDraftKindLabel(childProfileDraftKind());
     setText(
       elements.childProfileFormStatus,
       state.confirmed === null
         ? state.canConfirm
-          ? '草稿已保存。确认后才会进入问答上下文。'
-          : '草稿已保存；请切换到妻子身份完成确认。'
+          ? `${draftLabel}草稿已保存。确认后才会进入问答上下文。`
+          : `${draftLabel}草稿已保存；请切换到妻子身份完成确认。`
         : state.canConfirm
-          ? `草稿 v${state.draft.version} 尚未确认；问答仍使用已确认的 v${state.confirmed.version}。`
-          : `草稿 v${state.draft.version} 尚未确认；请切换到妻子身份确认。`,
+          ? `${draftLabel}草稿 v${state.draft.version} 尚未确认；问答仍使用已确认的 v${state.confirmed.version}。`
+          : `${draftLabel}草稿 v${state.draft.version} 尚未确认；请切换到妻子身份确认。`,
     );
   } else if (state.confirmed !== null) {
     setText(
@@ -1423,7 +2798,10 @@ function applyChildProfileState(state) {
       `当前 v${state.confirmed.version} 已启用。修改后保存会形成新的待确认草稿。`,
     );
   } else {
-    setText(elements.childProfileFormStatus, '填写基本资料并保存为草稿；保存不会立即影响问答。');
+    setText(
+      elements.childProfileFormStatus,
+      '请先新增并保存昵称与出生日期；基础资料确认后即可单独新增成长日志。',
+    );
   }
   setText(
     elements.childProfilePanelNote,
@@ -1433,6 +2811,7 @@ function applyChildProfileState(state) {
         ? '当前身份可以编辑草稿，但需要由妻子身份确认后才会启用。'
         : '当前身份只能查看资料状态。',
   );
+  renderAdminPendingSummary();
   updateChildProfileControlAvailability();
 }
 
@@ -1457,11 +2836,16 @@ function clearChildProfile() {
   clientState.childProfileDraft = null;
   clientState.childProfileHistory = Object.freeze([]);
   clientState.childProfileDirty = false;
+  clientState.childProfileIdentityBaseline = '';
   clientState.childProfileIdentityDirty = false;
   clientState.childProfileIdentityEditing = false;
+  clientState.childProfileBasicView = 'query';
+  clientState.childProfileJournalView = 'query';
   clientState.childProfileLoadState = 'idle';
+  clientState.childProfileObservationBaseline = '';
   clientState.childProfileObservationDirty = false;
   clientState.childProfileVersion = 0;
+  clearChildGrowthJournals();
   elements.childProfileSection.setAttribute('aria-busy', 'false');
   fillChildProfileForm(emptyChildProfile());
   setText(elements.childProfileDraftVersion, '尚未载入');
@@ -1476,7 +2860,11 @@ function clearChildProfile() {
   setText(elements.childProfileDiscardButton, '放弃草稿');
   setText(elements.childProfileDeactivateButton, '停用当前资料');
   renderChildProfileUnavailable('尚未读取资料', '登录后会显示当前已确认版本。');
+  renderChildProfileDraft(null);
   renderChildProfileHistory([]);
+  selectChildProfileWorkspaceView('basic', 'query');
+  selectChildProfileWorkspaceView('journal', 'query');
+  renderAdminPendingSummary();
   updateChildProfileControlAvailability();
 }
 
@@ -1488,27 +2876,83 @@ function updateChildProfileControlAvailability() {
   const editingDisabled =
     !ready || !clientState.childProfileCanEdit || clientState.childProfileBusy || clientState.busy;
   const hasProfile = currentChildProfileSource() !== null;
-  const identityEditing = hasProfile && clientState.childProfileIdentityEditing;
-  elements.childProfileNickname.disabled = editingDisabled || (hasProfile && !identityEditing);
-  elements.childProfileBirthDate.disabled = editingDisabled || (hasProfile && !identityEditing);
+  const identityAllowed = childProfileIdentityEditingAllowed();
+  const identityEditing = clientState.childProfileIdentityEditing;
+  const journalEditing = clientState.childProfileJournalView === 'create';
+  const identityActionDisabled = editingDisabled || !identityAllowed;
+  const journalMutationBusy = clientState.childGrowthJournalMutationAbortController !== undefined;
+  const journalRecordActionDisabled =
+    !clientState.authenticated ||
+    clientState.busy ||
+    journalMutationBusy ||
+    clientState.childGrowthJournalConflict;
+  const journalActionDisabled =
+    journalRecordActionDisabled ||
+    clientState.childProfileLoadState !== 'ready' ||
+    clientState.childProfileConfirmed === null;
+
+  elements.childProfileNickname.disabled = editingDisabled || !identityAllowed || !identityEditing;
+  elements.childProfileBirthDate.disabled = editingDisabled || !identityAllowed || !identityEditing;
   for (const control of [
     elements.childProfileObservedAt,
     elements.childProfileInterests,
     elements.childProfileRoutineNotes,
   ]) {
-    control.disabled = editingDisabled || identityEditing;
+    control.disabled = journalActionDisabled || !journalEditing;
   }
-  elements.childProfileEditIdentityButton.hidden = !hasProfile || identityEditing;
-  elements.childProfileSaveIdentityButton.hidden = !identityEditing;
-  elements.childProfileCancelIdentityButton.hidden = !identityEditing;
-  elements.childProfileEditIdentityButton.disabled =
-    editingDisabled || clientState.childProfileObservationDirty;
+
+  elements.childProfileBasicEditTab.disabled = identityActionDisabled;
+  elements.childProfileEditIdentityButton.disabled = identityActionDisabled;
+  setText(elements.childProfileEditIdentityButton, hasProfile ? '编辑基础资料' : '新增基础资料');
   elements.childProfileSaveIdentityButton.disabled =
-    editingDisabled || !clientState.childProfileIdentityDirty;
-  elements.childProfileCancelIdentityButton.disabled = editingDisabled;
-  elements.childProfileSaveButton.disabled = editingDisabled || identityEditing;
-  elements.childProfileNewStageButton.disabled = editingDisabled || identityEditing;
-  setText(elements.childProfileSaveButton, hasProfile ? '保存阶段记录草稿' : '保存初始资料草稿');
+    identityActionDisabled || !identityEditing || !clientState.childProfileIdentityDirty;
+  elements.childProfileCancelIdentityButton.disabled =
+    clientState.childProfileBusy || !identityEditing;
+
+  elements.childProfileJournalCreateTab.disabled = journalActionDisabled;
+  elements.childProfileNewStageButton.disabled = journalActionDisabled;
+  elements.childProfileSaveButton.disabled =
+    journalActionDisabled ||
+    !journalEditing ||
+    !clientState.childGrowthJournalDirty ||
+    clientState.childGrowthJournalConflict;
+  elements.childProfileCancelStageButton.disabled = journalMutationBusy || !journalEditing;
+  setText(elements.childProfileNewStageButton, '新增成长日志');
+  setText(
+    elements.childProfileSaveButton,
+    clientState.childGrowthJournalEditing === null ? '保存成长日志' : '保存修改',
+  );
+
+  const draftKind = childProfileDraftKind();
+  const identityBlockedByJournal = !identityAllowed && draftKind !== 'none';
+  elements.childProfileBasicEditTab.title = identityBlockedByJournal
+    ? '请先确认或放弃当前资料草稿，再编辑基础资料。'
+    : '';
+  elements.childProfileEditIdentityButton.title = elements.childProfileBasicEditTab.title;
+  elements.childProfileJournalCreateTab.title =
+    clientState.childProfileConfirmed === null ? '请先完成并确认宝宝的基础资料。' : '';
+  elements.childProfileNewStageButton.title = elements.childProfileJournalCreateTab.title;
+
+  const detail = clientState.childGrowthJournalDetail;
+  elements.childGrowthJournalEdit.disabled =
+    detail === null || detail.status !== 'active' || journalActionDisabled;
+  elements.childGrowthJournalLifecycle.disabled = detail === null || journalRecordActionDisabled;
+  elements.childGrowthJournalDelete.disabled = detail === null || journalRecordActionDisabled;
+  elements.childGrowthJournalDetailClose.disabled = journalMutationBusy;
+  elements.childGrowthJournalLoadMore.disabled =
+    clientState.childGrowthJournalListAbortController !== undefined;
+  elements.childGrowthJournalReload.disabled =
+    !clientState.authenticated || clientState.childGrowthJournalListAbortController !== undefined;
+  for (const control of [
+    elements.childGrowthJournalStatusFilter,
+    elements.childGrowthJournalFromFilter,
+    elements.childGrowthJournalToFilter,
+    elements.childGrowthJournalFilterReset,
+  ]) {
+    control.disabled =
+      !clientState.authenticated || clientState.childGrowthJournalListAbortController !== undefined;
+  }
+
   elements.childProfileConfirmButton.disabled =
     !ready ||
     !clientState.childProfileCanConfirm ||
@@ -1539,9 +2983,34 @@ function updateChildProfileControlAvailability() {
     clientState.conversationDeleteBusy;
   elements.childProfileReloadButton.disabled =
     !clientState.authenticated || clientState.childProfileBusy || clientState.busy;
+  elements.childProfileReloadButton.title = childProfileHasUnsavedBaseInput()
+    ? '重新载入会覆盖当前页面尚未保存的基础资料输入。'
+    : '';
+}
+
+function childProfileHasUnsavedLocalInput() {
+  return clientState.childProfileDirty || clientState.childGrowthJournalDirty;
+}
+
+function childProfileHasUnsavedBaseInput() {
+  return clientState.childProfileDirty;
+}
+
+function handleChildProfileBeforeUnload(event) {
+  if (!childProfileHasUnsavedLocalInput()) return;
+  event.preventDefault();
+  event.returnValue = '';
 }
 
 async function loadChildProfile(announce = false) {
+  if (
+    announce &&
+    childProfileHasUnsavedBaseInput() &&
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm('重新载入会用服务器版本覆盖当前页面尚未保存的基础资料。确定继续吗？')
+  ) {
+    return;
+  }
   if (!clientState.authenticated || clientState.childProfileBusy) return;
   const generation = ++clientState.childProfileRequestGeneration;
   clientState.childProfileBusy = true;
@@ -1551,6 +3020,7 @@ async function loadChildProfile(announce = false) {
   setText(elements.childProfileAccessState, '正在读取资料');
   elements.childProfileAccessState.className = 'connection-state';
   setText(elements.childProfileFormStatus, '正在读取资料草稿与确认版本…');
+  renderAdminPendingSummary();
   updateChildProfileControlAvailability();
   try {
     const payload = await requestJson('/pilot/v1/child-profile', { method: 'GET' });
@@ -1580,6 +3050,10 @@ async function loadChildProfile(announce = false) {
     elements.childProfileAccessState.className = 'connection-state is-error';
     setText(elements.childProfileFormStatus, `${normalized.publicMessage} 请重新载入。`);
     renderChildProfileUnavailable('无法读取已确认资料', normalized.publicMessage);
+    renderChildProfileDraft(null);
+    clientState.childProfileHistory = Object.freeze([]);
+    renderChildProfileHistory([]);
+    renderAdminPendingSummary();
     if (announce) showToast(normalized.publicMessage, true);
   } finally {
     if (generation === clientState.childProfileRequestGeneration) {
@@ -1644,76 +3118,135 @@ function childProfileObservationFromForm(birthDate) {
   });
 }
 
-function childProfileFromForm() {
-  const identityValue = childProfileIdentityFromForm();
-  if (identityValue.identity === undefined) return identityValue;
-  const observationValue = childProfileObservationFromForm(identityValue.identity.birthDate);
-  if (observationValue.observation === undefined) return observationValue;
-  return Object.freeze({
-    profile: Object.freeze({ ...identityValue.identity, ...observationValue.observation }),
-  });
+function startNewChildProfileStage(focusTab = false) {
+  if (
+    !clientState.authenticated ||
+    clientState.childProfileLoadState !== 'ready' ||
+    clientState.busy ||
+    clientState.childGrowthJournalMutationAbortController !== undefined ||
+    clientState.childProfileConfirmed === null
+  ) {
+    return;
+  }
+  navigateAdminRoute('child/journal');
+  if (clientState.childGrowthJournalDirty) {
+    selectChildProfileWorkspaceView('journal', 'create', focusTab);
+    if (!focusTab) elements.childProfileObservedAt.focus();
+    return;
+  }
+  const birthDate = clientState.childProfileConfirmed.profile.birthDate;
+  clientState.childGrowthJournalEditing = null;
+  clientState.childGrowthJournalConflict = false;
+  clientState.childGrowthJournalCreateAttempt = undefined;
+  elements.childProfileObservedAt.min = birthDate;
+  elements.childProfileObservedAt.max = currentLocalDateString();
+  elements.childProfileObservedAt.value = currentLocalDateString();
+  elements.childProfileInterests.value = '';
+  elements.childProfileRoutineNotes.value = '';
+  clientState.childGrowthJournalObservationBaseline = childProfileObservationFormSignature();
+  clientState.childGrowthJournalDirty = false;
+  updateChildProfileRoutineCount();
+  setText(elements.childGrowthJournalFormTitle, '新增成长日志');
+  setText(
+    elements.childGrowthJournalFormDescription,
+    '记录一个阶段的兴趣、偏好和作息；每条日志会独立保存。',
+  );
+  setText(elements.childGrowthJournalFormVersion, '新记录');
+  setText(
+    elements.childProfileFormStatus,
+    '正在新增原生成长日志；保存后立即进入日志列表，不需要资料草稿确认。',
+  );
+  selectChildProfileWorkspaceView('journal', 'create', focusTab);
+  if (!focusTab) elements.childProfileObservedAt.focus();
+  showToast('已新建今天的成长日志。');
 }
 
-function startNewChildProfileStage() {
+function cancelChildProfileStage() {
   if (
+    clientState.childGrowthJournalMutationAbortController !== undefined ||
+    clientState.childProfileJournalView !== 'create'
+  )
+    return;
+  clientState.childGrowthJournalEditing = null;
+  clientState.childGrowthJournalConflict = false;
+  clientState.childGrowthJournalCreateAttempt = undefined;
+  clientState.childGrowthJournalDirty = false;
+  clientState.childGrowthJournalObservationBaseline = '';
+  elements.childProfileObservedAt.value = currentLocalDateString();
+  elements.childProfileInterests.value = '';
+  elements.childProfileRoutineNotes.value = '';
+  updateChildProfileRoutineCount();
+  selectChildProfileWorkspaceView('journal', 'query', true);
+  setText(elements.childProfileFormStatus, '已取消成长日志编辑；服务器中的资料没有变化。');
+}
+
+function beginChildProfileIdentityEdit(focusTab = false) {
+  const source = currentChildProfileSource();
+  if (
+    clientState.childProfileObservationDirty ||
+    clientState.childProfileBusy ||
+    clientState.busy ||
     !clientState.authenticated ||
     !clientState.childProfileCanEdit ||
     clientState.childProfileLoadState !== 'ready' ||
-    clientState.childProfileBusy ||
-    clientState.busy
+    !childProfileIdentityEditingAllowed()
   ) {
     return;
   }
-  elements.childProfileObservedAt.value = currentUtcDateString();
-  elements.childProfileInterests.value = '';
-  elements.childProfileRoutineNotes.value = '';
-  markChildProfileObservationDirty();
-  elements.childProfileInterests.focus();
-  showToast('已保留基础资料并新建今天的阶段记录；填写后保存并确认即可进入时间线。');
-}
-
-function beginChildProfileIdentityEdit() {
-  if (
-    currentChildProfileSource() === null ||
-    clientState.childProfileObservationDirty ||
-    clientState.childProfileBusy ||
-    clientState.busy
-  ) {
+  if (clientState.childProfileIdentityEditing) {
+    navigateAdminRoute('child/basic');
+    selectChildProfileWorkspaceView('basic', 'edit', focusTab);
+    if (!focusTab) elements.childProfileNickname.focus();
     return;
   }
+  const identity = childProfileIdentity(source) ?? {
+    nickname: '',
+    birthDate: '',
+  };
+  elements.childProfileNickname.value = identity.nickname;
+  elements.childProfileBirthDate.value = identity.birthDate;
+  clientState.childProfileIdentityBaseline = childProfileIdentitySignature(identity);
   clientState.childProfileIdentityEditing = true;
   clientState.childProfileIdentityDirty = false;
   syncChildProfileDirtyState();
+  navigateAdminRoute('child/basic');
+  selectChildProfileWorkspaceView('basic', 'edit', focusTab);
   setText(
     elements.childProfileFormStatus,
-    '正在单独修改昵称或出生日期；阶段日期、兴趣和作息已锁定，不会随本次提交改变。',
+    source === null
+      ? '请填写固定的昵称和出生日期；保存后会立即形成待确认草稿，不需要先写成长日志。'
+      : '正在单独修改昵称或出生日期；成长日志不会随本次提交改变。',
   );
   updateChildProfileControlAvailability();
-  elements.childProfileNickname.focus();
+  if (!focusTab) elements.childProfileNickname.focus();
 }
 
 function cancelChildProfileIdentityEdit() {
   const source = currentChildProfileSource();
-  if (source === null || clientState.childProfileBusy) return;
-  elements.childProfileNickname.value = source.nickname;
-  elements.childProfileBirthDate.value = source.birthDate;
-  elements.childProfileObservedAt.min = source.birthDate;
+  if (clientState.childProfileBusy || !clientState.childProfileIdentityEditing) return;
+  const identity = childProfileIdentity(source);
+  elements.childProfileNickname.value = identity?.nickname ?? '';
+  elements.childProfileBirthDate.value = identity?.birthDate ?? '';
+  elements.childProfileObservedAt.min = identity?.birthDate ?? '';
+  clientState.childProfileIdentityBaseline = childProfileIdentityFormSignature();
   clientState.childProfileIdentityDirty = false;
   clientState.childProfileIdentityEditing = false;
   syncChildProfileDirtyState();
-  setText(elements.childProfileFormStatus, '已取消基础资料修改；阶段记录未发生变化。');
+  selectChildProfileWorkspaceView('basic', 'query', true);
+  setText(elements.childProfileFormStatus, '已取消基础资料编辑；成长日志未发生变化。');
   updateChildProfileControlAvailability();
 }
 
-async function handleChildProfileIdentitySave() {
+async function handleChildProfileIdentitySave(event) {
+  event?.preventDefault();
   if (
     !clientState.childProfileIdentityEditing ||
     !clientState.childProfileIdentityDirty ||
-    currentChildProfileSource() === null ||
     clientState.childProfileBusy ||
     !clientState.authenticated ||
     !clientState.childProfileCanEdit ||
-    clientState.childProfileLoadState !== 'ready'
+    clientState.childProfileLoadState !== 'ready' ||
+    !childProfileIdentityEditingAllowed()
   ) {
     return;
   }
@@ -1724,11 +3257,31 @@ async function handleChildProfileIdentitySave() {
     return;
   }
 
+  const currentIdentity = childProfileIdentity(currentChildProfileSource());
+  if (
+    currentIdentity !== null &&
+    currentIdentity !== undefined &&
+    childProfileIdentitySignature(formValue.identity) ===
+      childProfileIdentitySignature(currentIdentity)
+  ) {
+    clientState.childProfileIdentityDirty = false;
+    clientState.childProfileIdentityBaseline = childProfileIdentitySignature(currentIdentity);
+    syncChildProfileDirtyState();
+    setText(elements.childProfileFormStatus, '基础资料没有实际变化，无需生成新的草稿版本。');
+    updateChildProfileControlAvailability();
+    return;
+  }
+
   const generation = ++clientState.childProfileRequestGeneration;
   clientState.childProfileBusy = true;
   elements.childProfileSection.setAttribute('aria-busy', 'true');
   setText(elements.childProfileSaveIdentityButton, '正在保存…');
-  setText(elements.childProfileFormStatus, '正在单独保存基础资料草稿…');
+  setText(
+    elements.childProfileFormStatus,
+    currentChildProfileSource() === null
+      ? '正在加密保存初始基础资料草稿…'
+      : '正在单独保存基础资料草稿…',
+  );
   updateChildProfileControlAvailability();
   try {
     const payload = await requestJson('/pilot/v1/child-profile/identity-draft', {
@@ -1786,85 +3339,239 @@ function markChildProfileConflict() {
 async function handleChildProfileSave(event) {
   event.preventDefault();
   if (
-    clientState.childProfileBusy ||
     !clientState.authenticated ||
-    !clientState.childProfileCanEdit ||
-    clientState.childProfileLoadState !== 'ready'
+    clientState.childProfileLoadState !== 'ready' ||
+    clientState.childProfileJournalView !== 'create' ||
+    !clientState.childGrowthJournalDirty ||
+    clientState.childGrowthJournalConflict ||
+    clientState.childGrowthJournalMutationAbortController !== undefined
   ) {
     return;
   }
-  if (clientState.childProfileIdentityEditing) return;
-  const source = currentChildProfileSource();
-  const formValue =
-    source === null ? childProfileFromForm() : childProfileObservationFromForm(source.birthDate);
-  if (formValue.profile === undefined && formValue.observation === undefined) {
+  const confirmedIdentity = childProfileIdentity(
+    clientState.childProfileConfirmed?.profile ?? null,
+  );
+  if (confirmedIdentity === null) {
+    const message = '请先完成并确认宝宝的昵称和出生日期。';
+    setText(elements.childProfileFormStatus, message);
+    showToast(message, true);
+    return;
+  }
+  const formValue = childProfileObservationFromForm(confirmedIdentity.birthDate);
+  if (formValue.observation === undefined) {
     setText(elements.childProfileFormStatus, formValue.error);
     showToast(formValue.error, true);
     return;
   }
-
-  const generation = ++clientState.childProfileRequestGeneration;
-  clientState.childProfileBusy = true;
-  elements.childProfileSection.setAttribute('aria-busy', 'true');
+  const editing = clientState.childGrowthJournalEditing;
+  const createSignature = childProfileObservationSignature(formValue.observation);
+  const idempotencyKey =
+    editing === null
+      ? clientState.childGrowthJournalCreateAttempt?.signature === createSignature
+        ? clientState.childGrowthJournalCreateAttempt.idempotencyKey
+        : randomIdempotencyKey()
+      : undefined;
+  if (idempotencyKey !== undefined) {
+    clientState.childGrowthJournalCreateAttempt = Object.freeze({
+      signature: createSignature,
+      idempotencyKey,
+    });
+  }
+  const controller = new globalThis.AbortController();
+  clientState.childGrowthJournalMutationAbortController = controller;
+  const generation = ++clientState.childGrowthJournalMutationGeneration;
   setText(elements.childProfileSaveButton, '正在保存…');
-  setText(elements.childProfileFormStatus, '正在加密保存资料草稿…');
+  setText(elements.childProfileFormStatus, '正在加密保存成长日志…');
   updateChildProfileControlAvailability();
   try {
-    const initialProfile = formValue.profile;
-    const payload = await requestJson(
-      source === null
-        ? '/pilot/v1/child-profile/draft'
-        : '/pilot/v1/child-profile/observation-draft',
-      {
-        method: 'PUT',
-        headers: postHeaders(clientState.csrfToken, undefined),
-        body: JSON.stringify(
-          source === null
-            ? {
-                expectedVersion: clientState.childProfileVersion,
-                profile: initialProfile,
-              }
-            : {
-                expectedVersion: clientState.childProfileVersion,
-                observation: formValue.observation,
-              },
-        ),
-      },
-    );
-    if (!clientState.authenticated || generation !== clientState.childProfileRequestGeneration)
+    const path =
+      editing === null
+        ? '/pilot/v1/child-growth-journals'
+        : `/pilot/v1/child-growth-journals/${encodeURIComponent(editing.journalId)}`;
+    const payload = await requestJson(path, {
+      method: editing === null ? 'POST' : 'PATCH',
+      headers: postHeaders(clientState.csrfToken, idempotencyKey),
+      body: JSON.stringify(
+        editing === null
+          ? { idempotencyKey, journal: formValue.observation }
+          : { expectedVersion: editing.version, journal: formValue.observation },
+      ),
+      signal: controller.signal,
+    });
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.childGrowthJournalMutationGeneration
+    )
       return;
-    const state = childProfileStateFromPayload(payload);
-    if (state === undefined) {
-      throw new AlphaRequestError(500, 'invalid_response', '保存响应缺少有效宝宝资料状态。');
+    const record = childGrowthJournalMutationFromPayload(payload);
+    if (record === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '保存响应缺少有效成长日志。');
     }
-    applyChildProfileState(state);
-    showToast(
-      source === null
-        ? `宝宝初始资料草稿 v${state.draft?.version ?? state.version} 已保存。`
-        : `兴趣与作息阶段草稿 v${state.draft?.version ?? state.version} 已保存。`,
-    );
+    clientState.childGrowthJournalCreateAttempt = undefined;
+    clientState.childGrowthJournalDirty = false;
+    clientState.childGrowthJournalEditing = null;
+    clientState.childGrowthJournalConflict = false;
+    clientState.childGrowthJournalDetail = record;
+    selectChildProfileWorkspaceView('journal', 'query');
+    renderChildGrowthJournalDetail();
+    void loadChildGrowthJournals();
+    showToast(editing === null ? '成长日志已保存。' : `成长日志 v${record.version} 已保存。`);
   } catch (error) {
-    if (!clientState.authenticated || generation !== clientState.childProfileRequestGeneration)
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.childGrowthJournalMutationGeneration
+    )
       return;
     const normalized = normalizeError(error);
     if (normalized.status === 401) {
       clearSession(true);
       showToast(normalized.publicMessage, true);
-    } else if (normalized.status === 409) {
-      markChildProfileConflict();
-      showToast('资料版本有冲突；当前输入已保留，请重新载入后核对。', true);
+    } else if (normalized.code === 'child_growth_journal_version_conflict') {
+      clientState.childGrowthJournalConflict = true;
+      setText(
+        elements.childProfileFormStatus,
+        '这条成长日志已被其他操作更新。当前输入已保留；关闭编辑并重新打开详情后再核对。',
+      );
+      showToast('成长日志版本有冲突；当前输入已保留。', true);
     } else {
       setText(elements.childProfileFormStatus, `${normalized.publicMessage} 当前输入仍保留。`);
       showToast(normalized.publicMessage, true);
     }
   } finally {
-    if (generation === clientState.childProfileRequestGeneration) {
-      clientState.childProfileBusy = false;
-      elements.childProfileSection.setAttribute('aria-busy', 'false');
-      setText(
-        elements.childProfileSaveButton,
-        currentChildProfileSource() === null ? '保存初始资料草稿' : '保存阶段记录草稿',
+    if (generation === clientState.childGrowthJournalMutationGeneration) {
+      clientState.childGrowthJournalMutationAbortController = undefined;
+      updateChildProfileControlAvailability();
+    }
+  }
+}
+
+function handleChildGrowthJournalFilterSubmit(event) {
+  event.preventDefault();
+  const result = childGrowthJournalFilterFromForm();
+  if (result.filter === undefined) {
+    showToast(result.error, true);
+    return;
+  }
+  clientState.childGrowthJournalFilter = result.filter;
+  clientState.childGrowthJournalNextCursor = null;
+  void loadChildGrowthJournals();
+}
+
+function resetChildGrowthJournalFilter() {
+  elements.childGrowthJournalStatusFilter.value = 'active';
+  elements.childGrowthJournalFromFilter.value = '';
+  elements.childGrowthJournalToFilter.value = '';
+  clientState.childGrowthJournalFilter = Object.freeze({ status: 'active', from: '', to: '' });
+  clientState.childGrowthJournalNextCursor = null;
+  void loadChildGrowthJournals();
+}
+
+function closeChildGrowthJournalDetail() {
+  clientState.childGrowthJournalDetailAbortController?.abort();
+  clientState.childGrowthJournalDetailGeneration += 1;
+  clientState.childGrowthJournalDetailAbortController = undefined;
+  clientState.childGrowthJournalDetail = null;
+  if (!clientState.childGrowthJournalDirty) clientState.childGrowthJournalConflict = false;
+  renderChildGrowthJournalDetail();
+}
+
+async function mutateChildGrowthJournalLifecycle(action) {
+  const record = clientState.childGrowthJournalDetail;
+  if (
+    record === null ||
+    !clientState.authenticated ||
+    clientState.childGrowthJournalMutationAbortController !== undefined
+  ) {
+    return;
+  }
+  const deleting = action === 'delete';
+  if (
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm(
+      deleting
+        ? `确定永久删除 ${record.journal.observedAt} 的成长日志吗？\n\n这会删除该条结构化记录且无法恢复。已经保存到旧会话中的回答和来源说明不会随这条记录自动删除；如需清除，请另行删除对应会话。归档可以保留历史；只有确认不再需要时才永久删除。`
+        : action === 'restore'
+          ? `确定恢复 ${record.journal.observedAt} 的成长日志吗？`
+          : `确定归档 ${record.journal.observedAt} 的成长日志吗？\n\n归档后仍可查询和恢复。`,
+    )
+  ) {
+    return;
+  }
+  const controller = new globalThis.AbortController();
+  clientState.childGrowthJournalMutationAbortController = controller;
+  const generation = ++clientState.childGrowthJournalMutationGeneration;
+  const base = `/pilot/v1/child-growth-journals/${encodeURIComponent(record.journalId)}`;
+  setText(
+    elements.childProfileFormStatus,
+    deleting
+      ? '正在永久删除成长日志…'
+      : action === 'restore'
+        ? '正在恢复成长日志…'
+        : '正在归档成长日志…',
+  );
+  updateChildProfileControlAvailability();
+  try {
+    const payload = await requestJson(deleting ? base : `${base}/${action}`, {
+      method: deleting ? 'DELETE' : 'POST',
+      headers: postHeaders(clientState.csrfToken, undefined),
+      body: JSON.stringify(
+        deleting
+          ? { expectedVersion: record.version, confirmPermanentDeletion: true }
+          : { expectedVersion: record.version },
+      ),
+      signal: controller.signal,
+    });
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.childGrowthJournalMutationGeneration
+    )
+      return;
+    if (deleting) {
+      if (!isRecord(payload) || payload.deleted !== true) {
+        throw new AlphaRequestError(500, 'invalid_response', '删除响应缺少必要字段。');
+      }
+      clientState.childGrowthJournalDetail = null;
+      clientState.childGrowthJournalItems = Object.freeze(
+        clientState.childGrowthJournalItems.filter((item) => item.journalId !== record.journalId),
       );
+      renderChildGrowthJournalDetail();
+      renderChildGrowthJournalList();
+      showToast('成长日志已永久删除，无法恢复；旧会话中的回答和来源说明不会自动删除。');
+    } else {
+      const updated = childGrowthJournalMutationFromPayload(payload);
+      if (updated === undefined) {
+        throw new AlphaRequestError(500, 'invalid_response', '成长日志操作响应缺少必要字段。');
+      }
+      clientState.childGrowthJournalDetail = updated;
+      replaceChildGrowthJournalInList(updated);
+      renderChildGrowthJournalDetail();
+      showToast(action === 'restore' ? '成长日志已恢复使用。' : '成长日志已归档。');
+    }
+    void loadChildGrowthJournals();
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.childGrowthJournalMutationGeneration
+    )
+      return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      showToast(normalized.publicMessage, true);
+    } else if (normalized.code === 'child_growth_journal_version_conflict') {
+      clientState.childGrowthJournalConflict = true;
+      setText(
+        elements.childProfileFormStatus,
+        '这条成长日志已被其他操作更新。请重新打开详情后再归档、恢复或删除。',
+      );
+      showToast('成长日志版本有冲突，请重新载入。', true);
+    } else {
+      setText(elements.childProfileFormStatus, normalized.publicMessage);
+      showToast(normalized.publicMessage, true);
+    }
+  } finally {
+    if (generation === clientState.childGrowthJournalMutationGeneration) {
+      clientState.childGrowthJournalMutationAbortController = undefined;
       updateChildProfileControlAvailability();
     }
   }
@@ -1989,7 +3696,9 @@ function handleChildProfileDiscard() {
   if (
     typeof globalThis.confirm === 'function' &&
     !globalThis.confirm(
-      '确定放弃当前待确认草稿吗？\n\n已确认资料不会改变，后续问答仍会使用当前已启用版本。',
+      `确定放弃当前待确认草稿吗？\n\n已确认资料不会改变，后续问答仍会使用当前已启用版本。${
+        clientState.childProfileDirty ? '\n\n当前页面尚未保存的输入也会被清除。' : ''
+      }`,
     )
   ) {
     return;
@@ -2017,7 +3726,11 @@ function handleChildProfileDeactivate() {
   if (
     typeof globalThis.confirm === 'function' &&
     !globalThis.confirm(
-      '确定停用当前已确认资料吗？\n\n停用成功后，新请求不再注入这份结构化资料；版本历史和已有对话都会保留。要干净验证停用效果，请开始新对话。',
+      `确定停用当前已确认资料吗？\n\n停用成功后，新请求不再注入这份结构化资料；版本历史和已有对话都会保留。要干净验证停用效果，请开始新对话。${
+        childProfileHasUnsavedLocalInput()
+          ? '\n\n当前页面尚未保存或仅暂存于内存的输入也会被清除。'
+          : ''
+      }`,
     )
   ) {
     return;
@@ -2051,6 +3764,7 @@ function testConfirmedChildProfile() {
     showToast('当前正在处理其他对话操作，请完成后再测试此版本。', true);
     return;
   }
+  navigateAdminRoute('assistant');
   elements.messageInput.value = '根据宝宝现在的年龄和兴趣，推荐一个十分钟亲子活动。';
   updateCharacterCount();
   elements.messageInput.focus();
@@ -2068,11 +3782,14 @@ function markChildProfileIdentityDirty() {
   ) {
     return;
   }
-  clientState.childProfileIdentityDirty = true;
+  clientState.childProfileIdentityDirty =
+    childProfileIdentityFormSignature() !== clientState.childProfileIdentityBaseline;
   syncChildProfileDirtyState();
   setText(
     elements.childProfileFormStatus,
-    '基础资料有尚未保存的修改；阶段记录不会随本次提交改变。',
+    clientState.childProfileIdentityDirty
+      ? '基础资料有尚未保存的修改；阶段记录不会随本次提交改变。'
+      : '基础资料与开始编辑时一致，没有需要保存的修改。',
   );
   updateChildProfileControlAvailability();
 }
@@ -2082,17 +3799,26 @@ function markChildProfileObservationDirty() {
   if (
     !clientState.authenticated ||
     clientState.childProfileLoadState !== 'ready' ||
-    clientState.childProfileBusy
+    clientState.childGrowthJournalMutationAbortController !== undefined ||
+    clientState.childProfileJournalView !== 'create'
   ) {
     return;
   }
-  clientState.childProfileObservationDirty = true;
-  syncChildProfileDirtyState();
+  clientState.childGrowthJournalDirty =
+    childProfileObservationFormSignature() !== clientState.childGrowthJournalObservationBaseline;
+  if (
+    clientState.childGrowthJournalCreateAttempt !== undefined &&
+    clientState.childGrowthJournalCreateAttempt.signature !== childProfileObservationFormSignature()
+  ) {
+    clientState.childGrowthJournalCreateAttempt = undefined;
+  }
   setText(
     elements.childProfileFormStatus,
-    currentChildProfileSource() === null
-      ? '初始资料有尚未保存的修改；首次建档会一并保存基础资料和第一条阶段记录。'
-      : '阶段记录有尚未保存的修改；昵称和出生日期不会随本次提交改变。',
+    !clientState.childGrowthJournalDirty
+      ? '成长日志与开始编辑时一致，没有需要保存的修改。'
+      : clientState.childGrowthJournalEditing === null
+        ? '新成长日志尚未保存；昵称和出生日期不会随本次提交改变。'
+        : '这条成长日志有尚未保存的修改；昵称和出生日期不会随本次提交改变。',
   );
   updateChildProfileControlAvailability();
 }
@@ -2108,10 +3834,844 @@ function updateChildProfileRoutineCount() {
       : '';
 }
 
-function selectChildProfileTab(tabName, focusTab = false) {
-  const selectedTab = ['basic', 'asq', 'health'].includes(tabName) ? tabName : 'basic';
+function adminRouteTokens(value) {
+  return String(value ?? '')
+    .trim()
+    .split(/[\s|,]+/u)
+    .filter(Boolean);
+}
+
+function canonicalAdminRoutePath(value) {
+  if (typeof value !== 'string') return undefined;
+  const raw = value.trim();
+  if (raw.length === 0 || raw === '#') return undefined;
+  const legacyPath = ADMIN_LEGACY_HASH_ROUTES[raw];
+  if (legacyPath !== undefined) return legacyPath;
+  let path = raw;
+  const hashIndex = path.indexOf('#');
+  if (hashIndex >= 0) path = path.slice(hashIndex + 1);
+  if (path.startsWith('/')) path = path.slice(1);
+  path = path.split(/[?&]/u, 1)[0]?.replace(/\/+$/u, '') ?? '';
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    return undefined;
+  }
+  path = ADMIN_ROUTE_ALIASES[path] ?? path;
+  return ADMIN_ROUTE_DEFINITIONS[path] === undefined ? undefined : path;
+}
+
+function parseAdminRoute(value = globalThis.location?.hash ?? '') {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  const legacyTargetId = ADMIN_LEGACY_HASH_ROUTES[raw] === undefined ? null : raw.slice(1);
+  const recognizedPath = canonicalAdminRoutePath(raw);
+  const path = recognizedPath ?? ADMIN_DEFAULT_ROUTE;
+  const definition = ADMIN_ROUTE_DEFINITIONS[path];
+  return Object.freeze({
+    ...definition,
+    hash: `#/${definition.path}`,
+    recognized: recognizedPath !== undefined,
+    legacyTargetId,
+  });
+}
+
+function setAdminNavigationOpen(open) {
+  const sidebar = globalThis.document.getElementById('admin-sidebar');
+  const toggle = globalThis.document.getElementById('admin-nav-toggle');
+  const compact = globalThis.matchMedia?.('(max-width: 1180px)').matches === true;
+  const expanded = compact && open;
+  sidebar?.classList.toggle('is-open', expanded);
+  sidebar?.toggleAttribute('inert', compact && !expanded);
+  if (sidebar !== null) {
+    if (compact) sidebar.setAttribute('aria-hidden', String(!expanded));
+    else sidebar.removeAttribute('aria-hidden');
+  }
+  toggle?.setAttribute('aria-expanded', String(expanded));
+  toggle?.setAttribute('aria-label', expanded ? '关闭主导航' : '打开主导航');
+  globalThis.document.body.classList.toggle('admin-navigation-open', expanded);
+  if (
+    compact &&
+    !expanded &&
+    sidebar?.contains(globalThis.document.activeElement) === true &&
+    typeof toggle?.focus === 'function'
+  ) {
+    toggle.focus();
+  }
+}
+
+function updateAdminMemberSummary(memberLabel) {
+  const avatar = globalThis.document.getElementById('admin-member-avatar');
+  const label = globalThis.document.getElementById('admin-member-label');
+  const authenticated = typeof memberLabel === 'string' && memberLabel.length > 0;
+  if (avatar !== null) setText(avatar, authenticated ? memberLabel.slice(0, 1) : '员');
+  if (label !== null) setText(label, authenticated ? memberLabel : '尚未登录');
+}
+
+function reviewInboxItemFromPayload(value) {
+  if (!isRecord(value)) return undefined;
+  const itemId = stringValue(value.itemId);
+  const subjectKind = stringValue(value.subjectKind);
+  const subjectId = stringValue(value.subjectId);
+  const action = stringValue(value.action);
+  const requiredRole = stringValue(value.requiredRole);
+  const status = stringValue(value.status);
+  const createdAt = stringValue(value.createdAt);
+  const updatedAt = stringValue(value.updatedAt);
+  const actionMatchesSubject =
+    (subjectKind === 'child_profile' && action === 'confirm_child_profile') ||
+    (subjectKind === 'asq3_report' && action === 'review_asq3_report') ||
+    (subjectKind === 'health_exam' && action === 'review_health_exam') ||
+    (subjectKind === 'knowledge_source' &&
+      [
+        'publish_knowledge_source',
+        'resume_knowledge_publication',
+        'retry_knowledge_cleanup',
+        'repair_knowledge_index',
+      ].includes(action));
+  const roleMatchesAction =
+    (requiredRole === 'family_steward' && subjectKind !== 'knowledge_source') ||
+    (requiredRole === 'system_admin' && subjectKind === 'knowledge_source');
+  if (
+    !REVIEW_INBOX_ITEM_ID_PATTERN.test(itemId) ||
+    !REVIEW_INBOX_SUBJECT_ID_PATTERN.test(subjectId) ||
+    !Number.isSafeInteger(value.subjectVersion) ||
+    value.subjectVersion < 1 ||
+    value.subjectVersion > 2_147_483_647 ||
+    !REVIEW_INBOX_SUBJECT_KINDS.has(subjectKind) ||
+    !REVIEW_INBOX_ACTIONS.has(action) ||
+    !actionMatchesSubject ||
+    !REVIEW_INBOX_REQUIRED_ROLES.has(requiredRole) ||
+    !roleMatchesAction ||
+    status !== 'open' ||
+    typeof value.read !== 'boolean' ||
+    typeof value.canAct !== 'boolean' ||
+    createdAt.length > 64 ||
+    updatedAt.length > 64 ||
+    !Number.isFinite(Date.parse(createdAt)) ||
+    !Number.isFinite(Date.parse(updatedAt)) ||
+    Date.parse(updatedAt) < Date.parse(createdAt)
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    itemId,
+    subjectKind,
+    subjectId,
+    subjectVersion: value.subjectVersion,
+    action,
+    requiredRole,
+    status,
+    read: value.read,
+    canAct: value.canAct,
+    createdAt,
+    updatedAt,
+  });
+}
+
+function reviewInboxCollectionFromPayload(payload) {
+  if (
+    !isRecord(payload) ||
+    !Array.isArray(payload.items) ||
+    payload.items.length > REVIEW_INBOX_LIST_LIMIT ||
+    !Array.isArray(payload.incompleteSources) ||
+    payload.incompleteSources.length > REVIEW_INBOX_SUBJECT_KINDS.size
+  ) {
+    return undefined;
+  }
+  const items = payload.items.map(reviewInboxItemFromPayload);
+  if (items.some((item) => item === undefined)) return undefined;
+  const itemIds = new Set(items.map(({ itemId }) => itemId));
+  if (itemIds.size !== items.length) return undefined;
+  const incompleteSources = payload.incompleteSources.map((source) => stringValue(source));
+  if (
+    incompleteSources.some((source) => !REVIEW_INBOX_SUBJECT_KINDS.has(source)) ||
+    new Set(incompleteSources).size !== incompleteSources.length
+  ) {
+    return undefined;
+  }
+  const nextCursor = payload.nextCursor;
+  if (
+    nextCursor !== undefined &&
+    (typeof nextCursor !== 'string' || nextCursor.length < 1 || nextCursor.length > 512)
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    items: Object.freeze(items),
+    incompleteSources: Object.freeze(incompleteSources),
+    nextCursor: typeof nextCursor === 'string' ? nextCursor : null,
+  });
+}
+
+function reviewInboxIncompleteSourcesAfterPage(current, incoming, append) {
+  if (!append) return incoming;
+  return Object.freeze(
+    [...REVIEW_INBOX_SUBJECT_KINDS].filter(
+      (source) => current.includes(source) || incoming.includes(source),
+    ),
+  );
+}
+
+function reviewInboxSubjectLabel(subjectKind) {
+  if (subjectKind === 'child_profile') return '宝宝基础资料';
+  if (subjectKind === 'asq3_report') return 'ASQ-3 报告';
+  if (subjectKind === 'health_exam') return '健康体检';
+  return '知识资料';
+}
+
+function reviewInboxActionLabel(action) {
+  if (action === 'confirm_child_profile') return '确认基础资料';
+  if (action === 'review_asq3_report') return '审核 ASQ-3';
+  if (action === 'review_health_exam') return '审核体检';
+  if (action === 'publish_knowledge_source') return '审核发布';
+  if (action === 'resume_knowledge_publication') return '恢复发布';
+  if (action === 'retry_knowledge_cleanup') return '重试外部清理';
+  return '修复知识索引';
+}
+
+function reviewInboxActionDetail(action, requiredRole, canAct) {
+  let detail = '检查并处理这项审核事项';
+  if (action === 'confirm_child_profile') detail = '核对并确认宝宝基础资料草稿';
+  else if (action === 'review_asq3_report') detail = '核对结构化结果并确认 ASQ-3 报告';
+  else if (action === 'review_health_exam') detail = '核对结构化结果并确认体检报告';
+  else if (action === 'publish_knowledge_source') detail = '审核知识资料并决定是否发布';
+  else if (action === 'resume_knowledge_publication') detail = '检查中断状态并恢复同一次发布';
+  else if (action === 'retry_knowledge_cleanup') detail = '检查外部状态并重试清理';
+  else if (action === 'repair_knowledge_index') detail = '检查远端状态并修复知识索引';
+  if (canAct) return `${detail}；当前账号可以处理`;
+  return `${detail}；需要${requiredRole === 'system_admin' ? '系统管理员' : '家庭资料管理员'}处理`;
+}
+
+function reviewInboxRoute(item) {
+  if (item.action === 'confirm_child_profile' || item.subjectKind === 'child_profile') {
+    return 'child/basic';
+  }
+  if (item.action === 'review_asq3_report' || item.subjectKind === 'asq3_report') {
+    return 'child/asq';
+  }
+  if (item.action === 'review_health_exam' || item.subjectKind === 'health_exam') {
+    return 'child/health';
+  }
+  return 'knowledge';
+}
+
+function reviewInboxTimestamp(value) {
+  return new Date(value).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function reviewInboxItemElement(item) {
+  const article = createElement(
+    'article',
+    `admin-pending__item admin-review-inbox__item${item.read ? ' is-read' : ' is-unread'}`,
+  );
+  article.dataset.reviewInboxItemId = item.itemId;
+  const copy = createElement('div', 'admin-review-inbox__copy');
+  const heading = createElement('div', 'admin-review-inbox__item-heading');
+  heading.append(
+    createElement('strong', undefined, reviewInboxActionLabel(item.action)),
+    createElement(
+      'span',
+      `admin-review-inbox__read-state${item.read ? '' : ' is-unread'}`,
+      item.read ? '已读' : '未读',
+    ),
+  );
+  copy.append(heading);
+  copy.append(
+    createElement(
+      'small',
+      undefined,
+      reviewInboxActionDetail(item.action, item.requiredRole, item.canAct),
+    ),
+  );
+  const meta = createElement('span', 'admin-review-inbox__meta');
+  const updatedTime = createElement('time', undefined, reviewInboxTimestamp(item.updatedAt));
+  updatedTime.dateTime = item.updatedAt;
+  meta.append(
+    createElement('span', undefined, reviewInboxSubjectLabel(item.subjectKind)),
+    createElement('span', undefined, reviewInboxActionLabel(item.action)),
+    updatedTime,
+  );
+  copy.append(meta);
+
+  const actions = createElement('div', 'admin-review-inbox__actions');
+  if (!item.read) {
+    const readButton = createElement('button', 'text-button', '标记已读');
+    readButton.type = 'button';
+    readButton.disabled =
+      clientState.reviewInboxAbortController !== undefined ||
+      clientState.reviewInboxReadAbortControllers.has(item.itemId);
+    readButton.setAttribute('aria-label', `将“${reviewInboxActionLabel(item.action)}”标记为已读`);
+    readButton.addEventListener('click', () => void markReviewInboxItemRead(item.itemId));
+    actions.append(readButton);
+  }
+  const route = reviewInboxRoute(item);
+  const link = createElement('a', 'secondary-button', item.canAct ? '去处理' : '查看');
+  link.href = `#/${route}`;
+  link.dataset.adminRoute = route;
+  link.dataset.reviewInboxRefresh = 'true';
+  actions.append(link);
+  article.append(copy, actions);
+  return article;
+}
+
+function renderAdminPendingSummary() {
+  const state = clientState.reviewInboxLoadState;
+  const loading = state === 'loading';
+  const loadingMore = clientState.reviewInboxLoadingMore;
+  const markingRead = clientState.reviewInboxReadAbortControllers.size > 0;
+  elements.adminReviewInbox.setAttribute(
+    'aria-busy',
+    String(loading || loadingMore || markingRead),
+  );
+  elements.adminPendingRefresh.disabled =
+    !clientState.authenticated || loading || loadingMore || markingRead;
+  setText(elements.adminPendingRefresh, loading ? '正在刷新…' : '刷新');
+
+  if (!clientState.authenticated) {
+    setText(elements.adminPendingCount, '尚未读取');
+    setText(elements.adminPendingStatus, '登录后读取需要关注的审核事项。');
+    elements.adminPendingList.replaceChildren(
+      createElement('p', undefined, '这里会显示服务端生成的资料审核、发布恢复和外部清理事项。'),
+    );
+    return;
+  }
+  if (state === 'idle' || loading) {
+    setText(elements.adminPendingCount, loading ? '读取中' : '尚未读取');
+    setText(
+      elements.adminPendingStatus,
+      loading ? '正在读取服务端审核收件箱，请稍候。' : '尚未读取审核收件箱。',
+    );
+    elements.adminPendingList.replaceChildren(
+      createElement('p', 'admin-pending__empty is-loading', '正在读取审核事项…'),
+    );
+    return;
+  }
+  if (state === 'error') {
+    setText(elements.adminPendingCount, '读取失败');
+    setText(
+      elements.adminPendingStatus,
+      '审核收件箱读取失败；当前数量未知，不能把失败结果视为 0。',
+    );
+    elements.adminPendingList.replaceChildren(
+      createElement('p', 'admin-pending__empty is-error', '暂时无法读取审核事项，请刷新重试。'),
+    );
+    return;
+  }
+
+  const items = clientState.reviewInboxItems;
+  const incompleteSources = clientState.reviewInboxIncompleteSources;
+  const incomplete = incompleteSources.length > 0;
+  const hasMore = clientState.reviewInboxNextCursor !== null;
+  const unreadCount = items.filter(({ read }) => !read).length;
+  setText(
+    elements.adminPendingCount,
+    incomplete
+      ? items.length > 0
+        ? `已列 ${items.length} 项`
+        : '状态未完整'
+      : hasMore
+        ? `已加载 ${items.length} 项`
+        : `${items.length} 项`,
+  );
+  setText(
+    elements.adminPendingStatus,
+    incomplete
+      ? `部分来源未完整：${incompleteSources.map(reviewInboxSubjectLabel).join('、')}。当前列表不是完整最新状态，缺失来源不按 0 计算；标记已读不代表事项已处理。`
+      : items.length === 0
+        ? '服务端审核收件箱已读取，当前没有待处理事项。'
+        : hasMore
+          ? `服务端审核收件箱已读取，当前已加载 ${items.length} 项，其中 ${unreadCount} 项未读，后面还有更多事项；标记已读不代表事项已处理。`
+          : `服务端审核收件箱已读取，共 ${items.length} 项，其中 ${unreadCount} 项未读；标记已读不代表事项已处理。`,
+  );
+
+  const content = [];
+  if (incomplete) {
+    content.push(
+      createElement(
+        'p',
+        'admin-pending__empty is-warning',
+        '部分资料来源本次未完成核对；请保留现有事项并稍后刷新。',
+      ),
+    );
+  }
+  content.push(...items.map(reviewInboxItemElement));
+  if (hasMore) {
+    const loadMore = createElement(
+      'button',
+      'secondary-button admin-review-inbox__load-more',
+      loadingMore ? '正在加载…' : '加载更多',
+    );
+    loadMore.type = 'button';
+    loadMore.disabled = loadingMore || markingRead;
+    loadMore.addEventListener('click', () => void loadReviewInbox(false, true));
+    content.push(loadMore);
+  }
+  if (content.length === 0) {
+    content.push(createElement('p', 'admin-pending__empty', '当前没有待处理审核事项。'));
+  }
+  elements.adminPendingList.replaceChildren(...content);
+}
+
+function cancelReviewInboxRouteOperation(render = true) {
+  const controller = clientState.reviewInboxAbortController;
+  const readControllers = [...clientState.reviewInboxReadAbortControllers.values()];
+  clientState.reviewInboxAbortController = undefined;
+  clientState.reviewInboxLoadingMore = false;
+  clientState.reviewInboxReadAbortControllers.clear();
+  clientState.reviewInboxRequestGeneration += 1;
+  if (clientState.reviewInboxLoadState === 'loading') clientState.reviewInboxLoadState = 'idle';
+  controller?.abort();
+  for (const readController of readControllers) readController.abort();
+  if (render) renderAdminPendingSummary();
+}
+
+function clearReviewInbox() {
+  cancelReviewInboxRouteOperation(false);
+  clientState.reviewInboxIncompleteSources = Object.freeze([]);
+  clientState.reviewInboxItems = Object.freeze([]);
+  clientState.reviewInboxLoadState = 'idle';
+  clientState.reviewInboxNextCursor = null;
+  renderAdminPendingSummary();
+}
+
+async function loadReviewInbox(force = false, append = false) {
+  const cursor = append ? clientState.reviewInboxNextCursor : null;
+  if (
+    !clientState.authenticated ||
+    clientState.adminRoutePath !== 'overview' ||
+    clientState.reviewInboxAbortController !== undefined ||
+    clientState.reviewInboxReadAbortControllers.size > 0 ||
+    (append && (clientState.reviewInboxLoadState !== 'ready' || cursor === null)) ||
+    (!append && !force && ['loading', 'ready'].includes(clientState.reviewInboxLoadState))
+  ) {
+    return;
+  }
+  cancelReviewInboxRouteOperation();
+  const controller = new globalThis.AbortController();
+  const generation = ++clientState.reviewInboxRequestGeneration;
+  const sessionGeneration = clientState.sessionGeneration;
+  clientState.reviewInboxAbortController = controller;
+  if (append) clientState.reviewInboxLoadingMore = true;
+  else clientState.reviewInboxLoadState = 'loading';
+  renderAdminPendingSummary();
+  try {
+    const query = `limit=${REVIEW_INBOX_LIST_LIMIT}${
+      cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`
+    }`;
+    const payload = await requestJson(`/pilot/v1/review-inbox?${query}`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    const collection = reviewInboxCollectionFromPayload(payload);
+    if (collection === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '审核收件箱响应缺少必要字段。');
+    }
+    if (
+      !clientState.authenticated ||
+      clientState.adminRoutePath !== 'overview' ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.reviewInboxRequestGeneration ||
+      clientState.reviewInboxAbortController !== controller
+    ) {
+      return;
+    }
+    if (append) {
+      const existingIds = new Set(clientState.reviewInboxItems.map(({ itemId }) => itemId));
+      if (collection.items.some(({ itemId }) => existingIds.has(itemId))) {
+        throw new AlphaRequestError(500, 'invalid_response', '审核收件箱分页响应重复。');
+      }
+      clientState.reviewInboxItems = Object.freeze([
+        ...clientState.reviewInboxItems,
+        ...collection.items,
+      ]);
+    } else {
+      clientState.reviewInboxItems = collection.items;
+    }
+    clientState.reviewInboxIncompleteSources = reviewInboxIncompleteSourcesAfterPage(
+      clientState.reviewInboxIncompleteSources,
+      collection.incompleteSources,
+      append,
+    );
+    clientState.reviewInboxNextCursor = collection.nextCursor;
+    clientState.reviewInboxLoadState = 'ready';
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      clientState.adminRoutePath !== 'overview' ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.reviewInboxRequestGeneration ||
+      clientState.reviewInboxAbortController !== controller
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      return;
+    }
+    if (append) {
+      showToast(`${normalized.publicMessage} 已加载的审核事项仍保留，可重试加载更多。`, true);
+    } else {
+      clientState.reviewInboxLoadState = 'error';
+      showToast(`${normalized.publicMessage} 审核事项数量仍未知。`, true);
+    }
+  } finally {
+    if (
+      generation === clientState.reviewInboxRequestGeneration &&
+      clientState.reviewInboxAbortController === controller
+    ) {
+      clientState.reviewInboxAbortController = undefined;
+      clientState.reviewInboxLoadingMore = false;
+      renderAdminPendingSummary();
+    }
+  }
+}
+
+async function markReviewInboxItemRead(itemId) {
+  const item = clientState.reviewInboxItems.find((candidate) => candidate.itemId === itemId);
+  if (
+    !clientState.authenticated ||
+    clientState.adminRoutePath !== 'overview' ||
+    clientState.reviewInboxAbortController !== undefined ||
+    item === undefined ||
+    item.read ||
+    clientState.reviewInboxReadAbortControllers.has(itemId)
+  ) {
+    return;
+  }
+  const controller = new globalThis.AbortController();
+  const generation = clientState.reviewInboxRequestGeneration;
+  const sessionGeneration = clientState.sessionGeneration;
+  const csrfToken = clientState.csrfToken;
+  clientState.reviewInboxReadAbortControllers.set(itemId, controller);
+  renderAdminPendingSummary();
+  try {
+    const payload = await requestJson(`/pilot/v1/review-inbox/${encodeURIComponent(itemId)}/read`, {
+      method: 'POST',
+      headers: postHeaders(csrfToken),
+      body: JSON.stringify({}),
+      signal: controller.signal,
+    });
+    if (!isRecord(payload) || stringValue(payload.status) !== 'ok') {
+      throw new AlphaRequestError(500, 'invalid_response', '标记已读响应无效。');
+    }
+    if (
+      !clientState.authenticated ||
+      clientState.adminRoutePath !== 'overview' ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      clientState.csrfToken !== csrfToken ||
+      generation !== clientState.reviewInboxRequestGeneration ||
+      clientState.reviewInboxReadAbortControllers.get(itemId) !== controller
+    ) {
+      return;
+    }
+    clientState.reviewInboxItems = Object.freeze(
+      clientState.reviewInboxItems.map((candidate) =>
+        candidate.itemId === itemId ? Object.freeze({ ...candidate, read: true }) : candidate,
+      ),
+    );
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.reviewInboxRequestGeneration ||
+      clientState.reviewInboxReadAbortControllers.get(itemId) !== controller
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      return;
+    }
+    showToast(
+      normalized.status === 404
+        ? '这项审核事项已更新或不存在，请刷新收件箱。'
+        : `${normalized.publicMessage} 该事项仍保持未读。`,
+      true,
+    );
+  } finally {
+    if (clientState.reviewInboxReadAbortControllers.get(itemId) === controller) {
+      clientState.reviewInboxReadAbortControllers.delete(itemId);
+      renderAdminPendingSummary();
+    }
+  }
+}
+
+function revealAdminRouteTarget(targetId, focusTarget = false) {
+  if (typeof targetId !== 'string' || targetId.length === 0) return;
+  globalThis.requestAnimationFrame(() => {
+    const target = globalThis.document.getElementById(targetId);
+    if (target === null || target.hidden) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (focusTarget && typeof target.focus === 'function') target.focus({ preventScroll: true });
+  });
+}
+
+function loadAdminRouteData(route, options = {}) {
+  if (!clientState.authenticated) return;
+  const refreshInboxSource = options.reviewInboxRefresh === true;
+  if (route.module === 'overview') {
+    // This function is called on route entry (or an explicit force-load), so
+    // returning to the workbench must reconcile sources again even when the
+    // prior page was already rendered successfully.
+    void loadReviewInbox(true);
+    return;
+  }
+  if (route.module === 'assistant') {
+    if (clientState.providerLoadState !== 'ready') void loadProviderSettings();
+    if (clientState.conversationLoadState !== 'ready') void loadConversations();
+    return;
+  }
+  if (route.module === 'child-profile') {
+    if (refreshInboxSource && route.tab === 'basic') {
+      void loadChildProfile(true);
+    } else if (
+      clientState.childProfileLoadState !== 'ready' &&
+      !clientState.childProfileConflict &&
+      !childProfileHasUnsavedBaseInput()
+    ) {
+      void loadChildProfile();
+    }
+    if (route.tab === 'journal' && clientState.childGrowthJournalLoadState === 'idle') {
+      void loadChildGrowthJournals();
+    }
+    if (route.tab === 'asq') {
+      if (refreshInboxSource) void loadAsqReports(true);
+      else if (clientState.asqLoadState !== 'ready') void loadAsqReports();
+      if (clientState.asqOcrStatusState !== 'ready') void loadAsqOcrStatus();
+    }
+    if (route.tab === 'health') {
+      if (refreshInboxSource) void loadHealthExamReports(true);
+      else if (clientState.healthExamLoadState !== 'ready') void loadHealthExamReports();
+      if (clientState.healthExamStatusState !== 'ready') void loadHealthExamStatus();
+    }
+    return;
+  }
+  if (route.module === 'resources') {
+    void loadResourceLibrary();
+    return;
+  }
+  if (route.module === 'knowledge') {
+    if (clientState.knowledgeLoadState !== 'ready') void loadKnowledgeSettings();
+    if (refreshInboxSource) void loadKnowledgeSources(true);
+    else if (clientState.knowledgeSourceLoadState !== 'ready') void loadKnowledgeSources();
+    return;
+  }
+  if (route.module === 'lab') {
+    if (clientState.runtimeDependencyLoadState !== 'ready') void loadRuntimeDependencyStatus();
+    if (clientState.knowledgeLoadState !== 'ready') void loadKnowledgeSettings();
+    return;
+  }
+  if (route.module === 'settings') {
+    if (clientState.providerLoadState !== 'ready') void loadProviderSettings();
+    if (clientState.knowledgeLoadState !== 'ready') void loadKnowledgeSettings();
+  }
+}
+
+function cancelKnowledgeSourceRouteOperation() {
+  const controller = clientState.knowledgeSourceAbortController;
+  if (controller === undefined && !clientState.knowledgeSourceBusy) return;
+  clientState.knowledgeSourceAbortController = undefined;
+  clientState.knowledgeSourceRequestGeneration += 1;
+  clientState.knowledgeSourceBusy = false;
+  clientState.knowledgeSourceLoadState = 'idle';
+  elements.knowledgeSources.setAttribute('aria-busy', 'false');
+  setText(elements.knowledgeSourceRecognizeButton, '识别并预填资料信息');
+  setText(elements.knowledgeSourceCreateButton, '保存为待审核草稿');
+  controller?.abort();
+  updateKnowledgeSourceAvailability();
+  renderAdminPendingSummary();
+}
+
+function applyAdminRoute(route, options = {}) {
+  const resolved =
+    typeof route === 'string'
+      ? parseAdminRoute(route.startsWith('#') ? route : `#/${route}`)
+      : route;
+  if (resolved === undefined || ADMIN_ROUTE_DEFINITIONS[resolved.path] === undefined) return false;
+  const previousRoutePath = clientState.adminRoutePath;
+  const routeChanged = previousRoutePath !== resolved.path;
+  if (routeChanged && previousRoutePath === 'overview' && resolved.module !== 'overview') {
+    cancelReviewInboxRouteOperation();
+  }
+  if (routeChanged && previousRoutePath === 'child/asq') clearReportCorrectionReview('asq');
+  if (routeChanged && previousRoutePath === 'child/health') clearReportCorrectionReview('health');
+  if (
+    routeChanged &&
+    ADMIN_ROUTE_DEFINITIONS[previousRoutePath]?.module === 'knowledge' &&
+    resolved.module !== 'knowledge'
+  ) {
+    cancelKnowledgeSourceRouteOperation();
+  }
+  clientState.adminRoutePath = resolved.path;
+
+  if (resolved.module === 'child-profile') {
+    selectChildProfileTab(resolved.tab, options.focusTab === true, false, false);
+  } else if (resolved.module === 'resources') {
+    selectChildProfileTab('resources', false, false, false);
+    selectResourceLibraryTab(resolved.tab, options.focusTab === true, false, false);
+  } else if (resolved.module === 'knowledge') {
+    selectRecordWorkspaceView('knowledge', 'library');
+  }
+
+  for (const moduleElement of globalThis.document.querySelectorAll('[data-admin-module]')) {
+    const visible = adminRouteTokens(moduleElement.dataset.adminModule).includes(resolved.module);
+    moduleElement.hidden = !visible;
+    moduleElement.setAttribute('aria-hidden', String(!visible));
+  }
+  for (const scopedElement of globalThis.document.querySelectorAll('[data-admin-scope]')) {
+    scopedElement.hidden = !adminRouteTokens(scopedElement.dataset.adminScope).includes(
+      resolved.module,
+    );
+  }
+  for (const navigationElement of globalThis.document.querySelectorAll(
+    '.admin-navigation a[href^="#/"]',
+  )) {
+    const rawRoute =
+      navigationElement.dataset.adminRoute ?? navigationElement.getAttribute('href') ?? '';
+    const navigationPath = canonicalAdminRoutePath(rawRoute);
+    const navigationDefinition =
+      navigationPath === undefined ? undefined : ADMIN_ROUTE_DEFINITIONS[navigationPath];
+    const normalizedRawRoute = rawRoute.replace(/^#?\//u, '').replace(/\/+$/u, '');
+    const topLevelNavigation =
+      navigationElement.classList.contains('admin-navigation__item') ||
+      !normalizedRawRoute.includes('/');
+    const active =
+      navigationDefinition !== undefined &&
+      (topLevelNavigation
+        ? navigationDefinition.module === resolved.module
+        : navigationDefinition.path === resolved.path);
+    navigationElement.classList.toggle('is-active', active);
+    if (active) navigationElement.setAttribute('aria-current', 'page');
+    else navigationElement.removeAttribute('aria-current');
+  }
+
+  globalThis.document.documentElement.dataset.adminActiveRoute = resolved.path;
+  globalThis.document.documentElement.dataset.adminActiveModule = resolved.module;
+  const pageTitle = globalThis.document.getElementById('admin-page-title');
+  if (pageTitle !== null) setText(pageTitle, resolved.title);
+  const breadcrumb = globalThis.document.getElementById('admin-breadcrumb');
+  if (breadcrumb !== null) setText(breadcrumb, `育儿助手 / ${resolved.title}`);
+  globalThis.document.title = `${resolved.title} · 育儿助手管理后台`;
+  setAdminNavigationOpen(false);
+  if (routeChanged && options.targetId === undefined && typeof globalThis.scrollTo === 'function') {
+    globalThis.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }
+  if (routeChanged || options.forceLoad === true) loadAdminRouteData(resolved, options);
+  if (options.targetId !== undefined) {
+    revealAdminRouteTarget(options.targetId, options.focusTarget === true);
+  }
+  return true;
+}
+
+function writeAdminRouteHistory(route, replace) {
+  const currentState = globalThis.history.state;
+  const nextState =
+    currentState !== null && typeof currentState === 'object'
+      ? { ...currentState, adminRoute: route.path }
+      : { adminRoute: route.path };
+  const nextUrl = `${globalThis.location.pathname}${globalThis.location.search}${route.hash}`;
+  if (replace) globalThis.history.replaceState(nextState, '', nextUrl);
+  else globalThis.history.pushState(nextState, '', nextUrl);
+}
+
+function navigateAdminRoute(value, options = {}) {
+  const route = parseAdminRoute(
+    typeof value === 'string' && value.startsWith('#') ? value : `#/${String(value ?? '')}`,
+  );
+  if (!route.recognized) return false;
+  if (globalThis.location.hash !== route.hash) {
+    writeAdminRouteHistory(route, options.replace === true);
+  }
+  return applyAdminRoute(route, options);
+}
+
+function restoreAdminRouteFromLocation() {
+  const route = parseAdminRoute();
+  const shouldReplace = globalThis.location.hash !== route.hash;
+  if (shouldReplace) writeAdminRouteHistory(route, true);
+  return applyAdminRoute(route, {
+    targetId: route.legacyTargetId ?? undefined,
+    focusTarget: route.legacyTargetId !== null,
+  });
+}
+
+function handleAdminNavigationClick(event) {
+  if (
+    event.defaultPrevented ||
+    event.button > 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey
+  ) {
+    return;
+  }
+  const origin = event.target?.closest?.('[data-admin-route], a[href^="#"]');
+  if (origin === undefined || origin === null) return;
+  const declaredRoute = origin.dataset.adminRoute;
+  const href = origin.getAttribute('href');
+  const routeValue = declaredRoute ?? href;
+  const canonicalPath = canonicalAdminRoutePath(routeValue ?? '');
+  if (canonicalPath === undefined) return;
+  event.preventDefault();
+  const legacyTargetId =
+    href !== null && ADMIN_LEGACY_HASH_ROUTES[href] !== undefined ? href.slice(1) : undefined;
+  navigateAdminRoute(canonicalPath, {
+    targetId: legacyTargetId,
+    focusTarget: legacyTargetId !== undefined,
+    reviewInboxRefresh: origin.dataset.reviewInboxRefresh === 'true',
+  });
+}
+
+function initializeAdminRouter() {
+  if ('scrollRestoration' in globalThis.history) {
+    globalThis.history.scrollRestoration = 'manual';
+  }
+  globalThis.document.addEventListener('click', handleAdminNavigationClick);
+  globalThis.document.getElementById('admin-nav-toggle')?.addEventListener('click', () => {
+    const expanded = globalThis.document
+      .getElementById('admin-nav-toggle')
+      ?.getAttribute('aria-expanded');
+    setAdminNavigationOpen(expanded !== 'true');
+  });
+  globalThis.addEventListener('popstate', restoreAdminRouteFromLocation);
+  globalThis.addEventListener('hashchange', restoreAdminRouteFromLocation);
+  globalThis.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') setAdminNavigationOpen(false);
+  });
+  globalThis
+    .matchMedia?.('(max-width: 1180px)')
+    .addEventListener?.('change', () => setAdminNavigationOpen(false));
+  restoreAdminRouteFromLocation();
+}
+
+function selectChildProfileTab(
+  tabName,
+  focusTab = false,
+  loadSelected = true,
+  synchronizeRoute = true,
+) {
+  const selectedTab = ['basic', 'journal', 'asq', 'health', 'resources'].includes(tabName)
+    ? tabName
+    : 'basic';
+  if (synchronizeRoute) {
+    const path =
+      selectedTab === 'resources'
+        ? `resources/${clientState.resourceLibraryActiveTab}`
+        : `child/${selectedTab}`;
+    navigateAdminRoute(path, { focusTab, forceLoad: loadSelected });
+    return;
+  }
   for (const [tab, selected] of [
     [elements.childProfileTabBasic, selectedTab === 'basic'],
+    [elements.childProfileTabJournal, selectedTab === 'journal'],
     [elements.childProfileTabAsq, selectedTab === 'asq'],
     [elements.childProfileTabHealth, selectedTab === 'health'],
   ]) {
@@ -2120,17 +4680,189 @@ function selectChildProfileTab(tabName, focusTab = false) {
     tab.classList.toggle('is-active', selected);
   }
   elements.childProfilePanelBasic.hidden = selectedTab !== 'basic';
+  elements.childProfilePanelJournal.hidden = selectedTab !== 'journal';
   elements.asqPanel.hidden = selectedTab !== 'asq';
   elements.healthExamPanel.hidden = selectedTab !== 'health';
-  if (focusTab) {
+  elements.resourceLibraryPanel.hidden = selectedTab !== 'resources';
+  if (selectedTab === 'resources' && clientState.authenticated && loadSelected) {
+    void loadResourceLibrary();
+  }
+  if (selectedTab === 'basic') selectChildProfileWorkspaceView('basic', 'query');
+  if (selectedTab === 'journal') selectChildProfileWorkspaceView('journal', 'query');
+  if (selectedTab === 'asq') selectRecordWorkspaceView('asq', 'library');
+  if (selectedTab === 'health') selectRecordWorkspaceView('health', 'library');
+  updateDocumentIntakeVisibility();
+  if (focusTab && selectedTab !== 'resources') {
     const target =
       selectedTab === 'asq'
         ? elements.childProfileTabAsq
         : selectedTab === 'health'
           ? elements.childProfileTabHealth
-          : elements.childProfileTabBasic;
+          : selectedTab === 'journal'
+            ? elements.childProfileTabJournal
+            : elements.childProfileTabBasic;
     target.focus();
   }
+}
+
+function selectResourceLibraryTab(
+  tabName,
+  focusTab = false,
+  loadSelected = true,
+  synchronizeRoute = true,
+) {
+  const selected = tabName === 'books' ? 'books' : 'toys';
+  if (synchronizeRoute) {
+    navigateAdminRoute(`resources/${selected}`, { focusTab, forceLoad: loadSelected });
+    return;
+  }
+  clientState.resourceLibraryActiveTab = selected;
+  for (const [tab, active] of [
+    [elements.resourceLibraryTabToys, selected === 'toys'],
+    [elements.resourceLibraryTabBooks, selected === 'books'],
+  ]) {
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    tab.classList.toggle('is-active', active);
+  }
+  elements.resourceLibraryPanelToys.hidden = selected !== 'toys';
+  elements.resourceLibraryPanelBooks.hidden = selected !== 'books';
+  selectResourceLibraryView(selected === 'books' ? 'book' : 'toy', 'library');
+  if (clientState.authenticated && !elements.resourceLibraryPanel.hidden && loadSelected) {
+    void loadResourceLibrary();
+  }
+  if (focusTab) {
+    (selected === 'books'
+      ? elements.resourceLibraryTabBooks
+      : elements.resourceLibraryTabToys
+    ).focus();
+  }
+}
+
+function resourceLibraryViewElements(kind) {
+  return kind === 'book'
+    ? Object.freeze({
+        stateKey: 'bookResourceView',
+        libraryTab: elements.bookLibraryViewTab,
+        importTab: elements.bookImportViewTab,
+        libraryView: elements.bookLibraryView,
+        importView: elements.bookImportView,
+        parent: elements.resourceLibraryPanelBooks,
+      })
+    : Object.freeze({
+        stateKey: 'toyResourceView',
+        libraryTab: elements.toyLibraryViewTab,
+        importTab: elements.toyImportViewTab,
+        libraryView: elements.toyLibraryView,
+        importView: elements.toyImportView,
+        parent: elements.resourceLibraryPanelToys,
+      });
+}
+
+function recordWorkspaceElements(kind) {
+  if (kind === 'health') {
+    return Object.freeze({
+      stateKey: 'healthRecordView',
+      libraryTab: elements.healthLibraryViewTab,
+      importTab: elements.healthImportViewTab,
+      libraryViews: Object.freeze([elements.healthReportLibrary, elements.healthTrendView]),
+      importViews: Object.freeze([elements.healthImportNote, elements.healthExamForm]),
+    });
+  }
+  if (kind === 'knowledge') {
+    return Object.freeze({
+      stateKey: 'knowledgeSourceView',
+      libraryTab: elements.knowledgeLibraryViewTab,
+      importTab: elements.knowledgeImportViewTab,
+      libraryViews: Object.freeze([elements.knowledgeSourceList]),
+      importViews: Object.freeze([elements.knowledgeSourceForm]),
+    });
+  }
+  return Object.freeze({
+    stateKey: 'asqRecordView',
+    libraryTab: elements.asqLibraryViewTab,
+    importTab: elements.asqImportViewTab,
+    libraryViews: Object.freeze([elements.asqReportLibrary, elements.asqTrendView]),
+    importViews: Object.freeze([elements.asqImportNote, elements.asqReportForm]),
+  });
+}
+
+function updateDocumentIntakeVisibility() {
+  const route = clientState.adminRoutePath;
+  const visible =
+    (route === 'child/asq' && clientState.asqRecordView === 'import') ||
+    (route === 'child/health' && clientState.healthRecordView === 'import');
+  elements.documentIntake.hidden = !visible;
+}
+
+function selectRecordWorkspaceView(kind, viewName, focusTab = false) {
+  const selected = viewName === 'import' ? 'import' : 'library';
+  const workspace = recordWorkspaceElements(kind);
+  clientState[workspace.stateKey] = selected;
+  for (const [tab, active] of [
+    [workspace.libraryTab, selected === 'library'],
+    [workspace.importTab, selected === 'import'],
+  ]) {
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    tab.classList.toggle('is-active', active);
+  }
+  for (const view of workspace.libraryViews) view.hidden = selected !== 'library';
+  for (const view of workspace.importViews) view.hidden = selected !== 'import';
+  updateDocumentIntakeVisibility();
+  if (focusTab) (selected === 'import' ? workspace.importTab : workspace.libraryTab).focus();
+}
+
+function handleRecordWorkspaceKeydown(event, kind) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const workspace = recordWorkspaceElements(kind);
+  const selected =
+    event.key === 'ArrowRight' || event.key === 'End'
+      ? 'import'
+      : event.key === 'ArrowLeft' || event.key === 'Home'
+        ? 'library'
+        : event.currentTarget === workspace.libraryTab
+          ? 'import'
+          : 'library';
+  selectRecordWorkspaceView(kind, selected, true);
+}
+
+function selectResourceLibraryView(kind, viewName, focusTab = false) {
+  const normalizedKind = kind === 'book' ? 'book' : 'toy';
+  const selected = viewName === 'import' ? 'import' : 'library';
+  const controls = resourceLibraryViewElements(normalizedKind);
+  clientState[controls.stateKey] = selected;
+  controls.parent.dataset.resourceActiveView = selected;
+  for (const [tab, view, active] of [
+    [controls.libraryTab, controls.libraryView, selected === 'library'],
+    [controls.importTab, controls.importView, selected === 'import'],
+  ]) {
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    tab.classList.toggle('is-active', active);
+    view.hidden = !active;
+  }
+  if (focusTab) {
+    (selected === 'import' ? controls.importTab : controls.libraryTab).focus();
+  }
+}
+
+function handleResourceLibraryViewKeydown(event, kind) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const selected = event.key === 'ArrowRight' || event.key === 'End' ? 'import' : 'library';
+  selectResourceLibraryView(kind, selected, true);
+}
+
+function handleResourceLibraryTabKeydown(event) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const books =
+    event.key === 'End' ||
+    (event.key === 'ArrowRight' && event.currentTarget === elements.resourceLibraryTabToys) ||
+    (event.key === 'ArrowLeft' && event.currentTarget === elements.resourceLibraryTabToys);
+  selectResourceLibraryTab(books ? 'books' : 'toys', true);
 }
 
 function documentIntakeResultFromPayload(value) {
@@ -2502,6 +5234,7 @@ function openDocumentIntakeTarget() {
     applied += 1;
   }
   selectChildProfileTab(documentType === 'asq3_report' ? 'asq' : 'health');
+  selectRecordWorkspaceView(documentType === 'asq3_report' ? 'asq' : 'health', 'import');
   const targetForm =
     documentType === 'asq3_report' ? elements.asqReportForm : elements.healthExamForm;
   targetForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2569,13 +5302,15 @@ function handleChildProfileTabKeydown(event) {
     selectChildProfileTab('health', true);
     return;
   }
-  const tabs = ['basic', 'asq', 'health'];
+  const tabs = ['basic', 'journal', 'asq', 'health'];
   const current =
-    event.currentTarget === elements.childProfileTabAsq
+    event.currentTarget === elements.childProfileTabJournal
       ? 1
-      : event.currentTarget === elements.childProfileTabHealth
+      : event.currentTarget === elements.childProfileTabAsq
         ? 2
-        : 0;
+        : event.currentTarget === elements.childProfileTabHealth
+          ? 3
+          : 0;
   const direction = event.key === 'ArrowLeft' ? -1 : 1;
   selectChildProfileTab(tabs[(current + direction + tabs.length) % tabs.length], true);
 }
@@ -2753,12 +5488,12 @@ function healthExamPreviewFromPayload(value) {
 }
 
 function updateHealthExamControlAvailability() {
-  const editable =
+  const ready =
     clientState.authenticated &&
     clientState.healthExamLoadState === 'ready' &&
-    clientState.healthExamCanEdit &&
     !clientState.healthExamBusy &&
     !clientState.busy;
+  const editable = ready && clientState.healthExamCanEdit;
   elements.healthExamSourceFile.disabled = !editable;
   elements.healthExamParserSelect.disabled =
     !editable || clientState.healthExamStatusState !== 'ready';
@@ -2766,10 +5501,12 @@ function updateHealthExamControlAvailability() {
   elements.healthExamReviewedAgainstSource.disabled = !editable;
   elements.healthExamSaveButton.disabled = !editable;
   elements.healthExamResetButton.disabled = !editable;
+  elements.healthExamCorrectionParentButton.disabled = !ready;
   elements.healthExamReloadButton.disabled =
     !clientState.authenticated ||
     clientState.healthExamBusy ||
-    clientState.healthExamEditingReport !== null;
+    clientState.healthExamEditingReport !== null ||
+    clientState.healthExamCorrectingReport !== null;
   const file = clientState.healthExamSourceFile ?? elements.healthExamSourceFile.files?.[0];
   elements.healthExamAnalyzeButton.disabled =
     !editable ||
@@ -2781,10 +5518,23 @@ function updateHealthExamControlAvailability() {
     '[data-health-exam-action]',
   )) {
     const action = button.dataset.healthExamAction;
+    const formActive =
+      clientState.healthExamEditingReport !== null ||
+      clientState.healthExamCorrectingReport !== null;
     button.disabled =
-      !editable ||
+      !ready ||
+      (formActive &&
+        ['edit', 'correct', 'confirm', 'discard', 'deactivate', 'delete'].includes(action)) ||
+      (action === 'edit' && !clientState.healthExamCanEdit) ||
+      (action === 'correct' && !clientState.healthExamCanEdit) ||
+      (action === 'discard' && !clientState.healthExamCanEdit) ||
       (action === 'confirm' && !clientState.healthExamCanConfirm) ||
-      (action === 'deactivate' && !clientState.healthExamCanDeactivate);
+      (action === 'confirm' &&
+        button.dataset.correctionReviewRequired === 'true' &&
+        button.dataset.correctionReviewCurrent !== 'true') ||
+      (action === 'deactivate' && !clientState.healthExamCanDeactivate) ||
+      (action === 'delete' &&
+        (!clientState.healthExamCanDelete || button.dataset.canPermanentlyDelete !== 'true'));
   }
 }
 
@@ -2840,6 +5590,7 @@ function abortHealthExamRequest() {
 
 function clearHealthExamTransientBrowserState() {
   abortHealthExamRequest();
+  clientState.healthExamSaveAbortController?.abort();
   revokeHealthExamPreview();
   clientState.healthExamSourceFile = undefined;
   clientState.healthExamRetainedSourceFile = undefined;
@@ -2847,11 +5598,17 @@ function clearHealthExamTransientBrowserState() {
 
 function clearHealthExam() {
   abortHealthExamRequest();
+  const saveController = clientState.healthExamSaveAbortController;
+  clientState.healthExamSaveAbortController = undefined;
+  saveController?.abort();
+  clearReportCorrectionReview('health');
   revokeHealthExamPreview();
   clientState.healthExamBusy = false;
   clientState.healthExamCanConfirm = false;
   clientState.healthExamCanDeactivate = false;
+  clientState.healthExamCanDelete = false;
   clientState.healthExamCanEdit = false;
+  clientState.healthExamCorrectingReport = null;
   clientState.healthExamEditingReport = null;
   clientState.healthExamLoadState = 'idle';
   clientState.healthExamSourceFile = undefined;
@@ -2873,8 +5630,11 @@ function clearHealthExam() {
   setText(elements.healthExamReportCount, '尚未载入');
   setText(elements.healthExamFormTitle, '新增体检报告草稿');
   setText(elements.healthExamFormVersion, 'child-health-exam/v1');
+  elements.healthExamCorrectionParentButton.hidden = true;
   elements.healthExamReviewedAgainstSource.checked = false;
   clearHealthExamSuggestions();
+  selectRecordWorkspaceView('health', 'library');
+  renderAdminPendingSummary();
   renderHealthExamUnavailable('尚未读取体检报告', '登录后会显示草稿、已确认记录和测量轨迹。');
   updateHealthExamControlAvailability();
 }
@@ -2946,8 +5706,16 @@ function updateHealthExamSelectedFile() {
   elements.healthExamReviewedAgainstSource.checked = false;
   if (file === undefined) {
     revokeHealthExamPreview();
-    setText(elements.healthExamSelectedFile, '尚未选择体检报告');
-    setText(elements.healthExamFormStatus, '请选择不超过 8 MiB 的 PDF、JPG 或 PNG。');
+    if (clientState.healthExamCorrectingReport !== null) {
+      setText(
+        elements.healthExamSelectedFile,
+        `默认沿用第 ${clientState.healthExamCorrectingReport.revisionNumber} 版原件：${clientState.healthExamCorrectingReport.source.fileName}；可选择新文件替换。`,
+      );
+      setText(elements.healthExamFormStatus, '沿用原件时无需重新上传；请核对修正字段。');
+    } else {
+      setText(elements.healthExamSelectedFile, '尚未选择体检报告');
+      setText(elements.healthExamFormStatus, '请选择不超过 8 MiB 的 PDF、JPG 或 PNG。');
+    }
   } else if (!validAsqSourceFile(file)) {
     revokeHealthExamPreview();
     setText(elements.healthExamSelectedFile, `无法使用：${file.name}`);
@@ -3150,9 +5918,11 @@ async function handleHealthExamAnalyze() {
 }
 
 function resetHealthExamForm(statusText) {
+  clearReportCorrectionReview('health');
   revokeHealthExamPreview();
   clientState.healthExamSourceFile = undefined;
   clientState.healthExamRetainedSourceFile = undefined;
+  clientState.healthExamCorrectingReport = null;
   clientState.healthExamEditingReport = null;
   clientState.healthExamRetry = undefined;
   elements.healthExamSourceFile.value = '';
@@ -3168,6 +5938,7 @@ function resetHealthExamForm(statusText) {
 function handleHealthExamReset() {
   abortHealthExamRequest();
   resetHealthExamForm('当前输入已清空；已保存的报告不受影响。');
+  selectRecordWorkspaceView('health', 'library', true);
 }
 
 function healthExamDataFromPayload(value) {
@@ -3208,11 +5979,169 @@ function finiteNumberInRange(value, minimum, maximum) {
   );
 }
 
+function reportLineageFromPayload(value, allowedChangedFields) {
+  const lineageRootId = stringValue(value.lineageRootId);
+  const correctedFromId = value.correctedFromId ?? null;
+  if (
+    !ASQ_REPORT_ID_PATTERN.test(lineageRootId) ||
+    (correctedFromId !== null &&
+      (typeof correctedFromId !== 'string' || !ASQ_REPORT_ID_PATTERN.test(correctedFromId))) ||
+    !Number.isSafeInteger(value.revisionNumber) ||
+    value.revisionNumber < 1 ||
+    value.revisionNumber > 2_147_483_647 ||
+    typeof value.isCurrent !== 'boolean' ||
+    typeof value.canPermanentlyDelete !== 'boolean'
+  ) {
+    return undefined;
+  }
+  const correctionDiff = value.correctionDiff ?? null;
+  if (correctedFromId === null) {
+    if (value.revisionNumber !== 1 || correctionDiff !== null) return undefined;
+  } else {
+    if (
+      value.revisionNumber < 2 ||
+      correctedFromId === stringValue(value.id ?? value.reportId) ||
+      !isRecord(correctionDiff) ||
+      !Array.isArray(correctionDiff.changedFields) ||
+      correctionDiff.changedFields.length > allowedChangedFields.size ||
+      typeof correctionDiff.sourceChanged !== 'boolean'
+    ) {
+      return undefined;
+    }
+    const changedFields = correctionDiff.changedFields;
+    if (
+      changedFields.some(
+        (field) => typeof field !== 'string' || !allowedChangedFields.has(field),
+      ) ||
+      new Set(changedFields).size !== changedFields.length ||
+      (changedFields.length === 0 && !correctionDiff.sourceChanged)
+    ) {
+      return undefined;
+    }
+  }
+  return Object.freeze({
+    lineageRootId,
+    correctedFromId,
+    revisionNumber: value.revisionNumber,
+    isCurrent: value.isCurrent,
+    canPermanentlyDelete: value.canPermanentlyDelete,
+    correctionDiff:
+      correctionDiff === null
+        ? null
+        : Object.freeze({
+            changedFields: Object.freeze([...correctionDiff.changedFields]),
+            sourceChanged: correctionDiff.sourceChanged,
+          }),
+  });
+}
+
+function validReportLineageCollection(reports) {
+  const byId = new Map(reports.map((report) => [report.id, report]));
+  const currentRoots = new Set();
+  const activeChildCounts = new Map();
+  const lineageRevisions = new Set();
+  for (const report of reports) {
+    const revisionKey = `${report.lineageRootId}:${report.revisionNumber}`;
+    if (lineageRevisions.has(revisionKey)) return false;
+    lineageRevisions.add(revisionKey);
+    if (report.isCurrent) {
+      if (currentRoots.has(report.lineageRootId)) return false;
+      currentRoots.add(report.lineageRootId);
+    }
+    if (report.correctedFromId === null) continue;
+    const parent = byId.get(report.correctedFromId);
+    if (
+      parent === undefined ||
+      parent.lineageRootId !== report.lineageRootId ||
+      parent.revisionNumber >= report.revisionNumber
+    ) {
+      return false;
+    }
+    const isDiscardedAttempt = report.status === 'superseded' && report.confirmedAt === null;
+    if (!isDiscardedAttempt) {
+      const activeChildCount = (activeChildCounts.get(parent.id) ?? 0) + 1;
+      if (activeChildCount > 1) return false;
+      activeChildCounts.set(parent.id, activeChildCount);
+    }
+  }
+  return true;
+}
+
+function reportCorrectionParent(kind, report) {
+  if (report.correctedFromId === null) return undefined;
+  const reports = kind === 'asq' ? clientState.asqReports : clientState.healthExamReports;
+  return reports.find(({ id }) => id === report.correctedFromId);
+}
+
+function isDiscardedReportCorrection(report) {
+  return (
+    report.correctedFromId !== null && report.status === 'superseded' && report.confirmedAt === null
+  );
+}
+
+function reportPermanentDeletionUnavailableReason(kind, report) {
+  const canDelete = kind === 'asq' ? clientState.asqCanDelete : clientState.healthExamCanDelete;
+  if (!canDelete) return '当前账号没有永久删除权限。';
+  if (report.canPermanentlyDelete) return undefined;
+  const reports = kind === 'asq' ? clientState.asqReports : clientState.healthExamReports;
+  const children = reports.filter(({ correctedFromId }) => correctedFromId === report.id);
+  if (report.status === 'draft' && report.correctedFromId !== null) {
+    return '这是待确认的修正版草稿；请先放弃草稿，再决定是否永久删除这次修正尝试。';
+  }
+  if (children.some(({ status }) => status === 'draft')) {
+    return '该记录存在待确认的修正版草稿；请先确认或放弃草稿。';
+  }
+  if (
+    (report.correctedFromId !== null && report.confirmedAt !== null) ||
+    children.some(({ confirmedAt }) => confirmedAt !== null)
+  ) {
+    return '该记录属于已确认修正链；本阶段不支持单独永久删除其中一个版本。';
+  }
+  if (children.some(isDiscardedReportCorrection)) {
+    return '该记录仍关联已放弃的修正版；请先永久删除可删除的修正尝试。';
+  }
+  return '该记录仍有修正关系，本阶段不能单独永久删除。';
+}
+
+function correctionEditorParent(kind) {
+  if (kind === 'asq') {
+    return (
+      clientState.asqCorrectingReport ??
+      (clientState.asqEditingReport === null
+        ? undefined
+        : reportCorrectionParent('asq', clientState.asqEditingReport))
+    );
+  }
+  return (
+    clientState.healthExamCorrectingReport ??
+    (clientState.healthExamEditingReport === null
+      ? undefined
+      : reportCorrectionParent('health', clientState.healthExamEditingReport))
+  );
+}
+
+function focusCorrectionEditorParent(kind) {
+  const parent = correctionEditorParent(kind);
+  if (parent === undefined) return;
+  const reports = kind === 'asq' ? clientState.asqReports : clientState.healthExamReports;
+  const index = reports.findIndex(({ id }) => id === parent.id);
+  if (index < 0) return;
+  selectRecordWorkspaceView(kind, 'library', true);
+  const container = kind === 'asq' ? elements.asqReportList : elements.healthExamReportList;
+  const entry = container.querySelectorAll('.asq-report-entry')[index];
+  if (entry === undefined) return;
+  entry.open = true;
+  const summary = entry.querySelector('summary');
+  if (summary !== null) summary.focus();
+  entry.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
 function healthExamFromPayload(value) {
   if (!isRecord(value)) return undefined;
   const id = stringValue(value.id);
   const source = asqSourceFromPayload(value.source);
   const exam = healthExamDataFromPayload(value.exam);
+  const lineage = reportLineageFromPayload(value, HEALTH_EXAM_CORRECTION_FIELD_NAMES);
   const confirmedAt = value.confirmedAt ?? null;
   const retiredAt = value.retiredAt ?? null;
   if (
@@ -3224,6 +6153,9 @@ function healthExamFromPayload(value) {
     !asqReportStatuses.has(value.status) ||
     source === undefined ||
     exam === undefined ||
+    lineage === undefined ||
+    (lineage.revisionNumber === 1 && lineage.lineageRootId !== id) ||
+    (lineage.isCurrent && value.status !== 'confirmed') ||
     !validProfileTimestamp(value.createdAt) ||
     !validProfileTimestamp(value.updatedAt) ||
     (confirmedAt !== null && !validProfileTimestamp(confirmedAt)) ||
@@ -3244,6 +6176,7 @@ function healthExamFromPayload(value) {
     updatedAt: value.updatedAt,
     confirmedAt,
     retiredAt,
+    ...lineage,
   });
 }
 
@@ -3253,6 +6186,7 @@ function healthExamCollectionFromPayload(value) {
     typeof value.canEdit !== 'boolean' ||
     typeof value.canConfirm !== 'boolean' ||
     typeof value.canDeactivate !== 'boolean' ||
+    typeof value.canDelete !== 'boolean' ||
     !Array.isArray(value.reports) ||
     value.reports.length > ASQ_REPORT_LIST_LIMIT
   ) {
@@ -3266,6 +6200,7 @@ function healthExamCollectionFromPayload(value) {
     identifiers.add(report.id);
     reports.push(report);
   }
+  if (!validReportLineageCollection(reports)) return undefined;
   reports.sort((left, right) => {
     const date = right.exam.examDate.localeCompare(left.exam.examDate);
     return date === 0 ? right.updatedAt.localeCompare(left.updatedAt) : date;
@@ -3274,6 +6209,7 @@ function healthExamCollectionFromPayload(value) {
     canEdit: value.canEdit,
     canConfirm: value.canConfirm,
     canDeactivate: value.canDeactivate,
+    canDelete: value.canDelete,
     reports: Object.freeze(reports),
   });
 }
@@ -3289,15 +6225,148 @@ function renderHealthExamUnavailable(title, description) {
   }
 }
 
+function nestedReportValue(value, path) {
+  return path.split('.').reduce((current, key) => current?.[key], value);
+}
+
+function correctionValueText(kind, path, value) {
+  if (value === null || value === '') return '未记录';
+  if (kind === 'asq' && path.endsWith('.result')) {
+    return asqResultPresentations[value]?.label ?? String(value);
+  }
+  if (kind === 'health' && path.startsWith('measurements.')) {
+    if (path === 'measurements.weightKg') return `${value} kg`;
+    if (path === 'measurements.teethCount') return `${value} 颗`;
+    return `${value} cm`;
+  }
+  return String(value);
+}
+
+function createReportCorrectionDiff(report, reports, kind) {
+  if (report.correctedFromId === null || report.correctionDiff === null) return undefined;
+  const parent = reports.find(({ id }) => id === report.correctedFromId);
+  if (parent === undefined) return undefined;
+  const labels = kind === 'asq' ? asqCorrectionFieldPresentations : healthExamFieldPresentations;
+  const currentData = kind === 'asq' ? report.report : report.exam;
+  const parentData = kind === 'asq' ? parent.report : parent.exam;
+  const container = createElement('section', 'report-correction-diff');
+  container.append(
+    createElement(
+      'strong',
+      'report-correction-diff__title',
+      `第 ${report.revisionNumber} 版相对第 ${parent.revisionNumber} 版的差异`,
+    ),
+  );
+  const list = createElement('ul', 'report-correction-diff__list');
+  for (const path of report.correctionDiff.changedFields) {
+    const before = correctionValueText(kind, path, nestedReportValue(parentData, path));
+    const after = correctionValueText(kind, path, nestedReportValue(currentData, path));
+    list.append(createElement('li', undefined, `${labels[path]}：${before} → ${after}`));
+  }
+  if (report.correctionDiff.sourceChanged) {
+    list.append(
+      createElement(
+        'li',
+        undefined,
+        `报告原件：${parent.source.fileName} → ${report.source.fileName}`,
+      ),
+    );
+  }
+  container.append(list);
+  return container;
+}
+
+function reportCorrectionReviewKey(report) {
+  if (report.correctedFromId === null || report.correctionDiff === null) return null;
+  return JSON.stringify([
+    report.id,
+    report.version,
+    report.correctedFromId,
+    report.revisionNumber,
+    report.correctionDiff.changedFields,
+    report.correctionDiff.sourceChanged,
+  ]);
+}
+
+function reportCorrectionReviewMatches(kind, report) {
+  const key = reportCorrectionReviewKey(report);
+  return (
+    key !== null &&
+    (kind === 'asq'
+      ? clientState.asqReviewedCorrection === key
+      : clientState.healthExamReviewedCorrection === key)
+  );
+}
+
+function clearReportCorrectionReview(kind) {
+  if (kind === 'asq') clientState.asqReviewedCorrection = null;
+  else clientState.healthExamReviewedCorrection = null;
+  const container = kind === 'asq' ? elements.asqReportList : elements.healthExamReportList;
+  for (const checkbox of container.querySelectorAll('.report-correction-review input')) {
+    checkbox.checked = false;
+  }
+  for (const button of container.querySelectorAll('[data-correction-review-required="true"]')) {
+    button.dataset.correctionReviewCurrent = 'false';
+    button.disabled = true;
+  }
+}
+
+function createReportCorrectionReviewControl(kind, report, confirmButton) {
+  const key = reportCorrectionReviewKey(report);
+  if (key === null || report.status !== 'draft') return undefined;
+  const parent = reportCorrectionParent(kind, report);
+  if (parent === undefined) return undefined;
+  const canConfirm = kind === 'asq' ? clientState.asqCanConfirm : clientState.healthExamCanConfirm;
+  const reviewed = reportCorrectionReviewMatches(kind, report);
+  const checkbox = createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.checked = reviewed;
+  checkbox.disabled = !canConfirm;
+  confirmButton.dataset.correctionReviewRequired = 'true';
+  confirmButton.dataset.correctionReviewCurrent = String(reviewed);
+  confirmButton.disabled = !canConfirm || !reviewed;
+  checkbox.addEventListener('change', () => {
+    if (kind === 'asq') clientState.asqReviewedCorrection = checkbox.checked ? key : null;
+    else clientState.healthExamReviewedCorrection = checkbox.checked ? key : null;
+    confirmButton.dataset.correctionReviewCurrent = String(checkbox.checked);
+    if (kind === 'asq') updateAsqControlAvailability();
+    else updateHealthExamControlAvailability();
+  });
+  const label = createElement('label', 'report-correction-review');
+  label.append(
+    checkbox,
+    createElement(
+      'span',
+      undefined,
+      `我已逐项核对第 ${report.revisionNumber} 版相对第 ${parent.revisionNumber} 版的上述差异`,
+    ),
+  );
+  return label;
+}
+
 function healthExamStatusBadge(report) {
+  const statusClass =
+    report.status === 'draft'
+      ? 'is-monitoring'
+      : report.status === 'confirmed' && report.isCurrent
+        ? 'is-on-schedule'
+        : 'is-retired';
   return createElement(
     'span',
-    `asq-result-badge ${report.status === 'draft' ? 'is-monitoring' : report.status === 'confirmed' ? 'is-on-schedule' : 'is-retired'}`,
+    `asq-result-badge ${statusClass}`,
     report.status === 'draft'
-      ? '待妻子确认'
+      ? report.correctedFromId === null
+        ? '待妻子确认'
+        : '修正版草稿'
       : report.status === 'confirmed'
-        ? '已确认'
-        : '历史记录',
+        ? report.isCurrent
+          ? `当前有效 · 第 ${report.revisionNumber} 版`
+          : `修正前版本 · 第 ${report.revisionNumber} 版`
+        : report.confirmedAt === null
+          ? report.correctedFromId === null
+            ? '已放弃草稿'
+            : `已放弃修正版 · 第 ${report.revisionNumber} 版`
+          : `已停用历史 · 第 ${report.revisionNumber} 版`,
   );
 }
 
@@ -3345,12 +6414,19 @@ function renderHealthExamReports() {
       measurements.append(row);
     }
     detail.append(measurements);
+    const correctionDiff = createReportCorrectionDiff(
+      report,
+      clientState.healthExamReports,
+      'health',
+    );
+    if (correctionDiff !== undefined) detail.append(correctionDiff);
     if (report.exam.assessment.length > 0) {
       detail.append(
         createElement('p', 'asq-report-entry__notes', `检查结论：${report.exam.assessment}`),
       );
     }
     const actions = createElement('div', 'asq-report-entry__actions');
+    let correctionReviewControl;
     for (const [action, label, handler] of [
       ['preview', '预览原件', () => void previewHealthExamSource(report)],
       ['download', '下载原件', () => void downloadHealthExamSource(report)],
@@ -3371,16 +6447,49 @@ function renderHealthExamReports() {
         button.type = 'button';
         button.dataset.healthExamAction = action;
         button.addEventListener('click', handler);
+        if (action === 'confirm') {
+          correctionReviewControl = createReportCorrectionReviewControl('health', report, button);
+        }
         actions.append(button);
       }
-    } else if (report.status === 'confirmed') {
-      const button = createElement('button', 'danger-button', '停用记录');
-      button.type = 'button';
-      button.dataset.healthExamAction = 'deactivate';
-      button.addEventListener('click', () => void deactivateHealthExam(report));
-      actions.append(button);
+    } else if (report.status === 'confirmed' && report.isCurrent) {
+      const hasActiveCorrection = clientState.healthExamReports.some(
+        (candidate) =>
+          candidate.correctedFromId === report.id && !isDiscardedReportCorrection(candidate),
+      );
+      if (!hasActiveCorrection) {
+        const correctionButton = createElement('button', 'secondary-button', '创建修正版');
+        correctionButton.type = 'button';
+        correctionButton.dataset.healthExamAction = 'correct';
+        correctionButton.addEventListener('click', () => beginHealthExamCorrection(report));
+        actions.append(correctionButton);
+      }
+      const deactivateButton = createElement('button', 'danger-button', '停用记录');
+      deactivateButton.type = 'button';
+      deactivateButton.dataset.healthExamAction = 'deactivate';
+      deactivateButton.addEventListener('click', () => void deactivateHealthExam(report));
+      actions.append(deactivateButton);
     }
+    const deleteButton = createElement('button', 'danger-button', '永久删除');
+    deleteButton.type = 'button';
+    deleteButton.dataset.healthExamAction = 'delete';
+    deleteButton.dataset.canPermanentlyDelete = String(report.canPermanentlyDelete);
+    const deleteUnavailableReason = reportPermanentDeletionUnavailableReason('health', report);
+    deleteButton.setAttribute(
+      'aria-label',
+      `永久删除 ${report.exam.ageMonths} 月龄体检报告${
+        deleteUnavailableReason === undefined ? '' : `；当前不可用：${deleteUnavailableReason}`
+      }`,
+    );
+    deleteButton.disabled = !clientState.healthExamCanDelete || !report.canPermanentlyDelete;
+    if (deleteUnavailableReason !== undefined) deleteButton.title = deleteUnavailableReason;
+    deleteButton.addEventListener('click', () => void deleteHealthExam(report));
+    actions.append(deleteButton);
+    if (correctionReviewControl !== undefined) detail.append(correctionReviewControl);
     detail.append(actions);
+    if (deleteUnavailableReason !== undefined) {
+      detail.append(createElement('p', 'report-deletion-note', deleteUnavailableReason));
+    }
     details.append(summary, detail);
     fragment.append(details);
   }
@@ -3391,7 +6500,7 @@ function renderHealthExamReports() {
 
 function renderHealthExamTrend() {
   const reports = clientState.healthExamReports
-    .filter(({ status }) => status === 'confirmed')
+    .filter(({ status, isCurrent }) => status === 'confirmed' && isCurrent)
     .toSorted((left, right) => left.exam.examDate.localeCompare(right.exam.examDate));
   if (reports.length === 0) {
     const empty = createElement('div', 'child-profile-empty child-profile-empty--compact');
@@ -3446,14 +6555,17 @@ function renderHealthExamTrend() {
 }
 
 function applyHealthExamCollection(collection) {
+  clearReportCorrectionReview('health');
   clientState.healthExamCanEdit = collection.canEdit;
   clientState.healthExamCanConfirm = collection.canConfirm;
   clientState.healthExamCanDeactivate = collection.canDeactivate;
+  clientState.healthExamCanDelete = collection.canDelete;
   clientState.healthExamReports = collection.reports;
   clientState.healthExamLoadState = 'ready';
   setText(elements.healthExamAccessState, collection.canConfirm ? '妻子 · 可确认' : '可保存草稿');
   elements.healthExamAccessState.className = 'connection-state is-ready';
   renderHealthExamReports();
+  renderAdminPendingSummary();
 }
 
 async function loadHealthExamReports(announce = false) {
@@ -3461,6 +6573,7 @@ async function loadHealthExamReports(announce = false) {
   const generation = ++clientState.healthExamRequestGeneration;
   clientState.healthExamBusy = true;
   clientState.healthExamLoadState = 'loading';
+  renderAdminPendingSummary();
   elements.healthExamPanel.setAttribute('aria-busy', 'true');
   updateHealthExamControlAvailability();
   try {
@@ -3480,8 +6593,10 @@ async function loadHealthExamReports(announce = false) {
     if (normalized.status === 401) clearSession(true);
     else {
       clientState.healthExamLoadState = 'error';
+      clientState.healthExamCanDelete = false;
       setText(elements.healthExamFormStatus, `${normalized.publicMessage} 请重新载入体检报告。`);
       renderHealthExamUnavailable('无法读取体检报告', normalized.publicMessage);
+      renderAdminPendingSummary();
     }
   } finally {
     if (generation === clientState.healthExamRequestGeneration) {
@@ -3495,7 +6610,9 @@ async function loadHealthExamReports(announce = false) {
 function healthExamFormValue() {
   const file = clientState.healthExamSourceFile;
   if (
-    (file === undefined && clientState.healthExamEditingReport === null) ||
+    (file === undefined &&
+      clientState.healthExamEditingReport === null &&
+      clientState.healthExamCorrectingReport === null) ||
     (file !== undefined && !validAsqSourceFile(file))
   ) {
     return Object.freeze({
@@ -3553,38 +6670,75 @@ async function handleHealthExamSave(event) {
     return;
   }
   const editing = clientState.healthExamEditingReport;
+  const correcting = clientState.healthExamCorrectingReport;
   const replacementFile = elements.healthExamSourceFile.files?.[0];
-  const uploadedFile = editing === null ? form.file : replacementFile;
-  const target = editing === null ? 'create' : `edit:${editing.id}:${editing.version}`;
-  const signature = JSON.stringify(form.exam);
-  const idempotencyKey =
-    clientState.healthExamRetry?.target === target &&
-    clientState.healthExamRetry?.signature === signature &&
-    clientState.healthExamRetry?.file === uploadedFile
-      ? clientState.healthExamRetry.idempotencyKey
-      : randomIdempotencyKey();
-  clientState.healthExamRetry = Object.freeze({
-    target,
-    signature,
-    file: uploadedFile,
-    idempotencyKey,
-  });
+  const uploadedFile = editing === null && correcting === null ? form.file : replacementFile;
+  const target =
+    editing !== null
+      ? `edit:${editing.id}:${editing.version}`
+      : correcting !== null
+        ? `correct:${correcting.id}:${correcting.version}`
+        : 'create';
   const generation = ++clientState.healthExamRequestGeneration;
+  const sessionGeneration = clientState.sessionGeneration;
+  const csrfToken = clientState.csrfToken;
+  const controller = new globalThis.AbortController();
+  let saveTimedOut = false;
+  const timeout = globalThis.setTimeout(() => {
+    if (clientState.healthExamSaveAbortController !== controller) return;
+    saveTimedOut = true;
+    controller.abort();
+  }, STRUCTURED_REPORT_SAVE_TIMEOUT_MS);
+  clientState.healthExamSaveAbortController?.abort();
+  clientState.healthExamSaveAbortController = controller;
   clientState.healthExamBusy = true;
-  elements.healthExamPanel.setAttribute('aria-busy', 'true');
-  updateHealthExamControlAvailability();
   let dataBase64 = '';
+  let savedCorrectionDraft;
   try {
-    if (uploadedFile !== undefined) dataBase64 = await asqFileToBase64(uploadedFile);
+    elements.healthExamPanel.setAttribute('aria-busy', 'true');
+    updateHealthExamControlAvailability();
+    const signature = JSON.stringify(form.exam);
+    const retry = clientState.healthExamRetry;
+    const idempotencyKey =
+      retry !== undefined &&
+      retry.target === target &&
+      retry.signature === signature &&
+      retry.file === uploadedFile
+        ? retry.idempotencyKey
+        : randomIdempotencyKey();
+    clientState.healthExamRetry = Object.freeze({
+      target,
+      signature,
+      file: uploadedFile,
+      idempotencyKey,
+    });
+    if (uploadedFile !== undefined) {
+      dataBase64 = await asqFileToBase64(uploadedFile, controller.signal);
+    }
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      csrfToken !== clientState.csrfToken ||
+      clientState.healthExamSaveAbortController !== controller
+    ) {
+      return;
+    }
     const payload = await requestJson(
-      editing === null
-        ? '/pilot/v1/health-exams'
-        : `/pilot/v1/health-exams/${encodeURIComponent(editing.id)}/draft`,
+      editing !== null
+        ? `/pilot/v1/health-exams/${encodeURIComponent(editing.id)}/draft`
+        : correcting !== null
+          ? `/pilot/v1/health-exams/${encodeURIComponent(correcting.id)}/corrections`
+          : '/pilot/v1/health-exams',
       {
         method: editing === null ? 'POST' : 'PATCH',
-        headers: postHeaders(clientState.csrfToken, idempotencyKey),
+        headers: postHeaders(csrfToken, idempotencyKey),
         body: JSON.stringify({
-          ...(editing === null ? {} : { expectedVersion: editing.version }),
+          ...(editing !== null
+            ? { expectedVersion: editing.version }
+            : correcting !== null
+              ? { expectedVersion: correcting.version }
+              : {}),
           ...(uploadedFile === undefined
             ? {}
             : {
@@ -3597,48 +6751,135 @@ async function handleHealthExamSave(event) {
           exam: form.exam,
           reviewedAgainstSource: true,
         }),
+        timeoutMs: STRUCTURED_REPORT_SAVE_TIMEOUT_MS,
+        signal: controller.signal,
       },
     );
-    if (!clientState.authenticated || generation !== clientState.healthExamRequestGeneration)
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      csrfToken !== clientState.csrfToken ||
+      clientState.healthExamSaveAbortController !== controller
+    ) {
       return;
+    }
     const collection = healthExamCollectionFromPayload(payload);
     if (collection === undefined)
       throw new AlphaRequestError(500, 'invalid_response', '保存响应中的体检报告无效。');
+    savedCorrectionDraft =
+      correcting === null
+        ? undefined
+        : collection.reports.find(
+            (report) => report.correctedFromId === correcting.id && report.status === 'draft',
+          );
     applyHealthExamCollection(collection);
-    resetHealthExamForm('体检报告草稿已加密保存；需要妻子确认后才会用于后续问答。');
-    showToast('体检报告草稿已保存。');
+    resetHealthExamForm(
+      correcting === null
+        ? '体检报告草稿已加密保存；需要妻子确认后才会用于后续问答。'
+        : '修正版草稿已保存；请在资料库核对差异，再由妻子确认切换。',
+    );
+    selectRecordWorkspaceView('health', 'library');
+    showToast(correcting === null ? '体检报告草稿已保存。' : '体检报告修正版草稿已保存。');
   } catch (error) {
+    if (
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      csrfToken !== clientState.csrfToken ||
+      clientState.healthExamSaveAbortController !== controller
+    ) {
+      return;
+    }
+    if (saveTimedOut) {
+      const message = '保存超时，输入和原件仍保留，可重试。';
+      setText(elements.healthExamFormStatus, message);
+      showToast(message, true);
+      return;
+    }
     const normalized = normalizeError(error);
     if (normalized.status === 401) clearSession(true);
     else
       setText(elements.healthExamFormStatus, `${normalized.publicMessage} 当前输入和原件仍保留。`);
     showToast(normalized.publicMessage, true);
   } finally {
+    globalThis.clearTimeout(timeout);
     dataBase64 = '';
-    if (generation === clientState.healthExamRequestGeneration) {
+    if (clientState.healthExamSaveAbortController === controller) {
+      clientState.healthExamSaveAbortController = undefined;
       clientState.healthExamBusy = false;
       elements.healthExamPanel.setAttribute('aria-busy', 'false');
       updateHealthExamControlAvailability();
     }
   }
+  if (
+    savedCorrectionDraft !== undefined &&
+    clientState.authenticated &&
+    generation === clientState.healthExamRequestGeneration &&
+    sessionGeneration === clientState.sessionGeneration &&
+    csrfToken === clientState.csrfToken
+  ) {
+    void editHealthExam(savedCorrectionDraft, true);
+  }
 }
 
 async function mutateHealthExam(report, action) {
   if (!clientState.authenticated || clientState.healthExamBusy) return;
+  const correctionParent =
+    action === 'confirm' && report.correctedFromId !== null
+      ? reportCorrectionParent('health', report)
+      : undefined;
+  if (action === 'confirm' && report.correctedFromId !== null && correctionParent === undefined) {
+    showToast('修正版对应的历史版本不完整，请刷新后重试。', true);
+    return;
+  }
+  if (
+    action === 'confirm' &&
+    report.correctedFromId !== null &&
+    !reportCorrectionReviewMatches('health', report)
+  ) {
+    showToast('请先逐项核对并勾选当前修正版差异。', true);
+    return;
+  }
+  if (
+    action === 'confirm' &&
+    report.correctedFromId !== null &&
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm(
+      `确认已核对第 ${report.revisionNumber} 版与第 ${correctionParent.revisionNumber} 版的差异，并将修正版设为当前有效记录吗？\n\n原版本会作为可追溯历史保留。`,
+    )
+  ) {
+    return;
+  }
   const path =
     action === 'discard'
       ? `/pilot/v1/health-exams/${encodeURIComponent(report.id)}/draft`
-      : `/pilot/v1/health-exams/${encodeURIComponent(report.id)}/${action}`;
+      : action === 'delete'
+        ? `/pilot/v1/health-exams/${encodeURIComponent(report.id)}`
+        : `/pilot/v1/health-exams/${encodeURIComponent(report.id)}/${action}`;
   const generation = ++clientState.healthExamRequestGeneration;
+  const sessionGeneration = clientState.sessionGeneration;
+  const csrfToken = clientState.csrfToken;
   clientState.healthExamBusy = true;
   updateHealthExamControlAvailability();
+  let reloadAfterConflict = false;
   try {
     const payload = await requestJson(path, {
-      method: action === 'discard' ? 'DELETE' : 'POST',
-      headers: postHeaders(clientState.csrfToken, randomIdempotencyKey()),
-      body: JSON.stringify({ expectedVersion: report.version }),
+      method: action === 'discard' || action === 'delete' ? 'DELETE' : 'POST',
+      headers: postHeaders(csrfToken, randomIdempotencyKey()),
+      body: JSON.stringify({
+        expectedVersion: report.version,
+        ...(action === 'confirm' && report.correctedFromId !== null
+          ? { reviewedCorrectionDiff: true }
+          : {}),
+        ...(action === 'delete' ? { confirmPermanentDeletion: true } : {}),
+      }),
     });
-    if (!clientState.authenticated || generation !== clientState.healthExamRequestGeneration)
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      csrfToken !== clientState.csrfToken
+    )
       return;
     const collection = healthExamCollectionFromPayload(payload);
     if (collection === undefined)
@@ -3649,11 +6890,32 @@ async function mutateHealthExam(report, action) {
         ? '体检报告已确认；最新记录可用于后续问答。'
         : action === 'discard'
           ? '体检报告草稿已放弃。'
-          : '体检报告已停用。',
+          : action === 'deactivate'
+            ? '体检报告已停用。'
+            : '体检报告和原件已永久删除。',
     );
+    if (action === 'delete') {
+      const deletedEditedReport = clientState.healthExamEditingReport?.id === report.id;
+      if (deletedEditedReport) {
+        resetHealthExamForm('体检报告和原件已永久删除；编辑状态已清空。');
+      } else {
+        revokeHealthExamPreview();
+      }
+    }
   } catch (error) {
+    if (
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      csrfToken !== clientState.csrfToken
+    ) {
+      return;
+    }
     const normalized = normalizeError(error);
     if (normalized.status === 401) clearSession(true);
+    else if (normalized.status === 409) {
+      reloadAfterConflict = true;
+      clearReportCorrectionReview('health');
+    }
     showToast(normalized.publicMessage, true);
   } finally {
     if (generation === clientState.healthExamRequestGeneration) {
@@ -3661,12 +6923,19 @@ async function mutateHealthExam(report, action) {
       updateHealthExamControlAvailability();
     }
   }
+  if (
+    reloadAfterConflict &&
+    clientState.authenticated &&
+    sessionGeneration === clientState.sessionGeneration
+  ) {
+    void loadHealthExamReports();
+  }
 }
 
-async function fetchHealthExamSourceFile(report) {
+async function fetchHealthExamSourceFile(report, signal) {
   const response = await globalThis.fetch(
     `/pilot/v1/health-exams/${encodeURIComponent(report.id)}/source`,
-    { method: 'GET', credentials: 'same-origin', cache: 'no-store' },
+    { method: 'GET', credentials: 'same-origin', cache: 'no-store', signal },
   );
   if (!response.ok)
     throw new AlphaRequestError(
@@ -3679,25 +6948,82 @@ async function fetchHealthExamSourceFile(report) {
     .split(';', 1)[0]
     .trim()
     .toLowerCase();
-  if (blob.size !== report.source.sizeBytes || responseMimeType !== report.source.mimeType)
+  if (
+    blob.size !== report.source.sizeBytes ||
+    blob.size < 1 ||
+    blob.size > ASQ_SOURCE_MAX_BYTES ||
+    responseMimeType !== report.source.mimeType
+  )
     throw new AlphaRequestError(500, 'invalid_response', '读取的体检报告原件无效。');
   return new globalThis.File([blob], report.source.fileName, { type: report.source.mimeType });
 }
 
 async function previewHealthExamSource(report) {
+  if (!clientState.authenticated || clientState.healthExamBusy) return;
+  abortHealthExamRequest();
+  const generation = ++clientState.healthExamRequestGeneration;
+  const sessionGeneration = clientState.sessionGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.healthExamAbortController = controller;
+  const timeout = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  clientState.healthExamBusy = true;
+  elements.healthExamPanel.setAttribute('aria-busy', 'true');
+  updateHealthExamControlAvailability();
   try {
-    const file = await fetchHealthExamSourceFile(report);
+    const file = await fetchHealthExamSourceFile(report, controller.signal);
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration
+    ) {
+      return;
+    }
     showHealthExamPreview(file);
+    selectRecordWorkspaceView('health', 'import');
     elements.healthExamSourcePreview.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (error) {
-    showToast(normalizeError(error).publicMessage, true);
+    if (
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    else showToast(normalized.publicMessage, true);
+  } finally {
+    globalThis.clearTimeout(timeout);
+    if (generation === clientState.healthExamRequestGeneration) {
+      clientState.healthExamAbortController = undefined;
+      clientState.healthExamBusy = false;
+      elements.healthExamPanel.setAttribute('aria-busy', 'false');
+      updateHealthExamControlAvailability();
+    }
   }
 }
 
 async function downloadHealthExamSource(report) {
+  if (!clientState.authenticated || clientState.healthExamBusy) return;
+  abortHealthExamRequest();
+  const generation = ++clientState.healthExamRequestGeneration;
+  const sessionGeneration = clientState.sessionGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.healthExamAbortController = controller;
+  const timeout = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  clientState.healthExamBusy = true;
+  elements.healthExamPanel.setAttribute('aria-busy', 'true');
+  updateHealthExamControlAvailability();
+  let objectUrl;
   try {
-    const file = await fetchHealthExamSourceFile(report);
-    const objectUrl = globalThis.URL.createObjectURL(file);
+    const file = await fetchHealthExamSourceFile(report, controller.signal);
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration
+    ) {
+      return;
+    }
+    objectUrl = globalThis.URL.createObjectURL(file);
     const anchor = createElement('a');
     anchor.href = objectUrl;
     anchor.download = file.name;
@@ -3705,20 +7031,67 @@ async function downloadHealthExamSource(report) {
     documentRef.body.append(anchor);
     anchor.click();
     anchor.remove();
-    globalThis.URL.revokeObjectURL(objectUrl);
   } catch (error) {
-    showToast(normalizeError(error).publicMessage, true);
+    if (
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    else showToast(normalized.publicMessage, true);
+  } finally {
+    globalThis.clearTimeout(timeout);
+    if (objectUrl !== undefined) globalThis.URL.revokeObjectURL(objectUrl);
+    if (generation === clientState.healthExamRequestGeneration) {
+      clientState.healthExamAbortController = undefined;
+      clientState.healthExamBusy = false;
+      elements.healthExamPanel.setAttribute('aria-busy', 'false');
+      updateHealthExamControlAvailability();
+    }
   }
 }
 
-async function editHealthExam(report) {
-  if (report.status !== 'draft' || !clientState.healthExamCanEdit) return;
+async function editHealthExam(report, afterCorrectionSave = false) {
+  if (
+    !clientState.authenticated ||
+    clientState.healthExamBusy ||
+    report.status !== 'draft' ||
+    !clientState.healthExamCanEdit
+  ) {
+    return;
+  }
+  abortHealthExamRequest();
+  const generation = ++clientState.healthExamRequestGeneration;
+  const sessionGeneration = clientState.sessionGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.healthExamAbortController = controller;
+  const timeout = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  clientState.healthExamBusy = true;
+  elements.healthExamPanel.setAttribute('aria-busy', 'true');
+  setText(
+    elements.healthExamFormStatus,
+    afterCorrectionSave
+      ? '修正版草稿已保存；正在重新载入原件以继续编辑…'
+      : '正在载入已保存的体检草稿与原件…',
+  );
+  updateHealthExamControlAvailability();
   try {
-    const file = await fetchHealthExamSourceFile(report);
-    handleHealthExamReset();
+    const file = await fetchHealthExamSourceFile(report, controller.signal);
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration
+    ) {
+      return;
+    }
+    resetHealthExamForm('正在载入已保存的体检草稿。');
     clientState.healthExamEditingReport = report;
     clientState.healthExamSourceFile = file;
     clientState.healthExamRetainedSourceFile = file;
+    const editingCorrection = report.correctedFromId !== null;
+    const correctionParent = reportCorrectionParent('health', report);
     elements.healthExamDate.value = report.exam.examDate;
     elements.healthExamAgeMonths.value = String(report.exam.ageMonths);
     elements.healthExamHeight.value = String(report.exam.measurements.heightCm);
@@ -3729,15 +7102,99 @@ async function editHealthExam(report) {
     elements.healthExamFollowUpDate.value = report.exam.followUpDate ?? '';
     setText(
       elements.healthExamSelectedFile,
-      `沿用已保存原件：${file.name}；主动选择新文件才会替换。`,
+      editingCorrection
+        ? `沿用第 ${report.revisionNumber} 版修正版原件：${file.name}；主动选择新文件才会替换。`
+        : `沿用已保存原件：${file.name}；主动选择新文件才会替换。`,
     );
-    setText(elements.healthExamFormTitle, '编辑体检报告草稿');
-    setText(elements.healthExamFormVersion, `v${report.version} · child-health-exam/v1`);
+    setText(
+      elements.healthExamFormTitle,
+      editingCorrection ? '编辑待确认体检修正版' : '编辑体检报告草稿',
+    );
+    setText(
+      elements.healthExamFormVersion,
+      editingCorrection && correctionParent !== undefined
+        ? `第 ${report.revisionNumber} 版 · 修正第 ${correctionParent.revisionNumber} 版`
+        : `v${report.version} · child-health-exam/v1`,
+    );
+    elements.healthExamCorrectionParentButton.hidden = correctionParent === undefined;
+    if (correctionParent !== undefined) {
+      setText(
+        elements.healthExamCorrectionParentButton,
+        `查看被修正的第 ${correctionParent.revisionNumber} 版`,
+      );
+    }
+    setText(
+      elements.healthExamFormStatus,
+      afterCorrectionSave
+        ? '修正版草稿已保存，原件已重新载入；继续修改后请再次逐项核对。'
+        : editingCorrection
+          ? '正在编辑待确认修正版；其前一版保持只读，保存后需重新核对差异。'
+          : '体检报告草稿和原件已载入；修改后请再次核对。',
+    );
     showHealthExamPreview(file);
+    selectRecordWorkspaceView('health', 'import');
+    elements.healthExamForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
     updateHealthExamControlAvailability();
   } catch (error) {
-    showToast(normalizeError(error).publicMessage, true);
+    if (
+      generation !== clientState.healthExamRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    else {
+      setText(
+        elements.healthExamFormStatus,
+        afterCorrectionSave
+          ? '修正版草稿已保存，但原件重新载入失败；可从资料库重新打开。'
+          : `${normalized.publicMessage} 无法开始编辑体检草稿。`,
+      );
+      showToast(normalized.publicMessage, true);
+    }
+  } finally {
+    globalThis.clearTimeout(timeout);
+    if (generation === clientState.healthExamRequestGeneration) {
+      clientState.healthExamAbortController = undefined;
+      clientState.healthExamBusy = false;
+      elements.healthExamPanel.setAttribute('aria-busy', 'false');
+      updateHealthExamControlAvailability();
+    }
   }
+}
+
+function beginHealthExamCorrection(report) {
+  if (
+    report.status !== 'confirmed' ||
+    !report.isCurrent ||
+    !clientState.healthExamCanEdit ||
+    clientState.healthExamBusy
+  ) {
+    return;
+  }
+  resetHealthExamForm('正在创建修正版；请修改需要纠正的字段并重新核对。');
+  clientState.healthExamCorrectingReport = report;
+  elements.healthExamDate.value = report.exam.examDate;
+  elements.healthExamAgeMonths.value = String(report.exam.ageMonths);
+  elements.healthExamHeight.value = String(report.exam.measurements.heightCm);
+  elements.healthExamWeight.value = String(report.exam.measurements.weightKg);
+  elements.healthExamHeadCircumference.value = report.exam.measurements.headCircumferenceCm ?? '';
+  elements.healthExamTeethCount.value = report.exam.measurements.teethCount ?? '';
+  elements.healthExamAssessment.value = report.exam.assessment;
+  elements.healthExamFollowUpDate.value = report.exam.followUpDate ?? '';
+  setText(
+    elements.healthExamSelectedFile,
+    `默认沿用第 ${report.revisionNumber} 版原件：${report.source.fileName}；选择新文件才会替换。`,
+  );
+  setText(elements.healthExamFormTitle, '创建体检报告修正版');
+  setText(elements.healthExamFormVersion, `新修正版 · 修正第 ${report.revisionNumber} 版`);
+  elements.healthExamCorrectionParentButton.hidden = false;
+  setText(elements.healthExamCorrectionParentButton, `查看被修正的第 ${report.revisionNumber} 版`);
+  selectRecordWorkspaceView('health', 'import');
+  elements.healthExamForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  elements.healthExamDate.focus();
+  updateHealthExamControlAvailability();
 }
 
 async function discardHealthExam(report) {
@@ -3746,8 +7203,21 @@ async function discardHealthExam(report) {
 }
 
 async function deactivateHealthExam(report) {
-  if (globalThis.confirm('确定停用这份已确认体检报告吗？历史记录仍会保留。'))
+  if (report.isCurrent && globalThis.confirm('确定停用这份当前有效体检报告吗？历史记录仍会保留。'))
     await mutateHealthExam(report, 'deactivate');
+}
+
+async function deleteHealthExam(report) {
+  if (!clientState.healthExamCanDelete || !report.canPermanentlyDelete) return;
+  if (
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm(
+      `确定永久删除 ${report.exam.ageMonths} 月龄的这份体检报告吗？\n\n结构化数据和报告原件都会从本地数据库中删除，且无法恢复。`,
+    )
+  ) {
+    return;
+  }
+  await mutateHealthExam(report, 'delete');
 }
 
 function normalizedAsqSourceMimeType(file) {
@@ -5183,6 +8653,7 @@ function revokeAsqPreview() {
 
 function clearAsqTransientBrowserState() {
   abortAsqOcrRequest();
+  clientState.asqSaveAbortController?.abort();
   revokeAsqPreview();
   clientState.asqFormSourceFile = undefined;
   clientState.asqRetainedSourceFile = undefined;
@@ -5212,28 +8683,65 @@ function showAsqSourcePreview(source, label) {
 
 function updateAsqFormMode() {
   const editing = clientState.asqEditingReport;
-  setText(elements.asqFormTitle, editing === null ? '新增报告草稿' : '编辑报告草稿');
+  const correcting = clientState.asqCorrectingReport;
+  const editingCorrection = editing !== null && editing.correctedFromId !== null;
+  const correctionParent = editingCorrection ? reportCorrectionParent('asq', editing) : undefined;
+  setText(
+    elements.asqFormTitle,
+    correcting !== null
+      ? '创建报告修正版'
+      : editingCorrection
+        ? '编辑待确认修正版'
+        : editing === null
+          ? '新增报告草稿'
+          : '编辑报告草稿',
+  );
   setText(
     elements.asqFormHelp,
-    editing === null
-      ? '保存前请逐项对照原件；妻子确认后才会进入成长轨迹。'
-      : '正在编辑既有草稿；默认沿用已保存原件，仅主动选择新文件时替换。',
+    correcting !== null
+      ? '基于当前有效报告创建新版本；保存后先核对差异，再由妻子确认切换。'
+      : editingCorrection
+        ? `正在编辑第 ${editing.revisionNumber} 版待确认修正版；其前一版保持只读，保存后需重新核对差异。`
+        : editing === null
+          ? '保存前请逐项对照原件；妻子确认后才会进入成长轨迹。'
+          : '正在编辑既有草稿；默认沿用已保存原件，仅主动选择新文件时替换。',
   );
   setText(
     elements.asqFormMode,
-    editing === null ? 'ASQ-3 · 人工核对' : `草稿 v${editing.version} · 人工校正`,
+    correcting !== null
+      ? `新修正版 · 修正第 ${correcting.revisionNumber} 版`
+      : editingCorrection && correctionParent !== undefined
+        ? `第 ${editing.revisionNumber} 版 · 修正第 ${correctionParent.revisionNumber} 版`
+        : editing === null
+          ? 'ASQ-3 · 人工核对'
+          : `草稿 v${editing.version} · 人工校正`,
   );
+  const navigationParent = correcting ?? correctionParent;
+  elements.asqCorrectionParentButton.hidden = navigationParent === undefined;
+  if (navigationParent !== undefined) {
+    setText(
+      elements.asqCorrectionParentButton,
+      `查看被修正的第 ${navigationParent.revisionNumber} 版`,
+    );
+  }
   setText(
     elements.asqSaveButton,
     clientState.asqBusy
       ? '正在保存…'
       : clientState.asqRetry
         ? '重试保存'
-        : editing === null
-          ? '保存报告草稿'
-          : '保存草稿修改',
+        : correcting !== null
+          ? '保存修正版草稿'
+          : editingCorrection
+            ? '保存修正版修改'
+            : editing === null
+              ? '保存报告草稿'
+              : '保存草稿修改',
   );
-  setText(elements.asqResetButton, editing === null ? '清空未保存内容' : '取消编辑');
+  setText(
+    elements.asqResetButton,
+    editing === null && correcting === null ? '清空未保存内容' : '取消编辑',
+  );
 }
 
 function updateAsqSelectedFile() {
@@ -5247,7 +8755,9 @@ function updateAsqSelectedFile() {
       elements.asqSelectedFile,
       clientState.asqEditingReport !== null && clientState.asqRetainedSourceFile !== undefined
         ? `沿用已保存原件：${clientState.asqRetainedSourceFile.name}；可重新选择 PDF、JPG 或 PNG 替换。`
-        : '尚未选择报告原件',
+        : clientState.asqCorrectingReport !== null
+          ? `默认沿用第 ${clientState.asqCorrectingReport.revisionNumber} 版原件：${clientState.asqCorrectingReport.source.fileName}；可选择新文件替换。`
+          : '尚未选择报告原件',
     );
     if (file !== undefined) {
       setText(elements.asqSelectedFile, '文件无效：请选择不超过 8 MiB 的 PDF、JPG 或 PNG。');
@@ -5279,7 +8789,9 @@ function updateAsqNotesCount() {
 }
 
 function resetAsqEntryForm() {
+  clearReportCorrectionReview('asq');
   clientState.asqRetry = undefined;
+  clientState.asqCorrectingReport = null;
   clientState.asqEditingReport = null;
   clientState.asqFormSourceFile = undefined;
   clientState.asqRetainedSourceFile = undefined;
@@ -5295,18 +8807,28 @@ function resetAsqEntryForm() {
 
 function handleAsqReset() {
   if (clientState.asqBusy || !clientState.asqCanEdit) return;
-  const cancelledEdit = clientState.asqEditingReport !== null;
+  const cancelledEdit =
+    clientState.asqEditingReport !== null || clientState.asqCorrectingReport !== null;
   resetAsqEntryForm();
   setText(
     elements.asqFormStatus,
     cancelledEdit ? '已取消草稿编辑。' : '未保存的 ASQ-3 表单内容已清空。',
   );
-  elements.asqSourceFile.focus();
+  selectRecordWorkspaceView('asq', 'library', true);
 }
 
 function clearAsqRetry() {
   clientState.asqRetry = undefined;
   updateAsqFormMode();
+}
+
+function matchingAsqSaveIdempotencyKey(retry, file, reportSignature, targetSignature) {
+  return retry !== undefined &&
+    retry.file === file &&
+    retry.reportSignature === reportSignature &&
+    retry.targetSignature === targetSignature
+    ? retry.idempotencyKey
+    : undefined;
 }
 
 function asqOcrFieldForControl(control) {
@@ -5404,6 +8926,7 @@ function asqReportFromPayload(value) {
   const id = stringValue(value.id ?? value.reportId);
   const source = asqSourceFromPayload(value.source);
   const report = asqReportDataFromPayload(value.report);
+  const lineage = reportLineageFromPayload(value, ASQ_CORRECTION_FIELD_NAMES);
   const createdAt = stringValue(value.createdAt);
   const updatedAt = stringValue(value.updatedAt);
   const confirmedAt = value.confirmedAt ?? null;
@@ -5416,6 +8939,9 @@ function asqReportFromPayload(value) {
     !asqReportStatuses.has(value.status) ||
     source === undefined ||
     report === undefined ||
+    lineage === undefined ||
+    (lineage.revisionNumber === 1 && lineage.lineageRootId !== id) ||
+    (lineage.isCurrent && value.status !== 'confirmed') ||
     !validProfileTimestamp(createdAt) ||
     !validProfileTimestamp(updatedAt) ||
     (confirmedAt !== null && !validProfileTimestamp(confirmedAt)) ||
@@ -5437,6 +8963,7 @@ function asqReportFromPayload(value) {
     updatedAt,
     confirmedAt,
     retiredAt,
+    ...lineage,
   });
 }
 
@@ -5446,6 +8973,7 @@ function asqReportCollectionFromPayload(payload) {
     typeof payload.canEdit !== 'boolean' ||
     typeof payload.canConfirm !== 'boolean' ||
     typeof payload.canDeactivate !== 'boolean' ||
+    typeof payload.canDelete !== 'boolean' ||
     !Array.isArray(payload.reports) ||
     payload.reports.length > ASQ_REPORT_LIST_LIMIT
   ) {
@@ -5459,6 +8987,7 @@ function asqReportCollectionFromPayload(payload) {
     identifiers.add(report.id);
     reports.push(report);
   }
+  if (!validReportLineageCollection(reports)) return undefined;
   reports.sort((left, right) => {
     const dateOrder = right.report.assessmentDate.localeCompare(left.report.assessmentDate);
     if (dateOrder !== 0) return dateOrder;
@@ -5469,6 +8998,7 @@ function asqReportCollectionFromPayload(payload) {
     canEdit: payload.canEdit,
     canConfirm: payload.canConfirm,
     canDeactivate: payload.canDeactivate,
+    canDelete: payload.canDelete,
     reports: Object.freeze(reports),
   });
 }
@@ -5485,12 +9015,30 @@ function createAsqResultBadge(result) {
 
 function createAsqReportStatusBadge(report) {
   if (report.status === 'draft') {
-    return createElement('span', 'asq-result-badge is-monitoring', '待妻子确认');
+    return createElement(
+      'span',
+      'asq-result-badge is-monitoring',
+      report.correctedFromId === null ? '待妻子确认' : '修正版草稿',
+    );
   }
   if (report.status === 'confirmed') {
-    return createElement('span', 'asq-result-badge is-on-schedule', '已确认');
+    return createElement(
+      'span',
+      `asq-result-badge ${report.isCurrent ? 'is-on-schedule' : 'is-retired'}`,
+      report.isCurrent
+        ? `当前有效 · 第 ${report.revisionNumber} 版`
+        : `修正前版本 · 第 ${report.revisionNumber} 版`,
+    );
   }
-  return createElement('span', 'asq-result-badge is-retired', '历史记录');
+  return createElement(
+    'span',
+    'asq-result-badge is-retired',
+    report.confirmedAt === null
+      ? report.correctedFromId === null
+        ? '已放弃草稿'
+        : `已放弃修正版 · 第 ${report.revisionNumber} 版`
+      : `已停用历史 · 第 ${report.revisionNumber} 版`,
+  );
 }
 
 function renderAsqReports() {
@@ -5541,6 +9089,8 @@ function renderAsqReports() {
       domains.append(row);
     }
     detail.append(domains);
+    const correctionDiff = createReportCorrectionDiff(report, clientState.asqReports, 'asq');
+    if (correctionDiff !== undefined) detail.append(correctionDiff);
     if (report.report.notes.length > 0) {
       detail.append(
         createElement('p', 'asq-report-entry__notes', `报告备注：${report.report.notes}`),
@@ -5555,6 +9105,7 @@ function renderAsqReports() {
     );
 
     const actions = createElement('div', 'asq-report-entry__actions');
+    let correctionReviewControl;
     const previewButton = createElement('button', 'secondary-button', '预览原件');
     previewButton.type = 'button';
     previewButton.dataset.asqAction = 'preview';
@@ -5593,6 +9144,7 @@ function renderAsqReports() {
       );
       confirmButton.disabled = !clientState.asqCanConfirm;
       confirmButton.addEventListener('click', () => void handleAsqConfirm(report));
+      correctionReviewControl = createReportCorrectionReviewControl('asq', report, confirmButton);
       const discardButton = createElement('button', 'danger-button', '放弃草稿');
       discardButton.type = 'button';
       discardButton.dataset.asqAction = 'discard';
@@ -5603,7 +9155,23 @@ function renderAsqReports() {
       discardButton.disabled = !clientState.asqCanEdit;
       discardButton.addEventListener('click', () => void handleAsqDiscard(report));
       actions.append(editButton, confirmButton, discardButton);
-    } else if (report.status === 'confirmed') {
+    } else if (report.status === 'confirmed' && report.isCurrent) {
+      const hasActiveCorrection = clientState.asqReports.some(
+        (candidate) =>
+          candidate.correctedFromId === report.id && !isDiscardedReportCorrection(candidate),
+      );
+      if (!hasActiveCorrection) {
+        const correctionButton = createElement('button', 'secondary-button', '创建修正版');
+        correctionButton.type = 'button';
+        correctionButton.dataset.asqAction = 'correct';
+        correctionButton.setAttribute(
+          'aria-label',
+          `为 ${report.report.questionnaireIntervalMonths} 月龄 ASQ-3 报告创建修正版`,
+        );
+        correctionButton.disabled = !clientState.asqCanEdit;
+        correctionButton.addEventListener('click', () => beginAsqCorrection(report));
+        actions.append(correctionButton);
+      }
       const deactivateButton = createElement('button', 'danger-button', '停用报告');
       deactivateButton.type = 'button';
       deactivateButton.dataset.asqAction = 'deactivate';
@@ -5615,7 +9183,26 @@ function renderAsqReports() {
       deactivateButton.addEventListener('click', () => void handleAsqDeactivate(report));
       actions.append(deactivateButton);
     }
+    const deleteButton = createElement('button', 'danger-button', '永久删除');
+    deleteButton.type = 'button';
+    deleteButton.dataset.asqAction = 'delete';
+    deleteButton.dataset.canPermanentlyDelete = String(report.canPermanentlyDelete);
+    const deleteUnavailableReason = reportPermanentDeletionUnavailableReason('asq', report);
+    deleteButton.setAttribute(
+      'aria-label',
+      `永久删除 ${report.report.questionnaireIntervalMonths} 月龄 ASQ-3 报告${
+        deleteUnavailableReason === undefined ? '' : `；当前不可用：${deleteUnavailableReason}`
+      }`,
+    );
+    deleteButton.disabled = !clientState.asqCanDelete || !report.canPermanentlyDelete;
+    if (deleteUnavailableReason !== undefined) deleteButton.title = deleteUnavailableReason;
+    deleteButton.addEventListener('click', () => void handleAsqDelete(report));
+    actions.append(deleteButton);
+    if (correctionReviewControl !== undefined) detail.append(correctionReviewControl);
     detail.append(actions);
+    if (deleteUnavailableReason !== undefined) {
+      detail.append(createElement('p', 'report-deletion-note', deleteUnavailableReason));
+    }
     details.append(summary, detail);
     fragment.append(details);
   }
@@ -5625,7 +9212,7 @@ function renderAsqReports() {
 
 function renderAsqTrend() {
   const reports = clientState.asqReports
-    .filter(({ status }) => status === 'confirmed')
+    .filter(({ status, isCurrent }) => status === 'confirmed' && isCurrent)
     .toSorted((left, right) => {
       const dateOrder = left.report.assessmentDate.localeCompare(right.report.assessmentDate);
       return dateOrder === 0 ? left.id.localeCompare(right.id) : dateOrder;
@@ -5698,9 +9285,11 @@ function renderAsqUnavailable(title, description) {
 }
 
 function applyAsqReportCollection(collection) {
+  clearReportCorrectionReview('asq');
   clientState.asqCanEdit = collection.canEdit;
   clientState.asqCanConfirm = collection.canConfirm;
   clientState.asqCanDeactivate = collection.canDeactivate;
+  clientState.asqCanDelete = collection.canDelete;
   clientState.asqReports = collection.reports;
   clientState.asqLoadState = 'ready';
   setText(
@@ -5721,14 +9310,21 @@ function applyAsqReportCollection(collection) {
   updateAsqControlAvailability();
   renderConversationAsqBinding();
   updateConversationAvailability();
+  renderAdminPendingSummary();
 }
 
 function clearAsqReports() {
   clientState.asqRequestGeneration += 1;
+  const saveController = clientState.asqSaveAbortController;
+  clientState.asqSaveAbortController = undefined;
+  saveController?.abort();
+  clearReportCorrectionReview('asq');
   clientState.asqBusy = false;
   clientState.asqCanConfirm = false;
   clientState.asqCanDeactivate = false;
+  clientState.asqCanDelete = false;
   clientState.asqCanEdit = false;
+  clientState.asqCorrectingReport = null;
   clientState.asqLoadState = 'idle';
   clientState.asqReports = Object.freeze([]);
   clientState.asqRetry = undefined;
@@ -5743,6 +9339,8 @@ function clearAsqReports() {
   renderAsqUnavailable('尚未读取 ASQ-3 报告', '登录后会显示报告草稿、确认记录和成长轨迹。');
   updateAsqControlAvailability();
   renderConversationAsqBinding();
+  selectRecordWorkspaceView('asq', 'library');
+  renderAdminPendingSummary();
 }
 
 function updateAsqControlAvailability() {
@@ -5761,6 +9359,7 @@ function updateAsqControlAvailability() {
   elements.asqReviewedAgainstSource.disabled = editingDisabled;
   elements.asqSaveButton.disabled = editingDisabled;
   elements.asqResetButton.disabled = editingDisabled;
+  elements.asqCorrectionParentButton.disabled = !ready || clientState.asqBusy || clientState.busy;
   const ocrFile = currentAsqOcrSourceFile();
   elements.asqOcrButton.disabled =
     editingDisabled ||
@@ -5784,22 +9383,34 @@ function updateAsqControlAvailability() {
     !clientState.authenticated ||
     clientState.asqBusy ||
     clientState.busy ||
-    clientState.asqEditingReport !== null;
+    clientState.asqEditingReport !== null ||
+    clientState.asqCorrectingReport !== null;
   for (const button of elements.asqReportList.querySelectorAll('[data-asq-action]')) {
     const action = button.dataset.asqAction;
+    const formActive =
+      clientState.asqEditingReport !== null || clientState.asqCorrectingReport !== null;
+    const activeFormReport = clientState.asqEditingReport ?? clientState.asqCorrectingReport;
     button.disabled =
       !ready ||
       clientState.asqBusy ||
       clientState.busy ||
-      (clientState.asqEditingReport !== null &&
-        (action === 'edit' || action === 'confirm' || action === 'discard')) ||
-      (action === 'preview' &&
-        clientState.asqEditingReport !== null &&
-        button.dataset.asqReportId !== clientState.asqEditingReport.id) ||
+      (formActive &&
+        (action === 'edit' ||
+          action === 'correct' ||
+          action === 'confirm' ||
+          action === 'discard' ||
+          action === 'delete')) ||
+      (action === 'preview' && formActive && button.dataset.asqReportId !== activeFormReport?.id) ||
       (action === 'confirm' && !clientState.asqCanConfirm) ||
+      (action === 'confirm' &&
+        button.dataset.correctionReviewRequired === 'true' &&
+        button.dataset.correctionReviewCurrent !== 'true') ||
+      (action === 'correct' && !clientState.asqCanEdit) ||
       (action === 'edit' && !clientState.asqCanEdit) ||
       (action === 'discard' && !clientState.asqCanEdit) ||
-      (action === 'deactivate' && !clientState.asqCanDeactivate);
+      (action === 'deactivate' && !clientState.asqCanDeactivate) ||
+      (action === 'delete' &&
+        (!clientState.asqCanDelete || button.dataset.canPermanentlyDelete !== 'true'));
   }
 }
 
@@ -5808,6 +9419,7 @@ async function loadAsqReports(announce = false) {
   const generation = ++clientState.asqRequestGeneration;
   clientState.asqBusy = true;
   clientState.asqLoadState = 'loading';
+  renderAdminPendingSummary();
   elements.asqPanel.setAttribute('aria-busy', 'true');
   setText(elements.asqAccessState, '正在读取报告');
   elements.asqAccessState.className = 'connection-state';
@@ -5834,10 +9446,12 @@ async function loadAsqReports(announce = false) {
     clientState.asqCanEdit = false;
     clientState.asqCanConfirm = false;
     clientState.asqCanDeactivate = false;
+    clientState.asqCanDelete = false;
     setText(elements.asqAccessState, '报告读取失败');
     elements.asqAccessState.className = 'connection-state is-error';
     setText(elements.asqFormStatus, `${normalized.publicMessage} 请重新载入报告。`);
     renderAsqUnavailable('无法读取 ASQ-3 报告', normalized.publicMessage);
+    renderAdminPendingSummary();
     if (announce) showToast(normalized.publicMessage, true);
   } finally {
     if (generation === clientState.asqRequestGeneration) {
@@ -5855,7 +9469,9 @@ function invalidAsqForm(error, control) {
 function asqFormValue() {
   const file = clientState.asqFormSourceFile ?? elements.asqSourceFile.files?.[0];
   if (
-    (file === undefined && clientState.asqEditingReport === null) ||
+    (file === undefined &&
+      clientState.asqEditingReport === null &&
+      clientState.asqCorrectingReport === null) ||
     (file !== undefined && !validAsqSourceFile(file))
   ) {
     return invalidAsqForm('请选择不超过 8 MiB 的 PDF、JPG 或 PNG 原件。', elements.asqSourceFile);
@@ -5910,15 +9526,49 @@ function asqFormValue() {
   });
 }
 
-async function asqFileToBase64(file) {
-  const buffer = await file.arrayBuffer();
+function cancelledFileReadError() {
+  return new AlphaRequestError(0, 'request_cancelled', '本地文件读取已取消。', true);
+}
+
+function fileArrayBufferWithSignal(file, signal) {
+  if (signal === undefined) return file.arrayBuffer();
+  if (signal.aborted) return Promise.reject(cancelledFileReadError());
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', handleAbort);
+      callback(value);
+    };
+    const handleAbort = () => finish(reject, cancelledFileReadError());
+    signal.addEventListener('abort', handleAbort, { once: true });
+    let read;
+    try {
+      read = file.arrayBuffer();
+    } catch (error) {
+      finish(reject, error);
+      return;
+    }
+    Promise.resolve(read).then(
+      (buffer) => finish(resolve, buffer),
+      (error) => finish(reject, error),
+    );
+  });
+}
+
+async function asqFileToBase64(file, signal) {
+  const buffer = await fileArrayBufferWithSignal(file, signal);
+  if (signal?.aborted) throw cancelledFileReadError();
   const bytes = new Uint8Array(buffer);
   let binary = '';
   try {
     const chunkSize = 32_768;
     for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      if (signal?.aborted) throw cancelledFileReadError();
       binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
     }
+    if (signal?.aborted) throw cancelledFileReadError();
     return globalThis.btoa(binary);
   } finally {
     bytes.fill(0);
@@ -5944,46 +9594,80 @@ async function handleAsqSave(event) {
     return;
   }
 
-  const generation = ++clientState.asqRequestGeneration;
-  clientState.asqBusy = true;
-  elements.asqPanel.setAttribute('aria-busy', 'true');
   const editingReport = clientState.asqEditingReport;
-  updateAsqFormMode();
-  setText(
-    elements.asqFormStatus,
-    formValue.file === undefined
-      ? '正在保留已有原件并保存修改…'
-      : '正在读取原件并加密保存报告草稿…',
-  );
-  updateAsqControlAvailability();
+  const correctingReport = clientState.asqCorrectingReport;
+  const generation = ++clientState.asqRequestGeneration;
+  const sessionGeneration = clientState.sessionGeneration;
+  const csrfToken = clientState.csrfToken;
+  const controller = new globalThis.AbortController();
+  let saveTimedOut = false;
+  const timeout = globalThis.setTimeout(() => {
+    if (clientState.asqSaveAbortController !== controller) return;
+    saveTimedOut = true;
+    controller.abort();
+  }, STRUCTURED_REPORT_SAVE_TIMEOUT_MS);
+  clientState.asqSaveAbortController?.abort();
+  clientState.asqSaveAbortController = controller;
+  clientState.asqBusy = true;
   let dataBase64 = '';
-  const reportSignature = JSON.stringify(formValue.report);
-  const targetSignature =
-    editingReport === null ? 'create' : `edit:${editingReport.id}:${editingReport.version}`;
-  const idempotencyKey =
-    clientState.asqRetry?.file === formValue.file &&
-    clientState.asqRetry.reportSignature === reportSignature &&
-    clientState.asqRetry.targetSignature === targetSignature
-      ? clientState.asqRetry.idempotencyKey
-      : randomIdempotencyKey();
-  clientState.asqRetry = Object.freeze({
-    file: formValue.file,
-    reportSignature,
-    targetSignature,
-    idempotencyKey,
-  });
+  let savedCorrectionDraft;
   try {
-    if (formValue.file !== undefined) dataBase64 = await asqFileToBase64(formValue.file);
-    if (!clientState.authenticated || generation !== clientState.asqRequestGeneration) return;
+    elements.asqPanel.setAttribute('aria-busy', 'true');
+    updateAsqFormMode();
+    setText(
+      elements.asqFormStatus,
+      formValue.file === undefined
+        ? '正在保留已有原件并保存修改…'
+        : '正在读取原件并加密保存报告草稿…',
+    );
+    updateAsqControlAvailability();
+    const reportSignature = JSON.stringify(formValue.report);
+    const targetSignature =
+      editingReport !== null
+        ? `edit:${editingReport.id}:${editingReport.version}`
+        : correctingReport !== null
+          ? `correct:${correctingReport.id}:${correctingReport.version}`
+          : 'create';
+    const retryIdempotencyKey = matchingAsqSaveIdempotencyKey(
+      clientState.asqRetry,
+      formValue.file,
+      reportSignature,
+      targetSignature,
+    );
+    const idempotencyKey = retryIdempotencyKey ?? randomIdempotencyKey();
+    clientState.asqRetry = Object.freeze({
+      file: formValue.file,
+      reportSignature,
+      targetSignature,
+      idempotencyKey,
+    });
+    if (formValue.file !== undefined) {
+      dataBase64 = await asqFileToBase64(formValue.file, controller.signal);
+    }
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.asqRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      csrfToken !== clientState.csrfToken ||
+      clientState.asqSaveAbortController !== controller
+    ) {
+      return;
+    }
     const payload = await requestJson(
-      editingReport === null
-        ? '/pilot/v1/asq3-reports'
-        : `/pilot/v1/asq3-reports/${encodeURIComponent(editingReport.id)}/draft`,
+      editingReport !== null
+        ? `/pilot/v1/asq3-reports/${encodeURIComponent(editingReport.id)}/draft`
+        : correctingReport !== null
+          ? `/pilot/v1/asq3-reports/${encodeURIComponent(correctingReport.id)}/corrections`
+          : '/pilot/v1/asq3-reports',
       {
         method: editingReport === null ? 'POST' : 'PATCH',
-        headers: postHeaders(clientState.csrfToken, idempotencyKey),
+        headers: postHeaders(csrfToken, idempotencyKey),
         body: JSON.stringify({
-          ...(editingReport === null ? {} : { expectedVersion: editingReport.version }),
+          ...(editingReport !== null
+            ? { expectedVersion: editingReport.version }
+            : correctingReport !== null
+              ? { expectedVersion: correctingReport.version }
+              : {}),
           ...(formValue.file === undefined
             ? {}
             : {
@@ -5996,24 +9680,62 @@ async function handleAsqSave(event) {
           report: formValue.report,
           reviewedAgainstSource: true,
         }),
+        timeoutMs: STRUCTURED_REPORT_SAVE_TIMEOUT_MS,
+        signal: controller.signal,
       },
     );
-    if (!clientState.authenticated || generation !== clientState.asqRequestGeneration) return;
+    if (
+      !clientState.authenticated ||
+      generation !== clientState.asqRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      csrfToken !== clientState.csrfToken ||
+      clientState.asqSaveAbortController !== controller
+    ) {
+      return;
+    }
     const collection = asqReportCollectionFromPayload(payload);
     if (collection === undefined) {
       throw new AlphaRequestError(500, 'invalid_response', '保存响应缺少有效 ASQ-3 报告集合。');
     }
+    savedCorrectionDraft =
+      correctingReport === null
+        ? undefined
+        : collection.reports.find(
+            (report) => report.correctedFromId === correctingReport.id && report.status === 'draft',
+          );
     applyAsqReportCollection(collection);
     resetAsqEntryForm();
+    selectRecordWorkspaceView('asq', 'library');
     setText(
       elements.asqFormStatus,
-      editingReport === null
-        ? '报告草稿已保存；需要妻子确认后才会进入成长轨迹。'
-        : '报告草稿修改已保存；需要妻子确认后才会进入成长轨迹。',
+      correctingReport !== null
+        ? '修正版草稿已保存；请在资料库核对差异，再由妻子确认切换。'
+        : editingReport === null
+          ? '报告草稿已保存；需要妻子确认后才会进入成长轨迹。'
+          : '报告草稿修改已保存；需要妻子确认后才会进入成长轨迹。',
     );
-    showToast(editingReport === null ? 'ASQ-3 报告草稿已保存。' : 'ASQ-3 草稿修改已保存。');
+    showToast(
+      correctingReport !== null
+        ? 'ASQ-3 修正版草稿已保存。'
+        : editingReport === null
+          ? 'ASQ-3 报告草稿已保存。'
+          : 'ASQ-3 草稿修改已保存。',
+    );
   } catch (error) {
-    if (!clientState.authenticated || generation !== clientState.asqRequestGeneration) return;
+    if (
+      generation !== clientState.asqRequestGeneration ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      csrfToken !== clientState.csrfToken ||
+      clientState.asqSaveAbortController !== controller
+    ) {
+      return;
+    }
+    if (saveTimedOut) {
+      const message = '保存超时，输入和原件仍保留，可重试。';
+      setText(elements.asqFormStatus, message);
+      showToast(message, true);
+      return;
+    }
     const normalized = normalizeError(error);
     if (normalized.status === 401) {
       clearSession(true);
@@ -6023,22 +9745,60 @@ async function handleAsqSave(event) {
       showToast(normalized.publicMessage, true);
     }
   } finally {
+    globalThis.clearTimeout(timeout);
     dataBase64 = '';
-    if (generation === clientState.asqRequestGeneration) {
+    if (clientState.asqSaveAbortController === controller) {
+      clientState.asqSaveAbortController = undefined;
       clientState.asqBusy = false;
       elements.asqPanel.setAttribute('aria-busy', 'false');
       updateAsqFormMode();
       updateAsqControlAvailability();
     }
   }
+  if (
+    savedCorrectionDraft !== undefined &&
+    clientState.authenticated &&
+    generation === clientState.asqRequestGeneration &&
+    sessionGeneration === clientState.sessionGeneration &&
+    csrfToken === clientState.csrfToken
+  ) {
+    void handleAsqEdit(savedCorrectionDraft, true);
+  }
 }
 
 async function mutateAsqReport(report, action) {
   if (clientState.asqBusy || !clientState.authenticated) return;
+  const correctionParent =
+    action === 'confirm' && report.correctedFromId !== null
+      ? reportCorrectionParent('asq', report)
+      : undefined;
+  if (action === 'confirm' && report.correctedFromId !== null && correctionParent === undefined) {
+    showToast('修正版对应的历史版本不完整，请刷新后重试。', true);
+    return;
+  }
+  if (
+    action === 'confirm' &&
+    report.correctedFromId !== null &&
+    !reportCorrectionReviewMatches('asq', report)
+  ) {
+    showToast('请先逐项核对并勾选当前修正版差异。', true);
+    return;
+  }
+  if (
+    action === 'confirm' &&
+    report.correctedFromId !== null &&
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm(
+      `确认已核对第 ${report.revisionNumber} 版与第 ${correctionParent.revisionNumber} 版的差异，并将修正版设为当前有效报告吗？\n\n原版本会作为可追溯历史保留。`,
+    )
+  ) {
+    return;
+  }
   const paths = {
     confirm: `/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/confirm`,
     discard: `/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/draft`,
     deactivate: `/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/deactivate`,
+    delete: `/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}`,
   };
   const generation = ++clientState.asqRequestGeneration;
   clientState.asqBusy = true;
@@ -6049,15 +9809,23 @@ async function mutateAsqReport(report, action) {
       ? '正在确认报告…'
       : action === 'discard'
         ? '正在放弃报告草稿…'
-        : '正在停用报告…',
+        : action === 'deactivate'
+          ? '正在停用报告…'
+          : '正在永久删除报告和原件…',
   );
   updateAsqControlAvailability();
   let reloadAfterConflict = false;
   try {
     const payload = await requestJson(paths[action], {
-      method: action === 'discard' ? 'DELETE' : 'POST',
+      method: action === 'discard' || action === 'delete' ? 'DELETE' : 'POST',
       headers: postHeaders(clientState.csrfToken, randomIdempotencyKey()),
-      body: JSON.stringify({ expectedVersion: report.version }),
+      body: JSON.stringify({
+        expectedVersion: report.version,
+        ...(action === 'confirm' && report.correctedFromId !== null
+          ? { reviewedCorrectionDiff: true }
+          : {}),
+        ...(action === 'delete' ? { confirmPermanentDeletion: true } : {}),
+      }),
     });
     if (!clientState.authenticated || generation !== clientState.asqRequestGeneration) return;
     const collection = asqReportCollectionFromPayload(payload);
@@ -6070,8 +9838,11 @@ async function mutateAsqReport(report, action) {
         ? 'ASQ-3 报告已确认并加入成长轨迹。'
         : action === 'discard'
           ? 'ASQ-3 报告草稿已放弃。'
-          : 'ASQ-3 报告已停用，历史记录仍保留。',
+          : action === 'deactivate'
+            ? 'ASQ-3 报告已停用，历史记录仍保留。'
+            : 'ASQ-3 报告和原件已永久删除。',
     );
+    if (action === 'delete') revokeAsqPreview();
   } catch (error) {
     if (!clientState.authenticated || generation !== clientState.asqRequestGeneration) return;
     const normalized = normalizeError(error);
@@ -6142,6 +9913,7 @@ async function previewAsqSource(report) {
     const blob = await fetchAsqSourceBlob(report, controller.signal);
     if (!clientState.authenticated || generation !== clientState.asqRequestGeneration) return;
     showAsqSourcePreview(blob, report.source.fileName);
+    selectRecordWorkspaceView('asq', 'import');
     elements.asqSourcePreview.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     setText(elements.asqFormStatus, '报告原件预览已载入；关闭预览会撤销临时地址。');
   } catch (error) {
@@ -6160,7 +9932,7 @@ async function previewAsqSource(report) {
   }
 }
 
-async function handleAsqEdit(report) {
+async function handleAsqEdit(report, afterCorrectionSave = false) {
   if (
     clientState.asqBusy ||
     !clientState.authenticated ||
@@ -6172,7 +9944,12 @@ async function handleAsqEdit(report) {
   const generation = ++clientState.asqRequestGeneration;
   clientState.asqBusy = true;
   elements.asqPanel.setAttribute('aria-busy', 'true');
-  setText(elements.asqFormStatus, '正在载入报告草稿与原件…');
+  setText(
+    elements.asqFormStatus,
+    afterCorrectionSave
+      ? '修正版草稿已保存；正在重新载入原件以继续编辑…'
+      : '正在载入报告草稿与原件…',
+  );
   updateAsqControlAvailability();
   const controller = new globalThis.AbortController();
   const timeout = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -6201,14 +9978,27 @@ async function handleAsqEdit(report) {
     showAsqSourcePreview(sourceFile, sourceFile.name);
     updateAsqFormMode();
     updateAsqOcrGuidance();
-    setText(elements.asqFormStatus, '草稿字段和原件已载入。修改后请再次逐项核对，并保存草稿修改。');
+    setText(
+      elements.asqFormStatus,
+      afterCorrectionSave
+        ? '修正版草稿已保存，原件已重新载入；继续修改后请再次逐项核对。'
+        : '草稿字段和原件已载入。修改后请再次逐项核对，并保存草稿修改。',
+    );
+    selectRecordWorkspaceView('asq', 'import');
     elements.asqReportForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
     elements.asqStage.focus();
   } catch (error) {
     if (!clientState.authenticated || generation !== clientState.asqRequestGeneration) return;
     const normalized = normalizeError(error);
     if (normalized.status === 401) clearSession(true);
-    else setText(elements.asqFormStatus, `${normalized.publicMessage} 无法开始编辑草稿。`);
+    else {
+      setText(
+        elements.asqFormStatus,
+        afterCorrectionSave
+          ? '修正版草稿已保存，但原件重新载入失败；可从资料库重新打开。'
+          : `${normalized.publicMessage} 无法开始编辑草稿。`,
+      );
+    }
     showToast(normalized.publicMessage, true);
   } finally {
     globalThis.clearTimeout(timeout);
@@ -6219,6 +10009,40 @@ async function handleAsqEdit(report) {
       updateAsqFormMode();
     }
   }
+}
+
+function beginAsqCorrection(report) {
+  if (
+    clientState.asqBusy ||
+    !clientState.authenticated ||
+    !clientState.asqCanEdit ||
+    report.status !== 'confirmed' ||
+    !report.isCurrent
+  ) {
+    return;
+  }
+  resetAsqEntryForm();
+  clientState.asqCorrectingReport = report;
+  elements.asqStage.value = String(report.report.questionnaireIntervalMonths);
+  elements.asqAssessmentDate.value = report.report.assessmentDate;
+  for (const { key } of asqDomainPresentations) {
+    asqDomainControls[key].score.value = String(report.report.domains[key].score);
+    asqDomainControls[key].result.value = report.report.domains[key].result;
+  }
+  elements.asqNotes.value = report.report.notes;
+  elements.asqReviewedAgainstSource.checked = false;
+  setText(
+    elements.asqSelectedFile,
+    `默认沿用第 ${report.revisionNumber} 版原件：${report.source.fileName}；选择新文件才会替换。`,
+  );
+  updateAsqNotesCount();
+  updateAsqFormMode();
+  updateAsqOcrGuidance();
+  setText(elements.asqFormStatus, '请只修改需要纠正的字段，逐项核对后保存修正版草稿。');
+  selectRecordWorkspaceView('asq', 'import');
+  elements.asqReportForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  elements.asqStage.focus();
+  updateAsqControlAvailability();
 }
 
 async function handleAsqConfirm(report) {
@@ -6240,7 +10064,7 @@ async function handleAsqDiscard(report) {
 }
 
 async function handleAsqDeactivate(report) {
-  if (!clientState.asqCanDeactivate || report.status !== 'confirmed') return;
+  if (!clientState.asqCanDeactivate || report.status !== 'confirmed' || !report.isCurrent) return;
   if (
     typeof globalThis.confirm === 'function' &&
     !globalThis.confirm(
@@ -6250,6 +10074,19 @@ async function handleAsqDeactivate(report) {
     return;
   }
   await mutateAsqReport(report, 'deactivate');
+}
+
+async function handleAsqDelete(report) {
+  if (!clientState.asqCanDelete || !report.canPermanentlyDelete) return;
+  if (
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm(
+      `确定永久删除 ${report.report.questionnaireIntervalMonths} 月龄的这份 ASQ-3 报告吗？\n\n结构化数据和报告原件都会从本地数据库中删除，且无法恢复。`,
+    )
+  ) {
+    return;
+  }
+  await mutateAsqReport(report, 'delete');
 }
 
 async function downloadAsqSource(report) {
@@ -6879,10 +10716,11 @@ function updateConversationAvailability() {
     activeConversation?.asq3Report !== undefined &&
     clientState.asqLoadState === 'ready' &&
     !clientState.asqReports.some(
-      ({ id, version, status }) =>
+      ({ id, version, status, isCurrent }) =>
         id === activeConversation.asq3Report.id &&
         version === activeConversation.asq3Report.version &&
-        status === 'confirmed',
+        status === 'confirmed' &&
+        isCurrent,
     )
   ) {
     clientState.conversationAsqBindingUnavailable = true;
@@ -6952,6 +10790,7 @@ function updateConversationAvailability() {
       (requestId !== undefined && clientState.feedbackBusyRequestIds.has(requestId));
   }
   renderConversationAsqBinding();
+  renderChildResourceTarget();
   updateConversationListAvailability();
   updateConversationGate(provider);
   if (!clientState.authenticated) {
@@ -6966,9 +10805,9 @@ function updateConversationAvailability() {
   } else if (asqBindingUnavailable) {
     setText(
       elements.conversationDescription,
-      `${clientState.memberLabel} · ASQ-3 绑定报告已失效（只读）`,
+      `${clientState.memberLabel} · ASQ-3 绑定报告已成为历史版本（只读）`,
     );
-    elements.messageInput.placeholder = '绑定报告已不可用，请新建对话';
+    elements.messageInput.placeholder = '绑定报告已成为历史版本，请用当前报告新建对话';
   } else if (provider === undefined) {
     setText(
       elements.conversationDescription,
@@ -7226,8 +11065,10 @@ function handleConversationGateAction() {
     return;
   }
   if (action === 'scroll') {
-    elements.providerSection.focus({ preventScroll: true });
-    elements.providerSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    navigateAdminRoute('settings', {
+      targetId: 'provider-section',
+      focusTarget: true,
+    });
     return;
   }
   if (action !== 'select' || !clientState.providerCanManage) return;
@@ -7484,6 +11325,7 @@ async function handleProviderSave(event) {
     setProviderControlsBusy(false, saveButton, '');
     await loadProviderSettings();
     await loadAsqOcrStatus();
+    await loadResourceLibraryCapabilities();
   } catch (error) {
     if (
       !clientState.authenticated ||
@@ -7540,6 +11382,7 @@ async function handleProviderSelection(providerId, button) {
     setProviderControlsBusy(false, button, '');
     await loadProviderSettings();
     await loadAsqOcrStatus();
+    await loadResourceLibraryCapabilities();
   } catch (error) {
     if (
       !clientState.authenticated ||
@@ -7679,6 +11522,173 @@ async function handleProviderTest(providerId, button) {
   }
 }
 
+const runtimeDependencyPresentations = Object.freeze({
+  alpha_web: Object.freeze({
+    label: 'Alpha Web',
+    endpoint: 'https://127.0.0.1:3444',
+    optional: false,
+  }),
+  anythingllm: Object.freeze({
+    label: 'AnythingLLM',
+    endpoint: 'http://127.0.0.1:3001',
+    optional: true,
+  }),
+  docling: Object.freeze({
+    label: 'Docling',
+    endpoint: 'http://127.0.0.1:5002',
+    optional: true,
+  }),
+});
+
+function runtimeDependencyStatusFromPayload(payload) {
+  if (
+    !isRecord(payload) ||
+    payload.schemaVersion !== '1' ||
+    typeof payload.checkedAt !== 'string' ||
+    !Number.isFinite(Date.parse(payload.checkedAt)) ||
+    !Array.isArray(payload.services) ||
+    payload.services.length !== 3
+  ) {
+    return undefined;
+  }
+  const seen = new Set();
+  const services = [];
+  for (const value of payload.services) {
+    const presentation = isRecord(value)
+      ? runtimeDependencyPresentations[stringValue(value.id)]
+      : undefined;
+    if (
+      !isRecord(value) ||
+      presentation === undefined ||
+      seen.has(value.id) ||
+      value.label !== presentation.label ||
+      value.endpoint !== presentation.endpoint ||
+      value.optional !== presentation.optional ||
+      !['ready', 'unavailable'].includes(value.status)
+    ) {
+      return undefined;
+    }
+    seen.add(value.id);
+    services.push(
+      Object.freeze({
+        id: value.id,
+        label: value.label,
+        status: value.status,
+        endpoint: value.endpoint,
+        optional: value.optional,
+      }),
+    );
+  }
+  return Object.freeze({ checkedAt: payload.checkedAt, services: Object.freeze(services) });
+}
+
+function updateRuntimeDependencyAvailability() {
+  elements.refreshRuntimeDependenciesButton.disabled =
+    !clientState.authenticated || clientState.busy || clientState.runtimeDependencyBusy;
+}
+
+function renderRuntimeDependencyStatus(status) {
+  const cards = status.services.map((service) => {
+    const card = createElement(
+      'article',
+      `runtime-service-card ${service.status === 'ready' ? 'is-ready' : 'is-unavailable'}`,
+    );
+    card.append(createElement('span', 'runtime-service-card__indicator'));
+    card.firstElementChild?.setAttribute('aria-hidden', 'true');
+    const copy = createElement('div');
+    copy.append(createElement('strong', undefined, service.label));
+    copy.append(
+      createElement(
+        'small',
+        undefined,
+        `${service.status === 'ready' ? '已就绪' : '不可用'} · ${
+          service.optional ? '可选能力' : '核心服务'
+        } · ${service.endpoint}`,
+      ),
+    );
+    card.append(copy);
+    return card;
+  });
+  elements.runtimeDependencyList.replaceChildren(...cards);
+  const unavailableCount = status.services.filter(({ status: value }) => value !== 'ready').length;
+  setText(
+    elements.runtimeDependencyState,
+    unavailableCount === 0 ? '全部就绪' : `${unavailableCount} 项未就绪`,
+  );
+  elements.runtimeDependencyState.className = `connection-state ${
+    unavailableCount === 0 ? 'is-ready' : 'is-error'
+  }`;
+}
+
+function clearRuntimeDependencyStatus() {
+  clientState.runtimeDependencyRequestGeneration += 1;
+  clientState.runtimeDependencyBusy = false;
+  clientState.runtimeDependencyLoadState = 'idle';
+  elements.runtimeDependencySection.setAttribute('aria-busy', 'false');
+  setText(elements.runtimeDependencyState, '等待登录');
+  elements.runtimeDependencyState.className = 'connection-state';
+  const card = createElement('article', 'runtime-service-card');
+  card.append(createElement('span', 'runtime-service-card__indicator'));
+  card.firstElementChild?.setAttribute('aria-hidden', 'true');
+  const copy = createElement('div');
+  copy.append(createElement('strong', undefined, '运行状态尚未载入'));
+  copy.append(createElement('small', undefined, '登录后会检查固定本机端点。'));
+  card.append(copy);
+  elements.runtimeDependencyList.replaceChildren(card);
+  updateRuntimeDependencyAvailability();
+}
+
+async function loadRuntimeDependencyStatus(announce = false) {
+  if (!clientState.authenticated || clientState.runtimeDependencyBusy) return;
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.runtimeDependencyRequestGeneration;
+  clientState.runtimeDependencyBusy = true;
+  clientState.runtimeDependencyLoadState = 'loading';
+  elements.runtimeDependencySection.setAttribute('aria-busy', 'true');
+  setText(elements.runtimeDependencyState, '正在检查');
+  elements.runtimeDependencyState.className = 'connection-state';
+  updateRuntimeDependencyAvailability();
+  try {
+    const payload = await requestJson('/pilot/v1/admin/local-runtime-status', { method: 'GET' });
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.runtimeDependencyRequestGeneration
+    ) {
+      return;
+    }
+    const status = runtimeDependencyStatusFromPayload(payload);
+    if (status === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '本地组件状态响应缺少必要字段。');
+    }
+    clientState.runtimeDependencyLoadState = 'ready';
+    renderRuntimeDependencyStatus(status);
+    if (announce) showToast('本地组件状态已刷新。');
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.runtimeDependencyRequestGeneration
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    clientState.runtimeDependencyLoadState = 'error';
+    setText(elements.runtimeDependencyState, '状态检查失败');
+    elements.runtimeDependencyState.className = 'connection-state is-error';
+    if (announce) showToast(normalized.publicMessage, true);
+  } finally {
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.runtimeDependencyRequestGeneration
+    ) {
+      clientState.runtimeDependencyBusy = false;
+      elements.runtimeDependencySection.setAttribute('aria-busy', 'false');
+      updateRuntimeDependencyAvailability();
+    }
+  }
+}
+
 function knowledgeSettingsFromPayload(payload) {
   const presentation = isRecord(payload)
     ? knowledgeEnginePresentations[stringValue(payload.engineId)]
@@ -7785,6 +11795,7 @@ function updateKnowledgeAvailability() {
     unavailable || !clientState.knowledgeCanManage || !clientState.knowledgeConfigured;
   elements.knowledgeQuery.disabled = unavailable || !clientState.knowledgeConfigured;
   elements.knowledgePreviewButton.disabled = unavailable || !clientState.knowledgeConfigured;
+  updateKnowledgeSourceAvailability();
 }
 
 function setKnowledgeResult(message, state = 'idle') {
@@ -7799,6 +11810,7 @@ function clearKnowledgeSettings() {
   clientState.knowledgeBusy = false;
   clientState.knowledgeCanManage = false;
   clientState.knowledgeConfigured = false;
+  clientState.knowledgeConfiguredEngineId = null;
   clientState.knowledgeTargetId = null;
   clientState.knowledgeLoadState = 'idle';
   applyKnowledgeEnginePresentation('anythingllm');
@@ -7813,12 +11825,1207 @@ function clearKnowledgeSettings() {
   elements.knowledgePreviewResults.replaceChildren(
     createElement('p', undefined, '配置并测试知识引擎后，可以在这里查看最多 6 个召回片段。'),
   );
+  clearKnowledgeSources();
   updateKnowledgeAvailability();
+}
+
+function updateKnowledgeSourceAvailability() {
+  const unavailable =
+    !clientState.authenticated ||
+    clientState.busy ||
+    clientState.turnBusy ||
+    clientState.knowledgeBusy ||
+    clientState.knowledgeSourceBusy ||
+    clientState.knowledgeSourceLoadState !== 'ready' ||
+    !clientState.knowledgeSourceCanManage;
+  for (const control of [
+    elements.knowledgeSourceFile,
+    elements.knowledgeSourceModelConsent,
+    elements.knowledgeSourceRecognizeButton,
+    elements.knowledgeSourceKey,
+    elements.knowledgeSourceType,
+    elements.knowledgeSourceTitle,
+    elements.knowledgeSourceVersion,
+    elements.knowledgeSourcePublisher,
+    elements.knowledgeSourceDocumentNumber,
+    elements.knowledgeSourcePublishedOn,
+    elements.knowledgeSourceEffectiveOn,
+    elements.knowledgeSourceUrl,
+    elements.knowledgeSourceApproval,
+    elements.knowledgeSourceCreateButton,
+  ]) {
+    control.disabled = unavailable;
+  }
+  for (const button of elements.knowledgeSourceList.querySelectorAll('[data-knowledge-action]')) {
+    const action = button.dataset.knowledgeAction;
+    const requiresManagement = action !== 'download';
+    const requiresAnythingLlm = ['publish', 'check', 'rebuild', 'withdraw', 'cleanup'].includes(
+      action,
+    );
+    button.disabled =
+      !clientState.authenticated ||
+      clientState.busy ||
+      clientState.turnBusy ||
+      clientState.knowledgeBusy ||
+      clientState.knowledgeSourceBusy ||
+      clientState.knowledgeSourceLoadState !== 'ready' ||
+      (requiresManagement && !clientState.knowledgeSourceCanManage) ||
+      (requiresAnythingLlm && !clientState.knowledgeSourcePublishSupported);
+  }
+}
+
+function clearKnowledgeSources() {
+  const controller = clientState.knowledgeSourceAbortController;
+  clientState.knowledgeSourceAbortController = undefined;
+  controller?.abort();
+  clientState.knowledgeSourceRequestGeneration += 1;
+  clientState.knowledgeSourceBusy = false;
+  clientState.knowledgeSourceCanManage = false;
+  clientState.knowledgeSourceLoadState = 'idle';
+  clientState.knowledgeSourcePublishSupported = false;
+  clientState.knowledgeSources = Object.freeze([]);
+  elements.knowledgeSources.setAttribute('aria-busy', 'false');
+  setText(elements.knowledgeSourcesState, '等待登录');
+  elements.knowledgeSourcesState.className = 'connection-state';
+  setText(elements.knowledgeSourceResult, '登录后读取产品管理的知识资料目录。');
+  elements.knowledgeSourceResult.className = 'provider-test-result';
+  elements.knowledgeSourceForm.reset();
+  setText(elements.knowledgeSourceRecognizeButton, '识别并预填资料信息');
+  setText(elements.knowledgeSourceCreateButton, '保存为待审核草稿');
+  elements.knowledgeSourceList.replaceChildren(
+    createElement('p', undefined, '尚未读取知识资料目录。'),
+  );
+  selectRecordWorkspaceView('knowledge', 'library');
+  renderAdminPendingSummary();
+}
+
+function knowledgeSourceFromPayload(value) {
+  if (
+    !isRecord(value) ||
+    !KNOWLEDGE_SOURCE_VERSION_ID_PATTERN.test(stringValue(value.versionId)) ||
+    !KNOWLEDGE_SOURCE_KEY_PATTERN.test(stringValue(value.sourceKey)) ||
+    !KNOWLEDGE_SOURCE_TYPES.has(value.sourceType) ||
+    typeof value.title !== 'string' ||
+    value.title.length < 1 ||
+    value.title.length > 512 ||
+    typeof value.versionLabel !== 'string' ||
+    value.versionLabel.length < 1 ||
+    value.versionLabel.length > 128 ||
+    typeof value.publisher !== 'string' ||
+    value.publisher.length < 1 ||
+    value.publisher.length > 256 ||
+    ![value.documentNumber, value.publishedOn, value.effectiveOn, value.sourceUrl].every(
+      (entry) => entry === null || typeof entry === 'string',
+    ) ||
+    !KNOWLEDGE_SOURCE_STATUSES.has(value.status) ||
+    !/^[0-9a-f]{64}$/u.test(stringValue(value.contentSha256)) ||
+    typeof value.fileName !== 'string' ||
+    value.fileName.length < 1 ||
+    value.fileName.length > 255 ||
+    !KNOWLEDGE_SOURCE_MIME_TYPES.has(value.mimeType) ||
+    !Number.isSafeInteger(value.sizeBytes) ||
+    value.sizeBytes < 1 ||
+    value.sizeBytes > KNOWLEDGE_SOURCE_MAX_BYTES ||
+    typeof value.createdAt !== 'string' ||
+    !Number.isFinite(Date.parse(value.createdAt)) ||
+    !Number.isSafeInteger(value.recordRevision) ||
+    value.recordRevision < 1 ||
+    typeof value.sourceAvailable !== 'boolean' ||
+    (value.lastSyncAt !== null &&
+      (typeof value.lastSyncAt !== 'string' || !Number.isFinite(Date.parse(value.lastSyncAt))))
+  ) {
+    return undefined;
+  }
+  let engine = null;
+  if (value.engine !== null) {
+    if (
+      !isRecord(value.engine) ||
+      value.engine.provider !== 'anythingllm' ||
+      !ANYTHINGLLM_WORKSPACE_PATTERN.test(stringValue(value.engine.workspaceSlug)) ||
+      typeof value.engine.publishedAt !== 'string' ||
+      !Number.isFinite(Date.parse(value.engine.publishedAt))
+    ) {
+      return undefined;
+    }
+    engine = Object.freeze({
+      provider: 'anythingllm',
+      workspaceSlug: value.engine.workspaceSlug,
+      publishedAt: value.engine.publishedAt,
+    });
+  }
+  const validSyncState =
+    value.status === 'draft'
+      ? value.syncState === null || KNOWLEDGE_SOURCE_PUBLISH_STATES.has(value.syncState)
+      : value.status === 'withdrawn'
+        ? KNOWLEDGE_SOURCE_CLEANUP_STATES.has(value.syncState)
+        : KNOWLEDGE_SOURCE_LIVE_SYNC_STATES.has(value.syncState);
+  if ((value.status === 'draft') !== (engine === null) || !validSyncState) return undefined;
+  if (value.status === 'draft' && value.sourceAvailable !== true) return undefined;
+  if (value.syncState === 'cleanup_complete' && value.sourceAvailable !== false) return undefined;
+  return Object.freeze({
+    versionId: value.versionId,
+    sourceKey: value.sourceKey,
+    sourceType: value.sourceType,
+    title: value.title,
+    versionLabel: value.versionLabel,
+    publisher: value.publisher,
+    documentNumber: value.documentNumber,
+    publishedOn: value.publishedOn,
+    effectiveOn: value.effectiveOn,
+    sourceUrl: value.sourceUrl,
+    status: value.status,
+    recordRevision: value.recordRevision,
+    sourceAvailable: value.sourceAvailable,
+    syncState: value.syncState,
+    lastSyncAt: value.lastSyncAt,
+    contentSha256: value.contentSha256,
+    fileName: value.fileName,
+    mimeType: value.mimeType,
+    sizeBytes: value.sizeBytes,
+    createdAt: value.createdAt,
+    engine,
+  });
+}
+
+function knowledgeSourceCollectionFromPayload(payload) {
+  if (
+    !isRecord(payload) ||
+    typeof payload.canManage !== 'boolean' ||
+    typeof payload.engineConfigured !== 'boolean' ||
+    typeof payload.publishSupported !== 'boolean' ||
+    typeof payload.managedRetrievalEnforced !== 'boolean' ||
+    !Array.isArray(payload.sources) ||
+    payload.sources.length > 256
+  ) {
+    return undefined;
+  }
+  const sources = payload.sources.map(knowledgeSourceFromPayload);
+  if (sources.some((source) => source === undefined)) return undefined;
+  const published = sources.some((source) => source.status === 'published');
+  const publishPending = sources.some((source) => source.syncState === 'publish_pending');
+  if ((published || publishPending) && !payload.managedRetrievalEnforced) return undefined;
+  return Object.freeze({
+    canManage: payload.canManage,
+    engineConfigured: payload.engineConfigured,
+    publishSupported: payload.publishSupported,
+    managedRetrievalEnforced: payload.managedRetrievalEnforced,
+    sources: Object.freeze(sources),
+  });
+}
+
+const KNOWLEDGE_SOURCE_STATUS_LABELS = Object.freeze({
+  draft: '待审核',
+  published: '已发布',
+  superseded: '已被新版本替代',
+  withdrawn: '已撤回',
+});
+
+const KNOWLEDGE_SOURCE_SYNC_LABELS = Object.freeze({
+  publish_pending: 'AnythingLLM 发布结果待确认，可按原身份安全重试',
+  indexed: 'AnythingLLM 同步正常',
+  remote_missing: '外部文档缺失，可重建索引',
+  ambiguous: '外部候选不唯一，需要人工核对',
+  unavailable: '暂时无法确认外部同步状态',
+  cleanup_pending: '已停止用于回答，外部清理待执行',
+  cleanup_failed: '已停止用于回答，外部清理失败，可重试',
+  cleanup_complete: '已撤回，外部副本已确认清理',
+});
+
+const KNOWLEDGE_SOURCE_TYPE_LABELS = Object.freeze({
+  official_standard: '官方标准',
+  clinical_guideline: '临床/保健指南',
+  parenting_method: '育儿方法或理论',
+  research_review: '研究综述',
+  other: '其他参考资料',
+});
+
+function renderKnowledgeSources() {
+  if (clientState.knowledgeSources.length === 0) {
+    elements.knowledgeSourceList.replaceChildren(
+      createElement('p', undefined, '还没有产品管理的知识资料。可先上传原件并保存为待审核草稿。'),
+    );
+    return;
+  }
+  const cards = clientState.knowledgeSources.map((source) => {
+    const card = createElement('article', 'knowledge-source-card');
+    const heading = createElement('div', 'knowledge-source-card__heading');
+    const title = createElement('div');
+    title.append(
+      createElement('strong', undefined, `${source.title}（${source.versionLabel}）`),
+      createElement(
+        'small',
+        undefined,
+        `${KNOWLEDGE_SOURCE_TYPE_LABELS[source.sourceType]} · ${source.publisher}`,
+      ),
+    );
+    heading.append(
+      title,
+      createElement(
+        'span',
+        `knowledge-source-status knowledge-source-status--${source.status}`,
+        KNOWLEDGE_SOURCE_STATUS_LABELS[source.status],
+      ),
+    );
+    const facts = createElement('p', 'knowledge-source-card__facts');
+    const factParts = [
+      source.documentNumber,
+      source.effectiveOn === null ? null : `实施 ${source.effectiveOn}`,
+      `${(source.sizeBytes / 1_024).toFixed(1)} KiB`,
+      `SHA-256 ${source.contentSha256.slice(0, 12)}…`,
+      source.sourceAvailable ? null : '本机原件已清理',
+    ].filter((value) => value !== null);
+    setText(facts, factParts.join(' · '));
+    card.append(heading, facts);
+    if (source.syncState !== null) {
+      const sync = createElement('small', 'knowledge-source-card__sync');
+      setText(
+        sync,
+        `${KNOWLEDGE_SOURCE_SYNC_LABELS[source.syncState]}${
+          source.lastSyncAt === null
+            ? ''
+            : ` · ${new Date(source.lastSyncAt).toLocaleString('zh-CN')}`
+        }`,
+      );
+      card.append(sync);
+    }
+    const actions = createElement('div', 'knowledge-source-card__actions');
+    let actionCount = 0;
+    const addAction = (action, label, className, handler) => {
+      const button = createElement('button', className, label);
+      button.type = 'button';
+      button.dataset.knowledgeAction = action;
+      button.addEventListener('click', handler);
+      actions.append(button);
+      actionCount += 1;
+    };
+    if (source.sourceAvailable) {
+      addAction('download', '下载原件', 'text-button', () => void downloadKnowledgeSource(source));
+    }
+    if (source.status === 'draft') {
+      addAction(
+        'publish',
+        source.syncState === 'publish_pending' ? '重试并确认发布结果' : '审核并发布到 AnythingLLM',
+        'secondary-button',
+        () => void publishKnowledgeSource(source),
+      );
+      if (source.syncState !== 'publish_pending') {
+        addAction(
+          'delete',
+          '永久删除草稿',
+          'danger-button',
+          () => void deleteKnowledgeSourceDraft(source),
+        );
+      }
+    } else if (source.status === 'published') {
+      addAction(
+        'check',
+        '检查同步',
+        'text-button',
+        () => void maintainKnowledgeSource(source, 'check'),
+      );
+      if (source.syncState !== 'ambiguous') {
+        addAction(
+          'rebuild',
+          '重建索引',
+          'secondary-button',
+          () => void maintainKnowledgeSource(source, 'rebuild'),
+        );
+      }
+      addAction(
+        'withdraw',
+        '撤回并清理',
+        'danger-button',
+        () => void maintainKnowledgeSource(source, 'withdraw'),
+      );
+    } else if (source.status === 'superseded') {
+      addAction(
+        'check',
+        '检查同步',
+        'text-button',
+        () => void maintainKnowledgeSource(source, 'check'),
+      );
+      addAction(
+        'withdraw',
+        '撤回并清理',
+        'danger-button',
+        () => void maintainKnowledgeSource(source, 'withdraw'),
+      );
+    } else if (['cleanup_pending', 'cleanup_failed'].includes(source.syncState)) {
+      addAction(
+        'cleanup',
+        '重试外部清理',
+        'secondary-button',
+        () => void maintainKnowledgeSource(source, 'cleanup'),
+      );
+    }
+    if (actionCount > 0) card.append(actions);
+    return card;
+  });
+  elements.knowledgeSourceList.replaceChildren(...cards);
+}
+
+function applyKnowledgeSourceCollection(collection) {
+  clientState.knowledgeSourceCanManage = collection.canManage;
+  clientState.knowledgeSourcePublishSupported = collection.publishSupported;
+  clientState.knowledgeSourceLoadState = 'ready';
+  clientState.knowledgeSources = collection.sources;
+  setText(
+    elements.knowledgeSourcesState,
+    collection.managedRetrievalEnforced
+      ? collection.sources.some((source) => source.status === 'published')
+        ? '受管发布目录已启用'
+        : '受管目录已启用 · 当前无可用资料'
+      : collection.sources.length > 0
+        ? '仅有待审核资料'
+        : '目录为空',
+  );
+  elements.knowledgeSourcesState.className = `connection-state${
+    collection.managedRetrievalEnforced ? ' is-ready' : ''
+  }`;
+  setText(
+    elements.knowledgeSourceResult,
+    collection.canManage
+      ? collection.publishSupported
+        ? '可下载原件、删除草稿、检查或重建索引；撤回会先停止回答引用，再清理 AnythingLLM。'
+        : collection.engineConfigured
+          ? '资料草稿可保存；发布目前只支持 AnythingLLM，请先切换知识引擎。'
+          : '资料草稿可保存；发布前需要先配置 AnythingLLM。'
+      : '当前账号可以查看目录和下载仍保留的原件；只有本地管理员可以发布、撤回或修复同步。',
+  );
+  elements.knowledgeSourceResult.className = 'provider-test-result';
+  renderKnowledgeSources();
+  updateKnowledgeSourceAvailability();
+  renderAdminPendingSummary();
+}
+
+async function loadKnowledgeSources(announce = false) {
+  if (!clientState.authenticated || clientState.knowledgeSourceBusy) return;
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.knowledgeSourceRequestGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.knowledgeSourceAbortController = controller;
+  clientState.knowledgeSourceBusy = true;
+  clientState.knowledgeSourceLoadState = 'loading';
+  renderAdminPendingSummary();
+  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  setText(elements.knowledgeSourcesState, '正在读取目录');
+  updateKnowledgeSourceAvailability();
+  try {
+    const payload = await requestJson('/pilot/v1/admin/knowledge-sources', {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeSourceRequestGeneration
+    ) {
+      return;
+    }
+    const collection = knowledgeSourceCollectionFromPayload(payload);
+    if (collection === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '知识资料目录响应无效。');
+    }
+    applyKnowledgeSourceCollection(collection);
+    if (announce) showToast('知识资料目录已刷新。');
+  } catch (error) {
+    if (
+      clientState.authenticated &&
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeSourceRequestGeneration
+    ) {
+      const normalized = normalizeError(error);
+      clientState.knowledgeSourceLoadState = 'error';
+      setText(elements.knowledgeSourcesState, '目录读取失败');
+      elements.knowledgeSourcesState.className = 'connection-state is-error';
+      setText(elements.knowledgeSourceResult, normalized.publicMessage);
+      elements.knowledgeSourceResult.className = 'provider-test-result is-error';
+      renderAdminPendingSummary();
+      if (announce) showToast(normalized.publicMessage, true);
+    }
+  } finally {
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeSourceRequestGeneration &&
+      clientState.knowledgeSourceAbortController === controller
+    ) {
+      clientState.knowledgeSourceAbortController = undefined;
+      clientState.knowledgeSourceBusy = false;
+      elements.knowledgeSources.setAttribute('aria-busy', 'false');
+      updateKnowledgeSourceAvailability();
+    }
+  }
+}
+
+function knowledgeSourceMimeType(file) {
+  if (KNOWLEDGE_SOURCE_MIME_TYPES.has(file.type)) return file.type;
+  const extension = file.name.slice(file.name.lastIndexOf('.') + 1).toLowerCase();
+  if (extension === 'pdf') return 'application/pdf';
+  if (extension === 'md') return 'text/markdown';
+  if (extension === 'txt') return 'text/plain';
+  return undefined;
+}
+
+function knowledgeSourceMetadataPreviewFromPayload(payload) {
+  if (
+    !isRecord(payload) ||
+    !['docling_local', 'local_text'].includes(payload.extractionProvider) ||
+    payload.analysisVersion !== 'local-alpha-knowledge-metadata-v1' ||
+    !Number.isSafeInteger(payload.recognizedLineCount) ||
+    payload.recognizedLineCount < 0 ||
+    payload.recognizedLineCount > 160 ||
+    !isRecord(payload.suggestions) ||
+    !KNOWLEDGE_SOURCE_TYPES.has(payload.suggestions.sourceType) ||
+    !isRecord(payload.model) ||
+    !KNOWLEDGE_METADATA_MODEL_STATUSES.has(payload.model.status) ||
+    (payload.model.failureCode !== null && typeof payload.model.failureCode !== 'string')
+  ) {
+    return undefined;
+  }
+  const suggestions = payload.suggestions;
+  for (const [key, maximum] of [
+    ['sourceKey', 64],
+    ['title', 512],
+    ['versionLabel', 128],
+    ['publisher', 256],
+    ['documentNumber', 128],
+    ['publishedOn', 10],
+    ['effectiveOn', 10],
+  ]) {
+    const value = suggestions[key];
+    if (
+      value !== null &&
+      (typeof value !== 'string' || value.length < 1 || value.length > maximum)
+    ) {
+      return undefined;
+    }
+  }
+  if (
+    (suggestions.sourceKey !== null && !KNOWLEDGE_SOURCE_KEY_PATTERN.test(suggestions.sourceKey)) ||
+    ![suggestions.publishedOn, suggestions.effectiveOn].every(
+      (value) => value === null || /^\d{4}-\d{2}-\d{2}$/u.test(value),
+    )
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    extractionProvider: payload.extractionProvider,
+    recognizedLineCount: payload.recognizedLineCount,
+    suggestions: Object.freeze({
+      sourceKey: suggestions.sourceKey,
+      sourceType: suggestions.sourceType,
+      title: suggestions.title,
+      versionLabel: suggestions.versionLabel,
+      publisher: suggestions.publisher,
+      documentNumber: suggestions.documentNumber,
+      publishedOn: suggestions.publishedOn,
+      effectiveOn: suggestions.effectiveOn,
+    }),
+    model: Object.freeze({
+      status: payload.model.status,
+      failureCode: payload.model.failureCode,
+    }),
+  });
+}
+
+function prefillEmptyKnowledgeSourceFields(suggestions) {
+  let count = 0;
+  for (const [element, value] of [
+    [elements.knowledgeSourceKey, suggestions.sourceKey],
+    [elements.knowledgeSourceType, suggestions.sourceType],
+    [elements.knowledgeSourceTitle, suggestions.title],
+    [elements.knowledgeSourceVersion, suggestions.versionLabel],
+    [elements.knowledgeSourcePublisher, suggestions.publisher],
+    [elements.knowledgeSourceDocumentNumber, suggestions.documentNumber],
+    [elements.knowledgeSourcePublishedOn, suggestions.publishedOn],
+    [elements.knowledgeSourceEffectiveOn, suggestions.effectiveOn],
+  ]) {
+    if (value !== null && element.value.trim().length === 0) {
+      element.value = value;
+      count += 1;
+    }
+  }
+  return count;
+}
+
+async function handleKnowledgeSourceMetadataPreview() {
+  if (
+    !clientState.authenticated ||
+    !clientState.knowledgeSourceCanManage ||
+    clientState.knowledgeSourceBusy ||
+    clientState.knowledgeSourceLoadState !== 'ready'
+  ) {
+    return;
+  }
+  const file = elements.knowledgeSourceFile.files?.[0];
+  const mimeType = file === undefined ? undefined : knowledgeSourceMimeType(file);
+  if (
+    file === undefined ||
+    mimeType === undefined ||
+    file.size < 1 ||
+    file.size > KNOWLEDGE_SOURCE_MAX_BYTES
+  ) {
+    showToast('请选择不超过 8 MiB 的 PDF、Markdown 或纯文本原件。', true);
+    return;
+  }
+  if (!elements.knowledgeSourceApproval.checked) {
+    showToast('自动识别前请先确认资料公开或已获授权，且不包含家庭私有数据。', true);
+    return;
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.knowledgeSourceRequestGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.knowledgeSourceAbortController = controller;
+  clientState.knowledgeSourceBusy = true;
+  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  setText(elements.knowledgeSourceRecognizeButton, '正在识别…');
+  setText(
+    elements.knowledgeSourceResult,
+    mimeType === 'application/pdf' ? '正在使用本机 Docling 提取资料信息…' : '正在读取资料信息…',
+  );
+  updateKnowledgeSourceAvailability();
+  let dataBase64 = '';
+  try {
+    dataBase64 = await asqFileToBase64(file);
+    const payload = await requestJson('/pilot/v1/admin/knowledge-source-metadata-preview', {
+      method: 'POST',
+      headers: postHeaders(clientState.csrfToken, undefined),
+      body: JSON.stringify({
+        source: { fileName: file.name, mimeType, dataBase64 },
+        approvedForKnowledge: true,
+        semanticAnalysisConsent: elements.knowledgeSourceModelConsent.checked,
+      }),
+      timeoutMs: KNOWLEDGE_METADATA_TIMEOUT_MS,
+      signal: controller.signal,
+    });
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeSourceRequestGeneration
+    ) {
+      return;
+    }
+    const preview = knowledgeSourceMetadataPreviewFromPayload(payload);
+    if (preview === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '资料信息识别响应无效。');
+    }
+    const filled = prefillEmptyKnowledgeSourceFields(preview.suggestions);
+    const extraction =
+      preview.extractionProvider === 'docling_local'
+        ? '本机 Docling（前 4 页快速识别）'
+        : '本机文本';
+    const modelNote =
+      preview.model.status === 'applied'
+        ? '，已使用当前模型辅助理解'
+        : preview.model.status === 'failed'
+          ? '，模型辅助失败但已保留本机识别结果'
+          : preview.model.status === 'not_configured'
+            ? '，当前模型未配置'
+            : '';
+    setText(
+      elements.knowledgeSourceResult,
+      `${extraction}识别到 ${preview.recognizedLineCount} 条有界文本${modelNote}；已预填 ${filled} 个空字段，现有输入未被覆盖。请对照原件确认。`,
+    );
+    elements.knowledgeSourceResult.className = 'provider-test-result is-success';
+    showToast(`资料信息识别完成，已预填 ${filled} 个空字段。`);
+  } catch (error) {
+    if (
+      clientState.authenticated &&
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeSourceRequestGeneration
+    ) {
+      const normalized = normalizeError(error);
+      setText(elements.knowledgeSourceResult, `${normalized.publicMessage} 仍可手工填写。`);
+      elements.knowledgeSourceResult.className = 'provider-test-result is-error';
+      showToast(normalized.publicMessage, true);
+    }
+  } finally {
+    dataBase64 = '';
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeSourceRequestGeneration &&
+      clientState.knowledgeSourceAbortController === controller
+    ) {
+      clientState.knowledgeSourceAbortController = undefined;
+      clientState.knowledgeSourceBusy = false;
+      elements.knowledgeSources.setAttribute('aria-busy', 'false');
+      setText(elements.knowledgeSourceRecognizeButton, '识别并预填资料信息');
+      updateKnowledgeSourceAvailability();
+    }
+  }
+}
+
+async function handleKnowledgeSourceCreate(event) {
+  event.preventDefault();
+  if (
+    !clientState.authenticated ||
+    !clientState.knowledgeSourceCanManage ||
+    clientState.knowledgeSourceBusy ||
+    clientState.knowledgeSourceLoadState !== 'ready'
+  ) {
+    return;
+  }
+  const file = elements.knowledgeSourceFile.files?.[0];
+  const mimeType = file === undefined ? undefined : knowledgeSourceMimeType(file);
+  const sourceKey = elements.knowledgeSourceKey.value.trim();
+  const sourceType = elements.knowledgeSourceType.value;
+  const title = elements.knowledgeSourceTitle.value.trim();
+  const versionLabel = elements.knowledgeSourceVersion.value.trim();
+  const publisher = elements.knowledgeSourcePublisher.value.trim();
+  const documentNumber = elements.knowledgeSourceDocumentNumber.value.trim();
+  const publishedOn = elements.knowledgeSourcePublishedOn.value;
+  const effectiveOn = elements.knowledgeSourceEffectiveOn.value;
+  const sourceUrl = elements.knowledgeSourceUrl.value.trim();
+  if (
+    file === undefined ||
+    mimeType === undefined ||
+    file.size < 1 ||
+    file.size > KNOWLEDGE_SOURCE_MAX_BYTES
+  ) {
+    showToast('请选择不超过 8 MiB 的 PDF、Markdown 或纯文本原件。', true);
+    return;
+  }
+  if (!KNOWLEDGE_SOURCE_KEY_PATTERN.test(sourceKey)) {
+    showToast('资料标识只能使用小写字母、数字和中划线。', true);
+    elements.knowledgeSourceKey.focus();
+    return;
+  }
+  if (
+    !KNOWLEDGE_SOURCE_TYPES.has(sourceType) ||
+    title.length < 1 ||
+    versionLabel.length < 1 ||
+    publisher.length < 1
+  ) {
+    showToast('请填写资料类型、标题、版本和发布机构。', true);
+    return;
+  }
+  if (sourceUrl.length > 0) {
+    try {
+      const url = new globalThis.URL(sourceUrl);
+      if (
+        !['https:', 'http:'].includes(url.protocol) ||
+        url.username !== '' ||
+        url.password !== ''
+      ) {
+        throw new Error('invalid');
+      }
+    } catch {
+      showToast('请输入有效的 HTTP 或 HTTPS 来源地址。', true);
+      elements.knowledgeSourceUrl.focus();
+      return;
+    }
+  }
+  if (!elements.knowledgeSourceApproval.checked) {
+    showToast('请先确认资料公开或已获授权，且不包含家庭私有数据。', true);
+    return;
+  }
+  const existingVersion = clientState.knowledgeSources.find(
+    (source) => source.sourceKey === sourceKey && source.versionLabel === versionLabel,
+  );
+  if (existingVersion !== undefined) {
+    const statusLabel =
+      existingVersion.status === 'published'
+        ? '已发布'
+        : existingVersion.status === 'superseded'
+          ? '已替代'
+          : existingVersion.status === 'withdrawn'
+            ? '已撤回（保留审计记录）'
+            : '待审核';
+    const message = `“${existingVersion.title}（${existingVersion.versionLabel}）”已经存在，当前状态为${statusLabel}；无需重复保存。上传新版时请保留资料标识并填写新的版本号。`;
+    setText(elements.knowledgeSourceResult, message);
+    elements.knowledgeSourceResult.className = 'provider-test-result is-error';
+    showToast(message, true);
+    elements.knowledgeSourceVersion.focus();
+    return;
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.knowledgeSourceRequestGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.knowledgeSourceAbortController = controller;
+  clientState.knowledgeSourceBusy = true;
+  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  setText(elements.knowledgeSourceCreateButton, '正在保存草稿…');
+  updateKnowledgeSourceAvailability();
+  let dataBase64 = '';
+  try {
+    dataBase64 = await asqFileToBase64(file);
+    const payload = await requestJson('/pilot/v1/admin/knowledge-sources', {
+      method: 'POST',
+      headers: postHeaders(clientState.csrfToken, undefined),
+      body: JSON.stringify({
+        sourceKey,
+        sourceType,
+        title,
+        versionLabel,
+        publisher,
+        ...(documentNumber.length === 0 ? {} : { documentNumber }),
+        ...(publishedOn.length === 0 ? {} : { publishedOn }),
+        ...(effectiveOn.length === 0 ? {} : { effectiveOn }),
+        ...(sourceUrl.length === 0 ? {} : { sourceUrl }),
+        source: { fileName: file.name, mimeType, dataBase64 },
+        approvedForKnowledge: true,
+      }),
+      signal: controller.signal,
+    });
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeSourceRequestGeneration
+    ) {
+      return;
+    }
+    const collection = knowledgeSourceCollectionFromPayload(payload);
+    if (collection === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '知识资料草稿响应无效。');
+    }
+    elements.knowledgeSourceForm.reset();
+    applyKnowledgeSourceCollection(collection);
+    selectRecordWorkspaceView('knowledge', 'library');
+    showToast('知识资料已保存为待审核草稿；原件尚未发送到 AnythingLLM。');
+  } catch (error) {
+    if (clientState.authenticated && generation === clientState.knowledgeSourceRequestGeneration) {
+      const normalized = normalizeError(error);
+      setText(elements.knowledgeSourceResult, normalized.publicMessage);
+      elements.knowledgeSourceResult.className = 'provider-test-result is-error';
+      showToast(normalized.publicMessage, true);
+    }
+  } finally {
+    dataBase64 = '';
+    if (
+      generation === clientState.knowledgeSourceRequestGeneration &&
+      clientState.knowledgeSourceAbortController === controller
+    ) {
+      clientState.knowledgeSourceAbortController = undefined;
+      clientState.knowledgeSourceBusy = false;
+      elements.knowledgeSources.setAttribute('aria-busy', 'false');
+      setText(elements.knowledgeSourceCreateButton, '保存为待审核草稿');
+      updateKnowledgeSourceAvailability();
+    }
+  }
+}
+
+async function publishKnowledgeSource(source) {
+  if (
+    !clientState.authenticated ||
+    !clientState.knowledgeSourceCanManage ||
+    !clientState.knowledgeSourcePublishSupported ||
+    clientState.knowledgeSourceBusy ||
+    source.status !== 'draft'
+  ) {
+    return;
+  }
+  const retrying = source.syncState === 'publish_pending';
+  if (
+    !globalThis.confirm(
+      retrying
+        ? `确认重试“${source.title}（${source.versionLabel}）”的发布吗？系统会沿用原文档身份检查并完成发布。`
+        : `确认发布“${source.title}（${source.versionLabel}）”吗？原件将发送到本机 AnythingLLM 并加入当前 Workspace。`,
+    )
+  ) {
+    return;
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.knowledgeSourceRequestGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.knowledgeSourceAbortController = controller;
+  clientState.knowledgeSourceBusy = true;
+  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  setText(
+    elements.knowledgeSourceResult,
+    retrying
+      ? '正在按原文档身份检查并确认 AnythingLLM 发布结果；请不要重复提交。'
+      : '正在解析、切分并写入 AnythingLLM；请不要重复提交。',
+  );
+  updateKnowledgeSourceAvailability();
+  let refreshAfterFailure = false;
+  try {
+    const payload = await requestJson(
+      `/pilot/v1/admin/knowledge-sources/${encodeURIComponent(source.versionId)}/publish`,
+      {
+        method: 'POST',
+        headers: postHeaders(clientState.csrfToken, undefined),
+        body: JSON.stringify({
+          expectedRevision: source.recordRevision,
+          approvedForPublication: true,
+        }),
+        timeoutMs: KNOWLEDGE_PUBLISH_TIMEOUT_MS,
+        signal: controller.signal,
+      },
+    );
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeSourceRequestGeneration
+    ) {
+      return;
+    }
+    const collection = knowledgeSourceCollectionFromPayload(payload);
+    if (collection === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '知识资料发布响应无效。');
+    }
+    applyKnowledgeSourceCollection(collection);
+    showToast('知识资料已发布；后续检索只采用产品目录中的当前已发布版本。');
+  } catch (error) {
+    if (
+      clientState.authenticated &&
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeSourceRequestGeneration &&
+      clientState.knowledgeSourceAbortController === controller
+    ) {
+      const normalized = normalizeError(error);
+      if (normalized.status === 401) {
+        clearSession(true);
+        showToast(normalized.publicMessage, true);
+        return;
+      }
+      refreshAfterFailure = true;
+      setText(
+        elements.knowledgeSourceResult,
+        `${normalized.publicMessage} 发布结果尚未确认，正在重新读取目录；请勿重复提交。`,
+      );
+      elements.knowledgeSourceResult.className = 'provider-test-result is-error';
+      showToast(normalized.publicMessage, true);
+    }
+  } finally {
+    if (
+      generation === clientState.knowledgeSourceRequestGeneration &&
+      clientState.knowledgeSourceAbortController === controller
+    ) {
+      clientState.knowledgeSourceAbortController = undefined;
+      clientState.knowledgeSourceBusy = false;
+      elements.knowledgeSources.setAttribute('aria-busy', 'false');
+      updateKnowledgeSourceAvailability();
+    }
+  }
+  if (
+    refreshAfterFailure &&
+    clientState.authenticated &&
+    sessionGeneration === clientState.sessionGeneration
+  ) {
+    void loadKnowledgeSources();
+  }
+}
+
+function knowledgeSourceMaintenanceRequest(source, action) {
+  const base = `/pilot/v1/admin/knowledge-sources/${encodeURIComponent(source.versionId)}`;
+  if (action === 'delete') {
+    return Object.freeze({
+      path: base,
+      method: 'DELETE',
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      progress: '正在永久删除本机草稿和无引用原件…',
+      success: '知识资料草稿已永久删除；同一资料版本可以重新录入。',
+      body: Object.freeze({
+        expectedRevision: source.recordRevision,
+        confirmation: '永久删除知识资料草稿',
+      }),
+    });
+  }
+  if (action === 'withdraw') {
+    return Object.freeze({
+      path: `${base}/withdraw`,
+      method: 'POST',
+      timeoutMs: KNOWLEDGE_MAINTENANCE_TIMEOUT_MS,
+      progress: '正在先停止回答引用，再清理 AnythingLLM 外部副本…',
+      success: '知识资料已撤回，且已确认完成 AnythingLLM 外部清理。',
+      body: Object.freeze({
+        expectedRevision: source.recordRevision,
+        confirmation: '撤回并清理知识资料',
+      }),
+    });
+  }
+  if (action === 'cleanup') {
+    return Object.freeze({
+      path: `${base}/cleanup-retry`,
+      method: 'POST',
+      timeoutMs: KNOWLEDGE_MAINTENANCE_TIMEOUT_MS,
+      progress: '资料仍保持停止使用；正在重试 AnythingLLM 外部清理…',
+      success: '已确认完成 AnythingLLM 外部清理。',
+      body: Object.freeze({
+        expectedRevision: source.recordRevision,
+        confirmation: '重试并清理知识资料',
+      }),
+    });
+  }
+  if (action === 'check') {
+    return Object.freeze({
+      path: `${base}/sync-check`,
+      method: 'POST',
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      progress: '正在按精确映射检查 AnythingLLM 同步状态…',
+      success: '知识资料同步状态已更新。',
+      body: Object.freeze({ expectedRevision: source.recordRevision }),
+    });
+  }
+  if (action === 'rebuild') {
+    return Object.freeze({
+      path: `${base}/rebuild`,
+      method: 'POST',
+      timeoutMs: KNOWLEDGE_MAINTENANCE_TIMEOUT_MS,
+      progress: '正在复核本机原件并修复 AnythingLLM 索引…',
+      success: '知识资料索引已重建并重新核对映射。',
+      body: Object.freeze({
+        expectedRevision: source.recordRevision,
+        approvedForRebuild: true,
+      }),
+    });
+  }
+  return undefined;
+}
+
+async function deleteKnowledgeSourceDraft(source) {
+  if (source.status !== 'draft') return;
+  if (
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm(
+      `确定永久删除“${source.title}（${source.versionLabel}）”草稿吗？\n\n本机目录记录和没有其他版本引用的原件会被删除，且无法恢复；AnythingLLM 不会收到请求。`,
+    )
+  ) {
+    return;
+  }
+  await maintainKnowledgeSource(source, 'delete');
+}
+
+async function maintainKnowledgeSource(source, action) {
+  if (
+    !clientState.authenticated ||
+    !clientState.knowledgeSourceCanManage ||
+    clientState.knowledgeSourceBusy ||
+    clientState.knowledgeSourceLoadState !== 'ready'
+  ) {
+    return;
+  }
+  if (action === 'withdraw') {
+    if (!['published', 'superseded'].includes(source.status)) return;
+    if (
+      typeof globalThis.confirm === 'function' &&
+      !globalThis.confirm(
+        `确定撤回“${source.title}（${source.versionLabel}）”吗？\n\n系统会先立即停止在新回答中引用，再精确清理 AnythingLLM 外部副本；外部失败时会保留可重试状态。`,
+      )
+    ) {
+      return;
+    }
+  } else if (action === 'rebuild') {
+    if (
+      source.status !== 'published' ||
+      source.syncState === 'ambiguous' ||
+      !source.sourceAvailable
+    ) {
+      return;
+    }
+    if (
+      typeof globalThis.confirm === 'function' &&
+      !globalThis.confirm(
+        `确认从已校验的本机原件重建“${source.title}（${source.versionLabel}）”索引吗？不会创建新的产品版本。`,
+      )
+    ) {
+      return;
+    }
+  } else if (action === 'cleanup') {
+    if (
+      source.status !== 'withdrawn' ||
+      !['cleanup_pending', 'cleanup_failed'].includes(source.syncState)
+    ) {
+      return;
+    }
+    if (
+      typeof globalThis.confirm === 'function' &&
+      !globalThis.confirm(
+        `确认重试清理“${source.title}（${source.versionLabel}）”吗？\n\n资料已停止用于回答；系统只会按已保存的精确映射再次脱离并永久删除 AnythingLLM 外部副本。`,
+      )
+    ) {
+      return;
+    }
+  } else if (
+    (action === 'check' && !['published', 'superseded'].includes(source.status)) ||
+    (action === 'delete' && source.status !== 'draft')
+  ) {
+    return;
+  }
+  const request = knowledgeSourceMaintenanceRequest(source, action);
+  if (request === undefined) return;
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.knowledgeSourceRequestGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.knowledgeSourceAbortController = controller;
+  clientState.knowledgeSourceBusy = true;
+  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  setText(elements.knowledgeSourceResult, request.progress);
+  elements.knowledgeSourceResult.className = 'provider-test-result';
+  updateKnowledgeSourceAvailability();
+  let refreshAfterFailure = false;
+  try {
+    const payload = await requestJson(request.path, {
+      method: request.method,
+      headers: postHeaders(clientState.csrfToken, undefined),
+      body: JSON.stringify(request.body),
+      timeoutMs: request.timeoutMs,
+      signal: controller.signal,
+    });
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeSourceRequestGeneration ||
+      clientState.knowledgeSourceAbortController !== controller
+    ) {
+      return;
+    }
+    const collection = knowledgeSourceCollectionFromPayload(payload);
+    if (collection === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '知识资料维护响应无效。');
+    }
+    applyKnowledgeSourceCollection(collection);
+    showToast(request.success);
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeSourceRequestGeneration ||
+      clientState.knowledgeSourceAbortController !== controller
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      showToast(normalized.publicMessage, true);
+      return;
+    }
+    refreshAfterFailure = true;
+    setText(elements.knowledgeSourceResult, normalized.publicMessage);
+    elements.knowledgeSourceResult.className = 'provider-test-result is-error';
+    showToast(normalized.publicMessage, true);
+  } finally {
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeSourceRequestGeneration &&
+      clientState.knowledgeSourceAbortController === controller
+    ) {
+      clientState.knowledgeSourceAbortController = undefined;
+      clientState.knowledgeSourceBusy = false;
+      elements.knowledgeSources.setAttribute('aria-busy', 'false');
+      updateKnowledgeSourceAvailability();
+    }
+  }
+  if (
+    refreshAfterFailure &&
+    clientState.authenticated &&
+    sessionGeneration === clientState.sessionGeneration
+  ) {
+    void loadKnowledgeSources();
+  }
+}
+
+async function downloadKnowledgeSource(source) {
+  if (
+    !clientState.authenticated ||
+    clientState.knowledgeSourceBusy ||
+    clientState.knowledgeSourceLoadState !== 'ready' ||
+    !source.sourceAvailable
+  ) {
+    return;
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.knowledgeSourceRequestGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.knowledgeSourceAbortController = controller;
+  clientState.knowledgeSourceBusy = true;
+  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  setText(elements.knowledgeSourceResult, '正在校验并读取知识资料原件…');
+  updateKnowledgeSourceAvailability();
+  let objectUrl;
+  let timedOut = false;
+  const timeout = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+  try {
+    const response = await globalThis.fetch(
+      `/pilot/v1/admin/knowledge-sources/${encodeURIComponent(source.versionId)}/source`,
+      {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+      },
+    );
+    if (!response.ok) {
+      let code = 'request_failed';
+      try {
+        const payload = await response.json();
+        if (isRecord(payload)) code = stringValue(payload.code, code);
+      } catch {
+        // The fixed status mapping below is sufficient for a non-JSON failure.
+      }
+      throw new AlphaRequestError(response.status, code, errorMessage(response.status, code));
+    }
+    const blob = await response.blob();
+    const responseMimeType = stringValue(response.headers.get('content-type'))
+      .split(';', 1)[0]
+      .trim()
+      .toLowerCase();
+    if (
+      blob.size !== source.sizeBytes ||
+      blob.size < 1 ||
+      blob.size > KNOWLEDGE_SOURCE_MAX_BYTES ||
+      responseMimeType !== source.mimeType
+    ) {
+      throw new AlphaRequestError(500, 'invalid_response', '读取的知识资料原件无效。');
+    }
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.knowledgeSourceRequestGeneration ||
+      clientState.knowledgeSourceAbortController !== controller
+    ) {
+      return;
+    }
+    objectUrl = globalThis.URL.createObjectURL(blob);
+    const anchor = createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = source.fileName;
+    anchor.hidden = true;
+    documentRef.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    showToast('知识资料原件已开始下载。');
+  } catch (error) {
+    if (
+      clientState.authenticated &&
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeSourceRequestGeneration &&
+      clientState.knowledgeSourceAbortController === controller
+    ) {
+      const normalized = timedOut
+        ? Object.freeze({
+            status: 504,
+            code: 'knowledge_source_download_timeout',
+            publicMessage: '读取知识资料原件超时，请稍后重试。',
+          })
+        : normalizeError(error);
+      if (normalized.status === 401) clearSession(true);
+      else showToast(normalized.publicMessage, true);
+    }
+  } finally {
+    globalThis.clearTimeout(timeout);
+    if (objectUrl !== undefined) globalThis.URL.revokeObjectURL(objectUrl);
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.knowledgeSourceRequestGeneration &&
+      clientState.knowledgeSourceAbortController === controller
+    ) {
+      clientState.knowledgeSourceAbortController = undefined;
+      clientState.knowledgeSourceBusy = false;
+      elements.knowledgeSources.setAttribute('aria-busy', 'false');
+      updateKnowledgeSourceAvailability();
+    }
+  }
 }
 
 function applyKnowledgeSettings(settings) {
   clientState.knowledgeCanManage = settings.canManage;
   clientState.knowledgeConfigured = settings.configured;
+  clientState.knowledgeConfiguredEngineId = settings.configured ? settings.engineId : null;
   clientState.knowledgeTargetId = settings.targetId;
   clientState.knowledgeLoadState = 'ready';
   applyKnowledgeEnginePresentation(settings.engineId);
@@ -7912,7 +13119,11 @@ async function handleKnowledgeSave(event) {
     elements.knowledgeApiKey.value = '';
     return;
   }
-  if (!validProviderCredential(apiKey)) {
+  const preserveExistingKey =
+    apiKey.length === 0 &&
+    clientState.knowledgeConfigured &&
+    engineId === clientState.knowledgeConfiguredEngineId;
+  if (!preserveExistingKey && !validProviderCredential(apiKey)) {
     showToast(`请输入有效的 ${presentation.label} API Key。`, true);
     elements.knowledgeApiKey.value = '';
     return;
@@ -7939,20 +13150,24 @@ async function handleKnowledgeSave(event) {
   updateKnowledgeAvailability();
   setText(elements.knowledgeSaveButton, '正在保存…');
   setKnowledgeResult(`正在将 ${presentation.label} 配置保存到后端本地私有文件…`);
-  const body = JSON.stringify({
-    engineId,
-    apiKey,
-    targetId,
-    approvedForLocalKnowledge: true,
-  });
+  const body = JSON.stringify(
+    preserveExistingKey
+      ? { engineId, targetId, approvedForLocalKnowledge: true }
+      : { engineId, apiKey, targetId, approvedForLocalKnowledge: true },
+  );
   elements.knowledgeApiKey.value = '';
   apiKey = '';
   try {
-    await requestJson('/pilot/v1/admin/knowledge-engine', {
-      method: 'PUT',
-      headers: postHeaders(clientState.csrfToken, undefined),
-      body,
-    });
+    await requestJson(
+      preserveExistingKey
+        ? '/pilot/v1/admin/knowledge-engine/target'
+        : '/pilot/v1/admin/knowledge-engine',
+      {
+        method: preserveExistingKey ? 'PATCH' : 'PUT',
+        headers: postHeaders(clientState.csrfToken, undefined),
+        body,
+      },
+    );
     if (
       !clientState.authenticated ||
       sessionGeneration !== clientState.sessionGeneration ||
@@ -7960,7 +13175,11 @@ async function handleKnowledgeSave(event) {
     ) {
       return;
     }
-    showToast(`${presentation.label} 配置已保存，API Key 已从页面清空。`);
+    showToast(
+      preserveExistingKey
+        ? `${presentation.label} 目标已更新，现有 API Key 已保留。`
+        : `${presentation.label} 配置已保存，API Key 已从页面清空。`,
+    );
   } catch (error) {
     if (
       clientState.authenticated &&
@@ -7983,6 +13202,7 @@ async function handleKnowledgeSave(event) {
       setText(elements.knowledgeSaveButton, '保存知识引擎配置');
       updateKnowledgeAvailability();
       await loadKnowledgeSettings();
+      await loadKnowledgeSources();
     }
   }
 }
@@ -8338,11 +13558,14 @@ function activateSession(session, source) {
   const persisted = persistSession(session);
   clearConversationWorkspace('loading');
   clearProviderSettings();
+  clearRuntimeDependencyStatus();
   clearKnowledgeSettings();
+  clearReviewInbox();
   clearChildProfile();
   clearAsqReports();
   clearHealthExam();
   clearDocumentIntake();
+  clearResourceLibrary();
 
   elements.loginMethods.hidden = true;
   elements.identitySummary.hidden = false;
@@ -8350,6 +13573,7 @@ function activateSession(session, source) {
   elements.logoutNote.hidden = false;
   setText(elements.memberLabel, session.memberLabel);
   setText(elements.memberAvatar, session.memberLabel.slice(0, 1));
+  updateAdminMemberSummary(session.memberLabel);
   setText(
     elements.sessionDescription,
     source === 'proof'
@@ -8371,13 +13595,18 @@ function activateSession(session, source) {
   if (clientState.timer !== undefined) globalThis.clearInterval(clientState.timer);
   clientState.timer = globalThis.setInterval(updateCountdown, 1_000);
   void loadProviderSettings();
+  void loadRuntimeDependencyStatus();
   void loadKnowledgeSettings();
+  void loadKnowledgeSources();
+  if (clientState.adminRoutePath === 'overview') void loadReviewInbox();
   void loadChildProfile();
+  if (clientState.adminRoutePath === 'child/journal') void loadChildGrowthJournals();
   void loadAsqReports();
   void loadAsqOcrStatus();
   void loadHealthExamStatus();
   void loadHealthExamReports();
   void loadConversations();
+  if (!elements.resourceLibraryPanel.hidden) void loadResourceLibrary();
 }
 
 function clearSession(showExpired) {
@@ -8394,13 +13623,17 @@ function clearSession(showExpired) {
   clearStoredSession();
   clearConversationWorkspace('idle');
   clearProviderSettings();
+  clearRuntimeDependencyStatus();
   clearKnowledgeSettings();
+  clearReviewInbox();
   clearChildProfile();
   clearAsqReports();
   clearHealthExam();
   clearDocumentIntake();
+  clearResourceLibrary();
   elements.loginMethods.hidden = false;
   elements.identitySummary.hidden = true;
+  updateAdminMemberSummary();
   elements.logoutButton.hidden = true;
   elements.logoutNote.hidden = true;
   elements.messageInput.disabled = true;
@@ -8421,6 +13654,13 @@ function clearSession(showExpired) {
 
 async function handleLogout() {
   if (clientState.busy || !clientState.authenticated) return;
+  if (
+    childProfileHasUnsavedLocalInput() &&
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm('退出登录会清除当前页面尚未保存的基础资料或成长日志。确定退出吗？')
+  ) {
+    return;
+  }
   setBusy(true, 'logout');
   try {
     const payload = await requestJson('/pilot/v1/auth/session', {
@@ -8504,9 +13744,11 @@ function setBusy(busy, scope) {
   if (scope === 'login') updateConversationAvailability();
   updateLoginMethodAvailability();
   updateProviderControlAvailability();
+  updateRuntimeDependencyAvailability();
   updateKnowledgeAvailability();
   updateChildProfileControlAvailability();
   updateAsqControlAvailability();
+  updateResourceLibraryAvailability();
 }
 
 function randomIdempotencyKey() {
@@ -8516,6 +13758,39 @@ function randomIdempotencyKey() {
   for (const byte of bytes) binary += String.fromCharCode(byte);
   bytes.fill(0);
   return globalThis.btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+}
+
+function resourceCreateIdempotencyKey(scope, payload) {
+  const signature = JSON.stringify(payload);
+  const existing = clientState.resourceCreateAttempts.get(scope);
+  if (existing?.signature === signature) return existing.idempotencyKey;
+  const idempotencyKey = randomIdempotencyKey();
+  clientState.resourceCreateAttempts.set(scope, Object.freeze({ signature, idempotencyKey }));
+  return idempotencyKey;
+}
+
+function clearResourceCreateAttempt(scope) {
+  if (scope !== undefined) clientState.resourceCreateAttempts.delete(scope);
+}
+
+function shouldRetainResourceCreateAttempt(error) {
+  const normalized = normalizeError(error);
+  return (
+    normalized.networkFailure ||
+    normalized.status === 0 ||
+    normalized.status >= 500 ||
+    ['invalid_response', 'request_timeout', 'network_failure'].includes(normalized.code)
+  );
+}
+
+function resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken) {
+  const generationKey = kind === 'toy' ? 'toyRequestGeneration' : 'bookRequestGeneration';
+  return (
+    clientState.authenticated &&
+    clientState.sessionGeneration === sessionGeneration &&
+    clientState.csrfToken === csrfToken &&
+    clientState[generationKey] === generation
+  );
 }
 
 function validConversationIdentifier(value) {
@@ -8680,6 +13955,169 @@ function validHealthExamContext(value) {
   return Object.freeze({ ...reference, disclosure: value.disclosure });
 }
 
+function validChildResourceContextDate(value) {
+  if (typeof value !== 'string') return false;
+  const match = CHILD_PROFILE_DATE_PATTERN.exec(value);
+  if (match === null) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(0, 0, 0, 0);
+  return (
+    year >= 1_000 &&
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+function validGrowthJournalContext(value) {
+  if (value === null) return null;
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length !== 3 ||
+    !Object.hasOwn(value, 'status') ||
+    !Object.hasOwn(value, 'disclosure') ||
+    !Object.hasOwn(value, 'sources') ||
+    !GROWTH_JOURNAL_CONTEXT_STATUSES.has(value.status) ||
+    !CHILD_RESOURCE_CONTEXT_DISCLOSURES.has(value.disclosure) ||
+    !Array.isArray(value.sources) ||
+    value.sources.length > GROWTH_JOURNAL_CONTEXT_SOURCE_LIMIT ||
+    (value.status === 'retrieved'
+      ? value.sources.length < 1
+      : value.sources.length !== 0 || value.disclosure !== 'not_disclosed')
+  ) {
+    return undefined;
+  }
+  const journalIds = new Set();
+  const sources = [];
+  for (const source of value.sources) {
+    if (
+      !isRecord(source) ||
+      Object.keys(source).length !== 5 ||
+      !Object.hasOwn(source, 'journalId') ||
+      !Object.hasOwn(source, 'version') ||
+      !Object.hasOwn(source, 'observedOn') ||
+      !Object.hasOwn(source, 'interestsCount') ||
+      !Object.hasOwn(source, 'hasRoutineNotes') ||
+      typeof source.journalId !== 'string' ||
+      !RESOURCE_ID_PATTERN.test(source.journalId) ||
+      journalIds.has(source.journalId) ||
+      !Number.isSafeInteger(source.version) ||
+      source.version < 1 ||
+      source.version > 2_147_483_647 ||
+      !validChildResourceContextDate(source.observedOn) ||
+      !Number.isSafeInteger(source.interestsCount) ||
+      source.interestsCount < 0 ||
+      source.interestsCount > 12 ||
+      typeof source.hasRoutineNotes !== 'boolean'
+    ) {
+      return undefined;
+    }
+    journalIds.add(source.journalId);
+    sources.push(
+      Object.freeze({
+        journalId: source.journalId,
+        version: source.version,
+        observedOn: source.observedOn,
+        interestsCount: source.interestsCount,
+        hasRoutineNotes: source.hasRoutineNotes,
+      }),
+    );
+  }
+  return Object.freeze({
+    status: value.status,
+    disclosure: value.disclosure,
+    sources: Object.freeze(sources),
+  });
+}
+
+function validChildResourceContext(value) {
+  if (value === null) return null;
+  const inventoryIntent = isRecord(value) && CHILD_RESOURCE_INVENTORY_INTENTS.has(value.intent);
+  if (
+    !isRecord(value) ||
+    !CHILD_RESOURCE_CONTEXT_INTENTS.has(value.intent) ||
+    !CHILD_RESOURCE_CONTEXT_STATUSES.has(value.status) ||
+    !CHILD_RESOURCE_CONTEXT_DISCLOSURES.has(value.disclosure) ||
+    (inventoryIntent && value.disclosure !== 'not_disclosed') ||
+    !Array.isArray(value.sources) ||
+    value.sources.length > CHILD_RESOURCE_CONTEXT_SOURCE_LIMIT ||
+    (value.status === 'retrieved' ? value.sources.length < 1 : value.sources.length !== 0)
+  ) {
+    return undefined;
+  }
+  const resourceIds = new Set();
+  const eventIds = new Set();
+  let eventCount = 0;
+  const sources = [];
+  for (const source of value.sources) {
+    if (
+      !isRecord(source) ||
+      !['toy', 'book'].includes(source.kind) ||
+      typeof source.resourceId !== 'string' ||
+      !RESOURCE_ID_PATTERN.test(source.resourceId) ||
+      !Number.isSafeInteger(source.version) ||
+      source.version < 1 ||
+      source.version > 2_147_483_647 ||
+      typeof source.label !== 'string' ||
+      Array.from(source.label).length < 1 ||
+      Array.from(source.label).length > 512 ||
+      !Array.isArray(source.events) ||
+      (inventoryIntent && source.events.length !== 0) ||
+      source.events.length > CHILD_RESOURCE_CONTEXT_EVENT_LIMIT
+    ) {
+      return undefined;
+    }
+    const resourceKey = `${source.kind}:${source.resourceId}`;
+    if (resourceIds.has(resourceKey)) return undefined;
+    resourceIds.add(resourceKey);
+    const events = [];
+    for (const event of source.events) {
+      eventCount += 1;
+      if (
+        !isRecord(event) ||
+        eventCount > CHILD_RESOURCE_CONTEXT_EVENT_LIMIT ||
+        typeof event.eventId !== 'string' ||
+        !RESOURCE_ID_PATTERN.test(event.eventId) ||
+        !Number.isSafeInteger(event.version) ||
+        event.version < 1 ||
+        event.version > 2_147_483_647 ||
+        !validChildResourceContextDate(event.occurredOn)
+      ) {
+        return undefined;
+      }
+      const eventKey = `${source.kind}:${event.eventId}`;
+      if (eventIds.has(eventKey)) return undefined;
+      eventIds.add(eventKey);
+      events.push(
+        Object.freeze({
+          eventId: event.eventId,
+          version: event.version,
+          occurredOn: event.occurredOn,
+        }),
+      );
+    }
+    sources.push(
+      Object.freeze({
+        kind: source.kind,
+        resourceId: source.resourceId,
+        version: source.version,
+        label: source.label,
+        events: Object.freeze(events),
+      }),
+    );
+  }
+  return Object.freeze({
+    intent: value.intent,
+    status: value.status,
+    disclosure: value.disclosure,
+    sources: Object.freeze(sources),
+  });
+}
+
 function validTurnPayload(payload, expectedConversationId) {
   if (!isRecord(payload)) return undefined;
   const conversationId = validConversationIdentifier(payload.conversationId);
@@ -8694,6 +14132,11 @@ function validTurnPayload(payload, expectedConversationId) {
   const asq3ReportContext = validAsq3ReportContext(payload.asq3ReportContext);
   const hasHealthExamContext = Object.hasOwn(payload, 'healthExamContext');
   const healthExamContext = validHealthExamContext(payload.healthExamContext);
+  const hasGrowthJournalContext = Object.hasOwn(payload, 'growthJournalContext');
+  const growthJournalContext = validGrowthJournalContext(payload.growthJournalContext);
+  const hasChildResourceContext = Object.hasOwn(payload, 'childResourceContext');
+  const childResourceContext = validChildResourceContext(payload.childResourceContext);
+  const childResourceTargetDisposition = payload.childResourceTargetDisposition;
   if (
     conversationId === undefined ||
     (expectedConversationId !== undefined && conversationId !== expectedConversationId) ||
@@ -8707,6 +14150,14 @@ function validTurnPayload(payload, expectedConversationId) {
     asq3ReportContext === undefined ||
     !hasHealthExamContext ||
     healthExamContext === undefined ||
+    !hasGrowthJournalContext ||
+    growthJournalContext === undefined ||
+    !hasChildResourceContext ||
+    childResourceContext === undefined ||
+    (childResourceTargetDisposition !== undefined &&
+      childResourceTargetDisposition !== 'none' &&
+      childResourceTargetDisposition !== 'applied' &&
+      childResourceTargetDisposition !== 'ignored') ||
     (childProfileVersionUsed !== null &&
       (!Number.isSafeInteger(childProfileVersionUsed) || childProfileVersionUsed < 1))
   ) {
@@ -8714,6 +14165,20 @@ function validTurnPayload(payload, expectedConversationId) {
   }
   const source = normalizeReplySource(payload, replayed);
   if (source === 'unknown' || source === 'stored_replay') return undefined;
+  if (
+    growthJournalContext !== null &&
+    (growthJournalContext.disclosure === 'provider_context') !==
+      (source === 'provider' || source === 'provider_fallback')
+  ) {
+    return undefined;
+  }
+  if (
+    childResourceContext !== null &&
+    (childResourceContext.disclosure === 'provider_context') !==
+      (source === 'provider' || source === 'provider_fallback')
+  ) {
+    return undefined;
+  }
   if (!hasChildProfileVersionUsed && source !== 'legacy_unknown') return undefined;
   const providerFailureCode = normalizeProviderFailureCode(payload.providerFailureCode, source);
   if (
@@ -8738,6 +14203,9 @@ function validTurnPayload(payload, expectedConversationId) {
     childProfileVersionUsed,
     asq3ReportContext,
     healthExamContext,
+    growthJournalContext,
+    childResourceContext,
+    ...(childResourceTargetDisposition === undefined ? {} : { childResourceTargetDisposition }),
     ...(providerFailureCode === undefined ? {} : { providerFailureCode }),
   });
 }
@@ -8813,8 +14281,25 @@ function normalizeProviderFailureCode(value, source) {
   return value;
 }
 
+function isGroundedChildResourceFallback(turn) {
+  return (
+    turn.source === 'provider_fallback' &&
+    turn.childResourceContext?.status === 'retrieved' &&
+    turn.childResourceContext.disclosure === 'provider_context' &&
+    groundedChildResourcePublicFailureCodes.has(turn.providerFailureCode) &&
+    groundedChildResourceFallbackPrefixes.some((prefix) => turn.reply.startsWith(prefix)) &&
+    !genericStoredProviderFallbackPrefixes.some((prefix) => turn.reply.startsWith(prefix))
+  );
+}
+
 function providerFallbackPresentation(turn) {
   if (turn.source !== 'provider_fallback') return undefined;
+  if (isGroundedChildResourceFallback(turn)) {
+    // The provider failed, but the server produced a bounded answer directly
+    // from the disclosed family-resource projection. Keep that useful answer
+    // visible instead of replacing it with a generic retry message.
+    return undefined;
+  }
   return turn.providerFailureCode === undefined
     ? genericProviderFallbackPresentation
     : providerFailurePresentations[turn.providerFailureCode];
@@ -8956,13 +14441,15 @@ function renderConversationAsqBinding() {
       conversation.asq3Report === null
         ? '该对话创建时选择了 0/1 份报告；建立后不可修改。'
         : clientState.conversationAsqBindingUnavailable
-          ? '该 1/1 份绑定报告已不可用；历史可查看，对话现为只读。'
+          ? '该 1/1 份绑定报告已成为历史版本；历史可查看，请用当前报告新建对话。'
           : '该对话已冻结绑定 1/1 份报告；不会跟随后续报告切换。',
     );
     return;
   }
 
-  const confirmedReports = clientState.asqReports.filter(({ status }) => status === 'confirmed');
+  const confirmedReports = clientState.asqReports.filter(
+    ({ status, isCurrent }) => status === 'confirmed' && isCurrent,
+  );
   if (
     clientState.newConversationAsq3Report !== null &&
     !confirmedReports.some(
@@ -9009,7 +14496,8 @@ function renderConversationAsqBinding() {
 function handleConversationAsqReportChange() {
   if (!clientState.newConversation || clientState.activeConversation !== null) return;
   const report = clientState.asqReports.find(
-    ({ id, status }) => id === elements.conversationAsqReport.value && status === 'confirmed',
+    ({ id, status, isCurrent }) =>
+      id === elements.conversationAsqReport.value && status === 'confirmed' && isCurrent,
   );
   clientState.newConversationAsq3Report =
     report === undefined ? null : Object.freeze({ id: report.id, version: report.version });
@@ -9019,8 +14507,305 @@ function handleConversationAsqReportChange() {
   updateConversationBinding();
 }
 
+// Keep these anchored grammars in lockstep with the agent/core contextual
+// follow-up boundary. They reject any request which introduces a new topic or
+// write operation; the why form remains a guided answer, never a detailed one.
+const LOCAL_REAL_TEXT_ALPHA_TOPIC_FREE_ELABORATION_PATTERN =
+  /^(?:请)?(?:再)?(?:给我)?(?:详细(?:解释|说明|分析)(?:一下)?|展开(?:讲讲|说说|解释|说明)(?:一下)?|(?:再)?具体(?:说说|讲讲|解释|说明|分析)(?:一下)?|逐项(?:说明|解释|分析)(?:一下)?|一项一项(?:说明|解释|分析)(?:一下)?|多说(?:一点|一些)|给出(?:具体)?依据|说明(?:一下)?依据|依据是什么)(?:(?:并|还|以及|同时)(?:请)?(?:给我)?(?:详细(?:解释|说明|分析)(?:一下)?|展开(?:讲讲|说说|解释|说明)(?:一下)?|具体(?:说说|讲讲|解释|说明|分析)(?:一下)?|逐项(?:说明|解释|分析)(?:一下)?|一项一项(?:说明|解释|分析)(?:一下)?|多说(?:一点|一些)|给出(?:具体)?依据|说明(?:一下)?依据|依据是什么))*(?:吧|呢|可以吗)?[。！？?!]*$/u;
+const LOCAL_REAL_TEXT_ALPHA_DEICTIC_ELABORATION_PATTERN =
+  /^(?:(?:请)?(?:再)?(?:给我)?(?:详细(?:解释|说明|分析)(?:一下)?|具体(?:解释|说明|分析|说说|讲讲)(?:一下)?)(?:刚才|上(?:一)?轮)(?:的)?(?:回答|回复|判断|结论|内容)|(?:请)?(?:再)?把(?:刚才|上(?:一)?轮)(?:的)?(?:回答|回复|判断|结论|内容)(?:再)?(?:详细)?(?:展开(?:讲讲|说说|解释|说明)(?:一下)?|具体(?:解释|说明|分析|说说|讲讲)(?:一下)?|详细(?:解释|说明|分析)(?:一下)?)|(?:请)?(?:再)?针对(?:刚才|上(?:一)?轮)(?:的)?(?:回答|回复|判断|结论|内容)(?:给出(?:具体)?依据|说明(?:一下)?依据|展开(?:讲讲|说说|解释|说明)(?:一下)?))(?:吧|呢|可以吗)?[。！？?!]*$/u;
+const LOCAL_REAL_TEXT_ALPHA_TOPIC_FREE_WHY_PATTERN =
+  /^(?:那)?为什么(?:会这样|这么(?:说|判断))?(?:呢|啊|呀)?[。！？?!]*$/u;
+
+function isLocalRealTextAlphaTopicFreeContextualFollowUp(text) {
+  const normalized = String(text ?? '')
+    .normalize('NFKC')
+    .trim()
+    .replace(/\s+/gu, '')
+    .replace(/[，,、；;]/gu, '');
+  return (
+    Array.from(normalized).length <= 32 &&
+    (LOCAL_REAL_TEXT_ALPHA_TOPIC_FREE_ELABORATION_PATTERN.test(normalized) ||
+      LOCAL_REAL_TEXT_ALPHA_DEICTIC_ELABORATION_PATTERN.test(normalized) ||
+      LOCAL_REAL_TEXT_ALPHA_TOPIC_FREE_WHY_PATTERN.test(normalized))
+  );
+}
+
+function shouldBlockContextualFollowUpAfterVisibleFailure(
+  text,
+  isRetry,
+  visibleFailedTurn,
+  hasExplicitChildResourceTarget,
+) {
+  return (
+    visibleFailedTurn === true &&
+    isRetry !== true &&
+    hasExplicitChildResourceTarget !== true &&
+    isLocalRealTextAlphaTopicFreeContextualFollowUp(text)
+  );
+}
+
+function effectiveOutboundChildResourceTarget(text, target) {
+  void text;
+  if (target === null) return null;
+  return Object.freeze({
+    kind: target.kind,
+    resourceId: target.resourceId,
+    version: target.version,
+  });
+}
+
+function sameChildResourceTarget(left, right) {
+  if (left === null || right === null) return left === right;
+  return (
+    left.kind === right.kind &&
+    left.resourceId === right.resourceId &&
+    left.version === right.version
+  );
+}
+
+function childResourceContextMatchesTarget(context, target, disposition) {
+  if (target === null) return disposition === 'none';
+  if (disposition === 'ignored') return context === null;
+  if (disposition !== 'applied' || context === null) return false;
+  return (
+    context.status === 'retrieved' &&
+    context.sources.length === 1 &&
+    context.sources[0].kind === target.kind &&
+    context.sources[0].resourceId === target.resourceId &&
+    context.sources[0].version === target.version
+  );
+}
+
+function renderChildResourceTarget() {
+  const target = clientState.childResourceTarget;
+  elements.conversationResourceTarget.hidden = target === null;
+  if (target === null) {
+    setText(elements.conversationResourceTargetLabel, '');
+    return;
+  }
+  setText(
+    elements.conversationResourceTargetLabel,
+    `${target.kind === 'toy' ? '玩具' : '图书'} · ${target.label} · v${target.version}`,
+  );
+  elements.conversationResourceTargetClear.disabled =
+    !clientState.authenticated || clientState.busy || clientState.turnBusy;
+}
+
+function clearChildResourceTarget(announcement) {
+  const hadTarget = clientState.childResourceTarget !== null;
+  clientState.childResourceTarget = null;
+  clientState.retry = undefined;
+  renderChildResourceTarget();
+  renderToyDetail();
+  renderBookDetail();
+  if (hadTarget && announcement) showToast(announcement);
+}
+
+function selectChildResourceForAnalysis(kind) {
+  const detail = kind === 'toy' ? clientState.toyDetail : clientState.bookDetail;
+  const resource = detail?.[kind];
+  const resourceId = resourceIdentifier(resource, kind === 'toy' ? 'toyId' : 'bookId');
+  const version = resourceVersion(resource);
+  const label = kind === 'toy' ? resource?.name : resource?.title;
+  if (
+    !clientState.authenticated ||
+    resource?.status !== 'active' ||
+    resourceId === undefined ||
+    version === undefined ||
+    typeof label !== 'string' ||
+    label.length === 0
+  ) {
+    showToast('只有当前仍在使用的玩具或馆藏图书可以作为分析对象。', true);
+    return;
+  }
+  clientState.childResourceTarget = Object.freeze({ kind, resourceId, version, label });
+  clientState.retry = undefined;
+  renderChildResourceTarget();
+  renderToyDetail();
+  renderBookDetail();
+  navigateAdminRoute('assistant', {
+    targetId: 'message-input',
+    focusTarget: !elements.messageInput.disabled,
+  });
+  showToast(`已选择${kind === 'toy' ? '玩具' : '图书'}“${label}”作为当前分析对象。`);
+}
+
+async function openChildResourceSource(source) {
+  if (!clientState.authenticated) return;
+  const sessionGeneration = clientState.sessionGeneration;
+  const isToy = source.kind === 'toy';
+  selectChildProfileTab('resources', false, false, false);
+  selectResourceLibraryTab(isToy ? 'toys' : 'books', false, false);
+  await Promise.all([loadResourceLibraryCapabilities(), loadResourceCollection(source.kind)]);
+  if (!clientState.authenticated || sessionGeneration !== clientState.sessionGeneration) return;
+  const loaded = isToy
+    ? await loadToyDetail(source.resourceId)
+    : await loadBookDetail(source.resourceId);
+  if (!clientState.authenticated || sessionGeneration !== clientState.sessionGeneration) return;
+  if (!loaded) {
+    showToast('该历史来源对应的档案已删除或当前不可读取。', true);
+    return;
+  }
+  const historyStatus = await loadChildResourceSourceEventHistory(source, sessionGeneration);
+  if (
+    historyStatus === 'cancelled' ||
+    !clientState.authenticated ||
+    sessionGeneration !== clientState.sessionGeneration
+  ) {
+    return;
+  }
+  const detail = isToy ? clientState.toyDetail : clientState.bookDetail;
+  const resource = detail?.[isToy ? 'toy' : 'book'];
+  const loadedId = resourceIdentifier(resource, isToy ? 'toyId' : 'bookId');
+  const loadedVersion = resourceVersion(resource);
+  if (loadedId !== source.resourceId || loadedVersion === undefined) {
+    showToast('该历史来源对应的档案已删除或当前不可读取。', true);
+    return;
+  }
+  const highlighted = highlightChildResourceSourceEvents(source, detail);
+  (highlighted ?? (isToy ? elements.toyDetail : elements.bookDetail)).scrollIntoView({
+    behavior: 'smooth',
+    block: 'start',
+  });
+  showToast(
+    historyStatus === 'partial'
+      ? '已打开当前档案，但未能完整载入本轮引用的历史事件。'
+      : loadedVersion === source.version
+        ? `已打开本轮引用的${isToy ? '玩具' : '图书'}档案。`
+        : `已打开当前档案 v${loadedVersion}；本轮回答引用的是历史 v${source.version}。`,
+    historyStatus === 'partial',
+  );
+}
+
+async function loadChildResourceSourceEventHistory(source, sessionGeneration) {
+  const isToy = source.kind === 'toy';
+  const detailKey = isToy ? 'toyDetail' : 'bookDetail';
+  const resourceKey = isToy ? 'toy' : 'book';
+  const eventsKey = isToy ? 'playEvents' : 'readingEvents';
+  const parentKey = isToy ? 'toyId' : 'bookId';
+  const detail = clientState[detailKey];
+  const parentId = resourceIdentifier(detail?.[resourceKey], parentKey);
+  if (detail === null || parentId !== source.resourceId) return 'partial';
+  const citedEventIds = new Set(source.events.map(({ eventId }) => eventId));
+  const knownEventIds = new Set(
+    detail[eventsKey].map((event) => resourceIdentifier(event, 'eventId')),
+  );
+  const hasAllCitedEvents = () => [...citedEventIds].every((eventId) => knownEventIds.has(eventId));
+  if (hasAllCitedEvents() || typeof detail.nextEventCursor !== 'string') return 'complete';
+
+  const generationKey = isToy ? 'toyRequestGeneration' : 'bookRequestGeneration';
+  const busyKey = isToy ? 'toyBusy' : 'bookBusy';
+  const generation = ++clientState[generationKey];
+  const seenCursors = new Set();
+  const events = [...detail[eventsKey]];
+  let cursor = detail.nextEventCursor;
+  let loadedPages = 0;
+  clientState[busyKey] = true;
+  elements.resourceLibraryPanel.setAttribute('aria-busy', 'true');
+  updateResourceLibraryAvailability();
+  try {
+    while (
+      !hasAllCitedEvents() &&
+      typeof cursor === 'string' &&
+      loadedPages < RESOURCE_SOURCE_NAVIGATION_MAX_PAGES
+    ) {
+      if (seenCursors.has(cursor)) {
+        throw new AlphaRequestError(500, 'invalid_response', '成长事件分页游标重复。');
+      }
+      seenCursors.add(cursor);
+      const collection = isToy ? 'play-events' : 'reading-events';
+      const query = new globalThis.URLSearchParams({
+        cursor,
+        limit: String(RESOURCE_LIST_LIMIT),
+      });
+      const payload = await requestJson(
+        `/pilot/v1/${isToy ? 'toys' : 'books'}/${encodeURIComponent(parentId)}/${collection}?${query.toString()}`,
+        { method: 'GET' },
+      );
+      if (
+        !clientState.authenticated ||
+        sessionGeneration !== clientState.sessionGeneration ||
+        generation !== clientState[generationKey]
+      ) {
+        return 'cancelled';
+      }
+      const page = resourceEventPageFromPayload(payload, source.kind);
+      if (
+        page === undefined ||
+        events.length + page.events.length > RESOURCE_EVENT_MAX_ITEMS ||
+        page.events.some(
+          (event) =>
+            resourceIdentifier(event, parentKey) !== parentId ||
+            knownEventIds.has(resourceIdentifier(event, 'eventId')),
+        )
+      ) {
+        throw new AlphaRequestError(500, 'invalid_response', '成长事件分页响应无效或重复。');
+      }
+      events.push(...page.events);
+      page.events.forEach((event) => knownEventIds.add(resourceIdentifier(event, 'eventId')));
+      cursor = page.nextCursor;
+      loadedPages += 1;
+    }
+    if (typeof cursor === 'string' && loadedPages >= RESOURCE_SOURCE_NAVIGATION_MAX_PAGES) {
+      throw new AlphaRequestError(500, 'invalid_response', '成长事件分页超出容量边界。');
+    }
+    clientState[detailKey] = Object.freeze({
+      ...detail,
+      [eventsKey]: Object.freeze(events),
+      nextEventCursor: cursor,
+    });
+    if (isToy) renderToyDetail();
+    else renderBookDetail();
+    return 'complete';
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState[generationKey]
+    ) {
+      return 'cancelled';
+    }
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      return 'cancelled';
+    }
+    return 'partial';
+  } finally {
+    if (generation === clientState[generationKey]) {
+      clientState[busyKey] = false;
+      elements.resourceLibraryPanel.setAttribute('aria-busy', 'false');
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+function highlightChildResourceSourceEvents(source, detail) {
+  const isToy = source.kind === 'toy';
+  const citedEventIds = new Set(source.events.map(({ eventId }) => eventId));
+  const events = detail[isToy ? 'playEvents' : 'readingEvents'];
+  const rendered = [
+    ...(isToy ? elements.toyEventList : elements.bookEventList).querySelectorAll(
+      '.resource-timeline-item',
+    ),
+  ];
+  let first;
+  events.forEach((event, index) => {
+    const eventId = namedValue(event, ['eventId']);
+    if (!citedEventIds.has(eventId)) return;
+    const item = rendered[index];
+    if (item === undefined) return;
+    item.classList.add('is-cited');
+    item.setAttribute('aria-label', '本轮回答采用的成长记录');
+    first ??= item;
+  });
+  return first;
+}
+
 function updateConversationBinding() {
   renderConversationAsqBinding();
+  renderChildResourceTarget();
   const conversation = clientState.activeConversation?.conversation;
   if (conversation !== undefined && conversation !== null) {
     setText(
@@ -9074,7 +14859,9 @@ function clearConversationWorkspace(loadState) {
   clientState.conversationAsqBindingUnavailable = false;
   clientState.newConversation = false;
   clientState.newConversationAsq3Report = null;
+  clientState.childResourceTarget = null;
   clientState.retry = undefined;
+  clientState.visibleFailedTurn = false;
   clientState.turnBusy = false;
   clientState.feedbackBusyRequestIds = new Set();
   elements.conversationList.setAttribute('aria-busy', 'false');
@@ -9107,6 +14894,7 @@ function clearConversationWorkspace(loadState) {
       : '登录后会从服务端恢复当前成员的私有对话。',
   );
   elements.messageInput.value = '';
+  renderChildResourceTarget();
   setText(elements.sendButton.firstElementChild, '发送');
   updateCharacterCount();
   updateConversationBinding();
@@ -9135,7 +14923,9 @@ function enterNewConversationState() {
   clientState.conversationAsqBindingUnavailable = false;
   clientState.newConversation = true;
   clientState.newConversationAsq3Report = null;
+  clientState.childResourceTarget = null;
   clientState.retry = undefined;
+  clientState.visibleFailedTurn = false;
   elements.messageInput.value = '';
   setText(elements.sendButton.firstElementChild, '发送');
   updateCharacterCount();
@@ -9271,7 +15061,9 @@ async function loadConversation(summary, announce = false) {
   clientState.conversationAsqBindingUnavailable = false;
   clientState.newConversation = false;
   clientState.newConversationAsq3Report = null;
+  clientState.childResourceTarget = null;
   clientState.retry = undefined;
+  clientState.visibleFailedTurn = false;
   clientState.activeConversation = Object.freeze({
     conversation: summary,
     turns: Object.freeze([]),
@@ -9441,15 +15233,230 @@ function createHealthExamDisclosureBadge(context) {
   return badge;
 }
 
+function createGrowthJournalUsageBadge(context) {
+  if (context === null) return undefined;
+  const disclosed = context.disclosure === 'provider_context';
+  const label =
+    context.status === 'no_match'
+      ? '成长日志 · 暂无匹配记录'
+      : context.status === 'unavailable'
+        ? '成长日志 · 暂时无法读取'
+        : disclosed
+          ? `成长日志 · ${context.sources.length} 条`
+          : '找到成长日志 · 本轮未使用';
+  const badge = createElement(
+    'span',
+    `growth-journal-usage-badge${disclosed ? '' : ' is-not-used'}`,
+    label,
+  );
+  badge.title = disclosed
+    ? '本轮已把这些成长日志提供给智能回答；不代表回答逐条采用了全部内容。'
+    : '本轮没有把成长日志内容提供给智能回答。';
+  return badge;
+}
+
+function formatGrowthJournalSourceDate(observedOn) {
+  const [year, month, day] = observedOn.split('-').map(Number);
+  return `${year}年${month}月${day}日`;
+}
+
+function createGrowthJournalContextPanel(context, replySource) {
+  if (context === null) return undefined;
+  const details = createElement(
+    'details',
+    'message-resource-context message-growth-journal-context',
+  );
+  const summary = createElement(
+    'summary',
+    'message-resource-context__summary',
+    context.status === 'retrieved'
+      ? `查看本轮读取的成长日志（${context.sources.length} 条）`
+      : '查看本轮成长日志读取状态',
+  );
+  const body = createElement('div', 'message-resource-context__body');
+  let status;
+  if (context.status === 'no_match') {
+    status = '没有找到符合本轮条件的活动成长日志；这不代表宝宝从未有过相关记录。';
+  } else if (context.status === 'unavailable') {
+    status = '当前无法读取成长日志，不能据此判断没有记录。';
+  } else if (context.disclosure !== 'provider_context') {
+    status = '系统找到了以下成长日志，但本轮没有把它们提供给智能回答。';
+  } else if (replySource === 'provider_fallback') {
+    status =
+      '系统已把以下记录提供给本轮智能回答，但模型回答未被采用；当前提示不代表这些记录不存在或无效。';
+  } else {
+    status = '系统已把以下记录提供给本轮智能回答，但这不代表回答逐条采用了所有内容。';
+  }
+  body.append(createElement('p', 'message-resource-context__status', status));
+  if (context.sources.length > 0) {
+    const list = createElement('div', 'message-resource-context__list');
+    for (const source of context.sources) {
+      const item = createElement('div', 'message-resource-context__source');
+      const interestText =
+        source.interestsCount === 0
+          ? '未记录兴趣偏好'
+          : `记录了 ${source.interestsCount} 项兴趣偏好`;
+      item.append(
+        createElement('strong', undefined, formatGrowthJournalSourceDate(source.observedOn)),
+        createElement(
+          'span',
+          undefined,
+          `${interestText} · ${source.hasRoutineNotes ? '记录了作息' : '未记录作息'} · 回答时采用第 ${source.version} 版`,
+        ),
+        actionButton(
+          '查看当前记录',
+          'text-button message-resource-context__open',
+          () => void openGrowthJournalSource(source),
+        ),
+      );
+      list.append(item);
+    }
+    body.append(list);
+  }
+  body.append(
+    createElement(
+      'small',
+      'message-resource-context__note',
+      '这里只说明本轮实际读取的成长日志，不代表发育诊断，也不能把过去记录直接当作当前状态。',
+    ),
+  );
+  details.append(summary, body);
+  return details;
+}
+
+function childResourceContextCounts(context) {
+  let toys = 0;
+  let books = 0;
+  for (const source of context.sources) {
+    if (source.kind === 'toy') toys += 1;
+    else books += 1;
+  }
+  return Object.freeze({ toys, books });
+}
+
+function createChildResourceDisclosureBadge(context, replySource, groundedFallback = false) {
+  if (context === null) return undefined;
+  let label;
+  if (context.status === 'no_match') label = '家庭记录 · 未匹配';
+  else if (context.status === 'unavailable') label = '家庭记录 · 读取不可用';
+  else {
+    const { toys, books } = childResourceContextCounts(context);
+    label = `家庭记录 · ${[
+      ...(toys > 0 ? [`玩具 ${toys}`] : []),
+      ...(books > 0 ? [`图书 ${books}`] : []),
+    ].join(' / ')}`;
+  }
+  const disclosed = context.disclosure === 'provider_context';
+  const badge = createElement(
+    'span',
+    `child-resource-disclosure-badge${disclosed ? '' : ' is-not-disclosed'}`,
+    label,
+  );
+  badge.title = disclosed
+    ? replySource === 'provider_fallback'
+      ? groundedFallback
+        ? '本轮资源上下文已进入生成适配器；模型回答未被采用，当前本地回退答复基于这些已确认记录生成。'
+        : '本轮资源上下文已进入生成适配器，但生成失败后的通用回退回答没有采用这些记录。'
+      : '本轮资源检索状态和有界家庭记录已进入生成适配器；这不证明远端供应商成功接收。'
+    : '本轮资源检索状态没有进入生成请求。';
+  return badge;
+}
+
+function childResourceIntentLabel(intent) {
+  if (intent === 'toy_progress') return '玩具进度';
+  if (intent === 'book_reading') return '图书阅读';
+  if (intent === 'book_comprehension') return '图书理解';
+  if (intent === 'toy_inventory') return '已保存玩具';
+  if (intent === 'book_inventory') return '已保存图书';
+  if (intent === 'mixed_inventory') return '已保存玩具与图书';
+  return '玩具与图书进度';
+}
+
+function childResourceEventRange(events) {
+  if (events.length === 0) return '本轮未采用成长事件';
+  const dates = events.map(({ occurredOn }) => occurredOn).sort();
+  const first = dates[0];
+  const last = dates.at(-1);
+  return first === last
+    ? `${events.length} 条观察 · ${first}`
+    : `${events.length} 条观察 · ${first} 至 ${last}`;
+}
+
+function createChildResourceContextPanel(context, replySource, groundedFallback = false) {
+  if (context === null) return undefined;
+  const details = createElement('details', 'message-resource-context');
+  const summary = createElement(
+    'summary',
+    'message-resource-context__summary',
+    context.status === 'retrieved'
+      ? `查看本轮参考的家庭记录（${context.sources.length} 项）`
+      : '查看本轮家庭记录检索状态',
+  );
+  const body = createElement('div', 'message-resource-context__body');
+  const intent = childResourceIntentLabel(context.intent);
+  let status;
+  if (context.status === 'no_match') {
+    status = `本轮按“${intent}”检查了家庭资料，但没有找到匹配记录；这不代表宝宝没有相关经历。`;
+  } else if (context.status === 'unavailable') {
+    status = `本轮“${intent}”家庭资料读取不可用，不能据此判断没有记录。`;
+  } else if (context.disclosure !== 'provider_context') {
+    status = `本轮匹配到“${intent}”家庭记录，但没有把这些记录带入生成请求。`;
+  } else if (replySource === 'provider_fallback') {
+    status = groundedFallback
+      ? `本轮匹配到“${intent}”家庭记录并带入生成适配器；模型回答未被采用，当前回答由本地逻辑根据这些已确认记录生成。`
+      : `本轮匹配到“${intent}”家庭记录并带入生成适配器，但当前是通用本地回退回答，没有采用这些记录。`;
+  } else {
+    status = `本轮按“${intent}”把以下有界家庭记录带入生成适配器。`;
+  }
+  body.append(createElement('p', 'message-resource-context__status', status));
+  if (context.sources.length > 0) {
+    const list = createElement('div', 'message-resource-context__list');
+    for (const source of context.sources) {
+      const item = createElement('div', 'message-resource-context__source');
+      item.append(
+        createElement(
+          'strong',
+          undefined,
+          `${source.kind === 'toy' ? '玩具' : '图书'} · ${source.label}`,
+        ),
+        createElement(
+          'span',
+          undefined,
+          `档案 v${source.version} · ${childResourceEventRange(source.events)}`,
+        ),
+      );
+      item.append(
+        actionButton(
+          '打开当前档案',
+          'text-button message-resource-context__open',
+          () => void openChildResourceSource(source),
+        ),
+      );
+      list.append(item);
+    }
+    body.append(list);
+  }
+  body.append(
+    createElement(
+      'small',
+      'message-resource-context__note',
+      '这里只说明本轮实际读取的家庭记录，不代表发育诊断、年龄达标或自动判定“已掌握”。',
+    ),
+  );
+  details.append(summary, body);
+  return details;
+}
+
 function markMessagePending(article) {
   article.classList.remove('is-error');
   article.classList.add('is-pending');
   const bubble = article.querySelector('.message__bubble');
   if (bubble !== null) setText(bubble, '正在重试原请求…');
   for (const badge of article.querySelectorAll(
-    '.reply-source, .message-binding, .profile-usage-badge, .asq-disclosure-badge, .health-disclosure-badge',
+    '.reply-source, .message-binding, .profile-usage-badge, .asq-disclosure-badge, .health-disclosure-badge, .growth-journal-usage-badge, .child-resource-disclosure-badge',
   ))
     badge.remove();
+  for (const panel of article.querySelectorAll('.message-resource-context')) panel.remove();
   article.querySelector('.message-feedback')?.remove();
 }
 
@@ -9479,7 +15486,7 @@ function completeAssistantMessage(article, turn, reply, conversation) {
   const meta = article.querySelector('.message__meta');
   if (meta !== null) {
     for (const badge of meta.querySelectorAll(
-      '.reply-source, .message-binding, .profile-usage-badge, .asq-disclosure-badge, .health-disclosure-badge',
+      '.reply-source, .message-binding, .profile-usage-badge, .asq-disclosure-badge, .health-disclosure-badge, .growth-journal-usage-badge, .child-resource-disclosure-badge',
     ))
       badge.remove();
     const badges = [
@@ -9491,9 +15498,30 @@ function completeAssistantMessage(article, turn, reply, conversation) {
     if (asq3DisclosureBadge !== undefined) badges.push(asq3DisclosureBadge);
     const healthExamDisclosureBadge = createHealthExamDisclosureBadge(turn.healthExamContext);
     if (healthExamDisclosureBadge !== undefined) badges.push(healthExamDisclosureBadge);
+    const growthJournalUsageBadge = createGrowthJournalUsageBadge(turn.growthJournalContext);
+    if (growthJournalUsageBadge !== undefined) badges.push(growthJournalUsageBadge);
+    const groundedChildResourceFallback = isGroundedChildResourceFallback(turn);
+    const childResourceDisclosureBadge = createChildResourceDisclosureBadge(
+      turn.childResourceContext,
+      turn.source,
+      groundedChildResourceFallback,
+    );
+    if (childResourceDisclosureBadge !== undefined) badges.push(childResourceDisclosureBadge);
     meta.append(...badges);
     if (turn.replayed) meta.append(createReplayBadge());
   }
+  for (const panel of article.querySelectorAll('.message-resource-context')) panel.remove();
+  const growthJournalPanel = createGrowthJournalContextPanel(
+    turn.growthJournalContext,
+    turn.source,
+  );
+  if (growthJournalPanel !== undefined) article.append(growthJournalPanel);
+  const childResourcePanel = createChildResourceContextPanel(
+    turn.childResourceContext,
+    turn.source,
+    isGroundedChildResourceFallback(turn),
+  );
+  if (childResourcePanel !== undefined) article.append(childResourcePanel);
   appendFeedbackControls(article, turn, conversation);
 }
 
@@ -9768,16 +15796,32 @@ async function handleTurn(event) {
     showToast('请输入有效文字；UTF-8 编码后的请求不能超过 17 KiB。', true);
     return;
   }
-  if (active !== null) invalidateConversationListRefreshForTurn();
   const targetConversationId = active?.conversation.conversationId ?? null;
   const requestedAsq3Report =
     active === null ? clientState.newConversationAsq3Report : active.conversation.asq3Report;
+  const requestedChildResourceTarget = effectiveOutboundChildResourceTarget(
+    text,
+    clientState.childResourceTarget,
+  );
   const sessionGeneration = clientState.sessionGeneration;
   const isRetry =
     clientState.retry?.text === text &&
     clientState.retry.conversationId === targetConversationId &&
     clientState.retry.sessionGeneration === sessionGeneration &&
-    sameAsq3ReportReference(clientState.retry.asq3Report, requestedAsq3Report);
+    sameAsq3ReportReference(clientState.retry.asq3Report, requestedAsq3Report) &&
+    sameChildResourceTarget(clientState.retry.childResourceTarget, requestedChildResourceTarget);
+  if (
+    shouldBlockContextualFollowUpAfterVisibleFailure(
+      text,
+      isRetry,
+      clientState.visibleFailedTurn,
+      requestedChildResourceTarget !== null,
+    )
+  ) {
+    showToast('上一条请求未完成，请补充要追问的主题或先重试原问题。', true);
+    return;
+  }
+  if (active !== null) invalidateConversationListRefreshForTurn();
   const idempotencyKey = isRetry ? clientState.retry.idempotencyKey : randomIdempotencyKey();
   let assistantMessage;
   if (isRetry) {
@@ -9795,6 +15839,7 @@ async function handleTurn(event) {
     conversationId: targetConversationId,
     sessionGeneration,
     asq3Report: requestedAsq3Report,
+    childResourceTarget: requestedChildResourceTarget,
   };
   const requestGeneration = ++clientState.turnGeneration;
   setBusy(true, 'turn');
@@ -9812,6 +15857,9 @@ async function handleTurn(event) {
         ...(targetConversationId === null && requestedAsq3Report !== null
           ? { asq3Report: requestedAsq3Report }
           : {}),
+        ...(requestedChildResourceTarget === null
+          ? {}
+          : { childResourceTarget: requestedChildResourceTarget }),
       }),
     });
     const turn = validTurnPayload(payload, targetConversationId ?? undefined);
@@ -9827,6 +15875,19 @@ async function handleTurn(event) {
           });
     if (!sameAsq3ReportReference(requestedAsq3Report, turnAsq3Report)) {
       throw new AlphaRequestError(500, 'invalid_response', '对话响应的 ASQ-3 绑定与请求不一致。');
+    }
+    if (
+      !childResourceContextMatchesTarget(
+        turn.childResourceContext,
+        requestedChildResourceTarget,
+        turn.childResourceTargetDisposition,
+      )
+    ) {
+      throw new AlphaRequestError(
+        500,
+        'invalid_response',
+        '对话响应的玩具或图书分析对象与请求不一致。',
+      );
     }
     if (
       !clientState.authenticated ||
@@ -9870,8 +15931,13 @@ async function handleTurn(event) {
       fallbackPresentation?.assistantMessage ?? turn.reply,
       conversation,
     );
+    clientState.childResourceTarget = null;
+    renderChildResourceTarget();
+    renderToyDetail();
+    renderBookDetail();
     updateSourceStatus(turn.source);
     clientState.retry = undefined;
+    clientState.visibleFailedTurn = false;
     if (fallbackPresentation === undefined) {
       elements.messageInput.value = '';
     } else {
@@ -9888,8 +15954,14 @@ async function handleTurn(event) {
       return;
     }
     const normalized = normalizeError(error);
+    clientState.visibleFailedTurn = true;
     const asqBindingUnavailable = normalized.code === 'asq3_report_binding_unavailable';
-    markMessageFailed(assistantMessage, normalized.publicMessage, !asqBindingUnavailable);
+    const resourceTargetUnavailable = normalized.code === 'child_resource_target_unavailable';
+    markMessageFailed(
+      assistantMessage,
+      normalized.publicMessage,
+      !asqBindingUnavailable && !resourceTargetUnavailable,
+    );
     if (normalized.status === 401) {
       clearSession(true);
       showToast(normalized.publicMessage, true);
@@ -9905,6 +15977,9 @@ async function handleTurn(event) {
       renderConversationAsqBinding();
       void loadAsqReports();
       showToast('所选 ASQ-3 报告已不可用；已取消本次选择，请刷新后重新选择。', true);
+    } else if (resourceTargetUnavailable) {
+      clearChildResourceTarget();
+      showToast('所选玩具或图书已归档、删除或出现新版本；已取消分析对象，请重新打开档案。', true);
     } else {
       showToast(`${normalized.publicMessage} 可用同一内容重试，页面会复用请求标识。`, true);
     }
@@ -9972,6 +16047,7 @@ async function handleConversationDelete() {
     clientState.conversationAsqBindingUnavailable = false;
     clientState.newConversation = false;
     clientState.newConversationAsq3Report = null;
+    clientState.childResourceTarget = null;
     clientState.retry = undefined;
     renderConversationList();
     showToast('当前对话已从活动本地数据库删除。');
@@ -10028,6 +16104,4631 @@ function updateCharacterCount() {
   }
 }
 
+function optionalTrimmedValue(value) {
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? null : trimmed;
+}
+
+function optionalIntegerValue(value) {
+  if (value.trim() === '') return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+function commaSeparatedValues(value) {
+  return [
+    ...new Set(
+      value
+        .split(/[,，]/u)
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+function validOptionalResourceText(value, maximumBytes) {
+  return value === null || utf8ByteLength(value) <= maximumBytes;
+}
+
+function validResourceTextList(values, maximumItems, maximumItemBytes) {
+  return (
+    values.length <= maximumItems &&
+    values.every((value) => utf8ByteLength(value) <= maximumItemBytes)
+  );
+}
+
+function validOptionalResourceDate(value) {
+  return value === null || validAsqAssessmentDate(value);
+}
+
+function validOptionalPublicationDate(value) {
+  return validOptionalResourceText(value, 40);
+}
+
+function joinedValues(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string').join('，') : '';
+}
+
+function resourceIdentifier(value, key) {
+  return isRecord(value) && typeof value[key] === 'string' && RESOURCE_ID_PATTERN.test(value[key])
+    ? value[key]
+    : undefined;
+}
+
+function resourceVersion(value) {
+  return isRecord(value) && Number.isSafeInteger(value.version) && value.version >= 1
+    ? value.version
+    : undefined;
+}
+
+function resourceStatus(value) {
+  return isRecord(value) && ['active', 'archived'].includes(value.status)
+    ? value.status
+    : undefined;
+}
+
+function resourceListFromPayload(payload, idKey) {
+  if (
+    !isRecord(payload) ||
+    !Array.isArray(payload.items) ||
+    payload.items.length > RESOURCE_LIST_LIMIT
+  ) {
+    return undefined;
+  }
+  const items = payload.items.filter(
+    (item) =>
+      resourceIdentifier(item, idKey) !== undefined &&
+      resourceVersion(item) !== undefined &&
+      resourceStatus(item) !== undefined,
+  );
+  if (items.length !== payload.items.length) return undefined;
+  if (
+    payload.nextCursor !== undefined &&
+    payload.nextCursor !== null &&
+    (typeof payload.nextCursor !== 'string' ||
+      payload.nextCursor.length === 0 ||
+      payload.nextCursor.length > 512)
+  )
+    return undefined;
+  const payloadKey = idKey === 'toyId' ? 'toy' : 'book';
+  return Object.freeze({
+    items: Object.freeze(
+      items.map((item) =>
+        Object.freeze({ ...item, ...(isRecord(item[payloadKey]) ? item[payloadKey] : {}) }),
+      ),
+    ),
+    nextCursor: payload.nextCursor ?? null,
+  });
+}
+
+async function loadAllResourceStatusPages(path, status, idKey, maximumItems) {
+  const items = [];
+  const identifiers = new Set();
+  const cursors = new Set();
+  let cursor = null;
+  let pageCount = 0;
+  do {
+    pageCount += 1;
+    if (pageCount > Math.ceil(maximumItems / RESOURCE_LIST_LIMIT) + 1) return undefined;
+    const query = new globalThis.URLSearchParams({
+      status,
+      limit: String(RESOURCE_LIST_LIMIT),
+      ...(cursor === null ? {} : { cursor }),
+    });
+    const payload = await requestJson(`${path}?${query.toString()}`, { method: 'GET' });
+    const page = resourceListFromPayload(payload, idKey);
+    if (page === undefined) return undefined;
+    for (const item of page.items) {
+      const identifier = resourceIdentifier(item, idKey);
+      if (identifier === undefined || identifiers.has(identifier)) return undefined;
+      identifiers.add(identifier);
+      items.push(item);
+      if (items.length > maximumItems) return undefined;
+    }
+    cursor = page.nextCursor;
+    if (cursor !== null) {
+      if (cursors.has(cursor)) return undefined;
+      cursors.add(cursor);
+    }
+  } while (cursor !== null);
+  return Object.freeze(items);
+}
+
+function flattenedNested(value, payloadKey) {
+  return Object.freeze({ ...value, ...(isRecord(value?.[payloadKey]) ? value[payloadKey] : {}) });
+}
+
+function namedValue(value, keys, fallback = '') {
+  if (!isRecord(value)) return fallback;
+  for (const key of keys) {
+    if (typeof value[key] === 'string') return value[key];
+  }
+  return fallback;
+}
+
+function catalogProviderLabel(provider) {
+  const labels = {
+    qwen_web_toy_lookup: 'Qwen 联网玩具查询',
+    open_library_book_lookup: 'Open Library 书目',
+    google_books_book_lookup: 'Google Books 书目',
+    qwen_web_book_enrichment: 'Qwen 中文联网补全',
+  };
+  return labels[provider] ?? provider;
+}
+
+function catalogErrorMessage(error, kind) {
+  if (error.code === 'request_timeout') {
+    return kind === 'book'
+      ? '联网资料查询超时，照片线索和表单已保留；可重试或切换图书查询服务。'
+      : '联网资料查询超时，照片线索和表单已保留；可稍后重试或手工录入。';
+  }
+  return catalogFailurePresentations[error.code] ?? error.publicMessage;
+}
+
+function providerIdFromStatus(value) {
+  if (!isRecord(value)) return undefined;
+  const provider = stringValue(value.provider || value.providerId || value.id);
+  return provider === TOY_LOOKUP_PROVIDER || BOOK_LOOKUP_PROVIDERS.has(provider)
+    ? provider
+    : undefined;
+}
+
+function providerReadyFromStatus(value) {
+  return (
+    isRecord(value) &&
+    (value.ready === true ||
+      value.status === 'ready' ||
+      value.readiness === 'ready' ||
+      (value.available === true && value.configured === true))
+  );
+}
+
+function catalogStatusFromPayload(value) {
+  if (!isRecord(value)) return undefined;
+  const rawProviders = Array.isArray(value.providers)
+    ? value.providers
+    : Array.isArray(value.toyProviders) && Array.isArray(value.bookProviders)
+      ? [...value.toyProviders, ...value.bookProviders]
+      : undefined;
+  if (rawProviders === undefined) return undefined;
+  const providers = [];
+  const seen = new Set();
+  for (const raw of rawProviders) {
+    const provider = providerIdFromStatus(raw);
+    if (provider === undefined || seen.has(provider)) return undefined;
+    seen.add(provider);
+    providers.push(
+      Object.freeze({
+        ...raw,
+        provider,
+        ready: providerReadyFromStatus(raw),
+      }),
+    );
+  }
+  return Object.freeze({
+    canManage: value.canManage === true,
+    providers: Object.freeze(providers),
+  });
+}
+
+function providerStatus(provider) {
+  return clientState.catalogLookupProviders.find((item) => item.provider === provider);
+}
+
+function setFormDisabled(form, disabled) {
+  for (const control of form.elements) control.disabled = disabled;
+}
+
+function candidatePrefillElements(kind) {
+  return kind === 'toy'
+    ? [
+        elements.toyName,
+        elements.toyBrand,
+        elements.toySeries,
+        elements.toyModel,
+        elements.toyBarcode,
+        elements.toyManufacturer,
+        elements.toyType,
+        elements.toyAgeMin,
+        elements.toyAgeMax,
+        elements.toyPlaySummary,
+        elements.toyMaterialSummary,
+        elements.toySafetyNotes,
+        elements.toyImageUrl,
+      ]
+    : [
+        elements.bookTitle,
+        elements.bookSubtitle,
+        elements.bookAuthors,
+        elements.bookTranslators,
+        elements.bookIllustrators,
+        elements.bookPublisher,
+        elements.bookPublishedOn,
+        elements.bookEdition,
+        elements.bookBinding,
+        elements.bookIsbn10,
+        elements.bookIsbn13,
+        elements.bookLanguage,
+        elements.bookPageCount,
+        elements.bookSeries,
+        elements.bookVolume,
+        elements.bookType,
+        elements.bookSubjects,
+        elements.bookAgeMin,
+        elements.bookAgeMax,
+        elements.bookDescription,
+        elements.bookCoverUrl,
+      ];
+}
+
+function rollbackCandidatePrefill(kind) {
+  const key = kind === 'toy' ? 'toyCandidatePrefill' : 'bookCandidatePrefill';
+  const prefill = clientState[key];
+  const manuallyChanged = new Set();
+  if (isRecord(prefill) && Array.isArray(prefill.changes)) {
+    for (const change of prefill.changes) {
+      if (!isRecord(change) || !candidatePrefillElements(kind).includes(change.element)) continue;
+      if (change.element.value === change.injectedValue) {
+        change.element.value = change.previousValue;
+      } else {
+        manuallyChanged.add(change.element);
+      }
+    }
+  }
+  clientState[key] = undefined;
+  return manuallyChanged;
+}
+
+function discardCandidatePrefill(kind) {
+  clientState[kind === 'toy' ? 'toyCandidatePrefill' : 'bookCandidatePrefill'] = undefined;
+}
+
+function clearLookupCandidates(kind, message) {
+  const isToy = kind === 'toy';
+  const controllerKey = isToy ? 'toyLookupAbortController' : 'bookLookupAbortController';
+  const generationKey = isToy ? 'toyLookupGeneration' : 'bookLookupGeneration';
+  const candidatesKey = isToy ? 'toyLookupCandidates' : 'bookLookupCandidates';
+  const selectedKey = isToy ? 'toySelectedCandidate' : 'bookSelectedCandidate';
+  const manuallyChanged = rollbackCandidatePrefill(kind);
+  const activeController = clientState[controllerKey];
+  activeController?.abort();
+  clientState[controllerKey] = undefined;
+  if (activeController !== undefined) {
+    if (isToy) clientState.toyBusy = false;
+    else clientState.bookBusy = false;
+  }
+  clientState[generationKey] += 1;
+  clientState[candidatesKey] = Object.freeze([]);
+  clientState[selectedKey] = undefined;
+  if (isToy) {
+    clientState.toyLookupProviderDescriptor = undefined;
+    clientState.toyLookupProviderId = undefined;
+  } else {
+    clientState.bookLookupProviderDescriptor = undefined;
+    clientState.bookLookupProviderId = undefined;
+  }
+  const container = isToy ? elements.toyLookupCandidates : elements.bookLookupCandidates;
+  const status = isToy ? elements.toyLookupStatus : elements.bookLookupStatus;
+  container.replaceChildren();
+  if (message !== undefined) {
+    setText(
+      status,
+      `${message}${manuallyChanged.size > 0 ? ' 候选后手工修改的字段已转为人工输入并保留。' : ''}`,
+    );
+  }
+  if (isToy) {
+    elements.toyFieldReview.hidden = true;
+    elements.toyFieldSources.replaceChildren();
+    elements.toyCandidateConfirmed.checked = false;
+  } else {
+    elements.bookFieldReview.hidden = true;
+    elements.bookFieldSources.replaceChildren();
+    elements.bookCandidateConfirmed.checked = false;
+  }
+  updateResourceLibraryAvailability();
+}
+
+function resetToySubrecordForms() {
+  clientState.toyAbilityEditing = null;
+  clientState.toyChallengeEditing = null;
+  clientState.toyEventEditing = null;
+  elements.toyAbilityForm.reset();
+  elements.toyChallengeForm.reset();
+  elements.toyEventForm.reset();
+  elements.toyEventDate.value = currentLocalDateString();
+  setText(elements.toyAbilitySaveButton, '添加能力关联');
+  setText(elements.toyChallengeSaveButton, '添加挑战');
+  setText(elements.toyEventSaveButton, '记录玩耍事件');
+}
+
+function resetBookSubrecordForms() {
+  clientState.bookGoalEditing = null;
+  clientState.bookEventEditing = null;
+  elements.bookGoalForm.reset();
+  elements.bookEventForm.reset();
+  elements.bookEventDate.value = currentLocalDateString();
+  setText(elements.bookGoalSaveButton, '添加目标');
+  setText(elements.bookEventSaveButton, '记录阅读事件');
+}
+
+function resetToyEditor(clearCandidate = true) {
+  if (typeof clearResourcePhotoIntake === 'function') clearResourcePhotoIntake('toy');
+  clearResourceCreateAttempt('toy:create');
+  discardCandidatePrefill('toy');
+  clientState.toyEditing = null;
+  clientState.toySelectedCandidate = undefined;
+  elements.toyForm.reset();
+  setText(elements.toyFormTitle, '手工录入玩具');
+  setText(elements.toyFormVersion, '新档案');
+  setText(elements.toySaveButton, '保存玩具');
+  setText(elements.toyArchiveButton, '归档');
+  setText(elements.toyFormStatus, '可以手工录入，或先联网查找并复核候选。');
+  elements.toyFieldReview.hidden = true;
+  elements.toyFieldSources.replaceChildren();
+  elements.toyCandidateConfirmed.checked = false;
+  if (clearCandidate) clearLookupCandidates('toy');
+  updateResourceLibraryAvailability();
+}
+
+function resetBookEditor(clearCandidate = true) {
+  if (typeof clearResourcePhotoIntake === 'function') clearResourcePhotoIntake('book');
+  clearResourceCreateAttempt('book:create');
+  discardCandidatePrefill('book');
+  clientState.bookEditing = null;
+  clientState.bookSelectedCandidate = undefined;
+  elements.bookForm.reset();
+  setText(elements.bookFormTitle, '手工录入图书');
+  setText(elements.bookFormVersion, '新档案');
+  setText(elements.bookSaveButton, '保存图书');
+  setText(elements.bookArchiveButton, '归档');
+  setText(elements.bookFormStatus, '可以手工录入，或先联网查找并复核具体版本。');
+  elements.bookFieldReview.hidden = true;
+  elements.bookFieldSources.replaceChildren();
+  elements.bookCandidateConfirmed.checked = false;
+  if (clearCandidate) clearLookupCandidates('book');
+  updateResourceLibraryAvailability();
+}
+
+function clearResourceLibrary() {
+  clientState.toyRequestGeneration += 1;
+  clientState.bookRequestGeneration += 1;
+  clientState.catalogLookupStatusGeneration += 1;
+  clientState.resourcePhotoStatusGeneration += 1;
+  if (typeof clearAllResourcePhotoIntake === 'function') clearAllResourcePhotoIntake();
+  clientState.resourcePhotoStatus = undefined;
+  clientState.resourceCreateAttempts.clear();
+  clientState.toyBusy = false;
+  clientState.bookBusy = false;
+  clientState.toys = Object.freeze([]);
+  clientState.books = Object.freeze([]);
+  clientState.toyDetail = null;
+  clientState.bookDetail = null;
+  clientState.catalogLookupCanManage = false;
+  clientState.catalogLookupProviders = Object.freeze([]);
+  clientState.bookLookupProviderUserSelected = false;
+  elements.bookLookupProviderSelect.value = 'open_library_book_lookup';
+  clearLookupCandidates('toy');
+  clearLookupCandidates('book');
+  elements.googleBooksApiKey.value = '';
+  elements.googleBooksConfigForm.hidden = true;
+  elements.catalogLookupProviderStatusList.replaceChildren();
+  elements.toyList.replaceChildren();
+  elements.bookList.replaceChildren();
+  elements.toyDetail.hidden = true;
+  elements.bookDetail.hidden = true;
+  elements.toyAbilityList.replaceChildren();
+  elements.toyChallengeList.replaceChildren();
+  elements.toyEventList.replaceChildren();
+  elements.bookGoalList.replaceChildren();
+  elements.bookEventList.replaceChildren();
+  resetToySubrecordForms();
+  resetBookSubrecordForms();
+  resetToyEditor(false);
+  resetBookEditor(false);
+  setText(elements.resourceLibraryState, '等待登录');
+  elements.resourceLibraryState.className = 'connection-state';
+  setText(elements.toyListCount, '尚未载入');
+  setText(elements.bookListCount, '尚未载入');
+  setText(elements.toyLookupProvider, '供应商待载入');
+  setText(elements.bookLookupProvider, '供应商待载入');
+  setText(elements.toyLookupStatus, '登录后可联网查找，也可以直接手工录入。');
+  setText(elements.bookLookupStatus, '登录后可联网查找，也可以直接手工录入。');
+  setText(elements.toyPhotoProvider, '服务待载入');
+  setText(elements.bookPhotoProvider, '服务待载入');
+  setText(elements.toyPhotoStatus, '登录后可选择照片；选择不会自动上传。');
+  setText(elements.bookPhotoStatus, '登录后可选择照片；选择不会自动上传。');
+  selectResourceLibraryView('toy', 'library');
+  selectResourceLibraryView('book', 'library');
+  elements.resourceLibraryPanel.setAttribute('aria-busy', 'false');
+  updateResourceLibraryAvailability();
+}
+
+function updateResourceLibraryAvailability() {
+  const ready = clientState.authenticated && !clientState.busy;
+  const toyEditingAllowed = ready && !clientState.toyBusy;
+  const bookEditingAllowed = ready && !clientState.bookBusy;
+  const toyFormMutable = toyEditingAllowed && clientState.toyEditing?.status !== 'archived';
+  const bookFormMutable = bookEditingAllowed && clientState.bookEditing?.status !== 'archived';
+  setFormDisabled(elements.toyForm, !toyFormMutable);
+  setFormDisabled(elements.bookForm, !bookFormMutable);
+  setFormDisabled(elements.toyLookupForm, !toyFormMutable);
+  setFormDisabled(elements.bookLookupForm, !bookFormMutable);
+  elements.toyLookupButton.disabled =
+    !toyFormMutable || providerStatus(TOY_LOOKUP_PROVIDER)?.ready !== true;
+  elements.bookLookupButton.disabled =
+    !bookFormMutable || providerStatus(elements.bookLookupProviderSelect.value)?.ready !== true;
+  elements.toyLookupCancelButton.disabled =
+    !ready ||
+    (clientState.toyLookupAbortController === undefined &&
+      (clientState.toyBusy || clientState.toyLookupCandidates.length === 0));
+  elements.bookLookupCancelButton.disabled =
+    !ready ||
+    (clientState.bookLookupAbortController === undefined &&
+      (clientState.bookBusy || clientState.bookLookupCandidates.length === 0));
+  if (typeof updateResourcePhotoAvailability === 'function') {
+    updateResourcePhotoAvailability(ready, toyFormMutable, bookFormMutable);
+  }
+  for (const button of elements.toyLookupCandidates.querySelectorAll('button')) {
+    button.disabled = !toyFormMutable;
+  }
+  for (const button of elements.bookLookupCandidates.querySelectorAll('button')) {
+    button.disabled = !bookFormMutable;
+  }
+  elements.resourceLibraryReloadButton.disabled =
+    !ready || clientState.toyBusy || clientState.bookBusy;
+  elements.toyListSearch.disabled = !ready;
+  elements.toyListStatus.disabled = !ready || clientState.toyBusy;
+  elements.bookListSearch.disabled = !ready;
+  elements.bookListStatus.disabled = !ready || clientState.bookBusy;
+  const hasToy = clientState.toyDetail?.toy.status === 'active';
+  const hasBook = clientState.bookDetail?.book.status === 'active';
+  elements.toyAnalyzeButton.disabled = !toyEditingAllowed || !hasToy || clientState.turnBusy;
+  elements.bookAnalyzeButton.disabled = !bookEditingAllowed || !hasBook || clientState.turnBusy;
+  setFormDisabled(elements.toyAbilityForm, !toyEditingAllowed || !hasToy);
+  setFormDisabled(elements.toyChallengeForm, !toyEditingAllowed || !hasToy);
+  setFormDisabled(elements.toyEventForm, !toyEditingAllowed || !hasToy);
+  setFormDisabled(elements.bookGoalForm, !bookEditingAllowed || !hasBook);
+  setFormDisabled(elements.bookEventForm, !bookEditingAllowed || !hasBook);
+  for (const button of elements.toyDetail.querySelectorAll(
+    '.resource-subrecord-card__actions button',
+  )) {
+    button.disabled =
+      button.dataset.resourceHistoryPaging === 'true'
+        ? !toyEditingAllowed
+        : !toyEditingAllowed || !hasToy;
+  }
+  for (const button of elements.bookDetail.querySelectorAll(
+    '.resource-subrecord-card__actions button',
+  )) {
+    button.disabled =
+      button.dataset.resourceHistoryPaging === 'true'
+        ? !bookEditingAllowed
+        : !bookEditingAllowed || !hasBook;
+  }
+  elements.toyArchiveButton.disabled = !toyEditingAllowed || clientState.toyEditing === null;
+  elements.toyDeleteButton.disabled =
+    !toyEditingAllowed || clientState.toyEditing?.status !== 'active';
+  elements.bookArchiveButton.disabled = !bookEditingAllowed || clientState.bookEditing === null;
+  elements.bookDeleteButton.disabled =
+    !bookEditingAllowed || clientState.bookEditing?.status !== 'active';
+  elements.toyFormResetButton.disabled = !toyEditingAllowed;
+  elements.bookFormResetButton.disabled = !bookEditingAllowed;
+  elements.googleBooksConfigForm.hidden = !clientState.catalogLookupCanManage;
+  elements.googleBooksApiKey.disabled = !ready || !clientState.catalogLookupCanManage;
+  elements.googleBooksConfigSaveButton.disabled =
+    !ready || !clientState.catalogLookupCanManage || clientState.bookBusy;
+}
+
+function updateResourcePhotoAvailability(ready, toyFormMutable, bookFormMutable) {
+  if (typeof resourcePhotoElements !== 'function' || typeof resourcePhotoStateKeys !== 'function') {
+    return;
+  }
+  const photoReady = clientState.resourcePhotoStatus?.available === true;
+  for (const kind of ['toy', 'book']) {
+    const controls = resourcePhotoElements(kind);
+    const keys = resourcePhotoStateKeys(kind);
+    const formMutable = kind === 'toy' ? toyFormMutable : bookFormMutable;
+    const analyzing = clientState[keys.abortController] !== undefined;
+    const files = clientState[keys.files];
+    const result = clientState[keys.result];
+    const candidate = result?.candidates?.[result.selectedIndex];
+    const classificationMatches = result?.classification?.value === kind;
+    const hasEvidenceBackedValues =
+      candidate !== undefined && Object.keys(candidate.values).length > 0;
+    const hasLookupAnchor = resourcePhotoCandidateHasLookupAnchor(kind, candidate);
+    // Choosing a local file does not disclose it. Keep selection available while the
+    // cloud capability is still loading or unavailable; consent and analysis remain gated.
+    controls.input.disabled = !formMutable || analyzing;
+    controls.disclosure.disabled = !formMutable || !photoReady || analyzing || files.length === 0;
+    controls.analyze.disabled =
+      !formMutable ||
+      !photoReady ||
+      analyzing ||
+      files.length === 0 ||
+      !controls.disclosure.checked;
+    controls.cancel.disabled = !ready || (files.length === 0 && result === undefined && !analyzing);
+    controls.apply.disabled =
+      !formMutable ||
+      analyzing ||
+      candidate === undefined ||
+      !classificationMatches ||
+      !hasEvidenceBackedValues;
+    const lookupProvider =
+      kind === 'toy' ? TOY_LOOKUP_PROVIDER : renderBookPhotoLookupProviderChoice(candidate);
+    const lookupProviderReady = providerStatus(lookupProvider)?.ready === true;
+    controls.lookup.disabled =
+      !formMutable ||
+      analyzing ||
+      candidate === undefined ||
+      !classificationMatches ||
+      !hasLookupAnchor ||
+      !lookupProviderReady ||
+      !isRecord(candidate.lookupQuery);
+  }
+}
+
+const toyAbilityLabels = Object.freeze({
+  fine_motor: '精细动作',
+  gross_motor_coordination: '大运动与身体协调',
+  visual_spatial: '视觉空间',
+  cognitive_problem_solving: '认知与问题解决',
+  language_communication: '语言与沟通',
+  attention_executive_function: '专注与执行功能',
+  social_emotional_cooperation: '社交情绪与合作',
+  imagination_creativity: '想象与创造',
+  sensory_exploration: '感官探索',
+});
+
+const toyEvidenceLabels = Object.freeze({
+  professional: '专业来源证据',
+  manufacturer: '厂商说明',
+  general_web: '一般网络来源',
+  inference_only: '仅模型推断',
+});
+
+const toyStageLabels = Object.freeze({
+  introduced: '初次接触',
+  exploring: '正在探索',
+  completed_with_support: '协助下完成',
+  completed_independently: '独立完成',
+  repeated_independently: '连续多次独立完成（家长观察）',
+});
+
+const toyModeLabels = Object.freeze({
+  guided: '家长引导',
+  independent: '自主玩耍',
+  shared: '共同玩耍',
+  other: '其他玩法',
+});
+
+const bookModeLabels = Object.freeze({
+  co_reading: '亲子共读',
+  listening: '听读',
+  independent_browsing: '自主翻阅',
+  independent_reading: '自主阅读',
+  discussion: '讨论',
+});
+
+const comprehensionSignalLabels = Object.freeze({
+  recognition: '指认',
+  recall: '回忆',
+  retell: '复述',
+  explanation: '解释',
+  connection_application: '联系 / 应用',
+});
+
+function renderCatalogProviderStatus() {
+  elements.catalogLookupProviderStatusList.replaceChildren();
+  if (clientState.catalogLookupProviders.length === 0) {
+    elements.catalogLookupProviderStatusList.append(
+      createElement('span', 'catalog-provider-status is-unavailable', '未读取到联网查询服务状态'),
+    );
+  } else {
+    for (const provider of clientState.catalogLookupProviders) {
+      const item = createElement(
+        'span',
+        `catalog-provider-status${provider.ready ? ' is-ready' : ' is-unavailable'}`,
+      );
+      const region = namedValue(provider, ['region']);
+      const model = namedValue(provider, ['model']);
+      item.append(
+        createElement(
+          'strong',
+          undefined,
+          `${namedValue(provider, ['label'], catalogProviderLabel(provider.provider))} · ${provider.ready ? '可用' : '未就绪'}`,
+        ),
+        createElement(
+          'small',
+          undefined,
+          [model, region, namedValue(provider, ['retention'])].filter(Boolean).join(' · ') ||
+            '未提供模型、区域或保留策略说明',
+        ),
+      );
+      elements.catalogLookupProviderStatusList.append(item);
+    }
+  }
+  const toyProvider = providerStatus(TOY_LOOKUP_PROVIDER);
+  setText(
+    elements.toyLookupProvider,
+    toyProvider === undefined ? 'Qwen 状态未知' : toyProvider.ready ? 'Qwen 已就绪' : 'Qwen 未就绪',
+  );
+  const selectedBookProvider = providerStatus(elements.bookLookupProviderSelect.value);
+  setText(
+    elements.bookLookupProvider,
+    selectedBookProvider === undefined
+      ? '所选服务状态未知'
+      : selectedBookProvider.ready
+        ? '所选服务已就绪'
+        : '所选服务未就绪',
+  );
+}
+
+async function loadCatalogLookupStatus() {
+  if (!clientState.authenticated) return;
+  const generation = ++clientState.catalogLookupStatusGeneration;
+  try {
+    const payload = await requestJson('/pilot/v1/catalog-lookup/status', { method: 'GET' });
+    if (!clientState.authenticated || generation !== clientState.catalogLookupStatusGeneration)
+      return;
+    const status = catalogStatusFromPayload(payload);
+    if (status === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '联网资料查询状态响应缺少必要字段。');
+    }
+    clientState.catalogLookupCanManage = status.canManage;
+    clientState.catalogLookupProviders = status.providers;
+    renderCatalogProviderStatus();
+  } catch (error) {
+    if (!clientState.authenticated || generation !== clientState.catalogLookupStatusGeneration)
+      return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      return;
+    }
+    clientState.catalogLookupCanManage = false;
+    clientState.catalogLookupProviders = Object.freeze([]);
+    renderCatalogProviderStatus();
+    setText(elements.toyLookupStatus, `${normalized.publicMessage} 仍可手工录入玩具。`);
+    setText(elements.bookLookupStatus, `${normalized.publicMessage} 仍可手工录入图书。`);
+  } finally {
+    if (generation === clientState.catalogLookupStatusGeneration) {
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+function candidateData(candidate, kind) {
+  if (!isRecord(candidate)) return undefined;
+  const nested = candidate[kind];
+  return isRecord(nested) ? { ...candidate, ...nested } : candidate;
+}
+
+function catalogCandidatesFromPayload(payload, kind) {
+  const limit = kind === 'toy' ? 5 : 10;
+  if (
+    !isRecord(payload) ||
+    !Array.isArray(payload.candidates) ||
+    payload.candidates.length > limit ||
+    typeof payload.provider !== 'string' ||
+    !isRecord(payload.descriptor)
+  ) {
+    return undefined;
+  }
+  if (
+    (kind === 'toy' && payload.provider !== TOY_LOOKUP_PROVIDER) ||
+    (kind === 'book' && !BOOK_LOOKUP_PROVIDERS.has(payload.provider))
+  ) {
+    return undefined;
+  }
+  const candidates = [];
+  for (const candidate of payload.candidates) {
+    const data = candidateData(candidate, kind);
+    if (data === undefined) return undefined;
+    const title =
+      kind === 'toy' ? namedValue(data, ['name', 'title']) : namedValue(data, ['title', 'name']);
+    if (title.length === 0) return undefined;
+    candidates.push(
+      Object.freeze({
+        ...candidate,
+        retrievedAt: catalogRetrievedAt(payload.descriptor, candidate),
+      }),
+    );
+  }
+  return Object.freeze({
+    provider: payload.provider,
+    descriptor: Object.freeze({ ...payload.descriptor }),
+    candidates: Object.freeze(candidates),
+    latencyMs: Number.isFinite(payload.latencyMs) ? payload.latencyMs : null,
+    correlationId: stringValue(payload.correlationId),
+  });
+}
+
+function safeExternalUrl(value) {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim();
+  if (normalized.length === 0) return undefined;
+  try {
+    const url = new globalThis.URL(normalized);
+    const canonical = url.href;
+    return url.protocol === 'https:' &&
+      url.username.length === 0 &&
+      url.password.length === 0 &&
+      utf8ByteLength(canonical) <= 2_048
+      ? canonical
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function candidateSources(candidate) {
+  const data = candidateData(candidate, 'toy') ?? candidateData(candidate, 'book');
+  if (!isRecord(data)) return [];
+  const sources = Array.isArray(data.sources) ? data.sources : [];
+  return sources
+    .filter(isRecord)
+    .map((source) => ({
+      label: namedValue(source, ['title', 'label', 'publisher'], '来源'),
+      url: safeExternalUrl(source.url),
+      type: namedValue(source, ['sourceType', 'type']),
+    }))
+    .slice(0, 8);
+}
+
+function rawCandidateSources(candidate) {
+  if (!isRecord(candidate)) return [];
+  const data = candidateData(candidate, 'toy') ?? candidateData(candidate, 'book');
+  return Array.isArray(data?.sources) ? data.sources.filter(isRecord) : [];
+}
+
+function sourceUrlsForIds(candidate, sourceIds) {
+  if (!Array.isArray(sourceIds)) return [];
+  const wanted = new Set(sourceIds.filter((value) => typeof value === 'string'));
+  return rawCandidateSources(candidate)
+    .filter((source) => wanted.has(source.sourceId))
+    .map((source) => safeExternalUrl(source.url))
+    .filter((url) => url?.startsWith('https://') === true);
+}
+
+function appendCandidateSources(container, candidate) {
+  const sources = candidateSources(candidate);
+  if (sources.length === 0) {
+    container.append(createElement('small', undefined, '供应商未提供可展示的来源链接。'));
+    return;
+  }
+  const list = createElement('ul', 'catalog-source-list');
+  for (const source of sources) {
+    const item = createElement('li');
+    if (source.url === undefined) {
+      item.append(
+        createElement(
+          'span',
+          undefined,
+          `${source.label}${source.type ? ` · ${source.type}` : ''}`,
+        ),
+      );
+    } else {
+      const link = createElement('a', undefined, source.label);
+      link.href = source.url;
+      link.target = '_blank';
+      link.rel = 'noreferrer noopener';
+      item.append(link, createElement('small', undefined, source.type ? ` · ${source.type}` : ''));
+    }
+    list.append(item);
+  }
+  container.append(list);
+}
+
+function renderLookupCandidates(kind) {
+  const isToy = kind === 'toy';
+  const candidates = isToy ? clientState.toyLookupCandidates : clientState.bookLookupCandidates;
+  const container = isToy ? elements.toyLookupCandidates : elements.bookLookupCandidates;
+  container.replaceChildren();
+  if (candidates.length === 0) return;
+  candidates.forEach((candidate, index) => {
+    const data = candidateData(candidate, kind);
+    if (data === undefined) return;
+    const card = createElement('article', 'catalog-candidate');
+    const header = createElement('div', 'catalog-candidate__heading');
+    const summary = createElement('div', 'catalog-candidate__summary');
+    const title =
+      kind === 'toy' ? namedValue(data, ['name', 'title']) : namedValue(data, ['title', 'name']);
+    const meta =
+      kind === 'toy'
+        ? [namedValue(data, ['brand']), namedValue(data, ['model'])]
+        : [
+            joinedValues(data.authors),
+            joinedValues(data.publishers) || namedValue(data, ['publisher']),
+            namedValue(data, ['isbn13']),
+          ];
+    const providerId = isToy ? clientState.toyLookupProviderId : clientState.bookLookupProviderId;
+    summary.append(
+      createElement(
+        'span',
+        'resource-origin-badge resource-origin-badge--network',
+        `联网资料 · ${catalogProviderLabel(providerId || (isToy ? TOY_LOOKUP_PROVIDER : elements.bookLookupProviderSelect.value))}`,
+      ),
+      createElement('strong', undefined, `${index + 1}. ${title}`),
+      createElement('small', undefined, meta.filter(Boolean).join(' · ') || '详细信息待复核'),
+    );
+    const choose = createElement('button', 'secondary-button', '选择并预填');
+    choose.type = 'button';
+    choose.addEventListener('click', () => {
+      if (isToy) prefillToyCandidate(candidate);
+      else prefillBookCandidate(candidate);
+    });
+    header.append(summary, choose);
+    card.append(header);
+    if (kind === 'toy' && Array.isArray(data.abilityLinks ?? data.abilities)) {
+      const abilityText = (data.abilityLinks ?? data.abilities)
+        .slice(0, 9)
+        .map((ability) =>
+          isRecord(ability)
+            ? (toyAbilityLabels[ability.dimension] ??
+              namedValue(ability, ['label', 'dimension', 'domain']))
+            : '',
+        )
+        .filter(Boolean)
+        .join('、');
+      if (abilityText) {
+        card.append(
+          createElement('p', 'catalog-candidate__ability', `可能支持练习：${abilityText}`),
+        );
+      }
+    }
+    appendCandidateSources(card, candidate);
+    container.append(card);
+  });
+}
+
+function candidateFieldSources(candidate) {
+  if (!isRecord(candidate)) return [];
+  const data = candidateData(candidate, 'toy') ?? candidateData(candidate, 'book');
+  const raw = data?.fieldProvenance ?? data?.fieldSources ?? candidate.fieldSources;
+  if (Array.isArray(raw)) return raw.filter(isRecord).slice(0, 40);
+  if (!isRecord(raw)) return [];
+  return Object.entries(raw)
+    .slice(0, 40)
+    .map(([field, source]) => ({ field, ...(isRecord(source) ? source : { source }) }));
+}
+
+function currentResourceFormValues(kind) {
+  const textValue = (element) => optionalTrimmedValue(element.value);
+  const integerValue = (element) => {
+    const parsed = optionalIntegerValue(element.value);
+    return parsed === undefined ? textValue(element) : parsed;
+  };
+  return kind === 'toy'
+    ? {
+        name: textValue(elements.toyName),
+        brand: textValue(elements.toyBrand),
+        series: textValue(elements.toySeries),
+        model: textValue(elements.toyModel),
+        barcode: textValue(elements.toyBarcode),
+        manufacturer: textValue(elements.toyManufacturer),
+        toyType: textValue(elements.toyType),
+        playDescription: textValue(elements.toyPlaySummary),
+        material: textValue(elements.toyMaterialSummary),
+        'recommendedAge.minimumMonths': integerValue(elements.toyAgeMin),
+        'recommendedAge.maximumMonths': integerValue(elements.toyAgeMax),
+        safetyNotes: textValue(elements.toySafetyNotes),
+        imageUrl: textValue(elements.toyImageUrl),
+      }
+    : {
+        title: textValue(elements.bookTitle),
+        subtitle: textValue(elements.bookSubtitle),
+        authors: commaSeparatedValues(elements.bookAuthors.value),
+        translators: commaSeparatedValues(elements.bookTranslators.value),
+        illustrators: commaSeparatedValues(elements.bookIllustrators.value),
+        publisher: textValue(elements.bookPublisher),
+        publishedOn: textValue(elements.bookPublishedOn),
+        edition: textValue(elements.bookEdition),
+        binding: textValue(elements.bookBinding),
+        pageCount: integerValue(elements.bookPageCount),
+        language: textValue(elements.bookLanguage),
+        isbn10: textValue(elements.bookIsbn10),
+        isbn13: textValue(elements.bookIsbn13),
+        series: textValue(elements.bookSeries),
+        volumeNumber: textValue(elements.bookVolume),
+        subjects: commaSeparatedValues(elements.bookSubjects.value),
+        bookType: textValue(elements.bookType),
+        'recommendedAge.minimumMonths': integerValue(elements.bookAgeMin),
+        'recommendedAge.maximumMonths': integerValue(elements.bookAgeMax),
+        description: textValue(elements.bookDescription),
+        coverUrl: textValue(elements.bookCoverUrl),
+      };
+}
+
+function renderCandidateFieldReview(
+  kind,
+  candidate,
+  currentValues = currentResourceFormValues(kind),
+) {
+  const isToy = kind === 'toy';
+  const review = isToy ? elements.toyFieldReview : elements.bookFieldReview;
+  const container = isToy ? elements.toyFieldSources : elements.bookFieldSources;
+  const canonicalCandidate = isToy
+    ? canonicalToyCandidate(candidate)
+    : canonicalBookCandidate(candidate);
+  container.replaceChildren();
+  const fields = candidateFieldSources(candidate);
+  const sources = candidateSources(candidate);
+  const summary = createElement('div', 'catalog-field-source-grid');
+  const ageFieldNames = new Set([
+    ...candidateFieldAliases(kind, 'recommendedAge.minimumMonths'),
+    ...candidateFieldAliases(kind, 'recommendedAge.maximumMonths'),
+  ]);
+  const ageFields = fields.filter((field) =>
+    ageFieldNames.has(namedValue(field, ['field', 'path'])),
+  );
+  const candidateMinimum = canonicalCandidate['recommendedAge.minimumMonths'];
+  const candidateMaximum = canonicalCandidate['recommendedAge.maximumMonths'];
+  if (ageFields.length > 0 || candidateMinimum !== null || candidateMaximum !== null) {
+    const currentMinimum = currentValues['recommendedAge.minimumMonths'];
+    const currentMaximum = currentValues['recommendedAge.maximumMonths'];
+    const candidateDetails = candidateData(candidate, kind);
+    const candidateRange = resourceAgeRangeLabel(
+      candidateMinimum,
+      candidateMaximum,
+      valueFromCandidate(candidateDetails, isToy ? 'advertisedAge.label' : 'audienceAge.label'),
+    );
+    const currentRange = resourceAgeRangeLabel(currentMinimum, currentMaximum);
+    const comparison =
+      (currentMinimum === null || currentMinimum === undefined) &&
+      (currentMaximum === null || currentMaximum === undefined)
+        ? ' · 当前为空，将成组预填'
+        : sourceValueComparable([currentMinimum, currentMaximum]) ===
+            sourceValueComparable([candidateMinimum, candidateMaximum])
+          ? ' · 与当前范围一致'
+          : ` · 当前范围：${currentRange}（保留，不自动覆盖）`;
+    const ageSourceLabels = [
+      ...new Set(
+        ageFields.flatMap((field) =>
+          rawCandidateSources(candidate)
+            .filter(
+              (source) =>
+                Array.isArray(field.sourceIds) && field.sourceIds.includes(source.sourceId),
+            )
+            .map((source) => namedValue(source, ['title'], source.sourceId))
+            .filter(Boolean),
+        ),
+      ),
+    ];
+    summary.append(
+      createElement(
+        'span',
+        'catalog-field-source',
+        `建议月龄范围：${candidateRange}${comparison} · ${ageSourceLabels.join('、') || namedValue(ageFields[0], ['provider', 'source', 'sourceType'], '来源未标注')}`,
+      ),
+    );
+  }
+  if (fields.length === 0) {
+    summary.append(
+      createElement(
+        'span',
+        'catalog-field-source',
+        '候选没有逐字段来源；保存前请对照下方来源人工核对。',
+      ),
+    );
+  } else {
+    for (const field of fields) {
+      const fieldName = namedValue(field, ['field', 'path'], '字段');
+      if (ageFieldNames.has(fieldName)) continue;
+      const candidateValue = catalogCandidateValueLabel(candidate, kind, fieldName);
+      const domainField =
+        Object.keys(canonicalCandidate).find((name) =>
+          candidateFieldAliases(kind, name).includes(fieldName),
+        ) ?? fieldName;
+      const currentValue = currentValues[domainField];
+      const proposedValue = canonicalCandidate[domainField];
+      const comparison =
+        currentValue === null ||
+        currentValue === undefined ||
+        currentValue === '' ||
+        (Array.isArray(currentValue) && currentValue.length === 0)
+          ? ' · 当前为空，将预填'
+          : sourceValueComparable(currentValue) === sourceValueComparable(proposedValue)
+            ? ' · 与当前值一致'
+            : ` · 当前值：${resourceReviewValueLabel(currentValue)}（保留，不自动覆盖）`;
+      const sourceLabels = rawCandidateSources(candidate)
+        .filter(
+          (source) => Array.isArray(field.sourceIds) && field.sourceIds.includes(source.sourceId),
+        )
+        .map((source) => namedValue(source, ['title'], source.sourceId))
+        .filter(Boolean);
+      summary.append(
+        createElement(
+          'span',
+          'catalog-field-source',
+          `${fieldName}${candidateValue.length > 0 ? `：${candidateValue}` : ''}${comparison} · ${sourceLabels.join('、') || namedValue(field, ['provider', 'source', 'sourceType'], '来源未标注')}`,
+        ),
+      );
+    }
+  }
+  container.append(summary);
+  if (sources.length > 0) appendCandidateSources(container, candidate);
+  review.hidden = false;
+}
+
+function resourceAgeRangeLabel(minimum, maximum, fallback) {
+  if (!Number.isSafeInteger(minimum) && !Number.isSafeInteger(maximum)) {
+    return typeof fallback === 'string' && fallback.trim().length > 0 ? fallback : '未提供';
+  }
+  if (!Number.isSafeInteger(minimum)) return `不高于 ${maximum} 个月`;
+  if (!Number.isSafeInteger(maximum)) return `${minimum} 个月以上`;
+  return `${minimum}–${maximum} 个月`;
+}
+
+function resourceReviewValueLabel(value) {
+  const label = Array.isArray(value)
+    ? value.filter((item) => typeof item === 'string').join('、')
+    : isRecord(value)
+      ? JSON.stringify(value)
+      : String(value);
+  return label.length > 64 ? `${label.slice(0, 61)}…` : label;
+}
+
+function valueFromCandidate(data, ...keys) {
+  for (const key of keys) {
+    const parts = key.split('.');
+    let current = data;
+    for (const part of parts) current = isRecord(current) ? current[part] : undefined;
+    if (current !== undefined && current !== null) return current;
+  }
+  return undefined;
+}
+
+function catalogCandidateValueLabel(candidate, kind, field) {
+  const data = candidateData(candidate, kind);
+  if (data === undefined) return '';
+  const value = valueFromCandidate(data, field);
+  let label = '';
+  if (Array.isArray(value)) {
+    label = value.filter((item) => typeof item === 'string').join('、');
+  } else if (isRecord(value)) {
+    label = namedValue(value, ['label']);
+    if (label.length === 0) {
+      const minimum = Number.isSafeInteger(value.minMonths) ? `${value.minMonths} 个月` : '';
+      const maximum = Number.isSafeInteger(value.maxMonths) ? `${value.maxMonths} 个月` : '';
+      label = [minimum, maximum].filter(Boolean).join('–');
+    }
+  } else if (typeof value === 'string' || typeof value === 'number') {
+    label = String(value);
+  }
+  return label.length > 96 ? `${label.slice(0, 93)}…` : label;
+}
+
+function setInputValue(element, value) {
+  element.value = value === undefined || value === null ? '' : String(value);
+}
+
+function prefillToyCandidate(candidate) {
+  const data = candidateData(candidate, 'toy');
+  if (data === undefined) return;
+  const manuallyChanged = rollbackCandidatePrefill('toy');
+  const currentValues = currentResourceFormValues('toy');
+  const changes = [];
+  const setCandidateValue = (element, value) => {
+    if (
+      value === undefined ||
+      value === null ||
+      (typeof value === 'string' && value.trim().length === 0)
+    )
+      return;
+    if (manuallyChanged.has(element) || element.value.trim().length > 0) return;
+    const previousValue = element.value;
+    setInputValue(element, value);
+    if (element.value !== previousValue) {
+      changes.push(Object.freeze({ element, injectedValue: element.value, previousValue }));
+    }
+  };
+  clientState.toySelectedCandidate = candidate;
+  elements.toyCandidateConfirmed.checked = false;
+  setCandidateValue(elements.toyName, valueFromCandidate(data, 'name', 'title'));
+  setCandidateValue(elements.toyBrand, valueFromCandidate(data, 'brand'));
+  setCandidateValue(elements.toySeries, valueFromCandidate(data, 'series'));
+  setCandidateValue(elements.toyModel, valueFromCandidate(data, 'model'));
+  setCandidateValue(elements.toyBarcode, valueFromCandidate(data, 'barcode'));
+  setCandidateValue(elements.toyManufacturer, valueFromCandidate(data, 'manufacturer'));
+  setCandidateValue(
+    elements.toyType,
+    Array.isArray(data.toyTypes) ? data.toyTypes[0] : valueFromCandidate(data, 'toyType', 'type'),
+  );
+  setCandidateValue(
+    elements.toyAgeMin,
+    valueFromCandidate(
+      data,
+      'recommendedAge.minimumMonths',
+      'advertisedAge.minMonths',
+      'recommendedAgeMonths.min',
+      'recommendedAge.minMonths',
+      'ageRange.minimumMonths',
+      'minimumAgeMonths',
+    ),
+  );
+  setCandidateValue(
+    elements.toyAgeMax,
+    valueFromCandidate(
+      data,
+      'recommendedAge.maximumMonths',
+      'advertisedAge.maxMonths',
+      'recommendedAgeMonths.max',
+      'recommendedAge.maxMonths',
+      'ageRange.maximumMonths',
+      'maximumAgeMonths',
+    ),
+  );
+  setCandidateValue(
+    elements.toyPlaySummary,
+    valueFromCandidate(data, 'playDescription', 'playSummary', 'description'),
+  );
+  setCandidateValue(
+    elements.toyMaterialSummary,
+    valueFromCandidate(data, 'material', 'materialsSummary', 'materialSummary', 'materials'),
+  );
+  setCandidateValue(
+    elements.toySafetyNotes,
+    valueFromCandidate(data, 'safetyNotes', 'safetyNotice', 'safety'),
+  );
+  setCandidateValue(elements.toyImageUrl, valueFromCandidate(data, 'imageUrl'));
+  clientState.toyCandidatePrefill = Object.freeze({ changes: Object.freeze(changes) });
+  renderCandidateFieldReview('toy', candidate, currentValues);
+  setText(
+    elements.toyFormStatus,
+    '联网候选只填入了空白字段；现有手工值和照片线索均未覆盖。请核对字段与来源并勾选确认，再点击“保存玩具”。',
+  );
+  elements.toyName.focus();
+  updateResourceLibraryAvailability();
+}
+
+function prefillBookCandidate(candidate) {
+  const data = candidateData(candidate, 'book');
+  if (data === undefined) return;
+  const manuallyChanged = rollbackCandidatePrefill('book');
+  const currentValues = currentResourceFormValues('book');
+  const changes = [];
+  const setCandidateValue = (element, value) => {
+    if (
+      value === undefined ||
+      value === null ||
+      (typeof value === 'string' && value.trim().length === 0)
+    )
+      return;
+    if (manuallyChanged.has(element) || element.value.trim().length > 0) return;
+    const previousValue = element.value;
+    setInputValue(element, value);
+    if (element.value !== previousValue) {
+      changes.push(Object.freeze({ element, injectedValue: element.value, previousValue }));
+    }
+  };
+  clientState.bookSelectedCandidate = candidate;
+  elements.bookCandidateConfirmed.checked = false;
+  setCandidateValue(elements.bookTitle, valueFromCandidate(data, 'title', 'name'));
+  setCandidateValue(elements.bookSubtitle, valueFromCandidate(data, 'subtitle'));
+  setCandidateValue(elements.bookAuthors, joinedValues(valueFromCandidate(data, 'authors')));
+  setCandidateValue(
+    elements.bookTranslators,
+    joinedValues(valueFromCandidate(data, 'translators')),
+  );
+  setCandidateValue(
+    elements.bookIllustrators,
+    joinedValues(valueFromCandidate(data, 'illustrators')),
+  );
+  setCandidateValue(
+    elements.bookPublisher,
+    Array.isArray(data.publishers) ? data.publishers[0] : valueFromCandidate(data, 'publisher'),
+  );
+  const candidatePublishedOn = valueFromCandidate(data, 'publishedOn', 'publishedDate');
+  setCandidateValue(
+    elements.bookPublishedOn,
+    typeof candidatePublishedOn === 'string' && validOptionalPublicationDate(candidatePublishedOn)
+      ? candidatePublishedOn
+      : '',
+  );
+  setCandidateValue(elements.bookEdition, valueFromCandidate(data, 'edition', 'editionStatement'));
+  setCandidateValue(elements.bookBinding, valueFromCandidate(data, 'binding'));
+  setCandidateValue(elements.bookIsbn10, valueFromCandidate(data, 'isbn10'));
+  setCandidateValue(elements.bookIsbn13, valueFromCandidate(data, 'isbn13', 'isbn'));
+  setCandidateValue(
+    elements.bookLanguage,
+    Array.isArray(data.languages) ? data.languages[0] : valueFromCandidate(data, 'language'),
+  );
+  setCandidateValue(elements.bookPageCount, valueFromCandidate(data, 'pageCount'));
+  setCandidateValue(elements.bookSeries, valueFromCandidate(data, 'series'));
+  setCandidateValue(elements.bookVolume, valueFromCandidate(data, 'volumeNumber', 'volume'));
+  setCandidateValue(elements.bookType, valueFromCandidate(data, 'bookType', 'type'));
+  setCandidateValue(
+    elements.bookSubjects,
+    joinedValues(valueFromCandidate(data, 'subjects', 'topics')),
+  );
+  setCandidateValue(
+    elements.bookAgeMin,
+    valueFromCandidate(
+      data,
+      'recommendedAge.minimumMonths',
+      'audienceAge.minMonths',
+      'recommendedAgeMonths.min',
+      'ageRange.minimumMonths',
+    ),
+  );
+  setCandidateValue(
+    elements.bookAgeMax,
+    valueFromCandidate(
+      data,
+      'recommendedAge.maximumMonths',
+      'audienceAge.maxMonths',
+      'recommendedAgeMonths.max',
+      'ageRange.maximumMonths',
+    ),
+  );
+  setCandidateValue(elements.bookDescription, valueFromCandidate(data, 'description', 'summary'));
+  setCandidateValue(elements.bookCoverUrl, valueFromCandidate(data, 'coverUrl', 'imageUrl'));
+  clientState.bookCandidatePrefill = Object.freeze({ changes: Object.freeze(changes) });
+  renderCandidateFieldReview('book', candidate, currentValues);
+  setText(
+    elements.bookFormStatus,
+    '联网候选只填入了空白字段；现有手工值和照片线索均未覆盖。请核对书目字段与来源并勾选确认，再点击“保存图书”。',
+  );
+  elements.bookTitle.focus();
+  updateResourceLibraryAvailability();
+}
+
+function fillToyEditor(toy) {
+  discardCandidatePrefill('toy');
+  clientState.toyEditing = toy;
+  clientState.toySelectedCandidate = undefined;
+  elements.toyCandidateConfirmed.checked = false;
+  elements.toyFieldReview.hidden = true;
+  setInputValue(elements.toyName, toy.name);
+  setInputValue(elements.toyBrand, toy.brand);
+  setInputValue(elements.toySeries, toy.series);
+  setInputValue(elements.toyModel, toy.model);
+  setInputValue(elements.toyBarcode, toy.barcode);
+  setInputValue(elements.toyManufacturer, toy.manufacturer);
+  setInputValue(elements.toyType, toy.toyType);
+  setInputValue(elements.toyAgeMin, valueFromCandidate(toy, 'recommendedAge.minimumMonths'));
+  setInputValue(elements.toyAgeMax, valueFromCandidate(toy, 'recommendedAge.maximumMonths'));
+  setInputValue(elements.toyPlaySummary, toy.playDescription);
+  setInputValue(elements.toyMaterialSummary, toy.material);
+  setInputValue(elements.toySafetyNotes, toy.safetyNotes);
+  setInputValue(elements.toyImageUrl, toy.imageUrl);
+  setInputValue(elements.toyAcquiredOn, toy.acquiredOn);
+  setInputValue(elements.toyAcquisitionSource, toy.acquisitionMethod);
+  setInputValue(elements.toyTags, joinedValues(toy.tags));
+  setInputValue(elements.toyNotes, toy.notes);
+  elements.toyFieldReview.hidden = true;
+  elements.toyCandidateConfirmed.checked = false;
+  setText(elements.toyFormTitle, toy.status === 'active' ? '编辑玩具档案' : '查看归档玩具');
+  setText(
+    elements.toyFormVersion,
+    `v${toy.version} · ${toy.status === 'active' ? '使用中' : '已归档'}`,
+  );
+  setText(elements.toySaveButton, toy.status === 'active' ? '保存修改' : '已归档（只读）');
+  setText(elements.toyArchiveButton, toy.status === 'active' ? '归档' : '恢复使用');
+  setText(
+    elements.toyFormStatus,
+    toy.status === 'active'
+      ? '修改使用乐观版本校验；联网重新查询不会自动覆盖人工字段。'
+      : '归档档案只读；可以查看历史记录，恢复使用后才能修改或删除。',
+  );
+  updateResourceLibraryAvailability();
+}
+
+function fillBookEditor(book) {
+  discardCandidatePrefill('book');
+  clientState.bookEditing = book;
+  clientState.bookSelectedCandidate = undefined;
+  elements.bookCandidateConfirmed.checked = false;
+  elements.bookFieldReview.hidden = true;
+  setInputValue(elements.bookTitle, book.title);
+  setInputValue(elements.bookSubtitle, book.subtitle);
+  setInputValue(elements.bookAuthors, joinedValues(book.authors));
+  setInputValue(elements.bookTranslators, joinedValues(book.translators));
+  setInputValue(elements.bookIllustrators, joinedValues(book.illustrators));
+  setInputValue(elements.bookPublisher, book.publisher);
+  setInputValue(elements.bookPublishedOn, book.publishedOn);
+  setInputValue(elements.bookEdition, book.edition);
+  setInputValue(elements.bookBinding, book.binding);
+  setInputValue(elements.bookIsbn10, book.isbn10);
+  setInputValue(elements.bookIsbn13, book.isbn13);
+  setInputValue(elements.bookLanguage, book.language);
+  setInputValue(elements.bookPageCount, book.pageCount);
+  setInputValue(elements.bookSeries, book.series);
+  setInputValue(elements.bookVolume, book.volumeNumber);
+  setInputValue(elements.bookType, book.bookType);
+  setInputValue(elements.bookSubjects, joinedValues(book.subjects));
+  setInputValue(elements.bookAgeMin, valueFromCandidate(book, 'recommendedAge.minimumMonths'));
+  setInputValue(elements.bookAgeMax, valueFromCandidate(book, 'recommendedAge.maximumMonths'));
+  setInputValue(elements.bookDescription, book.description);
+  setInputValue(elements.bookCoverUrl, book.coverUrl);
+  setInputValue(elements.bookAcquiredOn, book.acquiredOn);
+  setInputValue(elements.bookAcquisitionSource, book.acquisitionMethod);
+  setInputValue(elements.bookTags, joinedValues(book.tags));
+  setInputValue(elements.bookNotes, book.notes);
+  elements.bookFieldReview.hidden = true;
+  elements.bookCandidateConfirmed.checked = false;
+  setText(elements.bookFormTitle, book.status === 'active' ? '编辑具体图书版本' : '查看归档图书');
+  setText(
+    elements.bookFormVersion,
+    `v${book.version} · ${book.status === 'active' ? '馆藏中' : '已归档'}`,
+  );
+  setText(elements.bookSaveButton, book.status === 'active' ? '保存修改' : '已归档（只读）');
+  setText(elements.bookArchiveButton, book.status === 'active' ? '归档' : '恢复馆藏');
+  setText(
+    elements.bookFormStatus,
+    book.status === 'active'
+      ? '修改使用乐观版本校验；同一 ISBN 允许保存多份。'
+      : '归档档案只读；可以查看历史记录，恢复馆藏后才能修改或删除。',
+  );
+  updateResourceLibraryAvailability();
+}
+
+function renderResourceEmpty(container, title, description) {
+  const empty = createElement('div', 'child-profile-empty child-profile-empty--compact');
+  empty.append(createElement('strong', undefined, title));
+  if (description) empty.append(createElement('span', undefined, description));
+  container.append(empty);
+}
+
+function resourceMatchesSearch(resource, query, keys) {
+  if (query.length === 0) return true;
+  const haystack = keys
+    .flatMap((key) => {
+      const value = resource[key];
+      return Array.isArray(value) ? value : [value];
+    })
+    .filter((value) => typeof value === 'string')
+    .join(' ')
+    .toLocaleLowerCase('zh-CN');
+  return haystack.includes(query.toLocaleLowerCase('zh-CN'));
+}
+
+function renderToyList() {
+  elements.toyList.replaceChildren();
+  const query = elements.toyListSearch.value.trim();
+  const visible = clientState.toys.filter((toy) =>
+    resourceMatchesSearch(toy, query, ['name', 'brand', 'series', 'model', 'barcode', 'tags']),
+  );
+  setText(elements.toyListCount, `${visible.length} / ${clientState.toys.length} 个`);
+  if (visible.length === 0) {
+    renderResourceEmpty(
+      elements.toyList,
+      clientState.toys.length === 0 ? '还没有符合状态的玩具' : '没有匹配搜索的玩具',
+      '可以手工录入，或先联网查找产品资料。',
+    );
+    return;
+  }
+  for (const toy of visible) {
+    const card = createElement(
+      'article',
+      `resource-card${clientState.toyDetail?.toy.toyId === toy.toyId ? ' is-selected' : ''}`,
+    );
+    const info = createElement('div', 'resource-card__content');
+    info.append(
+      createElement('strong', undefined, toy.name),
+      createElement(
+        'span',
+        undefined,
+        [toy.brand, toy.model, toy.toyType]
+          .filter((value) => typeof value === 'string' && value)
+          .join(' · ') || '未填写品牌或型号',
+      ),
+      createElement(
+        'small',
+        undefined,
+        `v${toy.version} · ${toy.status === 'active' ? '使用中' : '已归档'}`,
+      ),
+    );
+    const actions = createElement('div', 'resource-card__actions');
+    const open = createElement('button', 'secondary-button', '打开详情');
+    open.type = 'button';
+    open.addEventListener('click', () => void loadToyDetail(toy.toyId, true));
+    const edit = createElement(
+      'button',
+      'text-button',
+      toy.status === 'active' ? '编辑档案' : '查看并恢复',
+    );
+    edit.type = 'button';
+    edit.addEventListener('click', () => void loadToyDetail(toy.toyId, true, true));
+    actions.append(open, edit);
+    card.append(info, actions);
+    elements.toyList.append(card);
+  }
+}
+
+function renderBookList() {
+  elements.bookList.replaceChildren();
+  const query = elements.bookListSearch.value.trim();
+  const visible = clientState.books.filter((book) =>
+    resourceMatchesSearch(book, query, [
+      'title',
+      'subtitle',
+      'authors',
+      'publisher',
+      'isbn10',
+      'isbn13',
+      'tags',
+    ]),
+  );
+  setText(elements.bookListCount, `${visible.length} / ${clientState.books.length} 本`);
+  if (visible.length === 0) {
+    renderResourceEmpty(
+      elements.bookList,
+      clientState.books.length === 0 ? '还没有符合状态的图书' : '没有匹配搜索的图书',
+      '可以手工录入，或按 ISBN / 书名联网查找具体版本。',
+    );
+    return;
+  }
+  for (const book of visible) {
+    const card = createElement(
+      'article',
+      `resource-card${clientState.bookDetail?.book.bookId === book.bookId ? ' is-selected' : ''}`,
+    );
+    const info = createElement('div', 'resource-card__content');
+    info.append(
+      createElement('strong', undefined, book.title),
+      createElement(
+        'span',
+        undefined,
+        [joinedValues(book.authors), book.publisher, book.isbn13]
+          .filter((value) => typeof value === 'string' && value)
+          .join(' · ') || '未填写作者、出版社或 ISBN',
+      ),
+      createElement(
+        'small',
+        undefined,
+        `v${book.version} · ${book.status === 'active' ? '馆藏中' : '已归档'}`,
+      ),
+    );
+    const actions = createElement('div', 'resource-card__actions');
+    const open = createElement('button', 'secondary-button', '打开详情');
+    open.type = 'button';
+    open.addEventListener('click', () => void loadBookDetail(book.bookId, true));
+    const edit = createElement(
+      'button',
+      'text-button',
+      book.status === 'active' ? '编辑档案' : '查看并恢复',
+    );
+    edit.type = 'button';
+    edit.addEventListener('click', () => void loadBookDetail(book.bookId, true, true));
+    actions.append(open, edit);
+    card.append(info, actions);
+    elements.bookList.append(card);
+  }
+}
+
+function toyDetailFromPayload(payload) {
+  if (
+    !isRecord(payload) ||
+    resourceIdentifier(payload.toy, 'toyId') === undefined ||
+    resourceVersion(payload.toy) === undefined ||
+    resourceStatus(payload.toy) === undefined ||
+    !Array.isArray(payload.abilityLinks) ||
+    !Array.isArray(payload.challenges) ||
+    !Array.isArray(payload.playEvents) ||
+    (payload.nextEventCursor !== undefined &&
+      payload.nextEventCursor !== null &&
+      typeof payload.nextEventCursor !== 'string')
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    toy: Object.freeze({
+      ...payload.toy,
+      ...(isRecord(payload.toy.toy) ? payload.toy.toy : {}),
+    }),
+    abilityLinks: Object.freeze(
+      payload.abilityLinks.map((value) => flattenedNested(value, 'link')),
+    ),
+    challenges: Object.freeze(
+      payload.challenges.map((value) => flattenedNested(value, 'challenge')),
+    ),
+    playEvents: Object.freeze(payload.playEvents.map((value) => flattenedNested(value, 'event'))),
+    nextEventCursor: payload.nextEventCursor,
+  });
+}
+
+function bookDetailFromPayload(payload) {
+  if (
+    !isRecord(payload) ||
+    resourceIdentifier(payload.book, 'bookId') === undefined ||
+    resourceVersion(payload.book) === undefined ||
+    resourceStatus(payload.book) === undefined ||
+    !Array.isArray(payload.goals) ||
+    !Array.isArray(payload.readingEvents) ||
+    (payload.nextEventCursor !== undefined &&
+      payload.nextEventCursor !== null &&
+      typeof payload.nextEventCursor !== 'string')
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    book: Object.freeze({
+      ...payload.book,
+      ...(isRecord(payload.book.book) ? payload.book.book : {}),
+    }),
+    goals: Object.freeze(payload.goals.map((value) => flattenedNested(value, 'goal'))),
+    readingEvents: Object.freeze(
+      payload.readingEvents.map((value) => flattenedNested(value, 'event')),
+    ),
+    nextEventCursor: payload.nextEventCursor,
+  });
+}
+
+function resourceEventPageFromPayload(payload, kind) {
+  const isToy = kind === 'toy';
+  const collectionKey = isToy ? 'playEvents' : 'readingEvents';
+  const parentKey = isToy ? 'toyId' : 'bookId';
+  if (
+    !isRecord(payload) ||
+    !Array.isArray(payload[collectionKey]) ||
+    payload[collectionKey].length > RESOURCE_LIST_LIMIT ||
+    (payload.nextCursor !== undefined &&
+      payload.nextCursor !== null &&
+      (typeof payload.nextCursor !== 'string' ||
+        payload.nextCursor.length === 0 ||
+        payload.nextCursor.length > 512))
+  ) {
+    return undefined;
+  }
+  const events = payload[collectionKey].map((value) => flattenedNested(value, 'event'));
+  if (
+    events.some(
+      (value) =>
+        resourceIdentifier(value, 'eventId') === undefined ||
+        resourceIdentifier(value, parentKey) === undefined ||
+        resourceVersion(value) === undefined,
+    )
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    events: Object.freeze(events),
+    nextCursor: payload.nextCursor ?? null,
+  });
+}
+
+function subrecordActions() {
+  return createElement('div', 'resource-subrecord-card__actions');
+}
+
+function actionButton(label, className, handler) {
+  const button = createElement('button', className, label);
+  button.type = 'button';
+  button.addEventListener('click', handler);
+  return button;
+}
+
+function beginToyAbilityEdit(ability) {
+  clientState.toyAbilityEditing = ability;
+  elements.toyAbilityDomain.value = namedValue(ability, ['dimension', 'domain'], 'fine_motor');
+  elements.toyAbilityMechanism.value = namedValue(ability, ['summary', 'mechanism']);
+  elements.toyAbilitySourceType.value = namedValue(ability, ['sourceType'], 'general_web');
+  elements.toyAbilitySourceUrl.value = Array.isArray(ability.sourceUrls)
+    ? (ability.sourceUrls[0] ?? '')
+    : '';
+  setText(elements.toyAbilitySaveButton, '保存能力关联修改');
+  elements.toyAbilityMechanism.focus();
+}
+
+function beginToyChallengeEdit(challenge) {
+  clientState.toyChallengeEditing = challenge;
+  elements.toyChallengeName.value = namedValue(challenge, ['title', 'name']);
+  elements.toyChallengeCriteria.value = namedValue(challenge, ['successCriteria', 'criteria']);
+  setText(elements.toyChallengeSaveButton, '保存挑战修改');
+  elements.toyChallengeName.focus();
+}
+
+function beginToyEventEdit(playEvent) {
+  clientState.toyEventEditing = playEvent;
+  elements.toyEventDate.value = namedValue(playEvent, ['occurredOn', 'eventDate']);
+  elements.toyEventChallenge.value = namedValue(playEvent, ['challengeId']);
+  elements.toyEventStage.value = namedValue(playEvent, ['stage', 'observationStage'], 'introduced');
+  elements.toyEventMode.value = namedValue(playEvent, ['playMode', 'mode'], 'guided');
+  elements.toyEventNotes.value = namedValue(playEvent, ['notes']);
+  setText(elements.toyEventSaveButton, '保存玩耍记录修改');
+  elements.toyEventDate.focus();
+}
+
+function beginBookGoalEdit(goal) {
+  clientState.bookGoalEditing = goal;
+  elements.bookGoalType.value = namedValue(goal, ['type', 'goalType'], 'reading');
+  elements.bookGoalName.value = namedValue(goal, ['title', 'name']);
+  elements.bookGoalCriteria.value = namedValue(goal, ['successCriteria', 'criteria']);
+  setText(elements.bookGoalSaveButton, '保存目标修改');
+  elements.bookGoalName.focus();
+}
+
+function beginBookEventEdit(readingEvent) {
+  clientState.bookEventEditing = readingEvent;
+  elements.bookEventDate.value = namedValue(readingEvent, ['occurredOn', 'eventDate']);
+  elements.bookEventMode.value = namedValue(readingEvent, ['readingMode', 'mode'], 'co_reading');
+  elements.bookEventGoal.value = namedValue(readingEvent, ['goalId']);
+  elements.bookEventStage.value = namedValue(
+    readingEvent,
+    ['observationStage', 'stage', 'participationStage'],
+    'introduced',
+  );
+  const signals = Array.isArray(readingEvent.comprehensionSignals)
+    ? readingEvent.comprehensionSignals
+    : [];
+  for (const input of bookSignalControls()) input.checked = signals.includes(input.value);
+  elements.bookEventNotes.value = namedValue(readingEvent, ['notes']);
+  setText(elements.bookEventSaveButton, '保存阅读记录修改');
+  elements.bookEventDate.focus();
+}
+
+function renderToyDetail() {
+  const detail = clientState.toyDetail;
+  if (detail === null) {
+    elements.toyDetail.hidden = true;
+    return;
+  }
+  const mutable = detail.toy.status === 'active';
+  elements.toyDetail.hidden = false;
+  const selectedForAnalysis = sameChildResourceTarget(clientState.childResourceTarget, {
+    kind: 'toy',
+    resourceId: detail.toy.toyId,
+    version: detail.toy.version,
+  });
+  setText(elements.toyAnalyzeButton, selectedForAnalysis ? '已选择为分析对象' : '让助手分析');
+  setText(
+    elements.toyDetailSummary,
+    `${detail.toy.name} · ${detail.abilityLinks.length} 项能力关联 · ${detail.challenges.length} 个挑战 · ${detail.playEvents.length} 条玩耍记录`,
+  );
+  elements.toyAbilityList.replaceChildren();
+  for (const ability of detail.abilityLinks) {
+    const domain = namedValue(ability, ['dimension', 'domain']);
+    const card = createElement('article', 'resource-subrecord-card');
+    card.append(
+      createElement('strong', undefined, toyAbilityLabels[domain] ?? domain ?? '能力关联'),
+      createElement(
+        'span',
+        undefined,
+        namedValue(ability, ['summary', 'mechanism'], '未填写玩法机制'),
+      ),
+      createElement(
+        'small',
+        undefined,
+        `${toyEvidenceLabels[namedValue(ability, ['evidenceLevel'])] ?? (namedValue(ability, ['derivation'], 'user') === 'model_inference' || namedValue(ability, ['sourceType']) === 'model_inference' ? '模型推断' : namedValue(ability, ['sourceType'], '家长记录'))} · 可能支持练习`,
+      ),
+    );
+    const sourceUrls = Array.isArray(ability.sourceUrls)
+      ? ability.sourceUrls
+          .map(safeExternalUrl)
+          .filter((url) => url?.startsWith('https://') === true)
+          .slice(0, 8)
+      : [];
+    if (sourceUrls.length > 0) {
+      const sources = createElement('ul', 'catalog-source-list');
+      sourceUrls.forEach((url, index) => {
+        const link = createElement('a', undefined, `查看来源 ${index + 1}`);
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noreferrer noopener';
+        const item = createElement('li');
+        item.append(link);
+        sources.append(item);
+      });
+      card.append(sources);
+    }
+    if (mutable) {
+      const actions = subrecordActions();
+      actions.append(
+        actionButton('编辑', 'text-button', () => beginToyAbilityEdit(ability)),
+        actionButton(
+          '删除',
+          'text-button danger-text-button',
+          () => void deleteToyNested('abilities', ability, 'abilityLinkId'),
+        ),
+      );
+      card.append(actions);
+    }
+    elements.toyAbilityList.append(card);
+  }
+  if (detail.abilityLinks.length === 0) {
+    renderResourceEmpty(
+      elements.toyAbilityList,
+      '尚未记录能力关联',
+      '可以手工添加或从联网候选导入。',
+    );
+  }
+
+  elements.toyChallengeList.replaceChildren();
+  elements.toyEventChallenge.replaceChildren(createElement('option', undefined, '不关联挑战'));
+  elements.toyEventChallenge.firstElementChild.value = '';
+  for (const challenge of detail.challenges) {
+    const id = namedValue(challenge, ['challengeId']);
+    const status = namedValue(challenge, ['status'], 'active');
+    const option = createElement('option', undefined, namedValue(challenge, ['title', 'name']));
+    option.value = id;
+    option.disabled = status === 'retired';
+    elements.toyEventChallenge.append(option);
+    const card = createElement('article', 'resource-subrecord-card');
+    card.append(
+      createElement('strong', undefined, namedValue(challenge, ['title', 'name'], '未命名挑战')),
+      createElement(
+        'span',
+        undefined,
+        namedValue(challenge, ['successCriteria', 'criteria'], '未填写成功标准'),
+      ),
+      createElement('small', undefined, status === 'retired' ? '已停用' : '使用中'),
+    );
+    const actions = subrecordActions();
+    if (mutable && status === 'active') {
+      actions.append(
+        actionButton('编辑', 'text-button', () => beginToyChallengeEdit(challenge)),
+        actionButton('停用', 'text-button', () => void retireToyChallenge(challenge)),
+      );
+    }
+    if (mutable) {
+      actions.append(
+        actionButton(
+          '删除',
+          'text-button danger-text-button',
+          () => void deleteToyNested('challenges', challenge, 'challengeId'),
+        ),
+      );
+      card.append(actions);
+    }
+    elements.toyChallengeList.append(card);
+  }
+  if (detail.challenges.length === 0) {
+    renderResourceEmpty(elements.toyChallengeList, '尚未创建挑战', '先定义一个可观察的挑战。');
+  }
+
+  elements.toyEventList.replaceChildren();
+  for (const playEvent of detail.playEvents) {
+    const stage = namedValue(playEvent, ['stage', 'observationStage']);
+    const mode = namedValue(playEvent, ['playMode', 'mode']);
+    const challengeId = namedValue(playEvent, ['challengeId']);
+    const linkedChallenge = detail.challenges.find(
+      (challenge) => namedValue(challenge, ['challengeId']) === challengeId,
+    );
+    const card = createElement('article', 'resource-timeline-item');
+    card.append(
+      createElement('time', 'resource-event-date', childResourceEventDateLabel(playEvent)),
+      createElement('strong', undefined, toyStageLabels[stage] ?? stage ?? '阶段未填写'),
+      createElement('span', undefined, toyModeLabels[mode] ?? (mode || '未填写玩法')),
+    );
+    if (challengeId.length > 0) {
+      card.append(
+        createElement(
+          'span',
+          undefined,
+          linkedChallenge === undefined
+            ? '关联挑战：未知或已删除'
+            : `关联挑战：${namedValue(linkedChallenge, ['title', 'name'], '未命名挑战')}${namedValue(linkedChallenge, ['status']) === 'retired' ? '（已停用）' : ''}`,
+        ),
+      );
+    }
+    const notes = namedValue(playEvent, ['notes']);
+    if (notes) card.append(createElement('small', undefined, notes));
+    if (mutable) {
+      const actions = subrecordActions();
+      actions.append(
+        actionButton('编辑', 'text-button', () => beginToyEventEdit(playEvent)),
+        actionButton(
+          '删除',
+          'text-button danger-text-button',
+          () => void deleteToyNested('play-events', playEvent, 'eventId'),
+        ),
+      );
+      card.append(actions);
+    }
+    elements.toyEventList.append(card);
+  }
+  if (detail.playEvents.length === 0) {
+    renderResourceEmpty(
+      elements.toyEventList,
+      '尚未记录玩耍事件',
+      '每次记录都会保留为独立时间点。',
+    );
+  }
+  if (detail.nextEventCursor !== null && detail.nextEventCursor !== undefined) {
+    const actions = subrecordActions();
+    const loadMoreButton = actionButton(
+      '加载更早的玩耍记录',
+      'secondary-button',
+      () => void loadMoreResourceEvents('toy'),
+    );
+    loadMoreButton.dataset.resourceHistoryPaging = 'true';
+    actions.append(loadMoreButton);
+    elements.toyEventList.append(actions);
+  }
+  updateResourceLibraryAvailability();
+}
+
+function bookSignalControls() {
+  return [
+    elements.bookSignalRecognition,
+    elements.bookSignalRecall,
+    elements.bookSignalRetell,
+    elements.bookSignalExplanation,
+    elements.bookSignalApplication,
+  ];
+}
+
+function renderBookDetail() {
+  const detail = clientState.bookDetail;
+  if (detail === null) {
+    elements.bookDetail.hidden = true;
+    return;
+  }
+  const mutable = detail.book.status === 'active';
+  elements.bookDetail.hidden = false;
+  const selectedForAnalysis = sameChildResourceTarget(clientState.childResourceTarget, {
+    kind: 'book',
+    resourceId: detail.book.bookId,
+    version: detail.book.version,
+  });
+  setText(elements.bookAnalyzeButton, selectedForAnalysis ? '已选择为分析对象' : '让助手分析');
+  setText(
+    elements.bookDetailSummary,
+    `${detail.book.title} · ${detail.goals.length} 个目标 · ${detail.readingEvents.length} 条阅读记录`,
+  );
+  elements.bookGoalList.replaceChildren();
+  elements.bookEventGoal.replaceChildren(createElement('option', undefined, '不关联目标'));
+  elements.bookEventGoal.firstElementChild.value = '';
+  for (const goal of detail.goals) {
+    const id = namedValue(goal, ['goalId']);
+    const status = namedValue(goal, ['status'], 'active');
+    const option = createElement('option', undefined, namedValue(goal, ['title', 'name']));
+    option.value = id;
+    option.disabled = status === 'retired';
+    elements.bookEventGoal.append(option);
+    const card = createElement('article', 'resource-subrecord-card');
+    card.append(
+      createElement('strong', undefined, namedValue(goal, ['title', 'name'], '未命名目标')),
+      createElement(
+        'span',
+        undefined,
+        namedValue(goal, ['successCriteria', 'criteria'], '未填写成功标准'),
+      ),
+      createElement(
+        'small',
+        undefined,
+        `${namedValue(goal, ['type', 'goalType']) === 'comprehension' ? '理解目标' : '阅读目标'} · ${status === 'retired' ? '已停用' : '使用中'}`,
+      ),
+    );
+    const actions = subrecordActions();
+    if (mutable && status === 'active') {
+      actions.append(
+        actionButton('编辑', 'text-button', () => beginBookGoalEdit(goal)),
+        actionButton('停用', 'text-button', () => void retireBookGoal(goal)),
+      );
+    }
+    if (mutable) {
+      actions.append(
+        actionButton(
+          '删除',
+          'text-button danger-text-button',
+          () => void deleteBookNested('goals', goal, 'goalId'),
+        ),
+      );
+      card.append(actions);
+    }
+    elements.bookGoalList.append(card);
+  }
+  if (detail.goals.length === 0) {
+    renderResourceEmpty(elements.bookGoalList, '尚未创建目标', '阅读记录也可以不关联目标。');
+  }
+
+  elements.bookEventList.replaceChildren();
+  for (const readingEvent of detail.readingEvents) {
+    const mode = namedValue(readingEvent, ['readingMode', 'mode']);
+    const stage = namedValue(readingEvent, ['observationStage', 'stage']);
+    const signals = Array.isArray(readingEvent.comprehensionSignals)
+      ? readingEvent.comprehensionSignals.filter((value) => BOOK_COMPREHENSION_SIGNALS.has(value))
+      : [];
+    const goalId = namedValue(readingEvent, ['goalId']);
+    const linkedGoal = detail.goals.find((goal) => namedValue(goal, ['goalId']) === goalId);
+    const card = createElement('article', 'resource-timeline-item');
+    card.append(
+      createElement('time', 'resource-event-date', childResourceEventDateLabel(readingEvent)),
+      createElement(
+        'strong',
+        undefined,
+        `${bookModeLabels[mode] ?? (mode || '阅读方式未填写')} · ${toyStageLabels[stage] ?? (stage || '阶段未填写')}`,
+      ),
+      createElement(
+        'span',
+        undefined,
+        signals.length > 0
+          ? `观察到：${signals.map((signal) => comprehensionSignalLabels[signal]).join('、')}`
+          : '本次未记录理解信号',
+      ),
+    );
+    if (goalId.length > 0) {
+      card.append(
+        createElement(
+          'span',
+          undefined,
+          linkedGoal === undefined
+            ? '关联目标：未知或已删除'
+            : `关联目标：${namedValue(linkedGoal, ['title', 'name'], '未命名目标')}${namedValue(linkedGoal, ['status']) === 'retired' ? '（已停用）' : ''}`,
+        ),
+      );
+    }
+    const notes = namedValue(readingEvent, ['notes']);
+    if (notes) card.append(createElement('small', undefined, notes));
+    if (mutable) {
+      const actions = subrecordActions();
+      actions.append(
+        actionButton('编辑', 'text-button', () => beginBookEventEdit(readingEvent)),
+        actionButton(
+          '删除',
+          'text-button danger-text-button',
+          () => void deleteBookNested('reading-events', readingEvent, 'eventId'),
+        ),
+      );
+      card.append(actions);
+    }
+    elements.bookEventList.append(card);
+  }
+  if (detail.readingEvents.length === 0) {
+    renderResourceEmpty(
+      elements.bookEventList,
+      '尚未记录阅读事件',
+      '阅读次数不会自动推导理解程度。',
+    );
+  }
+  if (detail.nextEventCursor !== null && detail.nextEventCursor !== undefined) {
+    const actions = subrecordActions();
+    const loadMoreButton = actionButton(
+      '加载更早的阅读记录',
+      'secondary-button',
+      () => void loadMoreResourceEvents('book'),
+    );
+    loadMoreButton.dataset.resourceHistoryPaging = 'true';
+    actions.append(loadMoreButton);
+    elements.bookEventList.append(actions);
+  }
+  updateResourceLibraryAvailability();
+}
+
+async function loadMoreResourceEvents(kind) {
+  if (!clientState.authenticated) return;
+  const isToy = kind === 'toy';
+  const detail = isToy ? clientState.toyDetail : clientState.bookDetail;
+  const cursor = detail?.nextEventCursor;
+  const busyKey = isToy ? 'toyBusy' : 'bookBusy';
+  if (detail === null || typeof cursor !== 'string' || clientState[busyKey]) return;
+  const parentId = resourceIdentifier(detail[isToy ? 'toy' : 'book'], isToy ? 'toyId' : 'bookId');
+  if (parentId === undefined) return;
+  const generationKey = isToy ? 'toyRequestGeneration' : 'bookRequestGeneration';
+  const generation = ++clientState[generationKey];
+  clientState[busyKey] = true;
+  elements.resourceLibraryPanel.setAttribute('aria-busy', 'true');
+  updateResourceLibraryAvailability();
+  try {
+    const collection = isToy ? 'play-events' : 'reading-events';
+    const query = new globalThis.URLSearchParams({
+      cursor,
+      limit: String(RESOURCE_LIST_LIMIT),
+    });
+    const payload = await requestJson(
+      `/pilot/v1/${isToy ? 'toys' : 'books'}/${encodeURIComponent(parentId)}/${collection}?${query.toString()}`,
+      { method: 'GET' },
+    );
+    if (!clientState.authenticated || generation !== clientState[generationKey]) return;
+    const page = resourceEventPageFromPayload(payload, kind);
+    if (
+      page === undefined ||
+      detail[isToy ? 'playEvents' : 'readingEvents'].length + page.events.length >
+        RESOURCE_EVENT_MAX_ITEMS ||
+      page.events.some(
+        (event) =>
+          resourceIdentifier(event, isToy ? 'toyId' : 'bookId') !== parentId ||
+          detail[isToy ? 'playEvents' : 'readingEvents'].some(
+            (existing) =>
+              resourceIdentifier(existing, 'eventId') === resourceIdentifier(event, 'eventId'),
+          ),
+      )
+    ) {
+      throw new AlphaRequestError(500, 'invalid_response', '成长事件分页响应无效或重复。');
+    }
+    if (isToy) {
+      clientState.toyDetail = Object.freeze({
+        ...detail,
+        playEvents: Object.freeze([...detail.playEvents, ...page.events]),
+        nextEventCursor: page.nextCursor,
+      });
+      renderToyDetail();
+    } else {
+      clientState.bookDetail = Object.freeze({
+        ...detail,
+        readingEvents: Object.freeze([...detail.readingEvents, ...page.events]),
+        nextEventCursor: page.nextCursor,
+      });
+      renderBookDetail();
+    }
+  } catch (error) {
+    if (!clientState.authenticated || generation !== clientState[generationKey]) return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    showToast(normalized.publicMessage, true);
+  } finally {
+    if (generation === clientState[generationKey]) {
+      clientState[busyKey] = false;
+      elements.resourceLibraryPanel.setAttribute('aria-busy', 'false');
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+async function loadResourceCollection(kind, announce = false) {
+  if (!clientState.authenticated) return;
+  const isToy = kind === 'toy';
+  if (isToy ? clientState.toyBusy : clientState.bookBusy) return;
+  const generationKey = isToy ? 'toyRequestGeneration' : 'bookRequestGeneration';
+  const busyKey = isToy ? 'toyBusy' : 'bookBusy';
+  const generation = ++clientState[generationKey];
+  clientState[busyKey] = true;
+  elements.resourceLibraryPanel.setAttribute('aria-busy', 'true');
+  setText(elements.resourceLibraryState, `正在读取${isToy ? '玩具' : '图书'}`);
+  elements.resourceLibraryState.className = 'connection-state';
+  updateResourceLibraryAvailability();
+  try {
+    const status = isToy ? elements.toyListStatus.value : elements.bookListStatus.value;
+    const path = isToy ? '/pilot/v1/toys' : '/pilot/v1/books';
+    const statuses = status === 'all' ? ['active', 'archived'] : [status];
+    const maximumItems = isToy ? 256 : 512;
+    const payloads = await Promise.all(
+      statuses.map((itemStatus) =>
+        loadAllResourceStatusPages(path, itemStatus, isToy ? 'toyId' : 'bookId', maximumItems),
+      ),
+    );
+    if (!clientState.authenticated || generation !== clientState[generationKey]) return;
+    if (payloads.some((items) => items === undefined)) {
+      throw new AlphaRequestError(
+        500,
+        'invalid_response',
+        `${isToy ? '玩具' : '图书'}列表响应无效。`,
+      );
+    }
+    const items = payloads.flatMap((entry) => entry ?? []);
+    if (
+      items.length > maximumItems ||
+      new Set(items.map((item) => resourceIdentifier(item, isToy ? 'toyId' : 'bookId'))).size !==
+        items.length
+    ) {
+      throw new AlphaRequestError(
+        500,
+        'invalid_response',
+        `${isToy ? '玩具' : '图书'}列表分页响应重复或超出容量。`,
+      );
+    }
+    if (isToy) {
+      clientState.toys = Object.freeze(items);
+      renderToyList();
+    } else {
+      clientState.books = Object.freeze(items);
+      renderBookList();
+    }
+    setText(elements.resourceLibraryState, '成长资源已载入');
+    elements.resourceLibraryState.className = 'connection-state is-ready';
+    if (announce) showToast(`${isToy ? '玩具' : '图书'}列表已重新载入。`);
+  } catch (error) {
+    if (!clientState.authenticated || generation !== clientState[generationKey]) return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      showToast(normalized.publicMessage, true);
+      return;
+    }
+    setText(elements.resourceLibraryState, `${isToy ? '玩具' : '图书'}读取失败`);
+    elements.resourceLibraryState.className = 'connection-state is-error';
+    const container = isToy ? elements.toyList : elements.bookList;
+    container.replaceChildren();
+    renderResourceEmpty(container, '无法读取数据', normalized.publicMessage);
+    if (announce) showToast(normalized.publicMessage, true);
+  } finally {
+    if (generation === clientState[generationKey]) {
+      clientState[busyKey] = false;
+      elements.resourceLibraryPanel.setAttribute('aria-busy', 'false');
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+async function loadToyDetail(toyId, announce = false, edit = false) {
+  if (!clientState.authenticated || clientState.toyBusy || !RESOURCE_ID_PATTERN.test(toyId)) {
+    return false;
+  }
+  const generation = ++clientState.toyRequestGeneration;
+  clientState.toyBusy = true;
+  elements.resourceLibraryPanel.setAttribute('aria-busy', 'true');
+  updateResourceLibraryAvailability();
+  try {
+    const payload = await requestJson(`/pilot/v1/toys/${encodeURIComponent(toyId)}`, {
+      method: 'GET',
+    });
+    if (!clientState.authenticated || generation !== clientState.toyRequestGeneration) return false;
+    const detail = toyDetailFromPayload(payload);
+    if (detail === undefined || detail.toy.toyId !== toyId) {
+      throw new AlphaRequestError(500, 'invalid_response', '玩具详情响应无效。');
+    }
+    clientState.toyDetail = detail;
+    resetToySubrecordForms();
+    renderToyDetail();
+    renderToyList();
+    if (edit) {
+      fillToyEditor(detail.toy);
+      selectResourceLibraryView('toy', 'import');
+    } else {
+      selectResourceLibraryView('toy', 'library');
+    }
+    if (announce) showToast(`已打开“${detail.toy.name}”的详情。`);
+    return true;
+  } catch (error) {
+    if (!clientState.authenticated || generation !== clientState.toyRequestGeneration) return false;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    showToast(normalized.publicMessage, true);
+    return false;
+  } finally {
+    if (generation === clientState.toyRequestGeneration) {
+      clientState.toyBusy = false;
+      elements.resourceLibraryPanel.setAttribute('aria-busy', 'false');
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+async function loadBookDetail(bookId, announce = false, edit = false) {
+  if (!clientState.authenticated || clientState.bookBusy || !RESOURCE_ID_PATTERN.test(bookId)) {
+    return false;
+  }
+  const generation = ++clientState.bookRequestGeneration;
+  clientState.bookBusy = true;
+  elements.resourceLibraryPanel.setAttribute('aria-busy', 'true');
+  updateResourceLibraryAvailability();
+  try {
+    const payload = await requestJson(`/pilot/v1/books/${encodeURIComponent(bookId)}`, {
+      method: 'GET',
+    });
+    if (!clientState.authenticated || generation !== clientState.bookRequestGeneration)
+      return false;
+    const detail = bookDetailFromPayload(payload);
+    if (detail === undefined || detail.book.bookId !== bookId) {
+      throw new AlphaRequestError(500, 'invalid_response', '图书详情响应无效。');
+    }
+    clientState.bookDetail = detail;
+    resetBookSubrecordForms();
+    renderBookDetail();
+    renderBookList();
+    if (edit) {
+      fillBookEditor(detail.book);
+      selectResourceLibraryView('book', 'import');
+    } else {
+      selectResourceLibraryView('book', 'library');
+    }
+    if (announce) showToast(`已打开《${detail.book.title}》的详情。`);
+    return true;
+  } catch (error) {
+    if (!clientState.authenticated || generation !== clientState.bookRequestGeneration)
+      return false;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    showToast(normalized.publicMessage, true);
+    return false;
+  } finally {
+    if (generation === clientState.bookRequestGeneration) {
+      clientState.bookBusy = false;
+      elements.resourceLibraryPanel.setAttribute('aria-busy', 'false');
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+async function loadResourceLibrary(announce = false) {
+  if (!clientState.authenticated) return;
+  await Promise.all([
+    loadResourceLibraryCapabilities(),
+    loadResourceCollection(
+      clientState.resourceLibraryActiveTab === 'books' ? 'book' : 'toy',
+      announce,
+    ),
+  ]);
+}
+
+async function loadResourceLibraryCapabilities() {
+  if (!clientState.authenticated) return;
+  await Promise.all([loadCatalogLookupStatus(), loadResourcePhotoIntakeStatus()]);
+}
+
+function resourcePhotoElements(kind) {
+  return kind === 'toy'
+    ? Object.freeze({
+        input: elements.toyPhotoInput,
+        previews: elements.toyPhotoPreviews,
+        disclosure: elements.toyPhotoDisclosure,
+        analyze: elements.toyPhotoAnalyze,
+        cancel: elements.toyPhotoCancel,
+        status: elements.toyPhotoStatus,
+        provider: elements.toyPhotoProvider,
+        result: elements.toyPhotoResult,
+        fields: elements.toyPhotoFields,
+        apply: elements.toyPhotoApply,
+        lookup: elements.toyPhotoLookup,
+      })
+    : Object.freeze({
+        input: elements.bookPhotoInput,
+        previews: elements.bookPhotoPreviews,
+        disclosure: elements.bookPhotoDisclosure,
+        analyze: elements.bookPhotoAnalyze,
+        cancel: elements.bookPhotoCancel,
+        status: elements.bookPhotoStatus,
+        provider: elements.bookPhotoProvider,
+        result: elements.bookPhotoResult,
+        fields: elements.bookPhotoFields,
+        apply: elements.bookPhotoApply,
+        lookup: elements.bookPhotoLookup,
+      });
+}
+
+function resourcePhotoStateKeys(kind) {
+  return kind === 'toy'
+    ? Object.freeze({
+        files: 'toyPhotoFiles',
+        objectUrls: 'toyPhotoObjectUrls',
+        result: 'toyPhotoResult',
+        generation: 'toyPhotoGeneration',
+        abortController: 'toyPhotoAbortController',
+      })
+    : Object.freeze({
+        files: 'bookPhotoFiles',
+        objectUrls: 'bookPhotoObjectUrls',
+        result: 'bookPhotoResult',
+        generation: 'bookPhotoGeneration',
+        abortController: 'bookPhotoAbortController',
+      });
+}
+
+function resourcePhotoStatusFromPayload(value) {
+  const status = isRecord(value?.status) ? value.status : value;
+  if (
+    !isRecord(status) ||
+    status.capability !== 'resource_photo_understanding' ||
+    typeof status.available !== 'boolean' ||
+    typeof status.configured !== 'boolean' ||
+    status.execution !== 'cloud' ||
+    status.sourceLeavesDevice !== true ||
+    status.requiresExplicitConsent !== true ||
+    status.usage !== 'preview_only'
+  ) {
+    return undefined;
+  }
+  const maxImages = Number.isSafeInteger(status.maxImages)
+    ? status.maxImages
+    : RESOURCE_PHOTO_DEFAULT_MAX_IMAGES;
+  const maxImageBytes = Number.isSafeInteger(status.maxImageBytes)
+    ? status.maxImageBytes
+    : RESOURCE_PHOTO_DEFAULT_MAX_IMAGE_BYTES;
+  const maxTotalBytes = Number.isSafeInteger(status.maxTotalBytes)
+    ? status.maxTotalBytes
+    : RESOURCE_PHOTO_DEFAULT_MAX_TOTAL_BYTES;
+  const supportedMimeTypes = Array.isArray(status.supportedMimeTypes)
+    ? status.supportedMimeTypes.filter((mimeType) => RESOURCE_PHOTO_MIME_TYPES.has(mimeType))
+    : [...RESOURCE_PHOTO_MIME_TYPES];
+  if (
+    maxImages < 1 ||
+    maxImages > RESOURCE_PHOTO_DEFAULT_MAX_IMAGES ||
+    maxImageBytes < 1 ||
+    maxTotalBytes < maxImageBytes ||
+    supportedMimeTypes.length === 0
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    available: status.available,
+    configured: status.configured,
+    providerId: stringValue(status.providerId),
+    model: stringValue(status.model),
+    region: stringValue(status.region),
+    retention: stringValue(status.retention),
+    maxImages,
+    maxImageBytes,
+    maxTotalBytes,
+    supportedMimeTypes: Object.freeze(supportedMimeTypes),
+    sourceLeavesDevice: status.sourceLeavesDevice,
+  });
+}
+
+function renderResourcePhotoProviderStatus() {
+  const status = clientState.resourcePhotoStatus;
+  const label =
+    status === undefined
+      ? '视觉服务状态未知'
+      : status.available
+        ? `${status.model || '视觉模型'} 已就绪`
+        : status.configured
+          ? '已配置，待家庭数据批准'
+          : '视觉服务未配置';
+  setText(elements.toyPhotoProvider, label);
+  setText(elements.bookPhotoProvider, label);
+  if (status !== undefined && status.sourceLeavesDevice) {
+    const detail = [status.model, status.region, status.retention].filter(Boolean).join(' · ');
+    for (const [kind, element] of [
+      ['toy', elements.toyPhotoStatus],
+      ['book', elements.bookPhotoStatus],
+    ]) {
+      const keys = resourcePhotoStateKeys(kind);
+      const files = clientState[keys.files];
+      const idleSelection =
+        files.length > 0 &&
+        clientState[keys.result] === undefined &&
+        clientState[keys.abortController] === undefined;
+      if (idleSelection) {
+        setText(
+          element,
+          status.available
+            ? `已选择 ${files.length} 张照片；尚未上传，请阅读并勾选云端披露同意。`
+            : status.configured
+              ? `已在本页选择 ${files.length} 张照片，照片尚未上传；Qwen 尚未获准处理家庭数据。`
+              : `已在本页选择 ${files.length} 张照片，照片尚未上传；请先配置并批准 Qwen。`,
+        );
+        continue;
+      }
+      if (element.textContent.includes('登录后') || element.textContent.includes('服务状态')) {
+        setText(
+          element,
+          status.available
+            ? `照片只会在点击识别并同意披露后发送${detail ? `；${detail}` : ''}。`
+            : status.configured
+              ? 'Qwen 已配置，但尚未批准用于家庭数据。请到“模型供应商”设置完成批准；当前仍可手工录入或联网查找。'
+              : 'Qwen 照片识别尚未配置。请先到“模型供应商”设置保存并批准 Qwen；当前仍可手工录入或联网查找。',
+        );
+      }
+    }
+  }
+}
+
+async function loadResourcePhotoIntakeStatus() {
+  if (!clientState.authenticated) return;
+  const generation = ++clientState.resourcePhotoStatusGeneration;
+  try {
+    const payload = await requestJson('/pilot/v1/resource-photo-intake/status', { method: 'GET' });
+    if (!clientState.authenticated || generation !== clientState.resourcePhotoStatusGeneration)
+      return;
+    const status = resourcePhotoStatusFromPayload(payload);
+    if (status === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '照片识别服务状态响应无效。');
+    }
+    clientState.resourcePhotoStatus = status;
+    renderResourcePhotoProviderStatus();
+  } catch (error) {
+    if (!clientState.authenticated || generation !== clientState.resourcePhotoStatusGeneration)
+      return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      return;
+    }
+    clientState.resourcePhotoStatus = undefined;
+    renderResourcePhotoProviderStatus();
+    setText(elements.toyPhotoStatus, `${normalized.publicMessage} 仍可手工录入玩具。`);
+    setText(elements.bookPhotoStatus, `${normalized.publicMessage} 仍可手工录入图书。`);
+  } finally {
+    if (generation === clientState.resourcePhotoStatusGeneration)
+      updateResourceLibraryAvailability();
+  }
+}
+
+function resourcePhotoFieldDefinitions(kind) {
+  return kind === 'toy'
+    ? Object.freeze({
+        name: Object.freeze({ label: '玩具名称', element: elements.toyName }),
+        brand: Object.freeze({ label: '品牌', element: elements.toyBrand }),
+        series: Object.freeze({ label: '系列', element: elements.toySeries }),
+        model: Object.freeze({ label: '型号', element: elements.toyModel }),
+        barcode: Object.freeze({ label: '条码', element: elements.toyBarcode }),
+        manufacturer: Object.freeze({ label: '厂商', element: elements.toyManufacturer }),
+      })
+    : Object.freeze({
+        title: Object.freeze({ label: '书名', element: elements.bookTitle }),
+        subtitle: Object.freeze({ label: '副标题', element: elements.bookSubtitle }),
+        authors: Object.freeze({ label: '作者', element: elements.bookAuthors }),
+        publisher: Object.freeze({ label: '出版社', element: elements.bookPublisher }),
+        isbn10: Object.freeze({ label: 'ISBN-10', element: elements.bookIsbn10 }),
+        isbn13: Object.freeze({ label: 'ISBN-13', element: elements.bookIsbn13 }),
+        series: Object.freeze({ label: '系列', element: elements.bookSeries }),
+        volumeNumber: Object.freeze({ label: '册号', element: elements.bookVolume }),
+      });
+}
+
+function resourcePhotoDisplayValue(value) {
+  if (Array.isArray(value)) {
+    const strings = value.filter((item) => typeof item === 'string').map((item) => item.trim());
+    return strings.length > 0 && strings.every(Boolean) ? strings.join('，') : undefined;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
+function resourcePhotoCandidateHasMatchingLookupAnchor(candidate, valueField, queryField) {
+  if (!isRecord(candidate) || !isRecord(candidate.values) || !isRecord(candidate.lookupQuery)) {
+    return false;
+  }
+  const value = resourcePhotoDisplayValue(candidate.values[valueField]);
+  const queryValue = resourcePhotoDisplayValue(candidate.lookupQuery[queryField]);
+  const evidence = isRecord(candidate.evidence) ? candidate.evidence[valueField] : undefined;
+  return (
+    value !== undefined &&
+    queryValue !== undefined &&
+    Array.isArray(evidence) &&
+    evidence.length > 0 &&
+    (value === queryValue || (valueField === 'name' && value.startsWith(queryValue)))
+  );
+}
+
+function resourcePhotoCandidateHasLookupAnchor(kind, candidate) {
+  if (kind === 'toy') {
+    return (
+      resourcePhotoCandidateHasMatchingLookupAnchor(candidate, 'name', 'name') ||
+      resourcePhotoCandidateHasMatchingLookupAnchor(candidate, 'barcode', 'barcode')
+    );
+  }
+  return (
+    resourcePhotoCandidateHasMatchingLookupAnchor(candidate, 'title', 'title') ||
+    resourcePhotoCandidateHasMatchingLookupAnchor(candidate, 'isbn13', 'isbn') ||
+    resourcePhotoCandidateHasMatchingLookupAnchor(candidate, 'isbn10', 'isbn')
+  );
+}
+
+function recommendedBookPhotoLookupProvider(candidate) {
+  const title = resourcePhotoDisplayValue(candidate?.lookupQuery?.title);
+  const hasGroundedTitle = resourcePhotoCandidateHasMatchingLookupAnchor(
+    candidate,
+    'title',
+    'title',
+  );
+  const hasGroundedIsbn =
+    resourcePhotoCandidateHasMatchingLookupAnchor(candidate, 'isbn13', 'isbn') ||
+    resourcePhotoCandidateHasMatchingLookupAnchor(candidate, 'isbn10', 'isbn');
+  return hasGroundedTitle &&
+    !hasGroundedIsbn &&
+    title !== undefined &&
+    /\p{Script=Han}/u.test(title) &&
+    providerStatus('qwen_web_book_enrichment')?.ready === true
+    ? 'qwen_web_book_enrichment'
+    : undefined;
+}
+
+function bookPhotoLookupProviderForCandidate(candidate) {
+  const recommendation = recommendedBookPhotoLookupProvider(candidate);
+  return recommendation !== undefined && !clientState.bookLookupProviderUserSelected
+    ? recommendation
+    : elements.bookLookupProviderSelect.value;
+}
+
+function renderBookPhotoLookupProviderChoice(candidate) {
+  const provider = bookPhotoLookupProviderForCandidate(candidate);
+  if (!resourcePhotoCandidateHasLookupAnchor('book', candidate)) {
+    delete elements.bookPhotoLookup.dataset.catalogProvider;
+    setText(elements.bookPhotoLookup, '使用该线索联网补全');
+    setText(
+      elements.bookPhotoLookupProviderHint,
+      '识别出线索后会在这里显示本次查询服务；点击确认前不会联网。',
+    );
+    return provider;
+  }
+  const recommendation = recommendedBookPhotoLookupProvider(candidate);
+  const recommended = recommendation === provider && !clientState.bookLookupProviderUserSelected;
+  const ready = providerStatus(provider)?.ready === true;
+  const label = catalogProviderLabel(provider);
+  elements.bookPhotoLookup.dataset.catalogProvider = provider;
+  setText(elements.bookPhotoLookup, `确认用 ${label} 查找`);
+  setText(
+    elements.bookPhotoLookupProviderHint,
+    recommended
+      ? `推荐并将在点击后使用：${label}（已就绪）。识别到中文书名且没有 ISBN；点击按钮才会联网，不会自动改用其他服务。`
+      : `点击后将使用：${label}${ready ? '（已就绪）' : '（未就绪）'}。如需更换，请先在下方选择查询服务；系统不会自动联网或切换服务。`,
+  );
+  return provider;
+}
+
+function resourcePhotoResultFromPayload(payload, kind) {
+  if (
+    !isRecord(payload) ||
+    payload.resourceKind !== kind ||
+    !isRecord(payload.classification) ||
+    !['toy', 'book', 'unknown'].includes(payload.classification.value) ||
+    !Number.isFinite(payload.classification.confidence) ||
+    payload.classification.confidence < 0 ||
+    payload.classification.confidence > 1 ||
+    typeof payload.insufficient !== 'boolean' ||
+    !Array.isArray(payload.candidates) ||
+    payload.candidates.length > 3 ||
+    !isRecord(payload.metadata)
+  ) {
+    return undefined;
+  }
+  const definitions = resourcePhotoFieldDefinitions(kind);
+  const candidates = [];
+  for (const rawCandidate of payload.candidates) {
+    if (
+      !isRecord(rawCandidate) ||
+      !isRecord(rawCandidate.data) ||
+      !Array.isArray(rawCandidate.fieldEvidence)
+    ) {
+      return undefined;
+    }
+    const flattened =
+      kind === 'toy'
+        ? canonicalToyCandidate(rawCandidate.data)
+        : canonicalBookCandidate(rawCandidate.data);
+    const values = {};
+    for (const field of Object.keys(definitions)) {
+      const value = resourcePhotoDisplayValue(flattened[field]);
+      if (value !== undefined) values[field] = value;
+    }
+    const evidence = {};
+    for (const fieldEvidence of rawCandidate.fieldEvidence) {
+      if (
+        !isRecord(fieldEvidence) ||
+        typeof fieldEvidence.field !== 'string' ||
+        !Array.isArray(fieldEvidence.evidence)
+      ) {
+        continue;
+      }
+      const canonicalFields = Object.keys(definitions).filter((field) =>
+        candidateFieldAliases(kind, field).includes(fieldEvidence.field),
+      );
+      if (canonicalFields.length === 0) continue;
+      const accepted = fieldEvidence.evidence
+        .filter(
+          (item) =>
+            isRecord(item) &&
+            Number.isSafeInteger(item.sourceIndex) &&
+            item.sourceIndex >= 0 &&
+            item.sourceIndex < RESOURCE_PHOTO_DEFAULT_MAX_IMAGES &&
+            ['visible_text', 'visual_inference'].includes(item.evidenceKind) &&
+            Number.isFinite(item.confidence) &&
+            item.confidence >= 0 &&
+            item.confidence <= 1,
+        )
+        .map((item) =>
+          Object.freeze({
+            sourceIndex: item.sourceIndex,
+            evidenceKind: item.evidenceKind,
+            confidence: item.confidence,
+            evidenceText: typeof item.evidenceText === 'string' ? item.evidenceText : null,
+          }),
+        );
+      if (accepted.length > 0) {
+        for (const canonicalField of canonicalFields) {
+          evidence[canonicalField] = Object.freeze(accepted);
+        }
+      }
+    }
+    for (const field of Object.keys(values)) {
+      if (evidence[field] === undefined) delete values[field];
+    }
+    const lookupQuery = isRecord(rawCandidate.lookupQuery)
+      ? Object.freeze({ ...rawCandidate.lookupQuery })
+      : Object.freeze({});
+    candidates.push(
+      Object.freeze({
+        values: Object.freeze(values),
+        evidence: Object.freeze(evidence),
+        lookupQuery,
+      }),
+    );
+  }
+  const firstLookupCandidate = candidates.findIndex((candidate) =>
+    resourcePhotoCandidateHasLookupAnchor(kind, candidate),
+  );
+  return Object.freeze({
+    classification: Object.freeze({ ...payload.classification }),
+    // Older provider responses could mark a title-only cover as insufficient merely
+    // because no exact edition was visible. A grounded title/ISBN (or toy name/barcode)
+    // is already sufficient for the separate catalog lookup step.
+    insufficient: firstLookupCandidate < 0,
+    candidates: Object.freeze(candidates),
+    selectedIndex: Math.max(0, firstLookupCandidate),
+    metadata: Object.freeze({ ...payload.metadata }),
+  });
+}
+
+function resourcePhotoResultStatus(kind, result) {
+  const wrongKind = ![kind, 'unknown'].includes(result.classification.value);
+  if (wrongKind) {
+    return `模型认为照片更像${kind === 'toy' ? '图书' : '玩具'}；未生成联网检索线索，请检查照片。`;
+  }
+  const lookupCandidates = result.candidates.filter((candidate) =>
+    resourcePhotoCandidateHasLookupAnchor(kind, candidate),
+  );
+  if (lookupCandidates.length === 0) {
+    return kind === 'book'
+      ? '未从照片中读到可用于联网查找的书名或 ISBN；可裁剪到封面标题后重试，或直接手工输入书名进行联网查找。'
+      : '未从照片中读到可用于联网查找的玩具名称或条码；可裁剪到名称或条码后重试，或直接手工输入玩具名称进行联网查找。';
+  }
+  if (result.classification.value === 'unknown') {
+    return '模型未能确认资料类型；请检查照片后重试，当前手工表单未改变。';
+  }
+  const selected = result.candidates[result.selectedIndex] ?? lookupCandidates[0];
+  const titleOnly =
+    kind === 'book' &&
+    resourcePhotoCandidateHasMatchingLookupAnchor(selected, 'title', 'title') &&
+    !resourcePhotoCandidateHasMatchingLookupAnchor(selected, 'isbn13', 'isbn') &&
+    !resourcePhotoCandidateHasMatchingLookupAnchor(selected, 'isbn10', 'isbn');
+  if (titleOnly) {
+    return `已识别 ${lookupCandidates.length} 组联网检索线索；可见书名足以联网查找，具体版次需由联网候选补全并确认。`;
+  }
+  return `已识别 ${lookupCandidates.length} 组联网检索线索，当前候选包含 ${Object.keys(selected.values).length} 个关键字段；请选对候选后联网补全。`;
+}
+
+function revokeResourcePhotoObjectUrls(kind) {
+  const keys = resourcePhotoStateKeys(kind);
+  for (const url of clientState[keys.objectUrls]) globalThis.URL.revokeObjectURL(url);
+  clientState[keys.objectUrls] = Object.freeze([]);
+}
+
+function renderResourcePhotoPreviews(kind) {
+  const controls = resourcePhotoElements(kind);
+  const keys = resourcePhotoStateKeys(kind);
+  revokeResourcePhotoObjectUrls(kind);
+  controls.previews.replaceChildren();
+  const urls = [];
+  clientState[keys.files].forEach((file, index) => {
+    const url = globalThis.URL.createObjectURL(file);
+    urls.push(url);
+    const item = createElement('div', 'resource-photo-preview');
+    const image = createElement('img');
+    image.src = url;
+    image.alt = `${kind === 'toy' ? '玩具' : '图书'}待识别照片 ${index + 1}`;
+    const remove = createElement('button', undefined, '×');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `移除照片 ${index + 1}`);
+    remove.addEventListener('click', () => removeResourcePhoto(kind, index));
+    item.append(image, createElement('small', undefined, `${index + 1}. ${file.name}`), remove);
+    controls.previews.append(item);
+  });
+  clientState[keys.objectUrls] = Object.freeze(urls);
+}
+
+function clearResourcePhotoResult(kind) {
+  const controls = resourcePhotoElements(kind);
+  const keys = resourcePhotoStateKeys(kind);
+  clientState[keys.result] = undefined;
+  controls.result.hidden = true;
+  controls.fields.replaceChildren();
+}
+
+function clearResourcePhotoIntake(kind, message) {
+  const controls = resourcePhotoElements(kind);
+  const keys = resourcePhotoStateKeys(kind);
+  clientState[keys.abortController]?.abort();
+  clientState[keys.abortController] = undefined;
+  clientState[keys.generation] += 1;
+  clientState[keys.files] = Object.freeze([]);
+  controls.input.value = '';
+  controls.disclosure.checked = false;
+  revokeResourcePhotoObjectUrls(kind);
+  controls.previews.replaceChildren();
+  clearResourcePhotoResult(kind);
+  if (message !== undefined) setText(controls.status, message);
+  updateResourceLibraryAvailability();
+}
+
+function clearAllResourcePhotoIntake() {
+  clearResourcePhotoIntake('toy');
+  clearResourcePhotoIntake('book');
+}
+
+function cancelOrClearResourcePhotoIntake(kind) {
+  const controls = resourcePhotoElements(kind);
+  const keys = resourcePhotoStateKeys(kind);
+  const controller = clientState[keys.abortController];
+  if (controller !== undefined) {
+    controller.abort();
+    setText(controls.status, '正在取消照片识别；所选照片会保留以便重试…');
+    return;
+  }
+  clearResourcePhotoIntake(kind, '照片和识别候选已清除；当前手工表单未改变。');
+}
+
+function removeResourcePhoto(kind, index) {
+  const keys = resourcePhotoStateKeys(kind);
+  const controls = resourcePhotoElements(kind);
+  if (clientState[keys.abortController] !== undefined) return;
+  const next = clientState[keys.files].filter((_, fileIndex) => fileIndex !== index);
+  clientState[keys.files] = Object.freeze(next);
+  controls.input.value = '';
+  controls.disclosure.checked = false;
+  clearResourcePhotoResult(kind);
+  renderResourcePhotoPreviews(kind);
+  setText(
+    controls.status,
+    next.length === 0
+      ? '照片已清除；当前手工表单未改变。'
+      : `已保留 ${next.length} 张照片，请重新确认云端披露。`,
+  );
+  updateResourceLibraryAvailability();
+}
+
+function updateResourcePhotoFiles(kind) {
+  const controls = resourcePhotoElements(kind);
+  const keys = resourcePhotoStateKeys(kind);
+  const status = clientState.resourcePhotoStatus;
+  const files = [...(controls.input.files ?? [])];
+  const maxImages = status?.maxImages ?? RESOURCE_PHOTO_DEFAULT_MAX_IMAGES;
+  const maxImageBytes = status?.maxImageBytes ?? RESOURCE_PHOTO_DEFAULT_MAX_IMAGE_BYTES;
+  const maxTotalBytes = status?.maxTotalBytes ?? RESOURCE_PHOTO_DEFAULT_MAX_TOTAL_BYTES;
+  const supported = new Set(status?.supportedMimeTypes ?? RESOURCE_PHOTO_MIME_TYPES);
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  if (
+    files.length < 1 ||
+    files.length > maxImages ||
+    totalBytes > maxTotalBytes ||
+    files.some((file) => !supported.has(file.type) || file.size < 1 || file.size > maxImageBytes)
+  ) {
+    clearResourcePhotoIntake(
+      kind,
+      `请选择 1～${maxImages} 张有效 JPEG / PNG；单张及总大小需符合服务限制。当前手工表单未改变。`,
+    );
+    return;
+  }
+  clientState[keys.files] = Object.freeze(files);
+  controls.disclosure.checked = false;
+  clearResourcePhotoResult(kind);
+  renderResourcePhotoPreviews(kind);
+  setText(
+    controls.status,
+    status?.available === true
+      ? `已选择 ${files.length} 张照片；尚未上传，请阅读并勾选云端披露同意。`
+      : `已在本页选择 ${files.length} 张照片，照片尚未上传；视觉服务状态确认后才可同意并识别。`,
+  );
+  updateResourceLibraryAvailability();
+}
+
+function resourcePhotoEvidenceLabel(item) {
+  const kind = item.evidenceKind === 'visible_text' ? '可见文字' : '视觉推断';
+  const confidence = item.confidence <= 1 ? item.confidence * 100 : item.confidence;
+  const evidenceText =
+    item.evidenceText === null
+      ? ''
+      : ` · 证据“${item.evidenceText.length > 80 ? `${item.evidenceText.slice(0, 77)}…` : item.evidenceText}”`;
+  return `照片 ${item.sourceIndex + 1} · ${kind} · 置信 ${Math.round(confidence)}%${evidenceText}`;
+}
+
+function selectResourcePhotoCandidate(kind, index) {
+  const keys = resourcePhotoStateKeys(kind);
+  const result = clientState[keys.result];
+  if (result === undefined || result.candidates[index] === undefined) return;
+  clientState[keys.result] = Object.freeze({ ...result, selectedIndex: index });
+  renderResourcePhotoResult(kind);
+  updateResourceLibraryAvailability();
+}
+
+function renderResourcePhotoResult(kind) {
+  const controls = resourcePhotoElements(kind);
+  const keys = resourcePhotoStateKeys(kind);
+  const result = clientState[keys.result];
+  controls.fields.replaceChildren();
+  if (result === undefined || result.candidates.length === 0) {
+    controls.result.hidden = true;
+    return;
+  }
+  const candidate = result.candidates[result.selectedIndex];
+  const definitions = resourcePhotoFieldDefinitions(kind);
+  if (result.candidates.length > 1) {
+    const switcher = createElement('div', 'resource-photo-candidate-switcher');
+    result.candidates.forEach((item, index) => {
+      const identity = item.values[kind === 'toy' ? 'name' : 'title'];
+      const button = createElement(
+        'button',
+        index === result.selectedIndex ? 'is-selected' : undefined,
+        identity === undefined ? `候选 ${index + 1}` : `${index + 1}. ${identity}`,
+      );
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(index === result.selectedIndex));
+      button.addEventListener('click', () => selectResourcePhotoCandidate(kind, index));
+      switcher.append(button);
+    });
+    controls.fields.append(switcher);
+  }
+  for (const [field, value] of Object.entries(candidate.values)) {
+    const definition = definitions[field];
+    if (definition === undefined) continue;
+    const current = definition.element.value.trim();
+    const difference =
+      current.length === 0
+        ? '当前为空，可应用'
+        : current === value
+          ? '与当前表单一致'
+          : `当前表单：${current}`;
+    const evidence = candidate.evidence[field] ?? [];
+    const item = createElement('div', 'resource-photo-field');
+    const fieldValue = createElement('div', 'resource-photo-field__value');
+    fieldValue.append(
+      createElement('span', undefined, value),
+      createElement('span', 'resource-origin-badge resource-origin-badge--photo', '照片线索'),
+    );
+    item.append(
+      createElement('strong', undefined, definition.label),
+      fieldValue,
+      createElement(
+        'small',
+        undefined,
+        `${evidence.length > 0 ? evidence.map(resourcePhotoEvidenceLabel).join('；') : '模型未返回逐字段照片证据'} · ${difference}`,
+      ),
+    );
+    controls.fields.append(item);
+  }
+  controls.result.hidden = false;
+}
+
+function resourcePhotoErrorMessage(error) {
+  const messages = {
+    resource_photo_authentication_failed: '照片识别凭据无效或没有调用权限。',
+    resource_photo_rate_limited: '照片识别服务限流或额度不足，请稍后重试。',
+    resource_photo_timeout: '云端视觉模型识别超时，请稍后重试。',
+    resource_photo_cancelled: '照片识别已取消。',
+    resource_photo_not_configured: '照片识别服务尚未配置好。',
+    resource_photo_response_invalid: '云端视觉模型返回了无法采用的结构。',
+    resource_photo_upstream_error: '云端视觉模型暂时不可用。',
+    invalid_request: '照片格式、数量或大小不符合要求。',
+  };
+  return messages[error.code] ?? error.publicMessage;
+}
+
+async function handleResourcePhotoAnalyze(kind) {
+  const controls = resourcePhotoElements(kind);
+  const keys = resourcePhotoStateKeys(kind);
+  const files = clientState[keys.files];
+  if (
+    !clientState.authenticated ||
+    clientState[keys.abortController] !== undefined ||
+    clientState.resourcePhotoStatus?.available !== true
+  ) {
+    return;
+  }
+  if (files.length < 1 || !controls.disclosure.checked) {
+    showToast('请先选择照片并确认同意本次云端照片识别。', true);
+    return;
+  }
+  clearResourcePhotoResult(kind);
+  const generation = ++clientState[keys.generation];
+  const sessionGeneration = clientState.sessionGeneration;
+  const controller = new globalThis.AbortController();
+  clientState[keys.abortController] = controller;
+  setText(controls.status, '正在读取照片并等待云端视觉模型识别关键线索；可随时取消…');
+  updateResourceLibraryAvailability();
+  let sources = [];
+  try {
+    sources = await Promise.all(
+      files.map(async (file) => ({ mimeType: file.type, dataBase64: await asqFileToBase64(file) })),
+    );
+    if (
+      !clientState.authenticated ||
+      generation !== clientState[keys.generation] ||
+      sessionGeneration !== clientState.sessionGeneration
+    ) {
+      return;
+    }
+    const payload = await requestJson('/pilot/v1/resource-photo-intake:preview', {
+      method: 'POST',
+      headers: postHeaders(clientState.csrfToken, undefined),
+      body: JSON.stringify({ kind, sources, cloudDisclosureConsent: true }),
+      signal: controller.signal,
+      timeoutMs: RESOURCE_PHOTO_REQUEST_TIMEOUT_MS,
+    });
+    if (
+      !clientState.authenticated ||
+      generation !== clientState[keys.generation] ||
+      sessionGeneration !== clientState.sessionGeneration
+    ) {
+      return;
+    }
+    const result = resourcePhotoResultFromPayload(payload, kind);
+    if (result === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '照片识别响应缺少必要字段。');
+    }
+    clientState[keys.result] = result;
+    renderResourcePhotoResult(kind);
+    setText(controls.status, resourcePhotoResultStatus(kind, result));
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      generation !== clientState[keys.generation] ||
+      sessionGeneration !== clientState.sessionGeneration
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      return;
+    }
+    const cancelled = controller.signal.aborted && normalized.code !== 'request_timeout';
+    setText(
+      controls.status,
+      cancelled
+        ? '照片识别已取消；照片与手工表单未改变。'
+        : `${resourcePhotoErrorMessage(normalized)} 照片与手工表单仍保留，可重试或手工录入。`,
+    );
+    if (!cancelled) showToast(resourcePhotoErrorMessage(normalized), true);
+  } finally {
+    sources = [];
+    if (generation === clientState[keys.generation]) {
+      clientState[keys.abortController] = undefined;
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+function applyResourcePhotoCandidate(kind) {
+  const controls = resourcePhotoElements(kind);
+  const keys = resourcePhotoStateKeys(kind);
+  const result = clientState[keys.result];
+  if (result === undefined || result.candidates.length === 0) return;
+  const candidate = result.candidates[result.selectedIndex];
+  const definitions = resourcePhotoFieldDefinitions(kind);
+  let applied = 0;
+  let preserved = 0;
+  for (const [field, value] of Object.entries(candidate.values)) {
+    const element = definitions[field]?.element;
+    if (element === undefined) continue;
+    if (element.value.trim().length > 0) {
+      preserved += 1;
+      continue;
+    }
+    element.value = value;
+    applied += 1;
+  }
+  renderResourcePhotoResult(kind);
+  setText(
+    controls.status,
+    `已将 ${applied} 个照片关键线索填入空白字段${preserved > 0 ? `；保留 ${preserved} 个已有输入` : ''}。其他资料尚未补全，也未保存。`,
+  );
+  showToast(
+    applied > 0 ? '仅填入了照片关键线索；可继续联网补全。' : '现有字段均已保留，未覆盖任何内容。',
+  );
+}
+
+function applyResourcePhotoLookup(kind) {
+  const keys = resourcePhotoStateKeys(kind);
+  const result = clientState[keys.result];
+  if (result === undefined || result.candidates.length === 0) return;
+  const candidate = result.candidates[result.selectedIndex];
+  if (!resourcePhotoCandidateHasLookupAnchor(kind, candidate)) {
+    showToast(
+      kind === 'toy'
+        ? '识别结果没有足够的玩具联网查询线索。'
+        : '识别结果没有足够的图书联网查询线索。',
+      true,
+    );
+    return;
+  }
+  const disclosedBookProvider =
+    kind === 'book' ? stringValue(elements.bookPhotoLookup.dataset.catalogProvider) : '';
+  if (
+    kind === 'book' &&
+    (!BOOK_LOOKUP_PROVIDERS.has(disclosedBookProvider) ||
+      providerStatus(disclosedBookProvider)?.ready !== true)
+  ) {
+    showToast('照片线索对应的图书查询服务未就绪；请在下方明确选择可用服务后重试。', true);
+    return;
+  }
+  const query = candidate.lookupQuery;
+  if (kind === 'toy') {
+    elements.toyLookupName.value = stringValue(query.name).trim();
+    elements.toyLookupBrand.value = stringValue(query.brand).trim();
+    elements.toyLookupModel.value = stringValue(query.model).trim();
+    elements.toyLookupBarcode.value = stringValue(query.barcode).trim();
+    if (
+      elements.toyLookupName.value.trim().length === 0 &&
+      elements.toyLookupBarcode.value.trim().length === 0
+    ) {
+      showToast('识别结果没有足够的玩具联网查询线索。', true);
+      return;
+    }
+    setText(
+      elements.toyPhotoStatus,
+      '已将当前照片线索填入联网查询条件；查找进度与结果请查看下方联网查询区域。',
+    );
+    showToast('已用照片线索填写玩具联网查询条件。');
+    elements.toyLookupForm.requestSubmit();
+    revealResourceCatalogLookup('toy');
+    return;
+  }
+  elements.bookLookupIsbn.value = stringValue(query.isbn).trim();
+  elements.bookLookupTitleInput.value = stringValue(query.title).trim();
+  elements.bookLookupAuthor.value = stringValue(query.author).trim();
+  elements.bookLookupPublisher.value = stringValue(query.publisher).trim();
+  elements.bookLookupProviderSelect.value = disclosedBookProvider;
+  if (
+    elements.bookLookupIsbn.value.trim().length === 0 &&
+    elements.bookLookupTitleInput.value.trim().length === 0
+  ) {
+    showToast('识别结果没有足够的图书联网查询线索。', true);
+    return;
+  }
+  setText(
+    elements.bookPhotoStatus,
+    `已将当前照片线索填入联网查询条件，并按你的点击确认使用 ${catalogProviderLabel(disclosedBookProvider)}；查找进度与结果请查看下方联网查询区域。`,
+  );
+  showToast(`已确认通过 ${catalogProviderLabel(disclosedBookProvider)} 使用照片线索查找图书。`);
+  elements.bookLookupForm.requestSubmit();
+  revealResourceCatalogLookup('book');
+}
+
+function revealResourceCatalogLookup(kind) {
+  const form = kind === 'toy' ? elements.toyLookupForm : elements.bookLookupForm;
+  const catalogSection =
+    typeof form.closest === 'function' ? form.closest('.catalog-lookup') : undefined;
+  const target = catalogSection ?? form;
+  if (typeof target.scrollIntoView !== 'function') return;
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function toyLookupQuery() {
+  const name = optionalTrimmedValue(elements.toyLookupName.value);
+  const brand = optionalTrimmedValue(elements.toyLookupBrand.value);
+  const model = optionalTrimmedValue(elements.toyLookupModel.value);
+  const barcode = optionalTrimmedValue(elements.toyLookupBarcode.value);
+  return {
+    ...(name === null ? {} : { name }),
+    ...(brand === null ? {} : { brand }),
+    ...(model === null ? {} : { model }),
+    ...(barcode === null ? {} : { barcode }),
+    locale: 'zh-CN',
+    region: 'CN',
+  };
+}
+
+function bookLookupQuery() {
+  const isbn = optionalTrimmedValue(elements.bookLookupIsbn.value);
+  const title = optionalTrimmedValue(elements.bookLookupTitleInput.value);
+  const author = optionalTrimmedValue(elements.bookLookupAuthor.value);
+  const publisher = optionalTrimmedValue(elements.bookLookupPublisher.value);
+  return {
+    ...(isbn === null ? {} : { isbn }),
+    ...(title === null ? {} : { title }),
+    ...(author === null ? {} : { author }),
+    ...(publisher === null ? {} : { publisher }),
+    locale: 'zh-CN',
+  };
+}
+
+function renderBookLookupRetrySuggestion(provider, query) {
+  if (
+    provider === 'qwen_web_book_enrichment' ||
+    query.isbn !== undefined ||
+    typeof query.title !== 'string' ||
+    !/\p{Script=Han}/u.test(query.title) ||
+    providerStatus('qwen_web_book_enrichment')?.ready !== true
+  ) {
+    return false;
+  }
+  const button = createElement('button', 'secondary-button', '改用 Qwen 中文联网补全再查一次');
+  button.type = 'button';
+  button.disabled = clientState.bookBusy;
+  button.addEventListener('click', () => {
+    if (
+      !clientState.authenticated ||
+      clientState.bookBusy ||
+      providerStatus('qwen_web_book_enrichment')?.ready !== true
+    ) {
+      showToast('Qwen 中文联网补全当前未就绪；没有发起新的查询。', true);
+      return;
+    }
+    clientState.bookLookupProviderUserSelected = true;
+    elements.bookLookupProviderSelect.value = 'qwen_web_book_enrichment';
+    clearLookupCandidates('book', '已明确改用 Qwen 中文联网补全；等待重新查找。');
+    renderCatalogProviderStatus();
+    elements.bookLookupForm.requestSubmit();
+  });
+  elements.bookLookupCandidates.append(button);
+  return true;
+}
+
+function catalogNoCandidatesMessage(kind, provider, query, qwenRetryAvailable) {
+  const chineseOpenLibraryTitle =
+    kind === 'book' &&
+    provider === 'open_library_book_lookup' &&
+    query.isbn === undefined &&
+    typeof query.title === 'string' &&
+    /\p{Script=Han}/u.test(query.title);
+  return `${catalogProviderLabel(provider)} 没有找到候选；${chineseOpenLibraryTitle ? 'Open Library 对中文译名和具体版本的覆盖可能有限。' : ''}表单未改变，${qwenRetryAvailable ? '可点击下方按钮明确改用 Qwen 中文联网补全再查一次，也可' : '可'}补充 ISBN、调整查询或手工录入。`;
+}
+
+async function handleCatalogLookup(event, kind) {
+  event.preventDefault();
+  const isToy = kind === 'toy';
+  const busyKey = isToy ? 'toyBusy' : 'bookBusy';
+  if (!clientState.authenticated || clientState[busyKey]) return;
+  const provider = isToy ? TOY_LOOKUP_PROVIDER : elements.bookLookupProviderSelect.value;
+  if (
+    (isToy && provider !== TOY_LOOKUP_PROVIDER) ||
+    (!isToy && !BOOK_LOOKUP_PROVIDERS.has(provider))
+  ) {
+    showToast('请选择有效的联网查询服务。', true);
+    return;
+  }
+  if (providerStatus(provider)?.ready !== true) {
+    showToast('所选联网资料服务尚未就绪；请检查上方状态或继续手工录入。', true);
+    return;
+  }
+  const query = isToy ? toyLookupQuery() : bookLookupQuery();
+  const hasQuery = isToy
+    ? query.name !== undefined || query.barcode !== undefined
+    : query.isbn !== undefined || query.title !== undefined;
+  if (!hasQuery) {
+    showToast(
+      isToy ? '请填写玩具名称或条码；品牌和型号可用于缩小范围。' : '请填写 ISBN 或书名。',
+      true,
+    );
+    return;
+  }
+  if (
+    isToy &&
+    ((query.name !== undefined && utf8ByteLength(query.name) > 120) ||
+      (query.brand !== undefined && utf8ByteLength(query.brand) > 120) ||
+      (query.model !== undefined && utf8ByteLength(query.model) > 120) ||
+      (query.barcode !== undefined && !validToyProductCode(query.barcode)))
+  ) {
+    showToast(
+      '玩具名称、品牌和型号各最多 120 字节；条码需为 4–64 位字母、数字、_ 或 -，标准长度的纯数字 GTIN 还需通过校验位。',
+      true,
+    );
+    return;
+  }
+  const catalogIsbn = isToy ? null : normalizedCatalogIsbn(query.isbn);
+  if (
+    !isToy &&
+    ((query.isbn !== undefined && catalogIsbn === undefined) ||
+      (query.title !== undefined && utf8ByteLength(query.title) > 300) ||
+      (query.author !== undefined && utf8ByteLength(query.author) > 160) ||
+      (query.publisher !== undefined && utf8ByteLength(query.publisher) > 200))
+  ) {
+    showToast('请检查 ISBN-10 / ISBN-13 格式与校验位，以及书名、作者和出版社的长度。', true);
+    return;
+  }
+  if (!isToy && catalogIsbn !== null && catalogIsbn !== undefined) query.isbn = catalogIsbn;
+  clearLookupCandidates(kind);
+  const generationKey = isToy ? 'toyLookupGeneration' : 'bookLookupGeneration';
+  const controllerKey = isToy ? 'toyLookupAbortController' : 'bookLookupAbortController';
+  const generation = ++clientState[generationKey];
+  const controller = new globalThis.AbortController();
+  clientState[controllerKey] = controller;
+  clientState[busyKey] = true;
+  const status = isToy ? elements.toyLookupStatus : elements.bookLookupStatus;
+  try {
+    setText(status, `正在通过 ${catalogProviderLabel(provider)} 查找；可随时取消…`);
+    updateResourceLibraryAvailability();
+    const payload = await requestJson(
+      isToy ? '/pilot/v1/toy-catalog:lookup' : '/pilot/v1/book-catalog:lookup',
+      {
+        method: 'POST',
+        headers: postHeaders(clientState.csrfToken, undefined),
+        body: JSON.stringify({ provider, query }),
+        signal: controller.signal,
+        timeoutMs: CATALOG_LOOKUP_REQUEST_TIMEOUT_MS,
+      },
+    );
+    if (!clientState.authenticated || generation !== clientState[generationKey]) return;
+    const result = catalogCandidatesFromPayload(payload, kind);
+    if (result === undefined || result.provider !== provider) {
+      throw new AlphaRequestError(500, 'invalid_response', '联网资料候选响应无效。');
+    }
+    if (isToy) {
+      clientState.toyLookupCandidates = result.candidates;
+      clientState.toyLookupProviderDescriptor = result.descriptor;
+      clientState.toyLookupProviderId = result.provider;
+    } else {
+      clientState.bookLookupCandidates = result.candidates;
+      clientState.bookLookupProviderDescriptor = result.descriptor;
+      clientState.bookLookupProviderId = result.provider;
+    }
+    renderLookupCandidates(kind);
+    const qwenRetryAvailable =
+      !isToy && result.candidates.length === 0
+        ? renderBookLookupRetrySuggestion(provider, query)
+        : false;
+    setText(
+      status,
+      result.candidates.length === 0
+        ? catalogNoCandidatesMessage(kind, provider, query, qwenRetryAvailable)
+        : `找到 ${result.candidates.length} 个联网资料候选。请选择一项预填并核对网络来源；当前尚未保存。`,
+    );
+  } catch (error) {
+    if (!clientState.authenticated || generation !== clientState[generationKey]) return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      return;
+    }
+    const publicMessage = catalogErrorMessage(normalized, kind);
+    setText(
+      status,
+      controller.signal.aborted
+        ? '联网查找已取消；当前手工表单未改变。'
+        : normalized.code === 'request_timeout'
+          ? publicMessage
+          : `${publicMessage} 当前手工表单未改变，也没有创建半成品。`,
+    );
+    if (!controller.signal.aborted) showToast(publicMessage, true);
+  } finally {
+    if (generation === clientState[generationKey]) {
+      clientState[controllerKey] = undefined;
+      clientState[busyKey] = false;
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+async function handleGoogleBooksConfig(event) {
+  event.preventDefault();
+  if (!clientState.authenticated || !clientState.catalogLookupCanManage || clientState.bookBusy)
+    return;
+  let apiKey = elements.googleBooksApiKey.value;
+  if (apiKey.trim().length < 8 || apiKey.length > PROVIDER_KEY_MAX_LENGTH) {
+    showToast('请输入有效的 Google Books API Key。', true);
+    return;
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const csrfToken = clientState.csrfToken;
+  clientState.bookBusy = true;
+  setText(elements.googleBooksConfigSaveButton, '正在保存…');
+  updateResourceLibraryAvailability();
+  try {
+    await requestJson('/pilot/v1/admin/catalog-lookup/google-books', {
+      method: 'PUT',
+      headers: postHeaders(csrfToken, undefined),
+      body: JSON.stringify({ apiKey, approvedForCatalogLookup: true }),
+    });
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      csrfToken !== clientState.csrfToken
+    )
+      return;
+    apiKey = '';
+    elements.googleBooksApiKey.value = '';
+    showToast('Google Books 查询凭据已加密保存。');
+    await loadCatalogLookupStatus();
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      csrfToken !== clientState.csrfToken
+    )
+      return;
+    apiKey = '';
+    elements.googleBooksApiKey.value = '';
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    showToast(catalogErrorMessage(normalized), true);
+  } finally {
+    apiKey = '';
+    if (sessionGeneration === clientState.sessionGeneration) {
+      elements.googleBooksApiKey.value = '';
+      clientState.bookBusy = false;
+      setText(elements.googleBooksConfigSaveButton, '保存并批准用于书目查询');
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+function normalizedIsbn(value, length) {
+  const normalized = value.replaceAll('-', '').replaceAll(' ', '').toUpperCase();
+  if (normalized.length === 0) return null;
+  const pattern = length === 10 ? /^\d{9}[\dX]$/u : /^97[89]\d{10}$/u;
+  if (normalized.length !== length || !pattern.test(normalized)) return undefined;
+  return validIsbnChecksum(normalized) ? normalized : undefined;
+}
+
+function validIsbnChecksum(value) {
+  if (/^\d{9}[\dX]$/u.test(value)) {
+    const total = [...value].reduce(
+      (sum, character, index) => sum + (character === 'X' ? 10 : Number(character)) * (10 - index),
+      0,
+    );
+    return total % 11 === 0;
+  }
+  if (/^97[89]\d{10}$/u.test(value)) {
+    const total = [...value].reduce(
+      (sum, character, index) => sum + Number(character) * (index % 2 === 0 ? 1 : 3),
+      0,
+    );
+    return total % 10 === 0;
+  }
+  return false;
+}
+
+function normalizedCatalogIsbn(value) {
+  if (value === undefined) return null;
+  const compact = value.replaceAll('-', '').replaceAll(' ', '').toUpperCase();
+  if (compact.length === 10) return normalizedIsbn(compact, 10);
+  if (compact.length === 13) return normalizedIsbn(compact, 13);
+  return undefined;
+}
+
+function validToyProductCode(value) {
+  if (!/^[A-Za-z0-9_-]{4,64}$/u.test(value)) return false;
+  if (!/^\d+$/u.test(value) || ![8, 12, 13, 14].includes(value.length)) return true;
+  const digits = [...value].map(Number);
+  const checkDigit = digits.pop();
+  if (checkDigit === undefined) return false;
+  const weighted = digits.reduce((sum, digit, index) => {
+    const distanceFromRight = digits.length - index;
+    return sum + digit * (distanceFromRight % 2 === 1 ? 3 : 1);
+  }, 0);
+  return checkDigit === (10 - (weighted % 10)) % 10;
+}
+
+function optionalHttpsUrl(value) {
+  const normalized = optionalTrimmedValue(value);
+  if (normalized === null) return null;
+  const url = safeExternalUrl(normalized);
+  return url?.startsWith('https://') === true ? url : undefined;
+}
+
+function sourceValueComparable(value) {
+  if (Array.isArray(value)) return JSON.stringify(value);
+  if (isRecord(value)) return JSON.stringify(value);
+  return value === null || value === undefined ? '' : String(value);
+}
+
+function candidateIdentifier(candidate) {
+  return namedValue(candidate, ['candidateId', 'externalId', 'editionId', 'id']);
+}
+
+function catalogRetrievedAt(descriptor, candidate) {
+  for (const value of [candidate?.retrievedAt, descriptor?.retrievedAt, descriptor?.queriedAt]) {
+    if (typeof value === 'string' && Number.isFinite(Date.parse(value))) {
+      return new Date(value).toISOString();
+    }
+  }
+  return new Date().toISOString();
+}
+
+function canonicalToyCandidate(candidate) {
+  const data = candidateData(candidate, 'toy');
+  if (data === undefined) return {};
+  return {
+    name: valueFromCandidate(data, 'name', 'title') ?? null,
+    brand: valueFromCandidate(data, 'brand') ?? null,
+    series: valueFromCandidate(data, 'series') ?? null,
+    model: valueFromCandidate(data, 'model') ?? null,
+    barcode: valueFromCandidate(data, 'barcode') ?? null,
+    manufacturer: valueFromCandidate(data, 'manufacturer') ?? null,
+    toyType: Array.isArray(data.toyTypes)
+      ? (data.toyTypes[0] ?? null)
+      : (valueFromCandidate(data, 'toyType', 'type') ?? null),
+    playDescription:
+      valueFromCandidate(data, 'playDescription', 'playSummary', 'description') ?? null,
+    material:
+      valueFromCandidate(data, 'material', 'materialsSummary', 'materialSummary', 'materials') ??
+      null,
+    'recommendedAge.minimumMonths':
+      valueFromCandidate(
+        data,
+        'recommendedAge.minimumMonths',
+        'advertisedAge.minMonths',
+        'recommendedAgeMonths.min',
+        'recommendedAge.minMonths',
+        'ageRange.minimumMonths',
+        'minimumAgeMonths',
+      ) ?? null,
+    'recommendedAge.maximumMonths':
+      valueFromCandidate(
+        data,
+        'recommendedAge.maximumMonths',
+        'advertisedAge.maxMonths',
+        'recommendedAgeMonths.max',
+        'recommendedAge.maxMonths',
+        'ageRange.maximumMonths',
+        'maximumAgeMonths',
+      ) ?? null,
+    safetyNotes: valueFromCandidate(data, 'safetyNotes', 'safetyNotice', 'safety') ?? null,
+    imageUrl: valueFromCandidate(data, 'imageUrl') ?? null,
+  };
+}
+
+function canonicalBookCandidate(candidate) {
+  const data = candidateData(candidate, 'book');
+  if (data === undefined) return {};
+  return {
+    title: valueFromCandidate(data, 'title', 'name') ?? null,
+    subtitle: valueFromCandidate(data, 'subtitle') ?? null,
+    authors: valueFromCandidate(data, 'authors') ?? [],
+    translators: valueFromCandidate(data, 'translators') ?? [],
+    illustrators: valueFromCandidate(data, 'illustrators') ?? [],
+    publisher: Array.isArray(data.publishers)
+      ? (data.publishers[0] ?? null)
+      : (valueFromCandidate(data, 'publisher') ?? null),
+    publishedOn:
+      typeof valueFromCandidate(data, 'publishedOn', 'publishedDate') === 'string' &&
+      validOptionalPublicationDate(valueFromCandidate(data, 'publishedOn', 'publishedDate'))
+        ? valueFromCandidate(data, 'publishedOn', 'publishedDate')
+        : null,
+    edition: valueFromCandidate(data, 'edition', 'editionStatement') ?? null,
+    binding: valueFromCandidate(data, 'binding') ?? null,
+    pageCount: valueFromCandidate(data, 'pageCount') ?? null,
+    language: Array.isArray(data.languages)
+      ? (data.languages[0] ?? null)
+      : (valueFromCandidate(data, 'language') ?? null),
+    isbn10: valueFromCandidate(data, 'isbn10') ?? null,
+    isbn13: valueFromCandidate(data, 'isbn13', 'isbn') ?? null,
+    series: valueFromCandidate(data, 'series') ?? null,
+    volumeNumber: valueFromCandidate(data, 'volumeNumber', 'volume') ?? null,
+    subjects: valueFromCandidate(data, 'subjects', 'topics') ?? [],
+    bookType: valueFromCandidate(data, 'bookType', 'type') ?? null,
+    'recommendedAge.minimumMonths':
+      valueFromCandidate(
+        data,
+        'recommendedAge.minimumMonths',
+        'audienceAge.minMonths',
+        'recommendedAgeMonths.min',
+        'ageRange.minimumMonths',
+      ) ?? null,
+    'recommendedAge.maximumMonths':
+      valueFromCandidate(
+        data,
+        'recommendedAge.maximumMonths',
+        'audienceAge.maxMonths',
+        'recommendedAgeMonths.max',
+        'ageRange.maximumMonths',
+      ) ?? null,
+    description: valueFromCandidate(data, 'description', 'summary') ?? null,
+    coverUrl: valueFromCandidate(data, 'coverUrl', 'imageUrl') ?? null,
+  };
+}
+
+function flattenedResourceFields(value) {
+  const result = {};
+  for (const [key, fieldValue] of Object.entries(value)) {
+    if (key === 'recommendedAge' && isRecord(fieldValue)) {
+      result['recommendedAge.minimumMonths'] = fieldValue.minimumMonths ?? null;
+      result['recommendedAge.maximumMonths'] = fieldValue.maximumMonths ?? null;
+    } else if (!['catalogSource', 'fieldSources'].includes(key)) {
+      result[key] = fieldValue;
+    }
+  }
+  return result;
+}
+
+function candidateFieldAliases(kind, field) {
+  const aliases = {
+    toy: {
+      toyType: ['toyType', 'toyTypes'],
+      playDescription: ['playDescription', 'playSummary'],
+      material: ['material', 'materialsSummary'],
+      'recommendedAge.minimumMonths': [
+        'recommendedAge.minimumMonths',
+        'advertisedAge',
+        'advertisedAge.label',
+        'advertisedAge.minMonths',
+        'recommendedAgeMonths.min',
+        'recommendedAge.minMonths',
+        'ageRange.minimumMonths',
+        'minimumAgeMonths',
+      ],
+      'recommendedAge.maximumMonths': [
+        'recommendedAge.maximumMonths',
+        'advertisedAge',
+        'advertisedAge.label',
+        'advertisedAge.maxMonths',
+        'recommendedAgeMonths.max',
+        'recommendedAge.maxMonths',
+        'ageRange.maximumMonths',
+        'maximumAgeMonths',
+      ],
+      safetyNotes: ['safetyNotes', 'safetyNotice'],
+    },
+    book: {
+      publisher: ['publisher', 'publishers'],
+      publishedOn: ['publishedOn', 'publishedDate'],
+      edition: ['edition', 'editionStatement'],
+      language: ['language', 'languages'],
+      volumeNumber: ['volumeNumber', 'volume'],
+      'recommendedAge.minimumMonths': [
+        'recommendedAge.minimumMonths',
+        'audienceAge',
+        'audienceAge.label',
+        'audienceAge.minMonths',
+        'recommendedAgeMonths.min',
+        'ageRange.minimumMonths',
+      ],
+      'recommendedAge.maximumMonths': [
+        'recommendedAge.maximumMonths',
+        'audienceAge',
+        'audienceAge.label',
+        'audienceAge.maxMonths',
+        'recommendedAgeMonths.max',
+        'ageRange.maximumMonths',
+      ],
+      description: ['description', 'summary'],
+    },
+  };
+  return aliases[kind]?.[field] ?? [field];
+}
+
+function sourceUrlForField(kind, candidate, field) {
+  const aliases = candidateFieldAliases(kind, field);
+  const match = candidateFieldSources(candidate).find((item) =>
+    aliases.includes(namedValue(item, ['field', 'path'])),
+  );
+  const direct = safeExternalUrl(match?.sourceUrl ?? match?.url);
+  if (direct?.startsWith('https://') === true) return direct;
+  const provenanceUrl = sourceUrlsForIds(candidate, match?.sourceIds)[0];
+  if (provenanceUrl !== undefined) return provenanceUrl;
+  return null;
+}
+
+function buildFieldSources(kind, payload) {
+  const isToy = kind === 'toy';
+  const candidate = isToy ? clientState.toySelectedCandidate : clientState.bookSelectedCandidate;
+  const editing = isToy ? clientState.toyEditing : clientState.bookEditing;
+  const providerId = isToy ? clientState.toyLookupProviderId : clientState.bookLookupProviderId;
+  const candidateValues =
+    candidate === undefined
+      ? {}
+      : isToy
+        ? canonicalToyCandidate(candidate)
+        : canonicalBookCandidate(candidate);
+  const previousSources = Array.isArray(editing?.fieldSources) ? editing.fieldSources : [];
+  const fields = flattenedResourceFields(payload);
+  return Object.entries(fields)
+    .filter(([, value]) => {
+      if (value === null) return false;
+      if (Array.isArray(value)) return value.length > 0;
+      return value !== '';
+    })
+    .map(([field, value]) => {
+      const candidateMatches =
+        candidate !== undefined &&
+        sourceValueComparable(candidateValues[field]) === sourceValueComparable(value);
+      const candidateSourceUrl =
+        candidateMatches && candidate !== undefined
+          ? sourceUrlForField(kind, candidate, field)
+          : null;
+      if (candidateMatches && providerId !== undefined && candidateSourceUrl !== null) {
+        return {
+          field,
+          origin: 'catalog',
+          providerId,
+          sourceUrl: candidateSourceUrl,
+        };
+      }
+      const previous = previousSources.find((source) => isRecord(source) && source.field === field);
+      const previousValue = editing === null ? undefined : flattenedResourceFields(editing)[field];
+      if (
+        previous !== undefined &&
+        sourceValueComparable(previousValue) === sourceValueComparable(value) &&
+        ['user', 'catalog'].includes(previous.origin)
+      ) {
+        return {
+          field,
+          origin: previous.origin,
+          providerId: typeof previous.providerId === 'string' ? previous.providerId : null,
+          sourceUrl:
+            safeExternalUrl(previous.sourceUrl)?.startsWith('https://') === true
+              ? safeExternalUrl(previous.sourceUrl)
+              : null,
+        };
+      }
+      return { field, origin: 'user', providerId: null, sourceUrl: null };
+    });
+}
+
+function catalogSourceForForm(kind, payload) {
+  const isToy = kind === 'toy';
+  const candidate = isToy ? clientState.toySelectedCandidate : clientState.bookSelectedCandidate;
+  const editing = isToy ? clientState.toyEditing : clientState.bookEditing;
+  const providerId = isToy ? clientState.toyLookupProviderId : clientState.bookLookupProviderId;
+  const descriptor = isToy
+    ? clientState.toyLookupProviderDescriptor
+    : clientState.bookLookupProviderDescriptor;
+  if (candidate === undefined || providerId === undefined) return editing?.catalogSource ?? null;
+  const candidateId = candidateIdentifier(candidate);
+  if (candidateId.length === 0) return editing?.catalogSource ?? null;
+  if (editing !== null) {
+    const candidateValues = isToy
+      ? canonicalToyCandidate(candidate)
+      : canonicalBookCandidate(candidate);
+    const savedValues = flattenedResourceFields(payload);
+    const previousValues = flattenedResourceFields(editing);
+    const identityFields = isToy
+      ? ['name', 'brand', 'model', 'barcode', 'manufacturer']
+      : ['title', 'authors', 'publisher', 'isbn10', 'isbn13', 'edition'];
+    const isMeaningfulIdentityValue = (value) =>
+      value !== null &&
+      value !== undefined &&
+      value !== '' &&
+      (!Array.isArray(value) || value.length > 0);
+    const conflictsWithCandidateIdentity = identityFields.some(
+      (field) =>
+        isMeaningfulIdentityValue(candidateValues[field]) &&
+        isMeaningfulIdentityValue(savedValues[field]) &&
+        sourceValueComparable(savedValues[field]) !== sourceValueComparable(candidateValues[field]),
+    );
+    const adoptedCandidateIdentity = identityFields.some((field) => {
+      const candidateValue = candidateValues[field];
+      if (!isMeaningfulIdentityValue(candidateValue)) return false;
+      return (
+        sourceValueComparable(savedValues[field]) === sourceValueComparable(candidateValue) &&
+        sourceValueComparable(previousValues[field]) !== sourceValueComparable(savedValues[field])
+      );
+    });
+    if (conflictsWithCandidateIdentity || !adoptedCandidateIdentity) {
+      return editing.catalogSource ?? null;
+    }
+  }
+  return {
+    providerId,
+    candidateId,
+    retrievedAt: catalogRetrievedAt(descriptor, candidate),
+  };
+}
+
+function toyFormValue() {
+  const name = elements.toyName.value.trim();
+  const minimumMonths = optionalIntegerValue(elements.toyAgeMin.value);
+  const maximumMonths = optionalIntegerValue(elements.toyAgeMax.value);
+  const imageUrl = optionalHttpsUrl(elements.toyImageUrl.value);
+  const brand = optionalTrimmedValue(elements.toyBrand.value);
+  const series = optionalTrimmedValue(elements.toySeries.value);
+  const model = optionalTrimmedValue(elements.toyModel.value);
+  const barcode = optionalTrimmedValue(elements.toyBarcode.value);
+  const manufacturer = optionalTrimmedValue(elements.toyManufacturer.value);
+  const toyType = optionalTrimmedValue(elements.toyType.value);
+  const playDescription = optionalTrimmedValue(elements.toyPlaySummary.value);
+  const material = optionalTrimmedValue(elements.toyMaterialSummary.value);
+  const safetyNotes = optionalTrimmedValue(elements.toySafetyNotes.value);
+  const acquiredOn = optionalTrimmedValue(elements.toyAcquiredOn.value);
+  const acquisitionMethod = optionalTrimmedValue(elements.toyAcquisitionSource.value);
+  const tags = commaSeparatedValues(elements.toyTags.value);
+  const notes = optionalTrimmedValue(elements.toyNotes.value);
+  if (
+    name.length < 1 ||
+    utf8ByteLength(name) > 200 ||
+    !validOptionalResourceText(brand, 120) ||
+    !validOptionalResourceText(series, 120) ||
+    !validOptionalResourceText(model, 120) ||
+    (barcode !== null &&
+      (barcode.length < 4 || barcode.length > 64 || !/^[0-9A-Za-z_-]+$/u.test(barcode))) ||
+    !validOptionalResourceText(manufacturer, 160) ||
+    !validOptionalResourceText(toyType, 100) ||
+    !validOptionalResourceText(playDescription, 2_000) ||
+    !validOptionalResourceText(material, 500) ||
+    !validOptionalResourceText(safetyNotes, 2_000) ||
+    !validOptionalResourceDate(acquiredOn) ||
+    !validOptionalResourceText(acquisitionMethod, 120) ||
+    !validResourceTextList(tags, 20, 60) ||
+    !validOptionalResourceText(notes, 2_000) ||
+    minimumMonths === undefined ||
+    maximumMonths === undefined ||
+    (minimumMonths !== null && (minimumMonths < 0 || minimumMonths > 216)) ||
+    (maximumMonths !== null && (maximumMonths < 0 || maximumMonths > 216)) ||
+    (minimumMonths !== null && maximumMonths !== null && minimumMonths > maximumMonths) ||
+    imageUrl === undefined
+  ) {
+    return undefined;
+  }
+  const toy = {
+    name,
+    brand,
+    series,
+    model,
+    barcode,
+    manufacturer,
+    toyType,
+    playDescription,
+    material,
+    recommendedAge: { minimumMonths, maximumMonths },
+    safetyNotes,
+    acquiredOn,
+    acquisitionMethod,
+    tags,
+    notes,
+    imageUrl,
+    catalogSource: null,
+    fieldSources: [],
+  };
+  toy.catalogSource = catalogSourceForForm('toy', toy);
+  toy.fieldSources = buildFieldSources('toy', toy);
+  return toy;
+}
+
+function bookFormValue() {
+  const title = elements.bookTitle.value.trim();
+  const isbn10 = normalizedIsbn(elements.bookIsbn10.value, 10);
+  const isbn13 = normalizedIsbn(elements.bookIsbn13.value, 13);
+  const minimumMonths = optionalIntegerValue(elements.bookAgeMin.value);
+  const maximumMonths = optionalIntegerValue(elements.bookAgeMax.value);
+  const pageCount = optionalIntegerValue(elements.bookPageCount.value);
+  const coverUrl = optionalHttpsUrl(elements.bookCoverUrl.value);
+  const language = elements.bookLanguage.value.trim();
+  const subtitle = optionalTrimmedValue(elements.bookSubtitle.value);
+  const authors = commaSeparatedValues(elements.bookAuthors.value);
+  const translators = commaSeparatedValues(elements.bookTranslators.value);
+  const illustrators = commaSeparatedValues(elements.bookIllustrators.value);
+  const publisher = optionalTrimmedValue(elements.bookPublisher.value);
+  const publishedOn = optionalTrimmedValue(elements.bookPublishedOn.value);
+  const edition = optionalTrimmedValue(elements.bookEdition.value);
+  const binding = optionalTrimmedValue(elements.bookBinding.value);
+  const series = optionalTrimmedValue(elements.bookSeries.value);
+  const volumeNumber = optionalTrimmedValue(elements.bookVolume.value);
+  const subjects = commaSeparatedValues(elements.bookSubjects.value);
+  const bookType = optionalTrimmedValue(elements.bookType.value);
+  const description = optionalTrimmedValue(elements.bookDescription.value);
+  const acquiredOn = optionalTrimmedValue(elements.bookAcquiredOn.value);
+  const acquisitionMethod = optionalTrimmedValue(elements.bookAcquisitionSource.value);
+  const tags = commaSeparatedValues(elements.bookTags.value);
+  const notes = optionalTrimmedValue(elements.bookNotes.value);
+  if (
+    title.length < 1 ||
+    utf8ByteLength(title) > 300 ||
+    !validOptionalResourceText(subtitle, 300) ||
+    !validResourceTextList(authors, 24, 160) ||
+    !validResourceTextList(translators, 24, 160) ||
+    !validResourceTextList(illustrators, 24, 160) ||
+    !validOptionalResourceText(publisher, 200) ||
+    !validOptionalPublicationDate(publishedOn) ||
+    !validOptionalResourceText(edition, 120) ||
+    !validOptionalResourceText(binding, 80) ||
+    !validOptionalResourceText(series, 200) ||
+    !validOptionalResourceText(volumeNumber, 80) ||
+    !validResourceTextList(subjects, 32, 100) ||
+    !validOptionalResourceText(bookType, 100) ||
+    !validOptionalResourceText(description, 4_000) ||
+    !validOptionalResourceDate(acquiredOn) ||
+    !validOptionalResourceText(acquisitionMethod, 120) ||
+    !validResourceTextList(tags, 20, 60) ||
+    !validOptionalResourceText(notes, 2_000) ||
+    isbn10 === undefined ||
+    isbn13 === undefined ||
+    minimumMonths === undefined ||
+    maximumMonths === undefined ||
+    pageCount === undefined ||
+    utf8ByteLength(language) < 2 ||
+    utf8ByteLength(language) > 35 ||
+    (pageCount !== null && (pageCount < 1 || pageCount > 100_000)) ||
+    (minimumMonths !== null && (minimumMonths < 0 || minimumMonths > 216)) ||
+    (maximumMonths !== null && (maximumMonths < 0 || maximumMonths > 216)) ||
+    (minimumMonths !== null && maximumMonths !== null && minimumMonths > maximumMonths) ||
+    coverUrl === undefined
+  ) {
+    return undefined;
+  }
+  const book = {
+    title,
+    subtitle,
+    authors,
+    translators,
+    illustrators,
+    publisher,
+    publishedOn,
+    edition,
+    binding,
+    pageCount,
+    language,
+    isbn10,
+    isbn13,
+    series,
+    volumeNumber,
+    subjects,
+    bookType,
+    recommendedAge: { minimumMonths, maximumMonths },
+    description,
+    coverUrl,
+    acquiredOn,
+    acquisitionMethod,
+    tags,
+    notes,
+    catalogSource: null,
+    fieldSources: [],
+  };
+  book.catalogSource = catalogSourceForForm('book', book);
+  book.fieldSources = buildFieldSources('book', book);
+  return book;
+}
+
+function candidateToyAbilities() {
+  const candidate = clientState.toySelectedCandidate;
+  const data = candidateData(candidate, 'toy');
+  if (data === undefined) return [];
+  const values = Array.isArray(data.abilityLinks)
+    ? data.abilityLinks
+    : Array.isArray(data.abilities)
+      ? data.abilities
+      : [];
+  return values
+    .filter(isRecord)
+    .map((ability) => {
+      const dimension = namedValue(ability, ['dimension', 'domain']);
+      const evidenceLevel = namedValue(ability, ['evidenceLevel']);
+      const referencedSources = Array.isArray(ability.sourceIds)
+        ? rawCandidateSources(candidate).filter((source) =>
+            ability.sourceIds.includes(source.sourceId),
+          )
+        : [];
+      const sourceType =
+        evidenceLevel === 'professional'
+          ? 'professional_standard'
+          : evidenceLevel === 'manufacturer'
+            ? 'manufacturer'
+            : evidenceLevel === 'inference_only'
+              ? 'model_inference'
+              : referencedSources.some((source) => source.sourceType === 'retailer_or_media')
+                ? 'retailer'
+                : 'general_web';
+      const derivation = namedValue(
+        ability,
+        ['generation'],
+        sourceType === 'model_inference' ? 'model_inference' : 'source_statement',
+      );
+      if (
+        !TOY_ABILITY_DOMAINS.has(dimension) ||
+        !TOY_ABILITY_EVIDENCE_LEVELS.has(evidenceLevel) ||
+        ![
+          'professional_standard',
+          'manufacturer',
+          'retailer',
+          'general_web',
+          'model_inference',
+        ].includes(sourceType) ||
+        !['source_statement', 'model_inference'].includes(derivation)
+      ) {
+        return undefined;
+      }
+      const sourceUrls =
+        Array.isArray(ability.sourceIds) && ability.sourceIds.length > 0
+          ? sourceUrlsForIds(candidate, ability.sourceIds)
+          : (Array.isArray(ability.sourceUrls) ? ability.sourceUrls : [ability.sourceUrl])
+              .map(safeExternalUrl)
+              .filter((url) => url?.startsWith('https://') === true);
+      if (derivation === 'source_statement' && sourceUrls.length === 0) return undefined;
+      const mechanism = namedValue(
+        ability,
+        ['summary', 'mechanism', 'playMechanism'],
+        '供应商未提供玩法说明',
+      );
+      const applicableActivity = namedValue(ability, ['applicableActivity']);
+      const summary = applicableActivity
+        ? `${mechanism}；适用活动：${applicableActivity}`
+        : mechanism;
+      if (utf8ByteLength(summary) > 1_000) return undefined;
+      return {
+        dimension,
+        summary,
+        sourceType,
+        evidenceLevel,
+        derivation,
+        sourceUrls,
+        notes: null,
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 9);
+}
+
+async function importCandidateToyAbilities(toyId, abilities, requestContext) {
+  let imported = 0;
+  for (const abilityLink of abilities) {
+    if (
+      !resourceMutationIsCurrent(
+        'toy',
+        requestContext.generation,
+        requestContext.sessionGeneration,
+        requestContext.csrfToken,
+      )
+    ) {
+      return Object.freeze({ imported, stale: true });
+    }
+    const attemptScope = `toy:${toyId}:candidate-ability:${abilityLink.dimension}`;
+    const idempotencyKey = resourceCreateIdempotencyKey(attemptScope, abilityLink);
+    try {
+      await requestJson(`/pilot/v1/toys/${encodeURIComponent(toyId)}/abilities`, {
+        method: 'POST',
+        headers: postHeaders(requestContext.csrfToken, idempotencyKey),
+        body: JSON.stringify({ idempotencyKey, abilityLink }),
+      });
+      if (
+        !resourceMutationIsCurrent(
+          'toy',
+          requestContext.generation,
+          requestContext.sessionGeneration,
+          requestContext.csrfToken,
+        )
+      ) {
+        return Object.freeze({ imported, stale: true });
+      }
+      clearResourceCreateAttempt(attemptScope);
+      imported += 1;
+    } catch (error) {
+      if (
+        !resourceMutationIsCurrent(
+          'toy',
+          requestContext.generation,
+          requestContext.sessionGeneration,
+          requestContext.csrfToken,
+        )
+      ) {
+        return Object.freeze({ imported, stale: true });
+      }
+      if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(attemptScope);
+      if (normalizeError(error).status === 401) {
+        clearSession(true);
+        return Object.freeze({ imported, stale: true });
+      }
+      // The toy remains usable; the UI reports the partial import and lets the parent add it manually.
+    }
+  }
+  return Object.freeze({ imported, stale: false });
+}
+
+async function handleToySave(event) {
+  event.preventDefault();
+  if (!clientState.authenticated || clientState.toyBusy) return;
+  if (clientState.toyEditing?.status === 'archived') {
+    showToast('归档玩具只读；请先恢复使用后再修改。', true);
+    return;
+  }
+  if (clientState.toySelectedCandidate !== undefined && !elements.toyCandidateConfirmed.checked) {
+    showToast('请先逐项核对联网候选字段、能力和来源，并勾选确认。', true);
+    elements.toyCandidateConfirmed.focus();
+    return;
+  }
+  const toy = toyFormValue();
+  if (toy === undefined) {
+    showToast('请检查名称、条码、字段长度、标签、日期、月龄范围及 HTTPS 图片链接。', true);
+    return;
+  }
+  const editing = clientState.toyEditing;
+  const abilities = editing === null ? candidateToyAbilities() : [];
+  const selectedCandidate = clientState.toySelectedCandidate;
+  const createAttemptScope = editing === null ? 'toy:create' : undefined;
+  const idempotencyKey =
+    editing === null ? resourceCreateIdempotencyKey(createAttemptScope, toy) : undefined;
+  const sessionGeneration = clientState.sessionGeneration;
+  const csrfToken = clientState.csrfToken;
+  let generation = ++clientState.toyRequestGeneration;
+  clientState.toyBusy = true;
+  setText(elements.toySaveButton, editing === null ? '正在创建…' : '正在保存…');
+  setText(elements.toyFormStatus, '正在加密保存玩具档案…');
+  updateResourceLibraryAvailability();
+  try {
+    const payload = await requestJson(
+      editing === null ? '/pilot/v1/toys' : `/pilot/v1/toys/${encodeURIComponent(editing.toyId)}`,
+      {
+        method: editing === null ? 'POST' : 'PATCH',
+        headers: postHeaders(csrfToken, editing === null ? idempotencyKey : undefined),
+        body: JSON.stringify(
+          editing === null ? { idempotencyKey, toy } : { expectedVersion: editing.version, toy },
+        ),
+      },
+    );
+    if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
+    if (!isRecord(payload.toy)) {
+      throw new AlphaRequestError(500, 'invalid_response', '玩具保存响应无效。');
+    }
+    const savedId = resourceIdentifier(payload.toy, 'toyId');
+    if (savedId === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '玩具保存响应缺少档案标识。');
+    }
+    clearResourceCreateAttempt(createAttemptScope);
+    let imported = 0;
+    if (editing === null && selectedCandidate !== undefined && abilities.length > 0) {
+      const importResult = await importCandidateToyAbilities(savedId, abilities, {
+        csrfToken,
+        generation,
+        sessionGeneration,
+      });
+      if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
+      imported = importResult.imported;
+    }
+    clientState.toyBusy = false;
+    resetToyEditor(true);
+    generation = clientState.toyRequestGeneration + 1;
+    await loadResourceCollection('toy');
+    if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
+    generation = clientState.toyRequestGeneration + 1;
+    await loadToyDetail(savedId);
+    if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
+    showToast(
+      abilities.length === 0
+        ? editing === null
+          ? '玩具档案已保存。'
+          : '玩具档案修改已保存。'
+        : `玩具档案已保存；已导入 ${imported}/${abilities.length} 项能力关联${imported < abilities.length ? '，其余可手工补充' : ''}。`,
+      imported < abilities.length,
+    );
+  } catch (error) {
+    if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
+    if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    setText(elements.toyFormStatus, `${normalized.publicMessage} 当前表单和候选仍保留。`);
+    showToast(normalized.publicMessage, true);
+  } finally {
+    if (resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) {
+      clientState.toyBusy = false;
+      setText(elements.toySaveButton, clientState.toyEditing === null ? '保存玩具' : '保存修改');
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+async function handleBookSave(event) {
+  event.preventDefault();
+  if (!clientState.authenticated || clientState.bookBusy) return;
+  if (clientState.bookEditing?.status === 'archived') {
+    showToast('归档图书只读；请先恢复馆藏后再修改。', true);
+    return;
+  }
+  if (clientState.bookSelectedCandidate !== undefined && !elements.bookCandidateConfirmed.checked) {
+    showToast('请先核对具体版本、书目字段和来源，并勾选确认。', true);
+    elements.bookCandidateConfirmed.focus();
+    return;
+  }
+  const book = bookFormValue();
+  if (book === undefined) {
+    showToast('请检查书目字段长度、ISBN、日期、页数、标签、月龄范围及 HTTPS 封面链接。', true);
+    return;
+  }
+  const editing = clientState.bookEditing;
+  const createAttemptScope = editing === null ? 'book:create' : undefined;
+  const idempotencyKey =
+    editing === null ? resourceCreateIdempotencyKey(createAttemptScope, book) : undefined;
+  const sessionGeneration = clientState.sessionGeneration;
+  const csrfToken = clientState.csrfToken;
+  let generation = ++clientState.bookRequestGeneration;
+  clientState.bookBusy = true;
+  setText(elements.bookSaveButton, editing === null ? '正在创建…' : '正在保存…');
+  setText(elements.bookFormStatus, '正在加密保存具体图书版本…');
+  updateResourceLibraryAvailability();
+  try {
+    const payload = await requestJson(
+      editing === null
+        ? '/pilot/v1/books'
+        : `/pilot/v1/books/${encodeURIComponent(editing.bookId)}`,
+      {
+        method: editing === null ? 'POST' : 'PATCH',
+        headers: postHeaders(csrfToken, editing === null ? idempotencyKey : undefined),
+        body: JSON.stringify(
+          editing === null ? { idempotencyKey, book } : { expectedVersion: editing.version, book },
+        ),
+      },
+    );
+    if (!resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) return;
+    if (!isRecord(payload.book)) {
+      throw new AlphaRequestError(500, 'invalid_response', '图书保存响应无效。');
+    }
+    const savedId = resourceIdentifier(payload.book, 'bookId');
+    if (savedId === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '图书保存响应缺少档案标识。');
+    }
+    clearResourceCreateAttempt(createAttemptScope);
+    clientState.bookBusy = false;
+    resetBookEditor(true);
+    generation = clientState.bookRequestGeneration + 1;
+    await loadResourceCollection('book');
+    if (!resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) return;
+    generation = clientState.bookRequestGeneration + 1;
+    await loadBookDetail(savedId);
+    if (!resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) return;
+    showToast(editing === null ? '具体图书版本已保存。' : '图书档案修改已保存。');
+  } catch (error) {
+    if (!resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) return;
+    if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    setText(elements.bookFormStatus, `${normalized.publicMessage} 当前表单和候选仍保留。`);
+    showToast(normalized.publicMessage, true);
+  } finally {
+    if (resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) {
+      clientState.bookBusy = false;
+      setText(elements.bookSaveButton, clientState.bookEditing === null ? '保存图书' : '保存修改');
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+async function mutateResourceLifecycle(kind, action) {
+  const isToy = kind === 'toy';
+  const editing = isToy ? clientState.toyEditing : clientState.bookEditing;
+  const busyKey = isToy ? 'toyBusy' : 'bookBusy';
+  const generationKey = isToy ? 'toyRequestGeneration' : 'bookRequestGeneration';
+  const idKey = isToy ? 'toyId' : 'bookId';
+  if (!clientState.authenticated || clientState[busyKey] || editing === null) return;
+  if (
+    !['archive', 'restore', 'delete'].includes(action) ||
+    (editing.status === 'archived' && action !== 'restore') ||
+    (editing.status === 'active' && action === 'restore')
+  ) {
+    showToast('归档档案只允许恢复；恢复后才能修改或删除。', true);
+    return;
+  }
+  const id = editing[idKey];
+  const label = isToy ? editing.name : `《${editing.title}》`;
+  if (
+    action === 'delete' &&
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm(
+      `确定永久删除${label}吗？\n\n该档案、能力/目标和全部成长事件会级联删除，页面无法恢复；此操作不代表 WAL、快照、备份或导出已清除。`,
+    )
+  ) {
+    return;
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const csrfToken = clientState.csrfToken;
+  let generation = ++clientState[generationKey];
+  clientState[busyKey] = true;
+  updateResourceLibraryAvailability();
+  try {
+    const base = `/pilot/v1/${isToy ? 'toys' : 'books'}/${encodeURIComponent(id)}`;
+    await requestJson(action === 'delete' ? base : `${base}/${action}`, {
+      method: action === 'delete' ? 'DELETE' : 'POST',
+      headers: postHeaders(csrfToken, undefined),
+      body: JSON.stringify({
+        expectedVersion: editing.version,
+        ...(action === 'delete' ? { confirmCascade: true } : {}),
+      }),
+    });
+    if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
+    clientState[busyKey] = false;
+    if (
+      ['archive', 'delete'].includes(action) &&
+      clientState.childResourceTarget?.kind === kind &&
+      clientState.childResourceTarget.resourceId === id
+    ) {
+      clearChildResourceTarget();
+    }
+    if (isToy) {
+      clientState.toyDetail = null;
+      resetToyEditor(true);
+      renderToyDetail();
+    } else {
+      clientState.bookDetail = null;
+      resetBookEditor(true);
+      renderBookDetail();
+    }
+    selectResourceLibraryView(kind, 'library');
+    generation = clientState[generationKey] + 1;
+    await loadResourceCollection(kind);
+    if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
+    showToast(
+      action === 'delete'
+        ? `${label}及其关联记录已永久删除。`
+        : action === 'archive'
+          ? `${label}已归档，历史记录仍保留。`
+          : `${label}已恢复。`,
+    );
+  } catch (error) {
+    if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    showToast(normalized.publicMessage, true);
+  } finally {
+    if (resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) {
+      clientState[busyKey] = false;
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+async function runNestedMutation(kind, request, successMessage, resetForm) {
+  const isToy = kind === 'toy';
+  const detail = isToy ? clientState.toyDetail : clientState.bookDetail;
+  const busyKey = isToy ? 'toyBusy' : 'bookBusy';
+  const generationKey = isToy ? 'toyRequestGeneration' : 'bookRequestGeneration';
+  const parent = detail?.[isToy ? 'toy' : 'book'];
+  if (
+    !clientState.authenticated ||
+    clientState[busyKey] ||
+    detail === null ||
+    parent?.status !== 'active'
+  ) {
+    return;
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const csrfToken = clientState.csrfToken;
+  let generation = ++clientState[generationKey];
+  clientState[busyKey] = true;
+  updateResourceLibraryAvailability();
+  try {
+    await requestJson(request.path, {
+      ...request.options,
+      headers: { ...request.options.headers, 'x-csrf-token': csrfToken },
+    });
+    if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
+    clearResourceCreateAttempt(request.createAttemptScope);
+    clientState[busyKey] = false;
+    resetForm();
+    generation = clientState[generationKey] + 1;
+    if (isToy) {
+      await loadToyDetail(detail.toy.toyId);
+    } else {
+      await loadBookDetail(detail.book.bookId);
+    }
+    if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
+    showToast(successMessage);
+  } catch (error) {
+    if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
+    if (!shouldRetainResourceCreateAttempt(error)) {
+      clearResourceCreateAttempt(request.createAttemptScope);
+    }
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) clearSession(true);
+    showToast(normalized.publicMessage, true);
+  } finally {
+    if (resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) {
+      clientState[busyKey] = false;
+      updateResourceLibraryAvailability();
+    }
+  }
+}
+
+function handleToyAbilitySave(event) {
+  event.preventDefault();
+  const detail = clientState.toyDetail;
+  if (detail === null) return;
+  const dimension = elements.toyAbilityDomain.value;
+  const summary = elements.toyAbilityMechanism.value.trim();
+  const sourceType = elements.toyAbilitySourceType.value;
+  const sourceUrl = optionalHttpsUrl(elements.toyAbilitySourceUrl.value);
+  const editing = clientState.toyAbilityEditing;
+  if (
+    !TOY_ABILITY_DOMAINS.has(dimension) ||
+    utf8ByteLength(summary) < 1 ||
+    utf8ByteLength(summary) > 1_000 ||
+    sourceUrl === undefined ||
+    (sourceType !== 'model_inference' && sourceUrl === null)
+  ) {
+    showToast('请填写玩法机制；除模型推断外，能力关联必须提供 HTTPS 来源 URL。', true);
+    return;
+  }
+  const existingSourceUrls = Array.isArray(editing?.sourceUrls)
+    ? editing.sourceUrls
+        .map(safeExternalUrl)
+        .filter((value) => value?.startsWith('https://') === true)
+    : [];
+  const sourceUrls =
+    sourceUrl === null
+      ? []
+      : sourceUrl === existingSourceUrls[0]
+        ? existingSourceUrls.slice(0, 8)
+        : [sourceUrl];
+  const abilityLink = {
+    dimension,
+    summary,
+    sourceType,
+    evidenceLevel:
+      sourceType === 'professional_standard'
+        ? 'professional'
+        : sourceType === 'manufacturer'
+          ? 'manufacturer'
+          : sourceType === 'model_inference'
+            ? 'inference_only'
+            : 'general_web',
+    derivation: sourceType === 'model_inference' ? 'model_inference' : 'source_statement',
+    sourceUrls,
+    notes: typeof editing?.notes === 'string' ? editing.notes : null,
+  };
+  const createAttemptScope =
+    editing === null ? `toy:${detail.toy.toyId}:ability:create` : undefined;
+  const idempotencyKey =
+    editing === null ? resourceCreateIdempotencyKey(createAttemptScope, abilityLink) : undefined;
+  void runNestedMutation(
+    'toy',
+    {
+      createAttemptScope,
+      path:
+        editing === null
+          ? `/pilot/v1/toys/${encodeURIComponent(detail.toy.toyId)}/abilities`
+          : `/pilot/v1/toys/${encodeURIComponent(detail.toy.toyId)}/abilities/${encodeURIComponent(editing.abilityLinkId)}`,
+      options: {
+        method: editing === null ? 'POST' : 'PATCH',
+        headers: postHeaders(clientState.csrfToken, editing === null ? idempotencyKey : undefined),
+        body: JSON.stringify(
+          editing === null
+            ? { idempotencyKey, abilityLink }
+            : { expectedVersion: editing.version, abilityLink },
+        ),
+      },
+    },
+    editing === null ? '能力关联已添加。' : '能力关联已更新。',
+    resetToySubrecordForms,
+  );
+}
+
+function handleToyChallengeSave(event) {
+  event.preventDefault();
+  const detail = clientState.toyDetail;
+  if (detail === null) return;
+  const title = elements.toyChallengeName.value.trim();
+  const successCriteria = optionalTrimmedValue(elements.toyChallengeCriteria.value);
+  if (
+    utf8ByteLength(title) < 1 ||
+    utf8ByteLength(title) > 160 ||
+    !validOptionalResourceText(successCriteria, 1_000)
+  ) {
+    showToast('请填写挑战名称（最多 160 字节）；成功标准最多 1000 字节。', true);
+    return;
+  }
+  const editing = clientState.toyChallengeEditing;
+  const challenge = {
+    title,
+    successCriteria,
+    sortOrder: editing?.sortOrder ?? detail.challenges.length + 1,
+  };
+  const createAttemptScope =
+    editing === null ? `toy:${detail.toy.toyId}:challenge:create` : undefined;
+  const idempotencyKey =
+    editing === null ? resourceCreateIdempotencyKey(createAttemptScope, challenge) : undefined;
+  void runNestedMutation(
+    'toy',
+    {
+      createAttemptScope,
+      path:
+        editing === null
+          ? `/pilot/v1/toys/${encodeURIComponent(detail.toy.toyId)}/challenges`
+          : `/pilot/v1/toys/${encodeURIComponent(detail.toy.toyId)}/challenges/${encodeURIComponent(editing.challengeId)}`,
+      options: {
+        method: editing === null ? 'POST' : 'PATCH',
+        headers: postHeaders(clientState.csrfToken, editing === null ? idempotencyKey : undefined),
+        body: JSON.stringify(
+          editing === null
+            ? { idempotencyKey, challenge }
+            : { expectedVersion: editing.version, challenge },
+        ),
+      },
+    },
+    editing === null ? '玩具挑战已添加。' : '玩具挑战已更新。',
+    resetToySubrecordForms,
+  );
+}
+
+function handleToyEventSave(event) {
+  event.preventDefault();
+  const detail = clientState.toyDetail;
+  const occurredOn = elements.toyEventDate.value;
+  const observationStage = elements.toyEventStage.value;
+  const playMode = elements.toyEventMode.value;
+  const notes = optionalTrimmedValue(elements.toyEventNotes.value);
+  if (
+    detail === null ||
+    !validAsqAssessmentDate(occurredOn) ||
+    !TOY_EVENT_STAGES.has(observationStage) ||
+    !TOY_PLAY_MODES.has(playMode) ||
+    !validOptionalResourceText(notes, 2_000)
+  ) {
+    showToast('请选择有效且不晚于今天的发生日期和观察阶段；备注最多 2000 字节。', true);
+    return;
+  }
+  const editing = clientState.toyEventEditing;
+  const playEvent = {
+    occurredOn,
+    challengeId: optionalTrimmedValue(elements.toyEventChallenge.value),
+    playMode,
+    observationStage,
+    notes,
+  };
+  const createAttemptScope =
+    editing === null ? `toy:${detail.toy.toyId}:play-event:create` : undefined;
+  const idempotencyKey =
+    editing === null ? resourceCreateIdempotencyKey(createAttemptScope, playEvent) : undefined;
+  void runNestedMutation(
+    'toy',
+    {
+      createAttemptScope,
+      path:
+        editing === null
+          ? `/pilot/v1/toys/${encodeURIComponent(detail.toy.toyId)}/play-events`
+          : `/pilot/v1/toys/${encodeURIComponent(detail.toy.toyId)}/play-events/${encodeURIComponent(editing.eventId)}`,
+      options: {
+        method: editing === null ? 'POST' : 'PATCH',
+        headers: postHeaders(clientState.csrfToken, editing === null ? idempotencyKey : undefined),
+        body: JSON.stringify(
+          editing === null
+            ? { idempotencyKey, event: playEvent }
+            : { expectedVersion: editing.version, event: playEvent },
+        ),
+      },
+    },
+    editing === null ? '玩耍事件已记录。' : '玩耍事件已更新。',
+    resetToySubrecordForms,
+  );
+}
+
+function handleBookGoalSave(event) {
+  event.preventDefault();
+  const detail = clientState.bookDetail;
+  const type = elements.bookGoalType.value;
+  const title = elements.bookGoalName.value.trim();
+  const successCriteria = optionalTrimmedValue(elements.bookGoalCriteria.value);
+  if (
+    detail === null ||
+    !BOOK_GOAL_TYPES.has(type) ||
+    utf8ByteLength(title) < 1 ||
+    utf8ByteLength(title) > 160 ||
+    !validOptionalResourceText(successCriteria, 1_000)
+  ) {
+    showToast('请选择目标类型并填写名称（最多 160 字节）；成功标准最多 1000 字节。', true);
+    return;
+  }
+  const editing = clientState.bookGoalEditing;
+  const goal = {
+    type,
+    title,
+    successCriteria,
+    sortOrder: editing?.sortOrder ?? detail.goals.length + 1,
+  };
+  const createAttemptScope =
+    editing === null ? `book:${detail.book.bookId}:goal:create` : undefined;
+  const idempotencyKey =
+    editing === null ? resourceCreateIdempotencyKey(createAttemptScope, goal) : undefined;
+  void runNestedMutation(
+    'book',
+    {
+      createAttemptScope,
+      path:
+        editing === null
+          ? `/pilot/v1/books/${encodeURIComponent(detail.book.bookId)}/goals`
+          : `/pilot/v1/books/${encodeURIComponent(detail.book.bookId)}/goals/${encodeURIComponent(editing.goalId)}`,
+      options: {
+        method: editing === null ? 'POST' : 'PATCH',
+        headers: postHeaders(clientState.csrfToken, editing === null ? idempotencyKey : undefined),
+        body: JSON.stringify(
+          editing === null ? { idempotencyKey, goal } : { expectedVersion: editing.version, goal },
+        ),
+      },
+    },
+    editing === null ? '图书目标已添加。' : '图书目标已更新。',
+    resetBookSubrecordForms,
+  );
+}
+
+function handleBookEventSave(event) {
+  event.preventDefault();
+  const detail = clientState.bookDetail;
+  const occurredOn = elements.bookEventDate.value;
+  const readingMode = elements.bookEventMode.value;
+  const observationStage = elements.bookEventStage.value;
+  const notes = optionalTrimmedValue(elements.bookEventNotes.value);
+  if (
+    detail === null ||
+    !validAsqAssessmentDate(occurredOn) ||
+    !BOOK_READING_MODES.has(readingMode) ||
+    !TOY_EVENT_STAGES.has(observationStage) ||
+    !validOptionalResourceText(notes, 2_000)
+  ) {
+    showToast('请选择有效且不晚于今天的阅读日期、方式和观察阶段；备注最多 2000 字节。', true);
+    return;
+  }
+  const editing = clientState.bookEventEditing;
+  const readingEvent = {
+    occurredOn,
+    goalId: optionalTrimmedValue(elements.bookEventGoal.value),
+    readingMode,
+    observationStage,
+    comprehensionSignals: bookSignalControls()
+      .filter((input) => input.checked && BOOK_COMPREHENSION_SIGNALS.has(input.value))
+      .map((input) => input.value),
+    notes,
+  };
+  const createAttemptScope =
+    editing === null ? `book:${detail.book.bookId}:reading-event:create` : undefined;
+  const idempotencyKey =
+    editing === null ? resourceCreateIdempotencyKey(createAttemptScope, readingEvent) : undefined;
+  void runNestedMutation(
+    'book',
+    {
+      createAttemptScope,
+      path:
+        editing === null
+          ? `/pilot/v1/books/${encodeURIComponent(detail.book.bookId)}/reading-events`
+          : `/pilot/v1/books/${encodeURIComponent(detail.book.bookId)}/reading-events/${encodeURIComponent(editing.eventId)}`,
+      options: {
+        method: editing === null ? 'POST' : 'PATCH',
+        headers: postHeaders(clientState.csrfToken, editing === null ? idempotencyKey : undefined),
+        body: JSON.stringify(
+          editing === null
+            ? { idempotencyKey, event: readingEvent }
+            : { expectedVersion: editing.version, event: readingEvent },
+        ),
+      },
+    },
+    editing === null ? '阅读事件已记录。' : '阅读事件已更新。',
+    resetBookSubrecordForms,
+  );
+}
+
+function deleteToyNested(segment, record, idKey) {
+  const detail = clientState.toyDetail;
+  if (detail === null || !RESOURCE_ID_PATTERN.test(record[idKey] ?? '')) return;
+  if (
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm('确定删除这条记录吗？\n\n删除后无法在页面恢复。')
+  ) {
+    return;
+  }
+  return runNestedMutation(
+    'toy',
+    {
+      path: `/pilot/v1/toys/${encodeURIComponent(detail.toy.toyId)}/${segment}/${encodeURIComponent(record[idKey])}`,
+      options: {
+        method: 'DELETE',
+        headers: postHeaders(clientState.csrfToken, undefined),
+        body: JSON.stringify({ expectedVersion: record.version }),
+      },
+    },
+    '记录已删除。',
+    resetToySubrecordForms,
+  );
+}
+
+function deleteBookNested(segment, record, idKey) {
+  const detail = clientState.bookDetail;
+  if (detail === null || !RESOURCE_ID_PATTERN.test(record[idKey] ?? '')) return;
+  if (
+    typeof globalThis.confirm === 'function' &&
+    !globalThis.confirm('确定删除这条记录吗？\n\n删除后无法在页面恢复。')
+  ) {
+    return;
+  }
+  return runNestedMutation(
+    'book',
+    {
+      path: `/pilot/v1/books/${encodeURIComponent(detail.book.bookId)}/${segment}/${encodeURIComponent(record[idKey])}`,
+      options: {
+        method: 'DELETE',
+        headers: postHeaders(clientState.csrfToken, undefined),
+        body: JSON.stringify({ expectedVersion: record.version }),
+      },
+    },
+    '记录已删除。',
+    resetBookSubrecordForms,
+  );
+}
+
+function retireToyChallenge(challenge) {
+  const detail = clientState.toyDetail;
+  if (detail === null) return;
+  return runNestedMutation(
+    'toy',
+    {
+      path: `/pilot/v1/toys/${encodeURIComponent(detail.toy.toyId)}/challenges/${encodeURIComponent(challenge.challengeId)}/retire`,
+      options: {
+        method: 'POST',
+        headers: postHeaders(clientState.csrfToken, undefined),
+        body: JSON.stringify({ expectedVersion: challenge.version }),
+      },
+    },
+    '挑战已停用，历史引用仍保留。',
+    resetToySubrecordForms,
+  );
+}
+
+function retireBookGoal(goal) {
+  const detail = clientState.bookDetail;
+  if (detail === null) return;
+  return runNestedMutation(
+    'book',
+    {
+      path: `/pilot/v1/books/${encodeURIComponent(detail.book.bookId)}/goals/${encodeURIComponent(goal.goalId)}/retire`,
+      options: {
+        method: 'POST',
+        headers: postHeaders(clientState.csrfToken, undefined),
+        body: JSON.stringify({ expectedVersion: goal.version }),
+      },
+    },
+    '目标已停用，历史引用仍保留。',
+    resetBookSubrecordForms,
+  );
+}
+
 function formatTime(value) {
   const date = value instanceof Date ? value : new Date(value);
   if (!Number.isFinite(date.getTime())) return '';
@@ -10082,11 +20783,172 @@ elements.proofForm.addEventListener('submit', handleLogin);
 elements.quickLoginHusband.addEventListener('click', () => void handleQuickLogin('husband'));
 elements.quickLoginWife.addEventListener('click', () => void handleQuickLogin('wife'));
 elements.childProfileTabBasic.addEventListener('click', () => selectChildProfileTab('basic'));
+elements.childProfileTabJournal.addEventListener('click', () => selectChildProfileTab('journal'));
 elements.childProfileTabAsq.addEventListener('click', () => selectChildProfileTab('asq'));
 elements.childProfileTabHealth.addEventListener('click', () => selectChildProfileTab('health'));
 elements.childProfileTabBasic.addEventListener('keydown', handleChildProfileTabKeydown);
+elements.childProfileTabJournal.addEventListener('keydown', handleChildProfileTabKeydown);
 elements.childProfileTabAsq.addEventListener('keydown', handleChildProfileTabKeydown);
 elements.childProfileTabHealth.addEventListener('keydown', handleChildProfileTabKeydown);
+elements.childProfileBasicQueryTab.addEventListener('click', () =>
+  selectChildProfileWorkspaceView('basic', 'query'),
+);
+elements.childProfileBasicEditTab.addEventListener('click', () => beginChildProfileIdentityEdit());
+elements.childProfileJournalQueryTab.addEventListener('click', () =>
+  selectChildProfileWorkspaceView('journal', 'query'),
+);
+elements.childProfileJournalCreateTab.addEventListener('click', () => startNewChildProfileStage());
+elements.childGrowthJournalFilterForm.addEventListener(
+  'submit',
+  handleChildGrowthJournalFilterSubmit,
+);
+elements.childGrowthJournalFilterReset.addEventListener('click', resetChildGrowthJournalFilter);
+elements.childGrowthJournalReload.addEventListener(
+  'click',
+  () => void loadChildGrowthJournals({ announce: true }),
+);
+elements.childGrowthJournalLoadMore.addEventListener(
+  'click',
+  () => void loadChildGrowthJournals({ append: true, announce: true }),
+);
+elements.childGrowthJournalDetailClose.addEventListener('click', closeChildGrowthJournalDetail);
+elements.childGrowthJournalEdit.addEventListener('click', () => {
+  const record = clientState.childGrowthJournalDetail;
+  if (record !== null) beginChildGrowthJournalEdit(record);
+});
+elements.childGrowthJournalLifecycle.addEventListener('click', () => {
+  const action =
+    clientState.childGrowthJournalDetail?.status === 'archived' ? 'restore' : 'archive';
+  void mutateChildGrowthJournalLifecycle(action);
+});
+elements.childGrowthJournalDelete.addEventListener(
+  'click',
+  () => void mutateChildGrowthJournalLifecycle('delete'),
+);
+elements.childProfileBasicQueryTab.addEventListener('keydown', (event) =>
+  handleChildProfileWorkspaceKeydown(event, 'basic'),
+);
+elements.childProfileBasicEditTab.addEventListener('keydown', (event) =>
+  handleChildProfileWorkspaceKeydown(event, 'basic'),
+);
+elements.childProfileJournalQueryTab.addEventListener('keydown', (event) =>
+  handleChildProfileWorkspaceKeydown(event, 'journal'),
+);
+elements.childProfileJournalCreateTab.addEventListener('keydown', (event) =>
+  handleChildProfileWorkspaceKeydown(event, 'journal'),
+);
+elements.resourceLibraryTabToys.addEventListener('click', () => selectResourceLibraryTab('toys'));
+elements.resourceLibraryTabBooks.addEventListener('click', () => selectResourceLibraryTab('books'));
+elements.resourceLibraryTabToys.addEventListener('keydown', handleResourceLibraryTabKeydown);
+elements.resourceLibraryTabBooks.addEventListener('keydown', handleResourceLibraryTabKeydown);
+elements.toyLibraryViewTab.addEventListener('click', () =>
+  selectResourceLibraryView('toy', 'library'),
+);
+elements.toyImportViewTab.addEventListener('click', () =>
+  selectResourceLibraryView('toy', 'import'),
+);
+elements.bookLibraryViewTab.addEventListener('click', () =>
+  selectResourceLibraryView('book', 'library'),
+);
+elements.bookImportViewTab.addEventListener('click', () =>
+  selectResourceLibraryView('book', 'import'),
+);
+elements.toyLibraryViewTab.addEventListener('keydown', (event) =>
+  handleResourceLibraryViewKeydown(event, 'toy'),
+);
+elements.toyImportViewTab.addEventListener('keydown', (event) =>
+  handleResourceLibraryViewKeydown(event, 'toy'),
+);
+elements.bookLibraryViewTab.addEventListener('keydown', (event) =>
+  handleResourceLibraryViewKeydown(event, 'book'),
+);
+elements.bookImportViewTab.addEventListener('keydown', (event) =>
+  handleResourceLibraryViewKeydown(event, 'book'),
+);
+elements.resourceLibraryReloadButton.addEventListener(
+  'click',
+  () => void loadResourceLibrary(true),
+);
+elements.toyPhotoInput.addEventListener('change', () => updateResourcePhotoFiles('toy'));
+elements.bookPhotoInput.addEventListener('change', () => updateResourcePhotoFiles('book'));
+elements.toyPhotoDisclosure.addEventListener('change', updateResourceLibraryAvailability);
+elements.bookPhotoDisclosure.addEventListener('change', updateResourceLibraryAvailability);
+elements.toyPhotoAnalyze.addEventListener('click', () => void handleResourcePhotoAnalyze('toy'));
+elements.bookPhotoAnalyze.addEventListener('click', () => void handleResourcePhotoAnalyze('book'));
+elements.toyPhotoCancel.addEventListener('click', () => cancelOrClearResourcePhotoIntake('toy'));
+elements.bookPhotoCancel.addEventListener('click', () => cancelOrClearResourcePhotoIntake('book'));
+elements.toyPhotoApply.addEventListener('click', () => applyResourcePhotoCandidate('toy'));
+elements.bookPhotoApply.addEventListener('click', () => applyResourcePhotoCandidate('book'));
+elements.toyPhotoLookup.addEventListener('click', () => applyResourcePhotoLookup('toy'));
+elements.bookPhotoLookup.addEventListener('click', () => applyResourcePhotoLookup('book'));
+elements.toyListSearch.addEventListener('input', renderToyList);
+elements.bookListSearch.addEventListener('input', renderBookList);
+elements.toyListStatus.addEventListener('change', () => void loadResourceCollection('toy'));
+elements.bookListStatus.addEventListener('change', () => void loadResourceCollection('book'));
+elements.toyLookupForm.addEventListener(
+  'submit',
+  (event) => void handleCatalogLookup(event, 'toy'),
+);
+elements.bookLookupForm.addEventListener(
+  'submit',
+  (event) => void handleCatalogLookup(event, 'book'),
+);
+elements.toyLookupCancelButton.addEventListener('click', () =>
+  clearLookupCandidates('toy', '联网候选已清除；当前手工表单未改变。'),
+);
+elements.bookLookupCancelButton.addEventListener('click', () =>
+  clearLookupCandidates('book', '联网候选已清除；当前手工表单未改变。'),
+);
+elements.bookLookupProviderSelect.addEventListener('change', () => {
+  clientState.bookLookupProviderUserSelected = true;
+  clearLookupCandidates('book', '查询服务已切换；请主动重新查找。');
+  renderCatalogProviderStatus();
+});
+for (const element of candidatePrefillElements('toy')) {
+  element.addEventListener('input', () => {
+    if (clientState.toySelectedCandidate === undefined) return;
+    elements.toyCandidateConfirmed.checked = false;
+    setText(elements.toyFormStatus, '候选字段已被手工调整；请按当前内容重新核对并确认。');
+  });
+}
+for (const element of candidatePrefillElements('book')) {
+  element.addEventListener('input', () => {
+    if (clientState.bookSelectedCandidate === undefined) return;
+    elements.bookCandidateConfirmed.checked = false;
+    setText(elements.bookFormStatus, '候选字段已被手工调整；请按当前内容重新核对并确认。');
+  });
+}
+elements.googleBooksConfigForm.addEventListener(
+  'submit',
+  (event) => void handleGoogleBooksConfig(event),
+);
+elements.toyForm.addEventListener('submit', (event) => void handleToySave(event));
+elements.bookForm.addEventListener('submit', (event) => void handleBookSave(event));
+elements.toyFormResetButton.addEventListener('click', () => resetToyEditor(true));
+elements.bookFormResetButton.addEventListener('click', () => resetBookEditor(true));
+elements.toyArchiveButton.addEventListener('click', () => {
+  const action = clientState.toyEditing?.status === 'archived' ? 'restore' : 'archive';
+  void mutateResourceLifecycle('toy', action);
+});
+elements.bookArchiveButton.addEventListener('click', () => {
+  const action = clientState.bookEditing?.status === 'archived' ? 'restore' : 'archive';
+  void mutateResourceLifecycle('book', action);
+});
+elements.toyDeleteButton.addEventListener(
+  'click',
+  () => void mutateResourceLifecycle('toy', 'delete'),
+);
+elements.bookDeleteButton.addEventListener(
+  'click',
+  () => void mutateResourceLifecycle('book', 'delete'),
+);
+elements.toyAnalyzeButton.addEventListener('click', () => selectChildResourceForAnalysis('toy'));
+elements.bookAnalyzeButton.addEventListener('click', () => selectChildResourceForAnalysis('book'));
+elements.toyAbilityForm.addEventListener('submit', handleToyAbilitySave);
+elements.toyChallengeForm.addEventListener('submit', handleToyChallengeSave);
+elements.toyEventForm.addEventListener('submit', handleToyEventSave);
+elements.bookGoalForm.addEventListener('submit', handleBookGoalSave);
+elements.bookEventForm.addEventListener('submit', handleBookEventSave);
 elements.documentIntakeFile.addEventListener('change', updateDocumentIntakeFile);
 elements.documentIntakeTarget.addEventListener('change', () => {
   clientState.documentIntakeResult = undefined;
@@ -10097,6 +20959,10 @@ elements.documentIntakeAnalyze.addEventListener('click', () => void handleDocume
 elements.documentIntakeOpenTarget.addEventListener('click', openDocumentIntakeTarget);
 elements.documentIntakeExportFeedback.addEventListener('click', exportDocumentIntakeFeedback);
 elements.childProfileForm.addEventListener('submit', handleChildProfileSave);
+elements.childProfileIdentityForm.addEventListener(
+  'submit',
+  (event) => void handleChildProfileIdentitySave(event),
+);
 elements.childProfileConfirmButton.addEventListener(
   'click',
   () => void handleChildProfileConfirm(),
@@ -10104,22 +20970,32 @@ elements.childProfileConfirmButton.addEventListener(
 elements.childProfileDiscardButton.addEventListener('click', handleChildProfileDiscard);
 elements.childProfileDeactivateButton.addEventListener('click', handleChildProfileDeactivate);
 elements.childProfileTestButton.addEventListener('click', testConfirmedChildProfile);
-elements.childProfileNewStageButton.addEventListener('click', startNewChildProfileStage);
-elements.childProfileEditIdentityButton.addEventListener('click', beginChildProfileIdentityEdit);
-elements.childProfileSaveIdentityButton.addEventListener(
-  'click',
-  () => void handleChildProfileIdentitySave(),
+elements.childProfileNewStageButton.addEventListener('click', () => startNewChildProfileStage());
+elements.childProfileCancelStageButton.addEventListener('click', cancelChildProfileStage);
+elements.childProfileEditIdentityButton.addEventListener('click', () =>
+  beginChildProfileIdentityEdit(),
 );
 elements.childProfileCancelIdentityButton.addEventListener('click', cancelChildProfileIdentityEdit);
 elements.childProfileReloadButton.addEventListener('click', () => void loadChildProfile(true));
+elements.adminImportAction.addEventListener('click', (event) => {
+  event.preventDefault();
+  navigateAdminRoute('child/asq');
+  selectRecordWorkspaceView('asq', 'import', true);
+});
+elements.adminPendingRefresh.addEventListener('click', () => void loadReviewInbox(true));
+for (const [tab, kind, view] of [
+  [elements.asqLibraryViewTab, 'asq', 'library'],
+  [elements.asqImportViewTab, 'asq', 'import'],
+  [elements.healthLibraryViewTab, 'health', 'library'],
+  [elements.healthImportViewTab, 'health', 'import'],
+  [elements.knowledgeLibraryViewTab, 'knowledge', 'library'],
+  [elements.knowledgeImportViewTab, 'knowledge', 'import'],
+]) {
+  tab.addEventListener('click', () => selectRecordWorkspaceView(kind, view));
+  tab.addEventListener('keydown', (event) => handleRecordWorkspaceKeydown(event, kind));
+}
 for (const control of [elements.childProfileNickname, elements.childProfileBirthDate]) {
-  control.addEventListener('input', () => {
-    if (currentChildProfileSource() === null) {
-      markChildProfileObservationDirty();
-    } else {
-      markChildProfileIdentityDirty();
-    }
-  });
+  control.addEventListener('input', markChildProfileIdentityDirty);
 }
 for (const control of [
   elements.childProfileObservedAt,
@@ -10145,12 +21021,18 @@ for (const control of [
   control.addEventListener('input', markAsqReviewedFieldChanged);
 }
 elements.asqReviewedAgainstSource.addEventListener('input', clearAsqRetry);
+elements.asqCorrectionParentButton.addEventListener('click', () =>
+  focusCorrectionEditorParent('asq'),
+);
 elements.asqResetButton.addEventListener('click', handleAsqReset);
 elements.asqReloadButton.addEventListener('click', () => void loadAsqReports(true));
 elements.healthExamForm.addEventListener('submit', handleHealthExamSave);
 elements.healthExamSourceFile.addEventListener('change', updateHealthExamSelectedFile);
 elements.healthExamAnalyzeButton.addEventListener('click', () => void handleHealthExamAnalyze());
 elements.healthExamPreviewCloseButton.addEventListener('click', revokeHealthExamPreview);
+elements.healthExamCorrectionParentButton.addEventListener('click', () =>
+  focusCorrectionEditorParent('health'),
+);
 elements.healthExamResetButton.addEventListener('click', handleHealthExamReset);
 elements.healthExamReloadButton.addEventListener('click', () => void loadHealthExamReports(true));
 elements.healthExamReviewedAgainstSource.addEventListener('input', () => {
@@ -10168,6 +21050,9 @@ for (const control of Object.values(healthExamControls)) {
 elements.conversationGateAction.addEventListener('click', handleConversationGateAction);
 elements.messageForm.addEventListener('submit', handleTurn);
 elements.conversationAsqReport.addEventListener('change', handleConversationAsqReportChange);
+elements.conversationResourceTargetClear.addEventListener('click', () =>
+  clearChildResourceTarget('已取消当前分析对象。'),
+);
 elements.messageInput.addEventListener('input', updateCharacterCount);
 elements.messageInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -10188,19 +21073,58 @@ elements.documentParserSaveButton.addEventListener(
   () => void handleDocumentParserSelection(),
 );
 elements.refreshProvidersButton.addEventListener('click', () => void loadProviderSettings(true));
+elements.refreshRuntimeDependenciesButton.addEventListener(
+  'click',
+  () => void loadRuntimeDependencyStatus(true),
+);
 elements.knowledgeForm.addEventListener('submit', (event) => void handleKnowledgeSave(event));
 elements.knowledgeEngine.addEventListener('change', handleKnowledgeEngineChange);
 elements.knowledgeTestButton.addEventListener('click', () => void handleKnowledgeTest());
 elements.knowledgePreviewButton.addEventListener('click', () => void handleKnowledgePreview());
-elements.refreshKnowledgeButton.addEventListener('click', () => void loadKnowledgeSettings(true));
+elements.refreshKnowledgeButton.addEventListener('click', () => {
+  void loadKnowledgeSettings(true);
+  void loadKnowledgeSources(true);
+});
+elements.knowledgeSourceForm.addEventListener(
+  'submit',
+  (event) => void handleKnowledgeSourceCreate(event),
+);
+elements.knowledgeSourceRecognizeButton.addEventListener(
+  'click',
+  () => void handleKnowledgeSourceMetadataPreview(),
+);
+elements.knowledgeSourceFile.addEventListener('change', () => {
+  if (elements.knowledgeSourceApproval.checked) void handleKnowledgeSourceMetadataPreview();
+});
+elements.knowledgeSourceApproval.addEventListener('change', () => {
+  if (
+    elements.knowledgeSourceApproval.checked &&
+    elements.knowledgeSourceFile.files?.[0] !== undefined
+  ) {
+    void handleKnowledgeSourceMetadataPreview();
+  }
+});
+globalThis.addEventListener('beforeunload', handleChildProfileBeforeUnload);
 globalThis.addEventListener('pagehide', clearAsqTransientBrowserState);
 globalThis.addEventListener('pagehide', clearHealthExamTransientBrowserState);
+globalThis.addEventListener('pagehide', clearAllResourcePhotoIntake);
 globalThis.addEventListener('pagehide', clearDocumentIntake);
+globalThis.addEventListener('pagehide', () => {
+  clearLookupCandidates('toy');
+  clearLookupCandidates('book');
+  elements.googleBooksApiKey.value = '';
+});
 
 clientState.storageAvailable = storageIsAvailable();
-elements.childProfileBirthDate.max = currentUtcDateString();
+elements.childProfileBirthDate.max = currentLocalDateString();
 elements.asqAssessmentDate.max = currentLocalDateString();
 elements.healthExamDate.max = currentLocalDateString();
+elements.toyAcquiredOn.max = currentLocalDateString();
+elements.toyEventDate.max = currentLocalDateString();
+elements.bookAcquiredOn.max = currentLocalDateString();
+elements.bookEventDate.max = currentLocalDateString();
+elements.toyEventDate.value = currentLocalDateString();
+elements.bookEventDate.value = currentLocalDateString();
 if (!clientState.storageAvailable) {
   setText(
     elements.sessionNote,
@@ -10213,4 +21137,7 @@ async function initialize() {
   await restoreSession();
 }
 
+selectResourceLibraryView('toy', 'library');
+selectResourceLibraryView('book', 'library');
+initializeAdminRouter();
 void initialize();

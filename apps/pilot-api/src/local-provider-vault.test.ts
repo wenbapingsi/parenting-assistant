@@ -105,6 +105,29 @@ describe('local Alpha provider vault', () => {
     restarted.dispose();
   });
 
+  it('persists an independent redacted Google Books credential across restart', async () => {
+    const { root } = await paths();
+    const first = await openLocalAlphaProviderVault({ root });
+    const apiKeyInput = Buffer.from('fixture-google-books-key-do-not-echo');
+    await first.replace({ ...replacement(), googleBooks: { apiKey: apiKeyInput } });
+    apiKeyInput.fill(0);
+    expect(first.snapshot().googleBooks).toEqual({ apiKeyConfigured: true });
+    expect(JSON.stringify(first.snapshot())).not.toContain('fixture-google-books-key-do-not-echo');
+    first.dispose();
+
+    const restarted = await openLocalAlphaProviderVault({ root });
+    expect(restarted.snapshot().googleBooks).toEqual({ apiKeyConfigured: true });
+    const credential = restarted.loadGoogleBooks();
+    const copied = credential.copyApiKey();
+    try {
+      expect(Buffer.from(copied).toString('utf8')).toBe('fixture-google-books-key-do-not-echo');
+    } finally {
+      copied.fill(0);
+      credential.dispose();
+      restarted.dispose();
+    }
+  });
+
   it('persists the independent AnythingLLM connection without exposing its API key', async () => {
     const { root } = await paths();
     const first = await openLocalAlphaProviderVault({ root });

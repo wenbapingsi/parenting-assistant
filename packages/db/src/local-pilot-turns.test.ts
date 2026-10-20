@@ -16,6 +16,7 @@ import {
   LocalPilotTurnPersistenceError,
   LocalPilotTurnReplayConflictError,
   LocalPilotTurnValidationError,
+  LOCAL_PILOT_PROVIDER_FAILURE_CODES,
   LOCAL_PILOT_TURN_RECENT_LIMIT_MAX,
   LOCAL_PILOT_TURN_REPLY_POLICY_PURPOSE,
   NodeAes256GcmFieldProtector,
@@ -48,11 +49,48 @@ const TURN_ID_3 = '00000000-0000-7000-8000-000000000103';
 const CONVERSATION_ID = '00000000-0000-7000-8000-000000000201';
 const ASQ3_REPORT_ID = '00000000-0000-7000-8000-000000000221';
 const HEALTH_EXAM_ID = '00000000-0000-7000-8000-000000000222';
+const BOOK_ID = '00000000-0000-7000-8000-000000000223';
+const READING_EVENT_ID = '00000000-0000-7000-8000-000000000224';
+const GROWTH_JOURNAL_ID = '00000000-0000-7000-8000-000000000225';
 const PROVIDER_CONFIGURATION_ID = '00000000-0000-8000-8000-000000000301';
 const REQUEST = '宝宝今天午睡了 90 分钟。';
 const REPLY = '已在本地整理；今晚可以继续观察入睡时间。';
 
 describe('PgLocalPilotTurnRepository', () => {
+  it('keeps presentation-limit persistence distinct from provider output validation', () => {
+    expect(LOCAL_PILOT_PROVIDER_FAILURE_CODES).toContain('invalid_output');
+    expect(LOCAL_PILOT_PROVIDER_FAILURE_CODES).toContain('presentation_limit_exceeded');
+    expect(Object.isFrozen(LOCAL_PILOT_PROVIDER_FAILURE_CODES)).toBe(true);
+  });
+
+  it('stores and reveals the presentation-limit provider fallback code', async () => {
+    const harness = repositoryHarness();
+    const stored = await harness.repository.storeResolved({
+      principal: PRINCIPAL,
+      requestId: TURN_ID,
+      request: REQUEST,
+      reply: REPLY,
+      newConversation: {
+        conversationId: CONVERSATION_ID,
+        providerId: 'qwen',
+        providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+        model: 'qwen-plus',
+      },
+      replySource: 'provider_fallback',
+      providerFailureCode: 'presentation_limit_exceeded',
+    });
+
+    expect(stored).toMatchObject({
+      replySource: 'provider_fallback',
+      providerFailureCode: 'presentation_limit_exceeded',
+      replayed: false,
+    });
+    expect(harness.database.rows.values().next().value).toMatchObject({
+      reply_source: 'provider_fallback',
+      provider_failure_code: 'presentation_limit_exceeded',
+    });
+  });
+
   it('locks active household then self member before fingerprinting, encryption, or turn SQL', async () => {
     const events: string[] = [];
     const harness = repositoryHarness(events);
@@ -63,6 +101,7 @@ describe('PgLocalPilotTurnRepository', () => {
       replayed: false,
       request: REQUEST,
       reply: REPLY,
+      growthJournalContext: null,
     });
     expect(stored.turnId).not.toBe(TURN_ID);
     expect(stored.turnId.slice(0, 13)).toBe(TURN_ID.slice(0, 13));
@@ -343,6 +382,7 @@ describe('PgLocalPilotTurnRepository', () => {
     });
 
     expect(first.asq3ReportContext).toEqual(asq3ReportContext);
+    expect(first.growthJournalContext).toBeNull();
     expect(harness.protector.protected[0]?.plaintext).toBe(
       JSON.stringify([2, TURN_ID, REQUEST, ASQ3_REPORT_ID, 4, true]),
     );
@@ -427,6 +467,7 @@ describe('PgLocalPilotTurnRepository', () => {
     });
 
     expect(first.healthExamContext).toEqual(healthExamContext);
+    expect(first.growthJournalContext).toBeNull();
     expect(harness.protector.protected[0]?.plaintext).toBe(
       JSON.stringify([3, TURN_ID, REQUEST, null, [HEALTH_EXAM_ID, 3, true]]),
     );
@@ -473,6 +514,508 @@ describe('PgLocalPilotTurnRepository', () => {
         new LocalPilotTurnValidationError(),
       );
     }
+  });
+
+  it('round-trips child-resource selection origin in the encrypted v6 envelope', async () => {
+    const harness = repositoryHarness();
+    const childResourceContext = Object.freeze({
+      intent: 'book_comprehension' as const,
+      status: 'retrieved' as const,
+      usedForGeneration: true,
+      selectionOrigin: 'explicit_target' as const,
+      target: Object.freeze({ kind: 'book' as const, resourceId: BOOK_ID, version: 2 }),
+      sources: Object.freeze([
+        Object.freeze({
+          kind: 'book' as const,
+          resourceId: BOOK_ID,
+          version: 2,
+          label: '猜猜我有多爱你',
+          events: Object.freeze([
+            Object.freeze({
+              eventId: READING_EVENT_ID,
+              version: 3,
+              occurredOn: '2026-09-18',
+            }),
+          ]),
+        }),
+      ]),
+    });
+    const first = await harness.repository.storeResolved({
+      ...providerStoreResolvedInput(TURN_ID, true),
+      childResourceContext,
+    });
+
+    expect(first.childResourceContext).toEqual(childResourceContext);
+    expect(first.growthJournalContext).toBeNull();
+    expect(harness.protector.protected[0]?.plaintext).toBe(
+      JSON.stringify([
+        6,
+        TURN_ID,
+        REQUEST,
+        null,
+        null,
+        [
+          'book_comprehension',
+          'retrieved',
+          true,
+          ['book', BOOK_ID, 2],
+          [['book', BOOK_ID, 2, '猜猜我有多爱你', [[READING_EVENT_ID, 3, '2026-09-18']]]],
+          'explicit_target',
+        ],
+      ]),
+    );
+    expect(harness.protector.fingerprints).toContainEqual({
+      plaintext: JSON.stringify([
+        6,
+        PRINCIPAL.householdId,
+        PRINCIPAL.memberId,
+        TURN_ID,
+        REQUEST,
+        null,
+        null,
+        [
+          'book_comprehension',
+          'retrieved',
+          true,
+          ['book', BOOK_ID, 2],
+          [['book', BOOK_ID, 2, '猜猜我有多爱你', [[READING_EVENT_ID, 3, '2026-09-18']]]],
+          'explicit_target',
+        ],
+      ]),
+      purpose: 'local-pilot-turn-request-fingerprint:v1',
+    });
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID, true),
+        childResourceContext,
+      }),
+    ).resolves.toEqual({ ...first, replayed: true });
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID, true),
+        childResourceContext: {
+          ...childResourceContext,
+          target: { ...childResourceContext.target, version: 3 },
+          sources: [
+            {
+              ...childResourceContext.sources[0]!,
+              version: 3,
+            },
+          ],
+        },
+      }),
+    ).rejects.toEqual(new LocalPilotTurnReplayConflictError());
+
+    await expect(
+      repositoryHarness().repository.storeResolved({
+        principal: PRINCIPAL,
+        requestId: TURN_ID_2,
+        request: REQUEST,
+        reply: REPLY,
+        newConversation: {
+          conversationId: TURN_ID_2,
+          providerId: 'qwen',
+          providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+          model: 'qwen-plus',
+        },
+        replySource: 'local_policy',
+        childResourceContext: {
+          intent: 'book_reading',
+          status: 'no_match',
+          usedForGeneration: false,
+          target: null,
+          sources: [],
+        },
+      }),
+    ).resolves.toMatchObject({
+      childResourceContext: {
+        intent: 'book_reading',
+        status: 'no_match',
+        usedForGeneration: false,
+        target: null,
+        sources: [],
+      },
+    });
+
+    const inventoryContext = {
+      intent: 'mixed_inventory' as const,
+      status: 'retrieved' as const,
+      usedForGeneration: false,
+      target: null,
+      sources: [
+        {
+          kind: 'book' as const,
+          resourceId: BOOK_ID,
+          version: 2,
+          label: '猜猜我有多爱你',
+          events: [],
+        },
+      ],
+    };
+    const inventoryLocalPolicyInput = {
+      principal: PRINCIPAL,
+      requestId: TURN_ID_2,
+      request: REQUEST,
+      reply: REPLY,
+      newConversation: {
+        conversationId: TURN_ID_2,
+        providerId: 'qwen' as const,
+        providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+        model: 'qwen-plus',
+      },
+      replySource: 'local_policy' as const,
+      childResourceContext: inventoryContext,
+    };
+
+    await expect(
+      repositoryHarness().repository.storeResolved(inventoryLocalPolicyInput),
+    ).resolves.toMatchObject({
+      childResourceContext: {
+        intent: 'mixed_inventory',
+        status: 'retrieved',
+        usedForGeneration: false,
+        target: null,
+        sources: [{ kind: 'book', resourceId: BOOK_ID, events: [] }],
+      },
+    });
+
+    await expect(
+      repositoryHarness().repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID_2, true),
+        childResourceContext: { ...inventoryContext, usedForGeneration: true },
+      }),
+    ).rejects.toEqual(new LocalPilotTurnValidationError());
+
+    await expect(
+      repositoryHarness().repository.storeResolved({
+        ...inventoryLocalPolicyInput,
+        childResourceContext: {
+          ...inventoryContext,
+          sources: [
+            {
+              ...inventoryContext.sources[0]!,
+              events: [{ eventId: READING_EVENT_ID, version: 3, occurredOn: '2026-09-18' }],
+            },
+          ],
+        },
+      }),
+    ).rejects.toEqual(new LocalPilotTurnValidationError());
+
+    for (const invalidContext of [
+      { ...childResourceContext, usedForGeneration: false },
+      { ...childResourceContext, status: 'no_match' },
+      {
+        intent: 'book_reading',
+        status: 'no_match',
+        usedForGeneration: true,
+        target: null,
+        sources: [],
+      },
+      {
+        ...childResourceContext,
+        sources: [
+          {
+            ...childResourceContext.sources[0]!,
+            events: [
+              ...childResourceContext.sources[0]!.events,
+              ...Array.from({ length: 5 }, (_, index) => ({
+                eventId: `00000000-0000-7000-8000-00000000023${index}`,
+                version: 1,
+                occurredOn: '2026-09-18',
+              })),
+            ],
+          },
+        ],
+      },
+      {
+        ...childResourceContext,
+        sources: [
+          {
+            ...childResourceContext.sources[0]!,
+            events: [{ ...childResourceContext.sources[0]!.events[0]!, occurredOn: '2026-02-30' }],
+          },
+        ],
+      },
+    ]) {
+      await expect(
+        repositoryHarness().repository.storeResolved({
+          ...providerStoreResolvedInput(TURN_ID_2),
+          childResourceContext: invalidContext,
+        } as never),
+      ).rejects.toEqual(new LocalPilotTurnValidationError());
+    }
+  });
+
+  it('round-trips bounded growth-journal provenance in the encrypted v7 envelope', async () => {
+    const harness = repositoryHarness();
+    const growthJournalContext = Object.freeze({
+      status: 'retrieved' as const,
+      usedForGeneration: true,
+      sources: Object.freeze([
+        Object.freeze({
+          journalId: GROWTH_JOURNAL_ID,
+          version: 4,
+          observedOn: '2026-09-22',
+          interestsCount: 2,
+          hasRoutineNotes: true,
+        }),
+      ]),
+    });
+    const first = await harness.repository.storeResolved({
+      ...providerStoreResolvedInput(TURN_ID, true),
+      growthJournalContext,
+    });
+
+    const growthTuple = ['retrieved', true, [[GROWTH_JOURNAL_ID, 4, '2026-09-22', 2, true]]];
+    expect(first.growthJournalContext).toEqual(growthJournalContext);
+    expect(harness.protector.protected[0]?.plaintext).toBe(
+      JSON.stringify([7, TURN_ID, REQUEST, null, null, null, growthTuple]),
+    );
+    expect(harness.protector.fingerprints).toContainEqual({
+      plaintext: JSON.stringify([
+        7,
+        PRINCIPAL.householdId,
+        PRINCIPAL.memberId,
+        TURN_ID,
+        REQUEST,
+        null,
+        null,
+        null,
+        growthTuple,
+      ]),
+      purpose: 'local-pilot-turn-request-fingerprint:v1',
+    });
+    await expect(
+      harness.repository.findExact({ principal: PRINCIPAL, requestId: TURN_ID }),
+    ).resolves.toMatchObject({ growthJournalContext });
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID, true),
+        growthJournalContext,
+      }),
+    ).resolves.toEqual({ ...first, replayed: true });
+    await expect(
+      harness.repository.storeResolved({
+        ...providerStoreResolvedInput(TURN_ID, true),
+        growthJournalContext: {
+          ...growthJournalContext,
+          sources: [{ ...growthJournalContext.sources[0]!, version: 5 }],
+        },
+      }),
+    ).rejects.toEqual(new LocalPilotTurnReplayConflictError());
+
+    await expect(
+      repositoryHarness().repository.storeResolved({
+        principal: PRINCIPAL,
+        requestId: TURN_ID_2,
+        request: REQUEST,
+        reply: REPLY,
+        newConversation: {
+          conversationId: TURN_ID_2,
+          providerId: 'qwen',
+          providerConfigurationId: PROVIDER_CONFIGURATION_ID,
+          model: 'qwen-plus',
+        },
+        replySource: 'local_policy',
+        growthJournalContext: {
+          status: 'no_match',
+          usedForGeneration: false,
+          sources: [],
+        },
+      }),
+    ).resolves.toMatchObject({
+      growthJournalContext: { status: 'no_match', usedForGeneration: false, sources: [] },
+    });
+
+    for (const invalidContext of [
+      { ...growthJournalContext, usedForGeneration: false },
+      { ...growthJournalContext, status: 'no_match' },
+      {
+        status: 'retrieved',
+        usedForGeneration: true,
+        sources: [{ ...growthJournalContext.sources[0]!, observedOn: '2026-02-30' }],
+      },
+      {
+        status: 'retrieved',
+        usedForGeneration: true,
+        sources: [{ ...growthJournalContext.sources[0]!, interestsCount: 13 }],
+      },
+      {
+        status: 'retrieved',
+        usedForGeneration: true,
+        sources: [growthJournalContext.sources[0]!, growthJournalContext.sources[0]!],
+      },
+      {
+        status: 'retrieved',
+        usedForGeneration: true,
+        sources: Array.from({ length: 6 }, (_, index) => ({
+          ...growthJournalContext.sources[0]!,
+          journalId: `00000000-0000-7000-8000-00000000023${index}`,
+        })),
+      },
+    ]) {
+      await expect(
+        repositoryHarness().repository.storeResolved({
+          ...providerStoreResolvedInput(TURN_ID_2, true),
+          growthJournalContext: invalidContext,
+        } as never),
+      ).rejects.toEqual(new LocalPilotTurnValidationError());
+    }
+  });
+
+  it('reads legacy encrypted v4 child-resource provenance with a null exact target', async () => {
+    const harness = repositoryHarness();
+    await harness.repository.storeResolved({
+      ...providerStoreResolvedInput(TURN_ID, true),
+      childResourceContext: {
+        intent: 'book_comprehension',
+        status: 'retrieved',
+        usedForGeneration: true,
+        target: null,
+        sources: [
+          {
+            kind: 'book',
+            resourceId: BOOK_ID,
+            version: 2,
+            label: '猜猜我有多爱你',
+            events: [{ eventId: READING_EVENT_ID, version: 3, occurredOn: '2026-09-18' }],
+          },
+        ],
+      },
+    });
+
+    const protectedRequest = harness.protector.protected[0];
+    const storedEntry = [...harness.database.rows.entries()][0];
+    expect(protectedRequest).toBeDefined();
+    expect(storedEntry).toBeDefined();
+    if (protectedRequest === undefined || storedEntry === undefined) {
+      throw new Error('Expected a stored encrypted turn fixture');
+    }
+    const legacyProtector = new NodeAes256GcmKeyringFieldProtector({
+      activeKeyId: 'pilot-key-1',
+      fingerprintKeyId: 'pilot-key-1',
+      keys: [{ keyId: 'pilot-key-1', masterKey: Buffer.alloc(32, 7) }],
+    });
+    const legacyEnvelope = JSON.stringify([
+      4,
+      TURN_ID,
+      REQUEST,
+      null,
+      null,
+      [
+        'book_comprehension',
+        'retrieved',
+        true,
+        [['book', BOOK_ID, 2, '猜猜我有多爱你', [[READING_EVENT_ID, 3, '2026-09-18']]]],
+      ],
+    ]);
+    const [storedId, storedRow] = storedEntry;
+    harness.database.rows.set(
+      storedId,
+      Object.freeze({
+        ...storedRow,
+        request_ciphertext: Buffer.from(
+          await legacyProtector.protectString(legacyEnvelope, protectedRequest.context),
+        ),
+      }),
+    );
+
+    const restored = await harness.repository.findExact({
+      principal: PRINCIPAL,
+      requestId: TURN_ID,
+    });
+    expect(restored).toMatchObject({
+      request: REQUEST,
+      growthJournalContext: null,
+      childResourceContext: {
+        intent: 'book_comprehension',
+        status: 'retrieved',
+        usedForGeneration: true,
+        target: null,
+        sources: [
+          {
+            kind: 'book',
+            resourceId: BOOK_ID,
+            version: 2,
+            label: '猜猜我有多爱你',
+            events: [{ eventId: READING_EVENT_ID, version: 3, occurredOn: '2026-09-18' }],
+          },
+        ],
+      },
+    });
+    expect(restored?.childResourceContext).not.toHaveProperty('selectionOrigin');
+  });
+
+  it('reads legacy encrypted v5 targeted provenance without guessing its selection origin', async () => {
+    const harness = repositoryHarness();
+    const childResourceContext = {
+      intent: 'book_comprehension' as const,
+      status: 'retrieved' as const,
+      usedForGeneration: true,
+      selectionOrigin: 'explicit_target' as const,
+      target: { kind: 'book' as const, resourceId: BOOK_ID, version: 2 },
+      sources: [
+        {
+          kind: 'book' as const,
+          resourceId: BOOK_ID,
+          version: 2,
+          label: '猜猜我有多爱你',
+          events: [{ eventId: READING_EVENT_ID, version: 3, occurredOn: '2026-09-18' }],
+        },
+      ],
+    };
+    await harness.repository.storeResolved({
+      ...providerStoreResolvedInput(TURN_ID, true),
+      childResourceContext,
+    });
+    const protectedRequest = harness.protector.protected[0];
+    const storedEntry = [...harness.database.rows.entries()][0];
+    if (protectedRequest === undefined || storedEntry === undefined) {
+      throw new Error('Expected a stored encrypted turn fixture');
+    }
+    const legacyProtector = new NodeAes256GcmKeyringFieldProtector({
+      activeKeyId: 'pilot-key-1',
+      fingerprintKeyId: 'pilot-key-1',
+      keys: [{ keyId: 'pilot-key-1', masterKey: Buffer.alloc(32, 7) }],
+    });
+    const legacyEnvelope = JSON.stringify([
+      5,
+      TURN_ID,
+      REQUEST,
+      null,
+      null,
+      [
+        'book_comprehension',
+        'retrieved',
+        true,
+        ['book', BOOK_ID, 2],
+        [['book', BOOK_ID, 2, '猜猜我有多爱你', [[READING_EVENT_ID, 3, '2026-09-18']]]],
+      ],
+    ]);
+    const [storedId, storedRow] = storedEntry;
+    harness.database.rows.set(
+      storedId,
+      Object.freeze({
+        ...storedRow,
+        request_ciphertext: Buffer.from(
+          await legacyProtector.protectString(legacyEnvelope, protectedRequest.context),
+        ),
+      }),
+    );
+
+    const restored = await harness.repository.findExact({
+      principal: PRINCIPAL,
+      requestId: TURN_ID,
+    });
+    expect(restored?.childResourceContext).toEqual({
+      intent: 'book_comprehension',
+      status: 'retrieved',
+      usedForGeneration: true,
+      target: { kind: 'book', resourceId: BOOK_ID, version: 2 },
+      sources: childResourceContext.sources,
+    });
+    expect(restored?.growthJournalContext).toBeNull();
+    expect(restored?.childResourceContext).not.toHaveProperty('selectionOrigin');
   });
 
   it('lists legacy history but excludes it from the provider-context compatibility query', async () => {

@@ -55,11 +55,18 @@
 - **WHEN** 预检清单成功生成且进程退出码为零
 - **THEN** 退出码仅表示清单生成成功，JSON 仍明确表示不可运行且不接受家庭数据
 
-### Requirement: 候选数据库隔离合同不得激活默认应用
+### Requirement: 候选数据库合同与默认迁移隔离
 
 系统 SHALL 将候选 pilot DDL 放在默认应用 migration runner 不可发现的独立目录，并 SHALL
 只定义 household authority、两名 member authority 和 member-private encrypted turns 三张表；
-它 SHALL NOT 启用现有应用 `0010`/`0011` policy 或修改默认应用表。
+它 SHALL NOT 启用现有应用 `0010`/`0011` policy、修改默认应用表或激活任何默认应用入口。
+
+#### Scenario: 默认 migration runner 执行
+
+- **WHEN** 默认 API、worker 或 retained-local migration runner 枚举 repository migrations
+- **THEN** 它不发现、不安装也不回滚独立 pilot 三表合同
+
+### Requirement: 候选数据库访问必须由非所有者角色和强制行隔离约束
 
 三表合同 SHALL 要求外部创建的 direct non-owner `LOGIN`，以精确 command/column ACL 配合
 `ENABLE` 和 `FORCE ROW LEVEL SECURITY`；真实 PostgreSQL 验证 SHALL 覆盖无或伪造 principal
@@ -68,31 +75,6 @@ context、跨家庭访问、丈夫/妻子私有 turn、自有 turn 的 insert/se
 non-owner 验证 SHALL NOT 被视为 runtime credential、direct credentialed login 或连接池隔离证据。
 设置 transaction-local household/member context 的 primitive SHALL 被视为可伪造的 context
 传播，不得被视为认证或授权。
-
-候选专用 migration primitive SHALL 在同一 one-shot migrator client 上、任何 advisory-lock/ledger
-write 前验证 direct migrator/runtime identities、精确 schema state 与 `search_path`。Runtime startup
-SHALL 对固定 relations/columns/constraints/indexes/policies/functions/rules/ACL fail closed；principal
-transaction SHALL 在同一 one-shot runtime connection 上重验 identity/path/context。此 credentialed
-database evidence SHALL NOT 被视为 authenticated API、secret custody、repository 或 composition
-release evidence。
-
-候选 private-turn repository SHALL 在任何正文 fingerprint、加密、解密或 turn SQL 前按 household
-再 self-member 的固定顺序锁定并重验 active authority。外部 request ID SHALL 由可信 host 生成；
-内部 turn UUID SHALL 由 household/member/request ID 域分离的 keyed PRF 派生，使相同 request ID 在
-配偶或其他家庭中不会共享主键。请求 SHALL 以 canonical versioned envelope 进行 PAF2 保护，AAD
-SHALL 绑定 household、member、internal turn、field、purpose 与 version；exact replay SHALL 返回同一
-turn，不同正文或回复 SHALL 以固定脱敏冲突失败。
-
-候选 secret reader SHALL 只读取一个 canonical POSIX root 下六个固定文件，验证 root/file
-owner、mode、inode、link、大小和读取期间稳定性，拒绝额外文件、symlink/hardlink、PAF1 fallback、
-重复 key material 与 PostgreSQL URL override，并对 serialization 脱敏及可拥有 byte buffers 执行
-幂等清零。该 reader 未被受审 provisioner/composition 使用时 SHALL NOT 视为 secret custody 或
-`keyring_secret_files` gate evidence。
-
-#### Scenario: 默认 migration runner 执行
-
-- **WHEN** 默认 API、worker 或 retained-local migration runner 枚举 repository migrations
-- **THEN** 它不发现、不安装也不回滚独立 pilot 三表合同
 
 #### Scenario: 非 owner runtime 验证成员私有数据
 
@@ -104,20 +86,56 @@ owner、mode、inode、link、大小和读取期间稳定性，拒绝额外文�
 - **WHEN** 调用方提供 household/member GUC 值但没有未来 authenticated API 与 repository authority lock/revalidation
 - **THEN** 该值不授予任何产品入口或发布权限，系统仍不可运行且所有固定 gate 保持 pending
 
+#### Scenario: 家庭进入 deleting 但成员尚未撤销
+
+- **WHEN** 只把 household 标记为 `deleting`
+- **THEN** 当前合同不得声称已完成 stop-use；未来删除事务仍必须同步撤销成员并通过 exact-composition 负向验收
+
+### Requirement: 候选迁移与主体事务必须重验精确运行合同
+
+候选专用 migration primitive SHALL 在同一 one-shot migrator client 上、任何 advisory-lock/ledger
+write 前验证 direct migrator/runtime identities、精确 schema state 与 `search_path`。Runtime startup
+SHALL 对固定 relations/columns/constraints/indexes/policies/functions/rules/ACL fail closed；principal
+transaction SHALL 在同一 one-shot runtime connection 上重验 identity/path/context。此 credentialed
+database evidence SHALL NOT 被视为 authenticated API、secret custody、repository 或 composition
+release evidence。
+
+#### Scenario: 运行合同或连接身份漂移
+
+- **WHEN** migrator 或 runtime 的 one-shot connection 出现身份、`search_path`、主体 context 或固定 catalog 漂移
+- **THEN** 系统在 ledger 写入、迁移或主体数据操作前失败关闭，且不得把该结果计作产品 composition 发布证据
+
+### Requirement: 候选私有对话仓库必须绑定可信主体
+
+候选 private-turn repository SHALL 在任何正文 fingerprint、加密、解密或 turn SQL 前按 household
+再 self-member 的固定顺序锁定并重验 active authority。外部 request ID SHALL 由可信 host 生成；
+内部 turn UUID SHALL 由 household/member/request ID 域分离的 keyed PRF 派生，使相同 request ID 在
+配偶或其他家庭中不会共享主键。请求 SHALL 以 canonical versioned envelope 进行 PAF2 保护，AAD
+SHALL 绑定 household、member、internal turn、field、purpose 与 version；exact replay SHALL 返回同一
+turn，不同正文或回复 SHALL 以固定脱敏冲突失败。
+
 #### Scenario: 配偶复用相同 request ID
 
 - **WHEN** 两个 active 成员各自在自己的 principal scope 使用同一个可信 host request ID
 - **THEN** repository 生成不同 internal turn UUID，各自只读取自己的 PAF2 turn，且不通过主键冲突暴露另一成员是否已有记录
+
+### Requirement: 候选秘密读取器不得替代秘密托管证据
+
+候选 secret reader SHALL 只读取一个 canonical POSIX root 下六个固定文件，验证 root/file
+owner、mode、inode、link、大小和读取期间稳定性，拒绝额外文件、symlink/hardlink、PAF1 fallback、
+重复 key material 与 PostgreSQL URL override，并对 serialization 脱敏及可拥有 byte buffers 执行
+幂等清零。该 reader 未被受审 provisioner/composition 使用时 SHALL NOT 视为 secret custody 或
+`keyring_secret_files` gate evidence。
 
 #### Scenario: secret 目录包含额外或可替换内容
 
 - **WHEN** secret root 含额外文件、链接、错误 owner/mode、读取期间 metadata 漂移、PAF1 key 或 URL query override
 - **THEN** reader 只返回固定脱敏错误，清除已拥有 bytes，且没有应用入口因此被激活
 
-#### Scenario: 家庭进入 deleting 但成员尚未撤销
+### Requirement: 候选数据库回滚不得充当清除操作
 
-- **WHEN** 只把 household 标记为 `deleting`
-- **THEN** 当前合同不得声称已完成 stop-use；未来删除事务仍必须同步撤销成员并通过 exact-composition 负向验收
+候选合同的 down migration SHALL 原子拒绝任何非空边界；只有经过独立批准的 purge 已清空三表时，
+它才可删除合同对象，并 SHALL 保留外部管理的 migrator/runtime roles 且不得使用 `CASCADE`。
 
 #### Scenario: 非空与空合同回滚
 
@@ -148,10 +166,3 @@ owner、mode、inode、link、大小和读取期间稳定性，拒绝额外文�
 
 - **WHEN** 任一固定门槛仍为 pending 或只有当前预检成功结果
 - **THEN** 系统和运行手册继续禁止输入、导入、播种或迁移真实家庭数据
-
-## Superseded implementation note (2026-08-28)
-
-本 spec 的预检与发布禁止语义保持不变。后续 `implement-local-pilot-durable-auth` 已把历史三表/fake
-proof/fake request-ID/safety-before-lock 准备边界升级为四业务表+ledger、15 policies、三 direct roles、
-concrete durable proof/deriver 与 authority-locked reply policy；但没有 index/listener/HTTPS/Compose/secret
-bootstrap 或 route→真实 PG composition，14 个 gate 仍全部 pending。

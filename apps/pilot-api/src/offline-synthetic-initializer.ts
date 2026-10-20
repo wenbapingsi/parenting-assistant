@@ -367,7 +367,7 @@ export async function writeLocalPilotSyntheticPgdataCompletionMarker(
       POSTGRES_UID,
       POSTGRES_GID,
       0o400,
-      2_048,
+      4_096,
     );
     if (installed !== marker) fail();
   } catch {
@@ -1468,7 +1468,7 @@ async function assertCleanStoppedPgdata(expectMarker: boolean): Promise<void> {
   await assertPathAbsent(posix.join(PGDATA, 'postmaster.pid'));
   const markerPath = posix.join(PGDATA, LOCAL_PILOT_PGDATA_COMPLETION_BASENAME);
   if (expectMarker) {
-    await assertExactFile(markerPath, POSTGRES_UID, POSTGRES_GID, 0o400, 2_048);
+    await assertExactFile(markerPath, POSTGRES_UID, POSTGRES_GID, 0o400, 4_096);
   } else {
     await assertPathAbsent(markerPath);
   }

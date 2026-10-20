@@ -15,7 +15,7 @@ afterEach(async () => {
   await Promise.all(services.splice(0).map(async (service) => service.close()));
 });
 
-describe.sequential('local mock channel HTTP boundary', () => {
+describe('local mock channel HTTP boundary', { concurrent: false }, () => {
   it('provides only exact-host readiness and protects operator state separately', async () => {
     const runtime = await startService();
 

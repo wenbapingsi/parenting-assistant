@@ -68,6 +68,7 @@ export type LocalAlphaProviderVaultReplacement = Readonly<{
     Partial<Record<LocalAlphaGenerationProvider, LocalAlphaProviderReplacementEntry>>
   >;
   knowledgeEngine?: LocalAlphaKnowledgeEngineReplacementEntry;
+  googleBooks?: LocalAlphaGoogleBooksReplacementEntry;
 }>;
 
 export type LocalAlphaProviderSnapshotEntry = Readonly<{
@@ -85,6 +86,14 @@ export type LocalAlphaKnowledgeEngineSnapshotEntry = Readonly<{
   targetId: string;
 }>;
 
+export type LocalAlphaGoogleBooksReplacementEntry = Readonly<{
+  apiKey: Uint8Array;
+}>;
+
+export type LocalAlphaGoogleBooksSnapshotEntry = Readonly<{
+  apiKeyConfigured: true;
+}>;
+
 export type LocalAlphaProviderVaultSnapshot = Readonly<{
   version: 1;
   selectedProvider: LocalAlphaGenerationProvider | null;
@@ -93,6 +102,7 @@ export type LocalAlphaProviderVaultSnapshot = Readonly<{
     Partial<Record<LocalAlphaGenerationProvider, LocalAlphaProviderSnapshotEntry>>
   >;
   knowledgeEngine?: LocalAlphaKnowledgeEngineSnapshotEntry;
+  googleBooks?: LocalAlphaGoogleBooksSnapshotEntry;
 }>;
 
 export class LocalAlphaProviderVaultError extends Error {
@@ -237,6 +247,43 @@ export class LocalAlphaKnowledgeEngineCredential {
   }
 }
 
+/** Owned, redacted access to the optional Google Books public-catalog key. */
+export class LocalAlphaGoogleBooksCredential {
+  readonly #apiKey: Buffer;
+  #disposed = false;
+
+  constructor(apiKey: Uint8Array) {
+    this.#apiKey = Buffer.from(apiKey);
+    Object.freeze(this);
+  }
+
+  copyApiKey(): Uint8Array {
+    if (this.#disposed) invalid();
+    return Uint8Array.from(this.#apiKey);
+  }
+
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#apiKey.fill(0);
+    this.#disposed = true;
+  }
+
+  toJSON(): LocalAlphaGoogleBooksSnapshotEntry {
+    if (this.#disposed) invalid();
+    return Object.freeze({ apiKeyConfigured: true as const });
+  }
+
+  toString(): string {
+    return '[LocalAlphaGoogleBooksCredential]';
+  }
+
+  [INSPECT_CUSTOM](): string {
+    return this.#disposed
+      ? 'LocalAlphaGoogleBooksCredential { disposed: true }'
+      : 'LocalAlphaGoogleBooksCredential { apiKey: [REDACTED] }';
+  }
+}
+
 function providerConfigurationId(
   provider: LocalAlphaGenerationProvider,
   entry: OwnedProviderEntry,
@@ -269,6 +316,7 @@ function providerConfigurationId(
 export interface LocalAlphaProviderVault {
   load(provider?: LocalAlphaGenerationProvider): LocalAlphaProviderCredential;
   loadKnowledgeEngine(): LocalAlphaKnowledgeEngineCredential;
+  loadGoogleBooks(): LocalAlphaGoogleBooksCredential;
   snapshot(): LocalAlphaProviderVaultSnapshot;
   replace(
     replacement: LocalAlphaProviderVaultReplacement,
@@ -298,6 +346,7 @@ type OwnedVaultState = {
   readonly selectedDocumentParser: LocalAlphaDocumentParser;
   readonly providers: Partial<Record<LocalAlphaGenerationProvider, OwnedProviderEntry>>;
   readonly knowledgeEngine?: OwnedKnowledgeEngineEntry;
+  readonly googleBooksApiKey?: Buffer;
 };
 
 type FileIdentity = Readonly<{
@@ -346,6 +395,12 @@ class LocalAlphaProviderVaultImpl implements LocalAlphaProviderVault {
     this.#assertReady();
     if (this.#state.knowledgeEngine === undefined) invalid();
     return new LocalAlphaKnowledgeEngineCredential(this.#state.knowledgeEngine);
+  }
+
+  loadGoogleBooks(): LocalAlphaGoogleBooksCredential {
+    this.#assertReady();
+    if (this.#state.googleBooksApiKey === undefined) invalid();
+    return new LocalAlphaGoogleBooksCredential(this.#state.googleBooksApiKey);
   }
 
   snapshot(): LocalAlphaProviderVaultSnapshot {
@@ -864,7 +919,14 @@ function assertStableIdentity(left: FileIdentity | undefined, right: FileIdentit
 function parseReplacement(input: unknown): OwnedVaultState {
   const record = exactPlainRecord(
     input,
-    ['version', 'selectedProvider', 'selectedDocumentParser', 'providers', 'knowledgeEngine'],
+    [
+      'version',
+      'selectedProvider',
+      'selectedDocumentParser',
+      'providers',
+      'knowledgeEngine',
+      'googleBooks',
+    ],
     true,
   );
   if (dataProperty(record, 'version') !== 1) invalid();
@@ -874,15 +936,20 @@ function parseReplacement(input: unknown): OwnedVaultState {
     : LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER;
   const providers = parseProviderRecord(dataProperty(record, 'providers'), false);
   let knowledgeEngine: OwnedKnowledgeEngineEntry | undefined;
+  let googleBooksApiKey: Buffer | undefined;
   try {
     knowledgeEngine = Object.hasOwn(record, 'knowledgeEngine')
       ? parseKnowledgeEngine(dataProperty(record, 'knowledgeEngine'), false)
+      : undefined;
+    googleBooksApiKey = Object.hasOwn(record, 'googleBooks')
+      ? parseGoogleBooks(dataProperty(record, 'googleBooks'), false)
       : undefined;
     const state: OwnedVaultState = {
       selectedProvider,
       selectedDocumentParser,
       providers,
       ...(knowledgeEngine === undefined ? {} : { knowledgeEngine }),
+      ...(googleBooksApiKey === undefined ? {} : { googleBooksApiKey }),
     };
     if (selectedProvider !== null && providers[selectedProvider] === undefined) invalid();
     assertDocumentParserAvailable(selectedDocumentParser, providers);
@@ -890,6 +957,7 @@ function parseReplacement(input: unknown): OwnedVaultState {
   } catch (error) {
     for (const entry of Object.values(providers)) entry?.apiKey.fill(0);
     knowledgeEngine?.apiKey.fill(0);
+    googleBooksApiKey?.fill(0);
     throw error;
   }
 }
@@ -903,7 +971,14 @@ function parsePersisted(raw: Buffer): OwnedVaultState {
   }
   const record = exactPlainRecord(
     parsed,
-    ['version', 'selectedProvider', 'selectedDocumentParser', 'providers', 'knowledgeEngine'],
+    [
+      'version',
+      'selectedProvider',
+      'selectedDocumentParser',
+      'providers',
+      'knowledgeEngine',
+      'googleBooks',
+    ],
     true,
   );
   if (dataProperty(record, 'version') !== 1) invalid();
@@ -922,14 +997,19 @@ function parsePersisted(raw: Buffer): OwnedVaultState {
     knowledgeInput !== null &&
     Object.hasOwn(knowledgeInput, 'datasetId');
   let knowledgeEngine: OwnedKnowledgeEngineEntry | undefined;
+  let googleBooksApiKey: Buffer | undefined;
   try {
     knowledgeEngine =
       knowledgeInput === undefined ? undefined : parseKnowledgeEngine(knowledgeInput, true);
+    googleBooksApiKey = Object.hasOwn(record, 'googleBooks')
+      ? parseGoogleBooks(dataProperty(record, 'googleBooks'), true)
+      : undefined;
     const state: OwnedVaultState = {
       selectedProvider,
       selectedDocumentParser,
       providers,
       ...(knowledgeEngine === undefined ? {} : { knowledgeEngine }),
+      ...(googleBooksApiKey === undefined ? {} : { googleBooksApiKey }),
     };
     if (selectedProvider !== null && providers[selectedProvider] === undefined) invalid();
     assertDocumentParserAvailable(selectedDocumentParser, providers);
@@ -947,6 +1027,7 @@ function parsePersisted(raw: Buffer): OwnedVaultState {
   } catch (error) {
     for (const entry of Object.values(providers)) entry?.apiKey.fill(0);
     knowledgeEngine?.apiKey.fill(0);
+    googleBooksApiKey?.fill(0);
     throw error;
   }
 }
@@ -993,6 +1074,13 @@ function parseKnowledgeEngine(input: unknown, persisted: boolean): OwnedKnowledg
     apiKey.fill(0);
     throw error;
   }
+}
+
+function parseGoogleBooks(input: unknown, persisted: boolean): Buffer {
+  const entry = exactPlainRecord(input, ['apiKey']);
+  return persisted
+    ? apiKeyFromPersisted(dataProperty(entry, 'apiKey'))
+    : apiKeyFromReplacement(dataProperty(entry, 'apiKey'));
 }
 
 function validKnowledgeEngine(input: unknown): LocalAlphaKnowledgeEngine {
@@ -1175,6 +1263,9 @@ function serializeState(state: OwnedVaultState): Buffer {
               targetId: state.knowledgeEngine.targetId,
             },
           }),
+      ...(state.googleBooksApiKey === undefined
+        ? {}
+        : { googleBooks: { apiKey: state.googleBooksApiKey.toString('utf8') } }),
     })}\n`,
     'utf8',
   );
@@ -1263,6 +1354,9 @@ function snapshotState(state: OwnedVaultState): LocalAlphaProviderVaultSnapshot 
     ...(state.knowledgeEngine === undefined
       ? {}
       : { knowledgeEngine: freezeKnowledgeSnapshotEntry(state.knowledgeEngine) }),
+    ...(state.googleBooksApiKey === undefined
+      ? {}
+      : { googleBooks: Object.freeze({ apiKeyConfigured: true as const }) }),
   });
 }
 
@@ -1317,6 +1411,7 @@ function emptyState(): OwnedVaultState {
 function clearState(state: OwnedVaultState): void {
   for (const entry of Object.values(state.providers)) entry?.apiKey.fill(0);
   state.knowledgeEngine?.apiKey.fill(0);
+  state.googleBooksApiKey?.fill(0);
 }
 
 function exactPlainRecord(

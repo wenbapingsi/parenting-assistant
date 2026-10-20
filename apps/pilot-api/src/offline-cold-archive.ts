@@ -56,6 +56,14 @@ const EXACT_MIGRATION_NAMES = [
   '0008_local_pilot_asq3_reports.up.sql',
   '0009_local_pilot_asq3_guided_workflow.up.sql',
   '0010_local_pilot_structured_document_kinds.up.sql',
+  '0011_local_pilot_asq3_report_deletion.up.sql',
+  '0012_local_pilot_child_toys_and_books.up.sql',
+  '0013_local_pilot_child_resource_owner_privileges.up.sql',
+  '0014_local_pilot_health_exam_deletion.up.sql',
+  '0015_local_pilot_presentation_failure_code.up.sql',
+  '0016_local_pilot_child_growth_journals.up.sql',
+  '0017_local_pilot_structured_document_lineage.up.sql',
+  '0018_local_pilot_review_work_items.up.sql',
 ] as const;
 const MIGRATION_KEYS = ['name', 'sha256'] as const;
 const MANIFEST_KEYS = [
@@ -108,6 +116,14 @@ export type LocalPilotColdArchiveMigration = Readonly<{
 }>;
 
 export type LocalPilotColdArchiveMigrations = readonly [
+  LocalPilotColdArchiveMigration,
+  LocalPilotColdArchiveMigration,
+  LocalPilotColdArchiveMigration,
+  LocalPilotColdArchiveMigration,
+  LocalPilotColdArchiveMigration,
+  LocalPilotColdArchiveMigration,
+  LocalPilotColdArchiveMigration,
+  LocalPilotColdArchiveMigration,
   LocalPilotColdArchiveMigration,
   LocalPilotColdArchiveMigration,
   LocalPilotColdArchiveMigration,
@@ -957,7 +973,7 @@ function parseCompletion(
 }
 
 function parseExactMigrations(value: unknown): LocalPilotColdArchiveMigrations {
-  if (!Array.isArray(value) || value.length !== 10) return coldFail();
+  if (!Array.isArray(value) || value.length !== 18) return coldFail();
   const expected = exactMigrations();
   const result = value.map((candidate, index) => {
     if (!isExactOrderedRecord(candidate, MIGRATION_KEYS)) return coldFail();
@@ -976,6 +992,14 @@ function parseExactMigrations(value: unknown): LocalPilotColdArchiveMigrations {
   const eighth = result[7];
   const ninth = result[8];
   const tenth = result[9];
+  const eleventh = result[10];
+  const twelfth = result[11];
+  const thirteenth = result[12];
+  const fourteenth = result[13];
+  const fifteenth = result[14];
+  const sixteenth = result[15];
+  const seventeenth = result[16];
+  const eighteenth = result[17];
   if (
     first === undefined ||
     second === undefined ||
@@ -986,15 +1010,42 @@ function parseExactMigrations(value: unknown): LocalPilotColdArchiveMigrations {
     seventh === undefined ||
     eighth === undefined ||
     ninth === undefined ||
-    tenth === undefined
+    tenth === undefined ||
+    eleventh === undefined ||
+    twelfth === undefined ||
+    thirteenth === undefined ||
+    fourteenth === undefined ||
+    fifteenth === undefined ||
+    sixteenth === undefined ||
+    seventeenth === undefined ||
+    eighteenth === undefined
   ) {
     return coldFail();
   }
-  return Object.freeze([first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth]);
+  return Object.freeze([
+    first,
+    second,
+    third,
+    fourth,
+    fifth,
+    sixth,
+    seventh,
+    eighth,
+    ninth,
+    tenth,
+    eleventh,
+    twelfth,
+    thirteenth,
+    fourteenth,
+    fifteenth,
+    sixteenth,
+    seventeenth,
+    eighteenth,
+  ]);
 }
 
 function exactMigrations(): LocalPilotColdArchiveMigrations {
-  if (LOCAL_PILOT_MIGRATIONS.length !== 10) return coldFail();
+  if (LOCAL_PILOT_MIGRATIONS.length !== 18) return coldFail();
   const result = LOCAL_PILOT_MIGRATIONS.map((migration, index) => {
     if (
       migration.name !== EXACT_MIGRATION_NAMES[index] ||
@@ -1014,6 +1065,14 @@ function exactMigrations(): LocalPilotColdArchiveMigrations {
   const eighth = result[7];
   const ninth = result[8];
   const tenth = result[9];
+  const eleventh = result[10];
+  const twelfth = result[11];
+  const thirteenth = result[12];
+  const fourteenth = result[13];
+  const fifteenth = result[14];
+  const sixteenth = result[15];
+  const seventeenth = result[16];
+  const eighteenth = result[17];
   if (
     first === undefined ||
     second === undefined ||
@@ -1024,11 +1083,38 @@ function exactMigrations(): LocalPilotColdArchiveMigrations {
     seventh === undefined ||
     eighth === undefined ||
     ninth === undefined ||
-    tenth === undefined
+    tenth === undefined ||
+    eleventh === undefined ||
+    twelfth === undefined ||
+    thirteenth === undefined ||
+    fourteenth === undefined ||
+    fifteenth === undefined ||
+    sixteenth === undefined ||
+    seventeenth === undefined ||
+    eighteenth === undefined
   ) {
     return coldFail();
   }
-  return Object.freeze([first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth]);
+  return Object.freeze([
+    first,
+    second,
+    third,
+    fourth,
+    fifth,
+    sixth,
+    seventh,
+    eighth,
+    ninth,
+    tenth,
+    eleventh,
+    twelfth,
+    thirteenth,
+    fourteenth,
+    fifteenth,
+    sixteenth,
+    seventeenth,
+    eighteenth,
+  ]);
 }
 
 function decryptArchive(

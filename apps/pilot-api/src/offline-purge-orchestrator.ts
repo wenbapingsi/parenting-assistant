@@ -406,7 +406,13 @@ function normalizeDeletionReceipt(value: unknown): LocalPilotDeletionWatermarkRe
 }
 
 function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations {
-  if (!Array.isArray(value) || !Object.isFrozen(value) || value.length !== 10) return fail();
+  if (
+    !Array.isArray(value) ||
+    !Object.isFrozen(value) ||
+    value.length !== LOCAL_PILOT_MIGRATIONS.length
+  ) {
+    return fail();
+  }
   for (const [index, candidate] of value.entries()) {
     if (!Object.isFrozen(candidate)) return fail();
     const migration = exactRecord(candidate, MIGRATION_KEYS);

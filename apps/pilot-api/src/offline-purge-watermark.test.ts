@@ -60,7 +60,7 @@ const ROOT_BINDING_HMAC_DOMAIN = Buffer.from(
   'utf8',
 );
 const ROOT_BINDING_PLAINTEXT = Buffer.from('synthetic-root-binding-fixture-v1', 'utf8');
-const MIGRATIONS = LOCAL_PILOT_MIGRATIONS as unknown as LocalPilotPurgeWatermarkMigrations;
+const MIGRATIONS: LocalPilotPurgeWatermarkMigrations = LOCAL_PILOT_MIGRATIONS;
 const DELETION_INPUT: LocalPilotDeletionWatermarkInput = Object.freeze({
   migrations: MIGRATIONS,
   deletionReceipt: Object.freeze({
@@ -666,10 +666,17 @@ describe('offline purge rollback-independent watermark chain', () => {
   });
 
   it('rejects non-exact migrations, receipt keys, IDs, epochs, statuses, timestamps and key sizes', async () => {
-    expect(LOCAL_PILOT_MIGRATIONS).toHaveLength(10);
+    expect(LOCAL_PILOT_MIGRATIONS).toHaveLength(18);
     const invalidInputs: unknown[] = [
       { ...DELETION_INPUT, extra: true },
       { ...DELETION_INPUT, migrations: DELETION_INPUT.migrations.slice(0, 3) },
+      { ...DELETION_INPUT, migrations: DELETION_INPUT.migrations.slice(0, 17) },
+      ...[{ name: '0018_unknown.up.sql' }, { sha256: 'f'.repeat(64) }].map((corrupt) => ({
+        ...DELETION_INPUT,
+        migrations: DELETION_INPUT.migrations.map((entry, index) =>
+          index === 17 ? { ...entry, ...corrupt } : entry,
+        ),
+      })),
       {
         ...DELETION_INPUT,
         migrations: DELETION_INPUT.migrations.map((entry, index) =>

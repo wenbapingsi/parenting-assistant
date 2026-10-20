@@ -52,6 +52,15 @@ export async function buildLocalPilotRealTextAlphaApp(
         conversation,
         options.runtimeDatabase.healthExams,
       ) ||
+      !LocalRealTextAlphaConversation.isBoundToChildResourceStores(
+        conversation,
+        options.runtimeDatabase.toys,
+        options.runtimeDatabase.books,
+      ) ||
+      !LocalRealTextAlphaConversation.isBoundToGrowthJournals(
+        conversation,
+        options.runtimeDatabase.childGrowthJournals,
+      ) ||
       !LocalRealTextAlphaConversation.hasHealthAnswersEnabled(conversation, healthAnswersEnabled) ||
       (providerAdmin !== undefined &&
         (!LocalAlphaProviderAdmin.isRuntimeInstance(providerAdmin) ||
@@ -106,6 +115,15 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
       !LocalRealTextAlphaConversation.isBoundToHealthExams(
         conversation,
         options.runtimeDatabase.healthExams,
+      ) ||
+      !LocalRealTextAlphaConversation.isBoundToChildResourceStores(
+        conversation,
+        options.runtimeDatabase.toys,
+        options.runtimeDatabase.books,
+      ) ||
+      !LocalRealTextAlphaConversation.isBoundToGrowthJournals(
+        conversation,
+        options.runtimeDatabase.childGrowthJournals,
       ) ||
       !LocalRealTextAlphaConversation.hasHealthAnswersEnabled(conversation, healthAnswersEnabled) ||
       (providerAdmin !== undefined &&

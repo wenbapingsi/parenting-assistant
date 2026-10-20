@@ -50,6 +50,7 @@ export const LOCAL_PILOT_PROVIDER_FAILURE_CODES = Object.freeze([
   'configuration_invalid',
   'upstream_rejected',
   'invalid_output',
+  'presentation_limit_exceeded',
   'upstream_unavailable',
   'intent_mismatch',
   'post_safety_rejected',
@@ -102,6 +103,101 @@ export type LocalPilotTurnHealthExamContext = Readonly<{
   usedForGeneration: boolean;
 }>;
 
+export const LOCAL_PILOT_TURN_GROWTH_JOURNAL_SOURCE_LIMIT = 5 as const;
+export const LOCAL_PILOT_TURN_GROWTH_JOURNAL_STATUSES = Object.freeze([
+  'retrieved',
+  'no_match',
+  'unavailable',
+] as const);
+export type LocalPilotTurnGrowthJournalStatus =
+  (typeof LOCAL_PILOT_TURN_GROWTH_JOURNAL_STATUSES)[number];
+
+export type LocalPilotTurnGrowthJournalSource = Readonly<{
+  journalId: string;
+  version: number;
+  observedOn: string;
+  /** Bounded, content-free display snapshot; interests themselves remain only in journal payload. */
+  interestsCount: number;
+  /** Bounded, content-free display snapshot; routine text is never copied into provenance. */
+  hasRoutineNotes: boolean;
+}>;
+
+/** Encrypted per-turn provenance for the bounded native growth-journal selector. */
+export type LocalPilotTurnGrowthJournalContext = Readonly<{
+  status: LocalPilotTurnGrowthJournalStatus;
+  usedForGeneration: boolean;
+  sources: readonly LocalPilotTurnGrowthJournalSource[];
+}>;
+
+export const LOCAL_PILOT_TURN_CHILD_RESOURCE_INTENTS = Object.freeze([
+  'toy_progress',
+  'book_reading',
+  'book_comprehension',
+  'mixed_progress',
+  'toy_inventory',
+  'book_inventory',
+  'mixed_inventory',
+] as const);
+export type LocalPilotTurnChildResourceIntent =
+  (typeof LOCAL_PILOT_TURN_CHILD_RESOURCE_INTENTS)[number];
+
+export const LOCAL_PILOT_TURN_CHILD_RESOURCE_STATUSES = Object.freeze([
+  'retrieved',
+  'no_match',
+  'unavailable',
+] as const);
+export type LocalPilotTurnChildResourceStatus =
+  (typeof LOCAL_PILOT_TURN_CHILD_RESOURCE_STATUSES)[number];
+export type LocalPilotTurnChildResourceKind = 'toy' | 'book';
+
+export type LocalPilotTurnChildResourceTarget = Readonly<{
+  kind: LocalPilotTurnChildResourceKind;
+  resourceId: string;
+  version: number;
+}>;
+
+export const LOCAL_PILOT_TURN_CHILD_RESOURCE_SOURCE_LIMIT = 5 as const;
+export const LOCAL_PILOT_TURN_CHILD_RESOURCE_EVENT_LIMIT = 5 as const;
+export const LOCAL_PILOT_TURN_CHILD_RESOURCE_SELECTION_ORIGINS = Object.freeze([
+  'explicit_target',
+  'inherited_context',
+  'text_selection',
+] as const);
+
+export type LocalPilotTurnChildResourceSelectionOrigin =
+  (typeof LOCAL_PILOT_TURN_CHILD_RESOURCE_SELECTION_ORIGINS)[number];
+
+export type LocalPilotTurnChildResourceEventReference = Readonly<{
+  eventId: string;
+  version: number;
+  occurredOn: string;
+}>;
+
+export type LocalPilotTurnChildResourceSource = Readonly<{
+  kind: LocalPilotTurnChildResourceKind;
+  resourceId: string;
+  version: number;
+  /** Encrypted point-in-time display label used by the source panel. */
+  label: string;
+  events: readonly LocalPilotTurnChildResourceEventReference[];
+}>;
+
+/**
+ * Encrypted per-turn provenance for the bounded toy/book context selector.
+ * Content projected to the model is deliberately stored separately from these
+ * stable coordinates; source snapshots remain available after a resource edit.
+ */
+export type LocalPilotTurnChildResourceContext = Readonly<{
+  intent: LocalPilotTurnChildResourceIntent;
+  status: LocalPilotTurnChildResourceStatus;
+  usedForGeneration: boolean;
+  /** Absent only on provenance written before encrypted envelope version 6. */
+  selectionOrigin?: LocalPilotTurnChildResourceSelectionOrigin;
+  /** Null for D2.1 text selection; exact for a D2.2 user-selected resource. */
+  target: LocalPilotTurnChildResourceTarget | null;
+  sources: readonly LocalPilotTurnChildResourceSource[];
+}>;
+
 type StoreResolvedLocalPilotTurnBase = Readonly<{
   principal: LocalPilotTurnPrincipal;
   /** Trusted host-generated UUIDv7 idempotency coordinate; never client selected. */
@@ -119,6 +215,10 @@ type StoreResolvedLocalPilotTurnBase = Readonly<{
   asq3ReportContext?: LocalPilotTurnAsq3ReportContext;
   /** Exact confirmed health-exam revision selected for this turn, when any. */
   healthExamContext?: LocalPilotTurnHealthExamContext;
+  /** Bounded toy/book selection and exact event coordinates for this turn. */
+  childResourceContext?: LocalPilotTurnChildResourceContext;
+  /** Bounded native growth-journal selection and exact source coordinates for this turn. */
+  growthJournalContext?: LocalPilotTurnGrowthJournalContext;
 }>;
 
 export type LocalPilotTurnProviderMetadata = Readonly<{
@@ -245,6 +345,10 @@ export type LocalPilotTurn = Readonly<{
   childProfileVersionUsed: number | null;
   asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
   healthExamContext: LocalPilotTurnHealthExamContext | null;
+  /** Absent only on compatibility objects created before the v4 envelope existed. */
+  childResourceContext?: LocalPilotTurnChildResourceContext | null;
+  /** Null on request envelopes written before v7 or when no growth-journal lookup ran. */
+  growthJournalContext: LocalPilotTurnGrowthJournalContext | null;
   feedback: LocalPilotTurnFeedback | null;
   feedbackReason: LocalPilotTurnFeedbackReason | null;
   feedbackAt: string | null;
@@ -361,6 +465,8 @@ type NormalizedStoreInput = Readonly<{
   requestEnvelope: string;
   asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
   healthExamContext: LocalPilotTurnHealthExamContext | null;
+  childResourceContext: LocalPilotTurnChildResourceContext | null;
+  growthJournalContext: LocalPilotTurnGrowthJournalContext | null;
 }>;
 
 type NormalizedConversationBinding = Readonly<{
@@ -958,6 +1064,8 @@ export class PgLocalPilotTurnRepository {
       !constantTimeTextEqual(revealed.request, normalized.request) ||
       !sameAsq3ReportContext(revealed.asq3ReportContext, normalized.asq3ReportContext) ||
       !sameHealthExamContext(revealed.healthExamContext, normalized.healthExamContext) ||
+      !sameChildResourceContext(revealed.childResourceContext, normalized.childResourceContext) ||
+      !sameGrowthJournalContext(revealed.growthJournalContext, normalized.growthJournalContext) ||
       !sameStoredConversation(existing, conversationId)
     ) {
       throw new LocalPilotTurnReplayConflictError();
@@ -1000,44 +1108,69 @@ export class PgLocalPilotTurnRepository {
   async #requestFingerprint(input: NormalizedStoreInput): Promise<string> {
     try {
       const coordinate =
-        input.healthExamContext !== null
+        input.growthJournalContext !== null
           ? [
-              3,
+              7,
               input.principal.householdId,
               input.principal.memberId,
               input.requestId,
               input.request,
-              input.asq3ReportContext === null
+              asq3ReportContextTuple(input.asq3ReportContext),
+              healthExamContextTuple(input.healthExamContext),
+              input.childResourceContext === null
                 ? null
+                : childResourceContextTuple(input.childResourceContext),
+              growthJournalContextTuple(input.growthJournalContext),
+            ]
+          : input.childResourceContext !== null
+            ? [
+                6,
+                input.principal.householdId,
+                input.principal.memberId,
+                input.requestId,
+                input.request,
+                asq3ReportContextTuple(input.asq3ReportContext),
+                healthExamContextTuple(input.healthExamContext),
+                childResourceContextTuple(input.childResourceContext),
+              ]
+            : input.healthExamContext !== null
+              ? [
+                  3,
+                  input.principal.householdId,
+                  input.principal.memberId,
+                  input.requestId,
+                  input.request,
+                  input.asq3ReportContext === null
+                    ? null
+                    : [
+                        input.asq3ReportContext.reportId,
+                        input.asq3ReportContext.version,
+                        input.asq3ReportContext.usedForGeneration,
+                      ],
+                  [
+                    input.healthExamContext.examId,
+                    input.healthExamContext.version,
+                    input.healthExamContext.usedForGeneration,
+                  ],
+                ]
+              : input.asq3ReportContext === null
+                ? [
+                    1,
+                    input.principal.householdId,
+                    input.principal.memberId,
+                    input.requestId,
+                    input.request,
+                  ]
                 : [
+                    2,
+                    input.principal.householdId,
+                    input.principal.memberId,
+                    input.requestId,
+                    input.request,
                     input.asq3ReportContext.reportId,
                     input.asq3ReportContext.version,
                     input.asq3ReportContext.usedForGeneration,
-                  ],
-              [
-                input.healthExamContext.examId,
-                input.healthExamContext.version,
-                input.healthExamContext.usedForGeneration,
-              ],
-            ]
-          : input.asq3ReportContext === null
-            ? [
-                1,
-                input.principal.householdId,
-                input.principal.memberId,
-                input.requestId,
-                input.request,
-              ]
-            : [
-                2,
-                input.principal.householdId,
-                input.principal.memberId,
-                input.requestId,
-                input.request,
-                input.asq3ReportContext.reportId,
-                input.asq3ReportContext.version,
-                input.asq3ReportContext.usedForGeneration,
-              ];
+                  ];
       const fingerprint = await this.#protector.keyedFingerprint(
         JSON.stringify(coordinate),
         REQUEST_FINGERPRINT_PURPOSE,
@@ -1071,6 +1204,8 @@ export class PgLocalPilotTurnRepository {
       reply: string;
       asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
       healthExamContext: LocalPilotTurnHealthExamContext | null;
+      childResourceContext: LocalPilotTurnChildResourceContext | null;
+      growthJournalContext: LocalPilotTurnGrowthJournalContext | null;
     }>
   > {
     try {
@@ -1092,6 +1227,8 @@ export class PgLocalPilotTurnRepository {
         reply: validRevealedText(reply),
         asq3ReportContext: request.asq3ReportContext,
         healthExamContext: request.healthExamContext,
+        childResourceContext: request.childResourceContext,
+        growthJournalContext: request.growthJournalContext,
       });
     } catch (error) {
       signal?.throwIfAborted();
@@ -1593,9 +1730,11 @@ function normalizeStoreInput(input: StoreLocalPilotTurnInput): NormalizedStoreIn
     principal,
     requestId,
     request,
-    requestEnvelope: validRequestEnvelopeForProtection(requestId, request, null, null),
+    requestEnvelope: validRequestEnvelopeForProtection(requestId, request, null, null, null, null),
     asq3ReportContext: null,
     healthExamContext: null,
+    childResourceContext: null,
+    growthJournalContext: null,
   });
 }
 
@@ -1615,6 +1754,8 @@ function normalizeStoreResolvedInput(
     'childProfileVersionUsed',
     'asq3ReportContext',
     'healthExamContext',
+    'childResourceContext',
+    'growthJournalContext',
   ]);
   const principal = validPrincipal(candidate['principal'] as LocalPilotTurnPrincipal);
   const requestId = validUuid(candidate['requestId'] as string);
@@ -1628,9 +1769,18 @@ function normalizeStoreResolvedInput(
       principal,
       requestId,
       request,
-      requestEnvelope: validRequestEnvelopeForProtection(requestId, request, null, null),
+      requestEnvelope: validRequestEnvelopeForProtection(
+        requestId,
+        request,
+        null,
+        null,
+        null,
+        null,
+      ),
       asq3ReportContext: null,
       healthExamContext: null,
+      childResourceContext: null,
+      growthJournalContext: null,
       reply: validInputText(candidate['reply'] as string, LOCAL_PILOT_TURN_REPLY_MAX_BYTES),
     });
     return Object.freeze({
@@ -1688,6 +1838,18 @@ function normalizeStoreResolvedInput(
   if (!validHealthExamContextTuple(candidate['replySource'], healthExamContext)) {
     throw new LocalPilotTurnValidationError();
   }
+  const childResourceContext = hasOwnDataProperty(candidate, 'childResourceContext')
+    ? validChildResourceContext(candidate['childResourceContext'])
+    : null;
+  if (!validChildResourceContextTuple(candidate['replySource'], childResourceContext)) {
+    throw new LocalPilotTurnValidationError();
+  }
+  const growthJournalContext = hasOwnDataProperty(candidate, 'growthJournalContext')
+    ? validGrowthJournalContext(candidate['growthJournalContext'])
+    : null;
+  if (!validGrowthJournalContextTuple(candidate['replySource'], growthJournalContext)) {
+    throw new LocalPilotTurnValidationError();
+  }
   const base = Object.freeze({
     principal,
     requestId,
@@ -1697,9 +1859,13 @@ function normalizeStoreResolvedInput(
       request,
       asq3ReportContext,
       healthExamContext,
+      childResourceContext,
+      growthJournalContext,
     ),
     asq3ReportContext,
     healthExamContext,
+    childResourceContext,
+    growthJournalContext,
     reply: validInputText(candidate['reply'] as string, LOCAL_PILOT_TURN_REPLY_MAX_BYTES),
   });
   const conversation = hasNewConversation
@@ -2004,6 +2170,25 @@ function validBoundedLabel(value: unknown, maximumBytes: number): string {
   return validInputText(value, maximumBytes);
 }
 
+function validCalendarDate(value: unknown): string {
+  if (typeof value !== 'string') throw new LocalPilotTurnValidationError();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
+  if (match === null) throw new LocalPilotTurnValidationError();
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    year < 1_000 ||
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    throw new LocalPilotTurnValidationError();
+  }
+  return value;
+}
+
 function isConversationProviderId(value: unknown): value is LocalPilotConversationProviderId {
   return LOCAL_PILOT_CONVERSATION_PROVIDER_IDS.some((candidate) => candidate === value);
 }
@@ -2211,6 +2396,199 @@ function validHealthExamContextTuple(
   return context.usedForGeneration === providerWasAttempted;
 }
 
+function validChildResourceContext(value: unknown): LocalPilotTurnChildResourceContext {
+  const requiredKeys = ['intent', 'status', 'usedForGeneration', 'target', 'sources'] as const;
+  const candidate = strictAllowedInputRecord(value, [...requiredKeys, 'selectionOrigin']);
+  if (requiredKeys.some((key) => !hasOwnDataProperty(candidate, key))) {
+    throw new LocalPilotTurnValidationError();
+  }
+  const intent = candidate['intent'];
+  const status = candidate['status'];
+  const selectionOrigin = hasOwnDataProperty(candidate, 'selectionOrigin')
+    ? candidate['selectionOrigin']
+    : undefined;
+  const target = validChildResourceTarget(candidate['target']);
+  const sourcesValue = candidate['sources'];
+  if (
+    !LOCAL_PILOT_TURN_CHILD_RESOURCE_INTENTS.some((item) => item === intent) ||
+    !LOCAL_PILOT_TURN_CHILD_RESOURCE_STATUSES.some((item) => item === status) ||
+    (selectionOrigin !== undefined &&
+      !LOCAL_PILOT_TURN_CHILD_RESOURCE_SELECTION_ORIGINS.some(
+        (item) => item === selectionOrigin,
+      )) ||
+    typeof candidate['usedForGeneration'] !== 'boolean' ||
+    !Array.isArray(sourcesValue) ||
+    sourcesValue.length > LOCAL_PILOT_TURN_CHILD_RESOURCE_SOURCE_LIMIT
+  ) {
+    throw new LocalPilotTurnValidationError();
+  }
+  const seenResources = new Set<string>();
+  const seenEvents = new Set<string>();
+  let eventCount = 0;
+  const sources = sourcesValue.map((sourceValue) => {
+    const source = strictInputRecord(sourceValue, [
+      'kind',
+      'resourceId',
+      'version',
+      'label',
+      'events',
+    ]);
+    const kind = source['kind'];
+    if (kind !== 'toy' && kind !== 'book') throw new LocalPilotTurnValidationError();
+    const resourceId = validUuid(source['resourceId'] as string);
+    const resourceKey = `${kind}:${resourceId}`;
+    if (seenResources.has(resourceKey)) throw new LocalPilotTurnValidationError();
+    seenResources.add(resourceKey);
+    if (!Array.isArray(source['events'])) throw new LocalPilotTurnValidationError();
+    const events = source['events'].map((eventValue) => {
+      const event = strictInputRecord(eventValue, ['eventId', 'version', 'occurredOn']);
+      const eventId = validUuid(event['eventId'] as string);
+      const eventKey = `${kind}:${eventId}`;
+      eventCount += 1;
+      if (eventCount > LOCAL_PILOT_TURN_CHILD_RESOURCE_EVENT_LIMIT || seenEvents.has(eventKey)) {
+        throw new LocalPilotTurnValidationError();
+      }
+      seenEvents.add(eventKey);
+      return Object.freeze({
+        eventId,
+        version: validChildProfileVersion(event['version']),
+        occurredOn: validCalendarDate(event['occurredOn']),
+      });
+    });
+    return Object.freeze({
+      kind,
+      resourceId,
+      version: validChildProfileVersion(source['version']),
+      label: validBoundedLabel(source['label'], 512),
+      events: Object.freeze(events),
+    });
+  });
+  const inventoryIntent = isChildResourceInventoryIntent(intent);
+  if (
+    (status === 'retrieved' && sources.length === 0) ||
+    (status !== 'retrieved' &&
+      (sources.length !== 0 || candidate['usedForGeneration'] === true || target !== null)) ||
+    (inventoryIntent &&
+      (candidate['usedForGeneration'] === true ||
+        sources.some((source) => source.events.length > 0))) ||
+    (selectionOrigin === 'explicit_target' && target === null) ||
+    (selectionOrigin === 'text_selection' && target !== null) ||
+    (target !== null &&
+      (sources.length !== 1 ||
+        sources[0]?.kind !== target.kind ||
+        sources[0].resourceId !== target.resourceId ||
+        sources[0].version !== target.version ||
+        (target.kind === 'toy'
+          ? intent !== 'toy_progress'
+          : intent !== 'book_reading' && intent !== 'book_comprehension')))
+  ) {
+    throw new LocalPilotTurnValidationError();
+  }
+  return Object.freeze({
+    intent,
+    status,
+    usedForGeneration: candidate['usedForGeneration'],
+    ...(selectionOrigin === undefined
+      ? {}
+      : { selectionOrigin: selectionOrigin as LocalPilotTurnChildResourceSelectionOrigin }),
+    target,
+    sources: Object.freeze(sources),
+  }) as LocalPilotTurnChildResourceContext;
+}
+
+function validChildResourceTarget(value: unknown): LocalPilotTurnChildResourceTarget | null {
+  if (value === null) return null;
+  const candidate = strictInputRecord(value, ['kind', 'resourceId', 'version']);
+  if (candidate['kind'] !== 'toy' && candidate['kind'] !== 'book') {
+    throw new LocalPilotTurnValidationError();
+  }
+  return Object.freeze({
+    kind: candidate['kind'],
+    resourceId: validUuid(candidate['resourceId'] as string),
+    version: validChildProfileVersion(candidate['version']),
+  });
+}
+
+function validChildResourceContextTuple(
+  source: LocalPilotTurnReplySource,
+  context: LocalPilotTurnChildResourceContext | null,
+): boolean {
+  if (context === null) return true;
+  if (isChildResourceInventoryIntent(context.intent)) {
+    return source === 'local_policy' && context.usedForGeneration === false;
+  }
+  const providerWasAttempted = source === 'provider' || source === 'provider_fallback';
+  return context.usedForGeneration === providerWasAttempted;
+}
+
+function validGrowthJournalContext(value: unknown): LocalPilotTurnGrowthJournalContext {
+  const candidate = strictInputRecord(value, ['sources', 'status', 'usedForGeneration']);
+  const status = candidate['status'];
+  const sourcesValue = candidate['sources'];
+  if (
+    !LOCAL_PILOT_TURN_GROWTH_JOURNAL_STATUSES.some((item) => item === status) ||
+    typeof candidate['usedForGeneration'] !== 'boolean' ||
+    !Array.isArray(sourcesValue) ||
+    sourcesValue.length > LOCAL_PILOT_TURN_GROWTH_JOURNAL_SOURCE_LIMIT
+  ) {
+    throw new LocalPilotTurnValidationError();
+  }
+  const seenJournalIds = new Set<string>();
+  const sources = sourcesValue.map((sourceValue) => {
+    const source = strictInputRecord(sourceValue, [
+      'hasRoutineNotes',
+      'interestsCount',
+      'journalId',
+      'observedOn',
+      'version',
+    ]);
+    const journalId = validUuid(source['journalId'] as string);
+    if (seenJournalIds.has(journalId)) throw new LocalPilotTurnValidationError();
+    seenJournalIds.add(journalId);
+    if (
+      !Number.isSafeInteger(source['interestsCount']) ||
+      (source['interestsCount'] as number) < 0 ||
+      (source['interestsCount'] as number) > 12 ||
+      typeof source['hasRoutineNotes'] !== 'boolean'
+    ) {
+      throw new LocalPilotTurnValidationError();
+    }
+    return Object.freeze({
+      journalId,
+      version: validChildProfileVersion(source['version']),
+      observedOn: validCalendarDate(source['observedOn']),
+      interestsCount: source['interestsCount'] as number,
+      hasRoutineNotes: source['hasRoutineNotes'],
+    });
+  });
+  if (
+    (status === 'retrieved' && sources.length === 0) ||
+    (status !== 'retrieved' && (sources.length !== 0 || candidate['usedForGeneration'] === true))
+  ) {
+    throw new LocalPilotTurnValidationError();
+  }
+  return Object.freeze({
+    status,
+    usedForGeneration: candidate['usedForGeneration'],
+    sources: Object.freeze(sources),
+  }) as LocalPilotTurnGrowthJournalContext;
+}
+
+function validGrowthJournalContextTuple(
+  source: LocalPilotTurnReplySource,
+  context: LocalPilotTurnGrowthJournalContext | null,
+): boolean {
+  if (context === null) return true;
+  const providerWasAttempted = source === 'provider' || source === 'provider_fallback';
+  return context.status === 'retrieved'
+    ? context.usedForGeneration === providerWasAttempted
+    : providerWasAttempted === false && context.usedForGeneration === false;
+}
+
+function isChildResourceInventoryIntent(value: unknown): boolean {
+  return value === 'toy_inventory' || value === 'book_inventory' || value === 'mixed_inventory';
+}
+
 function validFeedbackTuple(
   feedback: unknown,
   reason: unknown,
@@ -2246,37 +2624,58 @@ function validRequestEnvelopeForProtection(
   request: string,
   asq3ReportContext: LocalPilotTurnAsq3ReportContext | null,
   healthExamContext: LocalPilotTurnHealthExamContext | null,
+  childResourceContext: LocalPilotTurnChildResourceContext | null,
+  growthJournalContext: LocalPilotTurnGrowthJournalContext | null,
 ): string {
   return validInputText(
     JSON.stringify(
-      healthExamContext !== null
+      growthJournalContext !== null
         ? [
-            3,
+            7,
             requestId,
             request,
-            asq3ReportContext === null
-              ? null
+            asq3ReportContextTuple(asq3ReportContext),
+            healthExamContextTuple(healthExamContext),
+            childResourceContext === null ? null : childResourceContextTuple(childResourceContext),
+            growthJournalContextTuple(growthJournalContext),
+          ]
+        : childResourceContext !== null
+          ? [
+              6,
+              requestId,
+              request,
+              asq3ReportContextTuple(asq3ReportContext),
+              healthExamContextTuple(healthExamContext),
+              childResourceContextTuple(childResourceContext),
+            ]
+          : healthExamContext !== null
+            ? [
+                3,
+                requestId,
+                request,
+                asq3ReportContext === null
+                  ? null
+                  : [
+                      asq3ReportContext.reportId,
+                      asq3ReportContext.version,
+                      asq3ReportContext.usedForGeneration,
+                    ],
+                [
+                  healthExamContext.examId,
+                  healthExamContext.version,
+                  healthExamContext.usedForGeneration,
+                ],
+              ]
+            : asq3ReportContext === null
+              ? [1, requestId, request]
               : [
+                  2,
+                  requestId,
+                  request,
                   asq3ReportContext.reportId,
                   asq3ReportContext.version,
                   asq3ReportContext.usedForGeneration,
                 ],
-            [
-              healthExamContext.examId,
-              healthExamContext.version,
-              healthExamContext.usedForGeneration,
-            ],
-          ]
-        : asq3ReportContext === null
-          ? [1, requestId, request]
-          : [
-              2,
-              requestId,
-              request,
-              asq3ReportContext.reportId,
-              asq3ReportContext.version,
-              asq3ReportContext.usedForGeneration,
-            ],
     ),
     LOCAL_PILOT_TURN_CANONICAL_REQUEST_ENVELOPE_MAX_BYTES,
   );
@@ -2290,6 +2689,8 @@ function parseRequestEnvelope(
   text: string;
   asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
   healthExamContext: LocalPilotTurnHealthExamContext | null;
+  childResourceContext: LocalPilotTurnChildResourceContext | null;
+  growthJournalContext: LocalPilotTurnGrowthJournalContext | null;
 }> {
   try {
     const canonicalCandidate = validInputText(
@@ -2322,13 +2723,80 @@ function parseRequestEnvelope(
       (parsed[3] === null || (Array.isArray(parsed[3]) && parsed[3].length === 3)) &&
       Array.isArray(parsed[4]) &&
       parsed[4].length === 3;
-    if (!isLegacyEnvelope && !isAsq3Envelope && !isContextEnvelope) {
+    const isChildResourceEnvelope =
+      parsed.length === 6 &&
+      envelopeVersion === 4 &&
+      typeof requestIdValue === 'string' &&
+      typeof requestTextValue === 'string' &&
+      (parsed[3] === null || (Array.isArray(parsed[3]) && parsed[3].length === 3)) &&
+      (parsed[4] === null || (Array.isArray(parsed[4]) && parsed[4].length === 3)) &&
+      Array.isArray(parsed[5]) &&
+      parsed[5].length === 4;
+    const isTargetedChildResourceEnvelope =
+      parsed.length === 6 &&
+      envelopeVersion === 5 &&
+      typeof requestIdValue === 'string' &&
+      typeof requestTextValue === 'string' &&
+      (parsed[3] === null || (Array.isArray(parsed[3]) && parsed[3].length === 3)) &&
+      (parsed[4] === null || (Array.isArray(parsed[4]) && parsed[4].length === 3)) &&
+      Array.isArray(parsed[5]) &&
+      parsed[5].length === 5;
+    const isSelectionOriginChildResourceEnvelope =
+      parsed.length === 6 &&
+      envelopeVersion === 6 &&
+      typeof requestIdValue === 'string' &&
+      typeof requestTextValue === 'string' &&
+      (parsed[3] === null || (Array.isArray(parsed[3]) && parsed[3].length === 3)) &&
+      (parsed[4] === null || (Array.isArray(parsed[4]) && parsed[4].length === 3)) &&
+      Array.isArray(parsed[5]) &&
+      parsed[5].length === 6;
+    const isGrowthJournalEnvelope =
+      parsed.length === 7 &&
+      envelopeVersion === 7 &&
+      typeof requestIdValue === 'string' &&
+      typeof requestTextValue === 'string' &&
+      (parsed[3] === null || (Array.isArray(parsed[3]) && parsed[3].length === 3)) &&
+      (parsed[4] === null || (Array.isArray(parsed[4]) && parsed[4].length === 3)) &&
+      (parsed[5] === null || (Array.isArray(parsed[5]) && parsed[5].length === 6)) &&
+      Array.isArray(parsed[6]) &&
+      parsed[6].length === 3;
+    if (
+      !isLegacyEnvelope &&
+      !isAsq3Envelope &&
+      !isContextEnvelope &&
+      !isChildResourceEnvelope &&
+      !isTargetedChildResourceEnvelope &&
+      !isSelectionOriginChildResourceEnvelope &&
+      !isGrowthJournalEnvelope
+    ) {
       throw new LocalPilotTurnPersistenceError();
     }
     const asq3Tuple: readonly unknown[] | null =
-      isContextEnvelope && Array.isArray(parsed[3]) ? parsed[3] : null;
+      (isContextEnvelope ||
+        isChildResourceEnvelope ||
+        isTargetedChildResourceEnvelope ||
+        isSelectionOriginChildResourceEnvelope ||
+        isGrowthJournalEnvelope) &&
+      Array.isArray(parsed[3])
+        ? parsed[3]
+        : null;
     const healthTuple: readonly unknown[] | null =
-      isContextEnvelope && Array.isArray(parsed[4]) ? parsed[4] : null;
+      (isContextEnvelope ||
+        isChildResourceEnvelope ||
+        isTargetedChildResourceEnvelope ||
+        isSelectionOriginChildResourceEnvelope ||
+        isGrowthJournalEnvelope) &&
+      Array.isArray(parsed[4])
+        ? parsed[4]
+        : null;
+    const childResourceTuple: readonly unknown[] | null =
+      (isChildResourceEnvelope ||
+        isTargetedChildResourceEnvelope ||
+        isSelectionOriginChildResourceEnvelope ||
+        isGrowthJournalEnvelope) &&
+      Array.isArray(parsed[5])
+        ? parsed[5]
+        : null;
     const requestId = validUuid(requestIdValue);
     if (expectedRequestId !== undefined && !constantTimeTextEqual(requestId, expectedRequestId)) {
       throw new LocalPilotTurnPersistenceError();
@@ -2357,9 +2825,158 @@ function parseRequestEnvelope(
               usedForGeneration: healthTuple[2],
             })
           : null,
+      childResourceContext:
+        childResourceTuple === null
+          ? null
+          : childResourceContextFromTuple(
+              childResourceTuple,
+              isTargetedChildResourceEnvelope ||
+                isSelectionOriginChildResourceEnvelope ||
+                isGrowthJournalEnvelope,
+              isSelectionOriginChildResourceEnvelope || isGrowthJournalEnvelope,
+            ),
+      growthJournalContext: isGrowthJournalEnvelope
+        ? growthJournalContextFromTuple(parsed[6] as readonly unknown[])
+        : null,
     });
   } catch (error) {
     if (error instanceof LocalPilotTurnPersistenceError) throw error;
+    throw new LocalPilotTurnPersistenceError();
+  }
+}
+
+function asq3ReportContextTuple(
+  context: LocalPilotTurnAsq3ReportContext | null,
+): readonly unknown[] | null {
+  return context === null ? null : [context.reportId, context.version, context.usedForGeneration];
+}
+
+function healthExamContextTuple(
+  context: LocalPilotTurnHealthExamContext | null,
+): readonly unknown[] | null {
+  return context === null ? null : [context.examId, context.version, context.usedForGeneration];
+}
+
+function childResourceContextTuple(
+  context: LocalPilotTurnChildResourceContext,
+): readonly unknown[] {
+  return [
+    context.intent,
+    context.status,
+    context.usedForGeneration,
+    context.target === null
+      ? null
+      : [context.target.kind, context.target.resourceId, context.target.version],
+    context.sources.map((source) => [
+      source.kind,
+      source.resourceId,
+      source.version,
+      source.label,
+      source.events.map((event) => [event.eventId, event.version, event.occurredOn]),
+    ]),
+    context.selectionOrigin ?? null,
+  ];
+}
+
+function growthJournalContextTuple(
+  context: LocalPilotTurnGrowthJournalContext,
+): readonly unknown[] {
+  return [
+    context.status,
+    context.usedForGeneration,
+    context.sources.map((source) => [
+      source.journalId,
+      source.version,
+      source.observedOn,
+      source.interestsCount,
+      source.hasRoutineNotes,
+    ]),
+  ];
+}
+
+function growthJournalContextFromTuple(
+  tuple: readonly unknown[],
+): LocalPilotTurnGrowthJournalContext {
+  const sourcesValue = tuple[2];
+  if (!Array.isArray(sourcesValue)) throw new LocalPilotTurnPersistenceError();
+  try {
+    return validGrowthJournalContext({
+      status: tuple[0],
+      usedForGeneration: tuple[1],
+      sources: sourcesValue.map((sourceValue: unknown) => {
+        if (!Array.isArray(sourceValue) || sourceValue.length !== 5) {
+          throw new LocalPilotTurnValidationError();
+        }
+        const sourceTuple = sourceValue as readonly unknown[];
+        return {
+          journalId: sourceTuple[0],
+          version: sourceTuple[1],
+          observedOn: sourceTuple[2],
+          interestsCount: sourceTuple[3],
+          hasRoutineNotes: sourceTuple[4],
+        };
+      }),
+    });
+  } catch {
+    throw new LocalPilotTurnPersistenceError();
+  }
+}
+
+function childResourceContextFromTuple(
+  tuple: readonly unknown[],
+  hasTarget: boolean,
+  hasSelectionOrigin: boolean,
+): LocalPilotTurnChildResourceContext {
+  const targetTuple = hasTarget ? tuple[3] : null;
+  if (targetTuple !== null && (!Array.isArray(targetTuple) || targetTuple.length !== 3)) {
+    throw new LocalPilotTurnPersistenceError();
+  }
+  const targetValues = targetTuple as readonly unknown[] | null;
+  const sourceTuples = tuple[hasTarget ? 4 : 3];
+  if (!Array.isArray(sourceTuples)) throw new LocalPilotTurnPersistenceError();
+  const sourceValues = sourceTuples as readonly unknown[];
+  try {
+    return validChildResourceContext({
+      intent: tuple[0],
+      status: tuple[1],
+      usedForGeneration: tuple[2],
+      target:
+        targetValues === null
+          ? null
+          : {
+              kind: targetValues[0],
+              resourceId: targetValues[1],
+              version: targetValues[2],
+            },
+      ...(hasSelectionOrigin && tuple[5] !== null ? { selectionOrigin: tuple[5] } : {}),
+      sources: sourceValues.map((sourceValue: unknown) => {
+        if (!Array.isArray(sourceValue) || sourceValue.length !== 5) {
+          throw new LocalPilotTurnValidationError();
+        }
+        const sourceTuple = sourceValue as readonly unknown[];
+        const eventTuples: unknown = sourceTuple[4];
+        if (!Array.isArray(eventTuples)) throw new LocalPilotTurnValidationError();
+        const eventValues = eventTuples as readonly unknown[];
+        return {
+          kind: sourceTuple[0],
+          resourceId: sourceTuple[1],
+          version: sourceTuple[2],
+          label: sourceTuple[3],
+          events: eventValues.map((eventValue: unknown) => {
+            if (!Array.isArray(eventValue) || eventValue.length !== 3) {
+              throw new LocalPilotTurnValidationError();
+            }
+            const eventTuple = eventValue as readonly unknown[];
+            return {
+              eventId: eventTuple[0],
+              version: eventTuple[1],
+              occurredOn: eventTuple[2],
+            };
+          }),
+        };
+      }),
+    });
+  } catch {
     throw new LocalPilotTurnPersistenceError();
   }
 }
@@ -2553,6 +3170,8 @@ function turnResult(
     reply: string;
     asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
     healthExamContext: LocalPilotTurnHealthExamContext | null;
+    childResourceContext: LocalPilotTurnChildResourceContext | null;
+    growthJournalContext: LocalPilotTurnGrowthJournalContext | null;
   }>,
 ): LocalPilotTurn {
   if (
@@ -2578,6 +3197,8 @@ function turnResult(
     childProfileVersionUsed: row.child_profile_version_used,
     asq3ReportContext: revealed.asq3ReportContext,
     healthExamContext: revealed.healthExamContext,
+    childResourceContext: revealed.childResourceContext,
+    growthJournalContext: revealed.growthJournalContext,
     feedback: row.feedback,
     feedbackReason: row.feedback_reason,
     feedbackAt: row.feedback_at,
@@ -2597,6 +3218,8 @@ function storedResult(
       reply: input.reply,
       asq3ReportContext: input.asq3ReportContext,
       healthExamContext: input.healthExamContext,
+      childResourceContext: input.childResourceContext,
+      growthJournalContext: input.growthJournalContext,
     }),
     replayed,
   });
@@ -2628,6 +3251,22 @@ function sameHealthExamContext(
     left.version === right.version &&
     left.usedForGeneration === right.usedForGeneration
   );
+}
+
+function sameChildResourceContext(
+  left: LocalPilotTurnChildResourceContext | null,
+  right: LocalPilotTurnChildResourceContext | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+  return constantTimeTextEqual(JSON.stringify(left), JSON.stringify(right));
+}
+
+function sameGrowthJournalContext(
+  left: LocalPilotTurnGrowthJournalContext | null,
+  right: LocalPilotTurnGrowthJournalContext | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+  return constantTimeTextEqual(JSON.stringify(left), JSON.stringify(right));
 }
 
 function constantTimeTextEqual(left: string, right: string): boolean {

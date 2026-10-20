@@ -1,4 +1,5 @@
 export const LOCAL_PILOT_OPERATION_TIMEOUT_MS = 30_000 as const;
+export const LOCAL_PILOT_MAX_OPERATION_TIMEOUT_MS = 180_000 as const;
 
 export class LocalPilotOperationCancelledError extends Error {
   readonly code = 'LOCAL_PILOT_OPERATION_CANCELLED';
@@ -25,7 +26,9 @@ export type LocalPilotOperationScope = Readonly<{
 }>;
 
 /**
- * One fixed, host-owned cancellation scope per HTTP operation.
+ * One host-owned cancellation scope per HTTP operation. Most operations use
+ * the fixed default deadline; explicitly long local document operations may
+ * use a bounded service constant, never a caller-supplied value.
  *
  * No caller-controlled text becomes an AbortSignal reason. Consumers must
  * cooperatively observe the signal; this helper deliberately does not use a
@@ -35,7 +38,15 @@ export type LocalPilotOperationScope = Readonly<{
 export function beginLocalPilotOperation(
   request: AbortEventSource,
   response: CloseEventSource,
+  timeoutMs: number = LOCAL_PILOT_OPERATION_TIMEOUT_MS,
 ): LocalPilotOperationScope {
+  if (
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > LOCAL_PILOT_MAX_OPERATION_TIMEOUT_MS
+  ) {
+    throw new RangeError('Local pilot operation timeout is outside the host-owned bound');
+  }
   const controller = new AbortController();
   let disposed = false;
   const cancel = () => {
@@ -45,7 +56,7 @@ export function beginLocalPilotOperation(
   };
   request.once('aborted', cancel);
   response.once('close', cancel);
-  const timer = setTimeout(cancel, LOCAL_PILOT_OPERATION_TIMEOUT_MS);
+  const timer = setTimeout(cancel, timeoutMs);
   timer.unref();
 
   return Object.freeze({

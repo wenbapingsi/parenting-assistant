@@ -15,8 +15,11 @@ import {
   LocalPilotPrincipalTransactionPort,
 } from './local-pilot-database.js';
 import { PgLocalPilotAsq3ReportRepository } from './local-pilot-asq3-reports.js';
+import { PgLocalPilotBookRepository } from './local-pilot-books.js';
+import { PgLocalPilotChildGrowthJournalRepository } from './local-pilot-child-growth-journals.js';
 import { PgLocalPilotChildProfileRepository } from './local-pilot-child-profiles.js';
 import { PgLocalPilotHealthExamRepository } from './local-pilot-health-exams.js';
+import { PgLocalPilotReviewWorkItemRepository } from './local-pilot-review-work-items.js';
 import {
   type LocalPilotHouseholdDeletionResult,
   PgLocalPilotHouseholdDeletionRepository,
@@ -28,6 +31,7 @@ import {
   type LocalPilotLoginProofRecord,
 } from './local-pilot-proofs.js';
 import { NodeAes256GcmKeyringFieldProtector } from './node-field-protector.js';
+import { PgLocalPilotToyRepository } from './local-pilot-toys.js';
 import {
   LOCAL_PILOT_TURN_REPLY_POLICY_PURPOSE,
   type LocalPilotTurnReplyPolicy,
@@ -129,12 +133,16 @@ type RuntimeCore = {
 
 type RuntimeBundleState = {
   readonly asq3Reports: PgLocalPilotAsq3ReportRepository;
+  readonly books: PgLocalPilotBookRepository;
+  readonly childGrowthJournals: PgLocalPilotChildGrowthJournalRepository;
   readonly childProfiles: PgLocalPilotChildProfileRepository;
   readonly healthExams: PgLocalPilotHealthExamRepository;
   readonly core: RuntimeCore;
   readonly deletions: PgLocalPilotHouseholdDeletionRepository;
   readonly provider: RuntimeProofConnectionProvider;
   readonly protector: NodeAes256GcmKeyringFieldProtector;
+  readonly reviewWorkItems: PgLocalPilotReviewWorkItemRepository;
+  readonly toys: PgLocalPilotToyRepository;
   readonly turns: PgLocalPilotTurnRepository;
   disposePromise: Promise<void> | undefined;
 };
@@ -164,12 +172,28 @@ export class LocalPilotRuntimeDatabaseBundle {
     return activeBundleState(this).childProfiles;
   }
 
+  get childGrowthJournals(): PgLocalPilotChildGrowthJournalRepository {
+    return activeBundleState(this).childGrowthJournals;
+  }
+
   get asq3Reports(): PgLocalPilotAsq3ReportRepository {
     return activeBundleState(this).asq3Reports;
   }
 
   get healthExams(): PgLocalPilotHealthExamRepository {
     return activeBundleState(this).healthExams;
+  }
+
+  get toys(): PgLocalPilotToyRepository {
+    return activeBundleState(this).toys;
+  }
+
+  get books(): PgLocalPilotBookRepository {
+    return activeBundleState(this).books;
+  }
+
+  get reviewWorkItems(): PgLocalPilotReviewWorkItemRepository {
+    return activeBundleState(this).reviewWorkItems;
   }
 
   async requestHouseholdDeletion(
@@ -287,6 +311,10 @@ export async function createLocalPilotRuntimeDatabaseBundle(
       transactionPort: transactions,
       fieldProtector: normalized.fieldProtector,
     });
+    const childGrowthJournals = new PgLocalPilotChildGrowthJournalRepository({
+      transactionPort: transactions,
+      fieldProtector: normalized.fieldProtector,
+    });
     const asq3Reports = new PgLocalPilotAsq3ReportRepository({
       transactionPort: transactions,
       fieldProtector: normalized.fieldProtector,
@@ -295,16 +323,31 @@ export async function createLocalPilotRuntimeDatabaseBundle(
       transactionPort: transactions,
       fieldProtector: normalized.fieldProtector,
     });
+    const toys = new PgLocalPilotToyRepository({
+      transactionPort: transactions,
+      fieldProtector: normalized.fieldProtector,
+    });
+    const books = new PgLocalPilotBookRepository({
+      transactionPort: transactions,
+      fieldProtector: normalized.fieldProtector,
+    });
+    const reviewWorkItems = new PgLocalPilotReviewWorkItemRepository({
+      transactionPort: transactions,
+    });
     const deletions = new PgLocalPilotHouseholdDeletionRepository(transactions);
     const bundle = new LocalPilotRuntimeDatabaseBundle(CONSTRUCTION_TOKEN);
     BUNDLE_STATES.set(bundle, {
       asq3Reports,
+      books,
+      childGrowthJournals,
       childProfiles,
       healthExams,
       core,
       deletions,
       provider,
       protector: normalized.fieldProtector,
+      reviewWorkItems,
+      toys,
       turns,
       disposePromise: undefined,
     });

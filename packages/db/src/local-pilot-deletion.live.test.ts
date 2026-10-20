@@ -170,6 +170,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0008_local_pilot_asq3_reports.up.sql',
             '0009_local_pilot_asq3_guided_workflow.up.sql',
             '0010_local_pilot_structured_document_kinds.up.sql',
+            '0011_local_pilot_asq3_report_deletion.up.sql',
+            '0012_local_pilot_child_toys_and_books.up.sql',
+            '0013_local_pilot_child_resource_owner_privileges.up.sql',
+            '0014_local_pilot_health_exam_deletion.up.sql',
+            '0015_local_pilot_presentation_failure_code.up.sql',
+            '0016_local_pilot_child_growth_journals.up.sql',
+            '0017_local_pilot_structured_document_lineage.up.sql',
+            '0018_local_pilot_review_work_items.up.sql',
           ]);
         } finally {
           await migrationPool.end();
@@ -184,6 +192,13 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           asq3DownSql,
           guidedWorkflowDownSql,
           structuredDocumentDownSql,
+          asq3DeletionDownSql,
+          childResourcesDownSql,
+          childResourceOwnerPrivilegesDownSql,
+          healthExamDeletionDownSql,
+          presentationFailureCodeDownSql,
+          childGrowthJournalsDownSql,
+          structuredDocumentLineageDownSql,
         ] = await Promise.all([
           readFile(
             new URL(
@@ -239,6 +254,55 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             ),
             'utf8',
           ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0011_local_pilot_asq3_report_deletion.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0012_local_pilot_child_toys_and_books.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0013_local_pilot_child_resource_owner_privileges.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0014_local_pilot_health_exam_deletion.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0015_local_pilot_presentation_failure_code.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0016_local_pilot_child_growth_journals.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0017_local_pilot_structured_document_lineage.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
         ]);
         await provePristineDownAndReinstall(
           migratorUrl,
@@ -251,6 +315,13 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           asq3DownSql,
           guidedWorkflowDownSql,
           structuredDocumentDownSql,
+          asq3DeletionDownSql,
+          childResourcesDownSql,
+          childResourceOwnerPrivilegesDownSql,
+          healthExamDeletionDownSql,
+          presentationFailureCodeDownSql,
+          childGrowthJournalsDownSql,
+          structuredDocumentLineageDownSql,
           coordinates,
         );
         await removePristinePurgeExpansion(
@@ -263,6 +334,13 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           asq3DownSql,
           guidedWorkflowDownSql,
           structuredDocumentDownSql,
+          asq3DeletionDownSql,
+          childResourcesDownSql,
+          childResourceOwnerPrivilegesDownSql,
+          healthExamDeletionDownSql,
+          presentationFailureCodeDownSql,
+          childGrowthJournalsDownSql,
+          structuredDocumentLineageDownSql,
           coordinates,
         );
 
@@ -319,6 +397,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0008_local_pilot_asq3_reports.up.sql',
             '0009_local_pilot_asq3_guided_workflow.up.sql',
             '0010_local_pilot_structured_document_kinds.up.sql',
+            '0011_local_pilot_asq3_report_deletion.up.sql',
+            '0012_local_pilot_child_toys_and_books.up.sql',
+            '0013_local_pilot_child_resource_owner_privileges.up.sql',
+            '0014_local_pilot_health_exam_deletion.up.sql',
+            '0015_local_pilot_presentation_failure_code.up.sql',
+            '0016_local_pilot_child_growth_journals.up.sql',
+            '0017_local_pilot_structured_document_lineage.up.sql',
+            '0018_local_pilot_review_work_items.up.sql',
           ]);
         } finally {
           await purgeMigrationPool.end();
@@ -1202,12 +1288,44 @@ async function provePristineDownAndReinstall(
   asq3DownSql: string,
   guidedWorkflowDownSql: string,
   structuredDocumentDownSql: string,
+  asq3DeletionDownSql: string,
+  childResourcesDownSql: string,
+  childResourceOwnerPrivilegesDownSql: string,
+  healthExamDeletionDownSql: string,
+  presentationFailureCodeDownSql: string,
+  childGrowthJournalsDownSql: string,
+  structuredDocumentLineageDownSql: string,
   coordinates: LocalPilotDatabaseCoordinates,
 ): Promise<void> {
   const client = new Client({ connectionString: migratorUrl });
   await client.connect();
   try {
     await bindReviewedDeletionDownSession(client, coordinates);
+    await removeLatestGrowthJournalMigrations(
+      client,
+      structuredDocumentLineageDownSql,
+      childGrowthJournalsDownSql,
+      presentationFailureCodeDownSql,
+      healthExamDeletionDownSql,
+    );
+    await expect(client.query(childResourceOwnerPrivilegesDownSql)).resolves.toBeDefined();
+    const childResourceOwnerPrivilegesLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0013_local_pilot_child_resource_owner_privileges.up.sql'`,
+    );
+    expect(childResourceOwnerPrivilegesLedger.rowCount).toBe(1);
+    await expect(client.query(childResourcesDownSql)).resolves.toBeDefined();
+    const childResourcesLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0012_local_pilot_child_toys_and_books.up.sql'`,
+    );
+    expect(childResourcesLedger.rowCount).toBe(1);
+    await expect(client.query(asq3DeletionDownSql)).resolves.toBeDefined();
+    const asq3DeletionLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0011_local_pilot_asq3_report_deletion.up.sql'`,
+    );
+    expect(asq3DeletionLedger.rowCount).toBe(1);
     await expect(client.query(structuredDocumentDownSql)).resolves.toBeDefined();
     const structuredDocumentLedger = await client.query(
       `DELETE FROM schema_migrations
@@ -1302,6 +1420,14 @@ async function provePristineDownAndReinstall(
       '0008_local_pilot_asq3_reports.up.sql',
       '0009_local_pilot_asq3_guided_workflow.up.sql',
       '0010_local_pilot_structured_document_kinds.up.sql',
+      '0011_local_pilot_asq3_report_deletion.up.sql',
+      '0012_local_pilot_child_toys_and_books.up.sql',
+      '0013_local_pilot_child_resource_owner_privileges.up.sql',
+      '0014_local_pilot_health_exam_deletion.up.sql',
+      '0015_local_pilot_presentation_failure_code.up.sql',
+      '0016_local_pilot_child_growth_journals.up.sql',
+      '0017_local_pilot_structured_document_lineage.up.sql',
+      '0018_local_pilot_review_work_items.up.sql',
     ]);
   } finally {
     await pool.end();
@@ -1318,12 +1444,44 @@ async function removePristinePurgeExpansion(
   asq3DownSql: string,
   guidedWorkflowDownSql: string,
   structuredDocumentDownSql: string,
+  asq3DeletionDownSql: string,
+  childResourcesDownSql: string,
+  childResourceOwnerPrivilegesDownSql: string,
+  healthExamDeletionDownSql: string,
+  presentationFailureCodeDownSql: string,
+  childGrowthJournalsDownSql: string,
+  structuredDocumentLineageDownSql: string,
   coordinates: LocalPilotDatabaseCoordinates,
 ): Promise<void> {
   const client = new Client({ connectionString: migratorUrl });
   await client.connect();
   try {
     await bindReviewedDeletionDownSession(client, coordinates);
+    await removeLatestGrowthJournalMigrations(
+      client,
+      structuredDocumentLineageDownSql,
+      childGrowthJournalsDownSql,
+      presentationFailureCodeDownSql,
+      healthExamDeletionDownSql,
+    );
+    await expect(client.query(childResourceOwnerPrivilegesDownSql)).resolves.toBeDefined();
+    const childResourceOwnerPrivilegesLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0013_local_pilot_child_resource_owner_privileges.up.sql'`,
+    );
+    expect(childResourceOwnerPrivilegesLedger.rowCount).toBe(1);
+    await expect(client.query(childResourcesDownSql)).resolves.toBeDefined();
+    const childResourcesLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0012_local_pilot_child_toys_and_books.up.sql'`,
+    );
+    expect(childResourcesLedger.rowCount).toBe(1);
+    await expect(client.query(asq3DeletionDownSql)).resolves.toBeDefined();
+    const asq3DeletionLedger = await client.query(
+      `DELETE FROM schema_migrations
+       WHERE name = '0011_local_pilot_asq3_report_deletion.up.sql'`,
+    );
+    expect(asq3DeletionLedger.rowCount).toBe(1);
     await expect(client.query(structuredDocumentDownSql)).resolves.toBeDefined();
     const structuredDocumentLedger = await client.query(
       `DELETE FROM schema_migrations
@@ -1374,6 +1532,30 @@ async function removePristinePurgeExpansion(
     expect(ledger.rowCount).toBe(1);
   } finally {
     await client.end();
+  }
+}
+
+async function removeLatestGrowthJournalMigrations(
+  client: Client,
+  structuredDocumentLineageDownSql: string,
+  childGrowthJournalsDownSql: string,
+  presentationFailureCodeDownSql: string,
+  healthExamDeletionDownSql: string,
+): Promise<void> {
+  const reviewWorkItemsDownSql = await readFile(
+    new URL('../pilot-migrations/0018_local_pilot_review_work_items.down.sql', import.meta.url),
+    'utf8',
+  );
+  for (const [sql, name] of [
+    [reviewWorkItemsDownSql, '0018_local_pilot_review_work_items.up.sql'],
+    [structuredDocumentLineageDownSql, '0017_local_pilot_structured_document_lineage.up.sql'],
+    [childGrowthJournalsDownSql, '0016_local_pilot_child_growth_journals.up.sql'],
+    [presentationFailureCodeDownSql, '0015_local_pilot_presentation_failure_code.up.sql'],
+    [healthExamDeletionDownSql, '0014_local_pilot_health_exam_deletion.up.sql'],
+  ] as const) {
+    await expect(client.query(sql)).resolves.toBeDefined();
+    const ledger = await client.query(`DELETE FROM schema_migrations WHERE name = $1`, [name]);
+    expect(ledger.rowCount).toBe(1);
   }
 }
 

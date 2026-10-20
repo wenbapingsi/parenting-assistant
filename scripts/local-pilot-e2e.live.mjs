@@ -501,7 +501,7 @@ function recordBundleIdentity(intent) {
     else assertFileStats(stats, intent.uid, intent.gid, 0o400n, entry.maxBytes);
     identities.push(Object.freeze({ ...entry, dev: stats.dev, ino: stats.ino }));
   }
-  const receiptBytes = readExactBundleFile(join(intent.root, 'receipt.json'), 2_048);
+  const receiptBytes = readExactBundleFile(join(intent.root, 'receipt.json'), 4_096);
   const completeBytes = readExactBundleFile(join(intent.root, 'COMPLETE'), 512);
   try {
     const receipt = parseLocalPilotInitializationReceipt(receiptBytes.toString('utf8'));
@@ -540,7 +540,7 @@ function expectedBundlePaths(root) {
     { path: join(root, 'recovery-secrets'), kind: 'directory' },
     { path: join(root, 'runtime-secrets'), kind: 'directory' },
     { path: join(root, 'COMPLETE'), kind: 'file', maxBytes: 512 },
-    { path: join(root, 'receipt.json'), kind: 'file', maxBytes: 2_048 },
+    { path: join(root, 'receipt.json'), kind: 'file', maxBytes: 4_096 },
     ...LOCAL_PILOT_PROOF_BASENAMES.map((name) => ({
       path: join(root, 'one-time-proofs', name),
       kind: 'file',
@@ -560,7 +560,7 @@ function expectedBundlePaths(root) {
 }
 
 function assertReceiptRunway(identity, runwayMs) {
-  const bytes = readExactBundleFile(join(identity.root, 'receipt.json'), 2_048);
+  const bytes = readExactBundleFile(join(identity.root, 'receipt.json'), 4_096);
   try {
     const receipt = parseLocalPilotInitializationReceipt(bytes.toString('utf8'));
     if (
@@ -1903,7 +1903,7 @@ function assertRecordedBundleIdentity() {
   for (const identity of bundleIdentity.identities) {
     assertRecordedPathIdentity(identity, identity.kind);
   }
-  const receiptBytes = readExactBundleFile(join(bundleIdentity.root, 'receipt.json'), 2_048);
+  const receiptBytes = readExactBundleFile(join(bundleIdentity.root, 'receipt.json'), 4_096);
   try {
     const receipt = parseLocalPilotInitializationReceipt(receiptBytes.toString('utf8'));
     if (

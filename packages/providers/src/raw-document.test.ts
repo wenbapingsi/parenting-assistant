@@ -336,6 +336,30 @@ describe('raw document v1 contract', () => {
       false,
     );
     expect(rawDocumentRequestSchema.safeParse({ ...request, signal: {} }).success).toBe(false);
+    expect(
+      rawDocumentRequestSchema.safeParse({
+        ...request,
+        processing: { pageRange: [1, 4], tableStructure: 'disabled' },
+      }).success,
+    ).toBe(true);
+    expect(
+      rawDocumentRequestSchema.safeParse({
+        ...request,
+        processing: { pageRange: [4, 1], tableStructure: 'disabled' },
+      }).success,
+    ).toBe(false);
+    expect(
+      rawDocumentRequestSchema.safeParse({
+        ...request,
+        processing: { pageRange: [1, 4], tableStructure: 'none' },
+      }).success,
+    ).toBe(false);
+    expect(
+      rawDocumentRequestSchema.safeParse({
+        ...request,
+        processing: { pageRange: [1, 4], unknown: true },
+      }).success,
+    ).toBe(false);
 
     const controller = new AbortController();
     controller.abort();

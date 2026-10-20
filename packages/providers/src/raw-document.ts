@@ -293,6 +293,21 @@ const rawDocumentSourceSchema = z.discriminatedUnion('kind', [
     .strict(),
 ]);
 
+const rawDocumentProcessingSchema = z
+  .object({
+    pageRange: z
+      .tuple([
+        z.number().int().min(1).max(MAX_RAW_DOCUMENT_PAGES),
+        z.number().int().min(1).max(MAX_RAW_DOCUMENT_PAGES),
+      ])
+      .refine(([firstPage, lastPage]) => firstPage <= lastPage, {
+        message: 'page range must be ordered',
+      })
+      .optional(),
+    tableStructure: z.enum(['accurate', 'fast', 'disabled']).optional(),
+  })
+  .strict();
+
 export const rawDocumentRequestSchema = z
   .object({
     source: rawDocumentSourceSchema,
@@ -304,6 +319,7 @@ export const rawDocumentRequestSchema = z
       .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u),
     timeoutMs: z.number().int().min(1).max(120_000),
     signal: z.instanceof(AbortSignal).optional(),
+    processing: rawDocumentProcessingSchema.optional(),
   })
   .strict();
 

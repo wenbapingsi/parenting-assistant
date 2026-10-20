@@ -12,6 +12,7 @@ import {
   LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES,
   LocalPilotAsq3ReportAuthorityError,
   LocalPilotAsq3ReportCapacityError,
+  LocalPilotAsq3ReportLineageError,
   LocalPilotAsq3ReportNotFoundError,
   LocalPilotAsq3ReportPersistenceError,
   LocalPilotAsq3ReportValidationError,
@@ -38,6 +39,7 @@ const WIFE = Object.freeze({
 });
 const REPORT_ID = '00000000-0000-7000-8000-000000000101';
 const SECOND_REPORT_ID = '00000000-0000-7000-8000-000000000102';
+const THIRD_REPORT_ID = '00000000-0000-7000-8000-000000000103';
 const REPORT = Object.freeze({
   questionnaireIntervalMonths: 12,
   assessmentDate: '2025-05-20',
@@ -320,6 +322,311 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
     expect(harness.port.scopes).toHaveLength(scopesBeforeInvalid);
   });
 
+  it('creates and confirms a linear correction while retaining exact historical reads', async () => {
+    const harness = repositoryHarness();
+    const source = pngSource(512 * 1024 + 13);
+    const rootDraft = await harness.repository.createDraft({
+      principal: HUSBAND,
+      reportId: REPORT_ID,
+      report: REPORT,
+      source: { filename: 'original.png', mediaType: 'image/png', bytes: source },
+    });
+    const root = await harness.repository.confirmDraft({
+      principal: WIFE,
+      reportId: REPORT_ID,
+      expectedVersion: rootDraft.version,
+    });
+    expect(root).toMatchObject({
+      lineageRootId: REPORT_ID,
+      revisionNumber: 1,
+      isCurrent: true,
+      changedFields: [],
+      sourceChanged: false,
+    });
+    const rootSourceCiphertext = Buffer.from(harness.database.rows[0]?.source_ciphertext ?? []);
+
+    const correctionInput = {
+      principal: HUSBAND,
+      reportId: SECOND_REPORT_ID,
+      correctsReportId: REPORT_ID,
+      expectedVersion: root.version,
+      report: {
+        ...REPORT,
+        domains: {
+          ...REPORT.domains,
+          communication: { score: 50, result: 'above_cutoff' },
+        },
+        notes: '复核后修正',
+      },
+    } as const;
+    const correction = await harness.repository.createCorrectionDraft(correctionInput);
+    expect(correction).toMatchObject({
+      reportId: SECOND_REPORT_ID,
+      lineageRootId: REPORT_ID,
+      correctsId: REPORT_ID,
+      revisionNumber: 2,
+      isCurrent: false,
+      version: 1,
+      status: 'draft',
+      changedFields: ['domains.communication.score', 'domains.communication.result', 'notes'],
+      sourceChanged: false,
+    });
+    harness.database.retainedCountOverride = LOCAL_PILOT_ASQ3_MAX_RETAINED_REPORTS;
+    await expect(harness.repository.createCorrectionDraft(correctionInput)).resolves.toEqual(
+      correction,
+    );
+    expect(
+      harness.database.queries.some(
+        (sql) => sql.includes('source_ciphertext,') && sql.includes('FOR UPDATE'),
+      ),
+    ).toBe(true);
+    await expect(
+      harness.repository.createCorrectionDraft({
+        ...correctionInput,
+        report: { ...correctionInput.report, notes: '同一键但不同内容' },
+      }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportVersionConflictError());
+    harness.database.retainedCountOverride = undefined;
+    expect(harness.database.rows[1]?.source_ciphertext).not.toEqual(rootSourceCiphertext);
+    const inherited = await harness.repository.getSource({
+      principal: WIFE,
+      reportId: SECOND_REPORT_ID,
+    });
+    expect(Buffer.from(inherited.bytes)).toEqual(source);
+    await expect(harness.repository.listCurrentConfirmed({ principal: WIFE })).resolves.toEqual([
+      root,
+    ]);
+
+    const confirmedCorrection = await harness.repository.confirmDraft({
+      principal: WIFE,
+      reportId: SECOND_REPORT_ID,
+      expectedVersion: correction.version,
+    });
+    expect(confirmedCorrection).toMatchObject({
+      reportId: SECOND_REPORT_ID,
+      lineageRootId: REPORT_ID,
+      correctsId: REPORT_ID,
+      revisionNumber: 2,
+      isCurrent: true,
+      version: 2,
+      status: 'confirmed',
+    });
+    expect(harness.database.rows[0]).toMatchObject({
+      id: REPORT_ID,
+      status: 'confirmed',
+      version: 2,
+      is_current: false,
+    });
+    await expect(
+      harness.repository.getConfirmedExact({
+        principal: HUSBAND,
+        reportId: REPORT_ID,
+        version: root.version,
+      }),
+    ).resolves.toMatchObject({ reportId: REPORT_ID, isCurrent: false, status: 'confirmed' });
+    await expect(harness.repository.listCurrentConfirmed({ principal: HUSBAND })).resolves.toEqual([
+      confirmedCorrection,
+    ]);
+    await expect(
+      harness.repository.deleteReport({
+        principal: WIFE,
+        reportId: REPORT_ID,
+        expectedVersion: root.version,
+      }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportLineageError());
+    await expect(
+      harness.repository.deleteReport({
+        principal: WIFE,
+        reportId: SECOND_REPORT_ID,
+        expectedVersion: confirmedCorrection.version,
+      }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportLineageError());
+  });
+
+  it('rejects semantically empty correction creation, update, and confirmation', async () => {
+    const harness = repositoryHarness();
+    const source = pngSource();
+    const rootDraft = await harness.repository.createDraft({
+      principal: HUSBAND,
+      reportId: REPORT_ID,
+      report: REPORT,
+      source: { filename: 'original.png', mediaType: 'image/png', bytes: source },
+    });
+    const root = await harness.repository.confirmDraft({
+      principal: WIFE,
+      reportId: REPORT_ID,
+      expectedVersion: rootDraft.version,
+    });
+    await expect(
+      harness.repository.createCorrectionDraft({
+        principal: HUSBAND,
+        reportId: SECOND_REPORT_ID,
+        correctsReportId: REPORT_ID,
+        expectedVersion: root.version,
+        report: REPORT,
+      }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportLineageError());
+
+    const correction = await harness.repository.createCorrectionDraft({
+      principal: HUSBAND,
+      reportId: SECOND_REPORT_ID,
+      correctsReportId: REPORT_ID,
+      expectedVersion: root.version,
+      report: { ...REPORT, notes: '有效修正' },
+    });
+    await expect(
+      harness.repository.updateDraft({
+        principal: HUSBAND,
+        reportId: SECOND_REPORT_ID,
+        expectedVersion: correction.version,
+        report: REPORT,
+      }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportLineageError());
+
+    const correctionRow = harness.database.rows.find(({ id }) => id === SECOND_REPORT_ID);
+    const rootRow = harness.database.rows.find(({ id }) => id === REPORT_ID);
+    if (correctionRow === undefined || rootRow === undefined)
+      throw new Error('expected lineage rows');
+    correctionRow.report_ciphertext = Buffer.from(
+      await harness.protector.protectString(
+        await harness.protector.revealString(rootRow.report_ciphertext, {
+          purpose: 'local-pilot-asq3-report:v1',
+          householdId: HOUSEHOLD_ID,
+          recordId: REPORT_ID,
+          fieldName: 'report',
+        }),
+        {
+          purpose: 'local-pilot-asq3-report:v1',
+          householdId: HOUSEHOLD_ID,
+          recordId: SECOND_REPORT_ID,
+          fieldName: 'report',
+        },
+      ),
+    );
+    correctionRow.source_fingerprint = rootRow.source_fingerprint;
+    await expect(
+      harness.repository.confirmDraft({
+        principal: WIFE,
+        reportId: SECOND_REPORT_ID,
+        expectedVersion: correction.version,
+      }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportLineageError());
+    expect(rootRow).toMatchObject({ status: 'confirmed', is_current: true, version: 2 });
+  });
+
+  it('retains a discarded correction attempt and allocates the next lineage revision', async () => {
+    const harness = repositoryHarness();
+    const rootDraft = await harness.repository.createDraft({
+      principal: HUSBAND,
+      reportId: REPORT_ID,
+      report: REPORT,
+      source: { filename: 'original.png', mediaType: 'image/png', bytes: pngSource() },
+    });
+    const root = await harness.repository.confirmDraft({
+      principal: WIFE,
+      reportId: REPORT_ID,
+      expectedVersion: rootDraft.version,
+    });
+    const abandoned = await harness.repository.createCorrectionDraft({
+      principal: HUSBAND,
+      reportId: SECOND_REPORT_ID,
+      correctsReportId: REPORT_ID,
+      expectedVersion: root.version,
+      report: { ...REPORT, notes: '第一次修正尝试' },
+    });
+    await expect(
+      harness.repository.deleteReport({
+        principal: WIFE,
+        reportId: SECOND_REPORT_ID,
+        expectedVersion: abandoned.version,
+      }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportLineageError());
+    await expect(
+      harness.repository.discardDraft({
+        principal: HUSBAND,
+        reportId: SECOND_REPORT_ID,
+        expectedVersion: abandoned.version,
+      }),
+    ).resolves.toMatchObject({ status: 'superseded', revisionNumber: 2, isCurrent: false });
+
+    const retry = await harness.repository.createCorrectionDraft({
+      principal: WIFE,
+      reportId: THIRD_REPORT_ID,
+      correctsReportId: REPORT_ID,
+      expectedVersion: root.version,
+      report: { ...REPORT, notes: '第二次修正尝试' },
+    });
+    expect(retry).toMatchObject({
+      lineageRootId: REPORT_ID,
+      correctsId: REPORT_ID,
+      revisionNumber: 3,
+      status: 'draft',
+      isCurrent: false,
+    });
+    await expect(
+      harness.repository.confirmDraft({
+        principal: WIFE,
+        reportId: THIRD_REPORT_ID,
+        expectedVersion: retry.version,
+      }),
+    ).resolves.toMatchObject({ revisionNumber: 3, status: 'confirmed', isCurrent: true });
+    expect(harness.database.rows.find(({ id }) => id === SECOND_REPORT_ID)).toMatchObject({
+      status: 'superseded',
+      revision_number: 2,
+      retirement_reason: 'discarded_draft',
+    });
+    await expect(
+      harness.repository.deleteReport({
+        principal: WIFE,
+        reportId: SECOND_REPORT_ID,
+        expectedVersion: abandoned.version + 1,
+      }),
+    ).resolves.toBeUndefined();
+    expect(harness.database.rows.some(({ id }) => id === SECOND_REPORT_ID)).toBe(false);
+  });
+
+  it('may reuse a trailing abandoned revision after its explicit permanent deletion', async () => {
+    const harness = repositoryHarness();
+    const rootDraft = await harness.repository.createDraft({
+      principal: HUSBAND,
+      reportId: REPORT_ID,
+      report: REPORT,
+      source: { filename: 'original.png', mediaType: 'image/png', bytes: pngSource() },
+    });
+    const root = await harness.repository.confirmDraft({
+      principal: WIFE,
+      reportId: REPORT_ID,
+      expectedVersion: rootDraft.version,
+    });
+    const abandoned = await harness.repository.createCorrectionDraft({
+      principal: HUSBAND,
+      reportId: SECOND_REPORT_ID,
+      correctsReportId: REPORT_ID,
+      expectedVersion: root.version,
+      report: { ...REPORT, notes: '将被永久删除的修正尝试' },
+    });
+    const discarded = await harness.repository.discardDraft({
+      principal: HUSBAND,
+      reportId: SECOND_REPORT_ID,
+      expectedVersion: abandoned.version,
+    });
+    await harness.repository.deleteReport({
+      principal: WIFE,
+      reportId: SECOND_REPORT_ID,
+      expectedVersion: discarded.version,
+    });
+
+    await expect(
+      harness.repository.createCorrectionDraft({
+        principal: WIFE,
+        reportId: THIRD_REPORT_ID,
+        correctsReportId: REPORT_ID,
+        expectedVersion: root.version,
+        report: { ...REPORT, notes: '删除尾部尝试后的新修正' },
+      }),
+    ).resolves.toMatchObject({ revisionNumber: 2, status: 'draft', isCurrent: false });
+  });
+
   it('makes an exact draft update retry idempotent and rejects changed, stale, or non-draft targets', async () => {
     const harness = repositoryHarness();
     await harness.repository.createDraft({
@@ -517,6 +824,46 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('lets only the wife permanently delete an exact report version and removes its source', async () => {
+    const harness = repositoryHarness();
+    await harness.repository.createDraft({
+      principal: HUSBAND,
+      reportId: REPORT_ID,
+      report: REPORT,
+      source: { filename: 'duplicate.png', mediaType: 'image/png', bytes: pngSource() },
+    });
+
+    await expect(
+      harness.repository.deleteReport({
+        principal: HUSBAND,
+        reportId: REPORT_ID,
+        expectedVersion: 1,
+      }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportAuthorityError());
+    await expect(
+      harness.repository.deleteReport({
+        principal: WIFE,
+        reportId: REPORT_ID,
+        expectedVersion: 2,
+      }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportVersionConflictError());
+
+    await expect(
+      harness.repository.deleteReport({
+        principal: WIFE,
+        reportId: REPORT_ID,
+        expectedVersion: 1,
+      }),
+    ).resolves.toBeUndefined();
+    await expect(harness.repository.list({ principal: WIFE })).resolves.toEqual([]);
+    await expect(
+      harness.repository.getSource({ principal: WIFE, reportId: REPORT_ID }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportNotFoundError());
+    expect(
+      harness.database.queries.find((sql) => sql.includes('DELETE FROM local_pilot_asq3_reports')),
+    ).not.toContain('status =');
+  });
+
   it('lets either spouse discard a draft while rejecting stale, absent, and wrong-state targets', async () => {
     const harness = repositoryHarness();
     await harness.repository.createDraft({
@@ -697,12 +1044,16 @@ function repositoryHarness() {
     transactionPort,
     fieldProtector: protector,
   });
-  return { database, port, repository };
+  return { database, port, protector, repository };
 }
 
 type MemoryRow = {
   household_id: string;
   id: string;
+  lineage_root_id: string;
+  corrects_id: string | null;
+  revision_number: number;
+  is_current: boolean;
   version: number;
   status: 'draft' | 'confirmed' | 'superseded';
   report_ciphertext: Buffer;
@@ -749,23 +1100,45 @@ class MemoryAsq3Database implements Queryable {
         this.rows.filter((row) => row.household_id === householdId).length;
       return result([{ retained_count: retainedCount }]) as unknown as QueryResult<R>;
     }
+    if (text.includes('max(revision_number)::integer AS max_revision')) {
+      const householdId = String(values?.[0]);
+      const lineageRootId = String(values?.[1]);
+      const maximum = this.rows
+        .filter((row) => row.household_id === householdId && row.lineage_root_id === lineageRootId)
+        .reduce((value, row) => Math.max(value, row.revision_number), 0);
+      return result([
+        { max_revision: maximum === 0 ? null : maximum },
+      ]) as unknown as QueryResult<R>;
+    }
+    if (text.includes('SELECT EXISTS (') && text.includes('corrects_id = $2')) {
+      const hasChild = this.rows.some(
+        (row) =>
+          row.household_id === String(values?.[0]) && row.corrects_id === String(values?.[1]),
+      );
+      return result([{ has_child: hasChild }]) as unknown as QueryResult<R>;
+    }
     if (text.includes('INSERT INTO local_pilot_asq3_reports')) {
       const householdId = String(values?.[0]);
       const id = String(values?.[1]);
       if (this.rows.some((row) => row.household_id === householdId && row.id === id)) {
         return result<R>([]);
       }
+      const correction = text.includes('VALUES ($1, $2, $3, $4, $5');
       const row: MemoryRow = {
         household_id: householdId,
         id,
+        lineage_root_id: correction ? String(values?.[2]) : id,
+        corrects_id: correction ? String(values?.[3]) : null,
+        revision_number: correction ? Number(values?.[4]) : 1,
+        is_current: false,
         version: 1,
         status: 'draft',
-        report_ciphertext: Buffer.from(values?.[2] as Uint8Array),
-        source_media_type: values?.[3] as MemoryRow['source_media_type'],
-        source_byte_size: Number(values?.[4]),
-        source_fingerprint: String(values?.[5]),
-        source_ciphertext: Buffer.from(values?.[6] as Uint8Array),
-        created_by_member_id: String(values?.[7]),
+        report_ciphertext: Buffer.from(values?.[correction ? 5 : 2] as Uint8Array),
+        source_media_type: values?.[correction ? 6 : 3] as MemoryRow['source_media_type'],
+        source_byte_size: Number(values?.[correction ? 7 : 4]),
+        source_fingerprint: String(values?.[correction ? 8 : 5]),
+        source_ciphertext: Buffer.from(values?.[correction ? 9 : 6] as Uint8Array),
+        created_by_member_id: String(values?.[correction ? 10 : 7]),
         confirmed_by_member_id: null,
         retirement_reason: null,
         retired_by_member_id: null,
@@ -776,6 +1149,18 @@ class MemoryAsq3Database implements Queryable {
       };
       this.rows.push(row);
       return result([withoutSource(row)]) as unknown as QueryResult<R>;
+    }
+    if (text.includes('SET is_current = false') && text.includes("status = 'confirmed'")) {
+      const row = this.rows.find(
+        (candidate) =>
+          candidate.household_id === String(values?.[0]) &&
+          candidate.id === String(values?.[1]) &&
+          candidate.status === 'confirmed' &&
+          candidate.is_current,
+      );
+      if (row === undefined) return result<R>([]);
+      row.is_current = false;
+      return result([{ id: row.id }]) as unknown as QueryResult<R>;
     }
     if (text.includes('SET version = version + 1, report_ciphertext = $4')) {
       const row = this.mutableTarget(values, 'draft');
@@ -796,6 +1181,7 @@ class MemoryAsq3Database implements Queryable {
       if (row === undefined) return result<R>([]);
       row.version += 1;
       row.status = 'confirmed';
+      row.is_current = true;
       row.confirmed_by_member_id = String(values?.[3]);
       row.confirmed_at = new Date(this.now);
       row.updated_at = new Date(this.now);
@@ -806,6 +1192,7 @@ class MemoryAsq3Database implements Queryable {
       if (row === undefined) return result<R>([]);
       row.version += 1;
       row.status = 'superseded';
+      row.is_current = false;
       row.retirement_reason = 'discarded_draft';
       row.retired_by_member_id = String(values?.[3]);
       row.retired_at = new Date(this.now);
@@ -817,18 +1204,37 @@ class MemoryAsq3Database implements Queryable {
       if (row === undefined) return result<R>([]);
       row.version += 1;
       row.status = 'superseded';
+      row.is_current = false;
       row.retirement_reason = 'deactivated_confirmed';
       row.retired_by_member_id = String(values?.[3]);
       row.retired_at = new Date(this.now);
       row.updated_at = new Date(this.now);
       return result([withoutSource(row)]) as unknown as QueryResult<R>;
     }
+    if (text.includes('DELETE FROM local_pilot_asq3_reports')) {
+      const index = this.rows.findIndex(
+        (row) =>
+          row.household_id === String(values?.[0]) &&
+          row.id === String(values?.[1]) &&
+          row.version === Number(values?.[2]),
+      );
+      if (index < 0) return result<R>([]);
+      const [target] = this.rows.splice(index, 1);
+      if (target === undefined) return result<R>([]);
+      return result([{ id: target.id, version: target.version }]) as unknown as QueryResult<R>;
+    }
     if (text.includes('FROM local_pilot_asq3_reports')) {
       const householdId = String(values?.[0]);
       const idValue = values?.[1];
       const id = typeof idValue === 'string' ? idValue : undefined;
       const selected = this.rows
-        .filter((row) => row.household_id === householdId && (id === undefined || row.id === id))
+        .filter(
+          (row) =>
+            row.household_id === householdId &&
+            (id === undefined || row.id === id) &&
+            (!text.includes("status = 'confirmed' AND is_current = true") ||
+              (row.status === 'confirmed' && row.is_current)),
+        )
         .sort((left, right) => right.id.localeCompare(left.id))
         .map((row) => (text.includes('source_ciphertext,') ? { ...row } : withoutSource(row)));
       return result(selected) as unknown as QueryResult<R>;

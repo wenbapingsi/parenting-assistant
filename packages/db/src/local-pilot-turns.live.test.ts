@@ -51,6 +51,7 @@ const DELETE_REPOSITORY_FIRST_TURN = '00000000-0000-7000-8000-000000000104';
 const DELETE_BLOCKED_TURN = '00000000-0000-7000-8000-000000000105';
 const PROVIDER_PROFILE_TURN = '00000000-0000-7000-8000-000000000106';
 const FORBIDDEN_CONVERSATION_ID = '00000000-0000-7000-8000-000000000107';
+const GROWTH_JOURNAL = '00000000-0000-7000-8000-000000000108';
 const PROVIDER_CONFIGURATION = '00000000-0000-8000-8000-000000000201';
 const REQUEST = '真实数据入口仍未启用；这只是隔离数据库中的 live 测试文字。';
 const REPLY = '本地固定回复已生成，没有调用模型、渠道、队列或网络。';
@@ -193,6 +194,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0008_local_pilot_asq3_reports.up.sql',
             '0009_local_pilot_asq3_guided_workflow.up.sql',
             '0010_local_pilot_structured_document_kinds.up.sql',
+            '0011_local_pilot_asq3_report_deletion.up.sql',
+            '0012_local_pilot_child_toys_and_books.up.sql',
+            '0013_local_pilot_child_resource_owner_privileges.up.sql',
+            '0014_local_pilot_health_exam_deletion.up.sql',
+            '0015_local_pilot_presentation_failure_code.up.sql',
+            '0016_local_pilot_child_growth_journals.up.sql',
+            '0017_local_pilot_structured_document_lineage.up.sql',
+            '0018_local_pilot_review_work_items.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -586,11 +595,35 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             correlationId: PROVIDER_PROFILE_TURN,
           },
           childProfileVersionUsed: 1,
+          growthJournalContext: {
+            status: 'retrieved',
+            usedForGeneration: true,
+            sources: [
+              {
+                journalId: GROWTH_JOURNAL,
+                version: 2,
+                observedOn: '2026-09-22',
+                interestsCount: 1,
+                hasRoutineNotes: true,
+              },
+            ],
+          },
         });
         expect(providerTurn).toMatchObject({
           requestId: PROVIDER_PROFILE_TURN,
           replySource: 'provider',
           childProfileVersionUsed: 1,
+          growthJournalContext: {
+            status: 'retrieved',
+            usedForGeneration: true,
+            sources: [
+              {
+                journalId: GROWTH_JOURNAL,
+                version: 2,
+                observedOn: '2026-09-22',
+              },
+            ],
+          },
           replayed: false,
         });
 

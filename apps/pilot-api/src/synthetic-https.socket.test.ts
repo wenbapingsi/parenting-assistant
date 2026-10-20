@@ -165,7 +165,9 @@ beforeEach(() => {
   });
 });
 
-describe.sequential('exact synthetic HTTPS composition over a real TLS loopback socket', () => {
+const SYNTHETIC_SOCKET_SUITE = 'exact synthetic HTTPS composition over a real TLS loopback socket';
+
+describe(SYNTHETIC_SOCKET_SUITE, { concurrent: false }, () => {
   it('admits only the fixed corpus/principals, rejects contaminated output, and force-closes active work', async () => {
     const turns = new SyntheticTurns();
     tlsMocks.setTurns(turns);
@@ -571,6 +573,7 @@ class SyntheticTurns {
       childProfileVersionUsed: null,
       asq3ReportContext: null,
       healthExamContext: null,
+      growthJournalContext: null,
       feedback: null,
       feedbackReason: null,
       feedbackAt: null,

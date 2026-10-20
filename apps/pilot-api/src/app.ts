@@ -1,5 +1,6 @@
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
+import { TextDecoder } from 'node:util';
 import Fastify, {
   LogController,
   type FastifyInstance,
@@ -13,6 +14,7 @@ import {
   LOCAL_PILOT_CHILD_PROFILE_RETIREMENT_REASONS,
   LocalPilotAsq3ReportAuthorityError,
   LocalPilotAsq3ReportCapacityError,
+  LocalPilotAsq3ReportLineageError,
   LocalPilotAsq3ReportNotFoundError,
   LocalPilotAsq3ReportPersistenceError,
   LocalPilotAsq3ReportValidationError,
@@ -21,17 +23,45 @@ import {
   LocalPilotChildProfilePersistenceError,
   LocalPilotChildProfileValidationError,
   LocalPilotChildProfileVersionConflictError,
+  LocalPilotChildGrowthJournalAuthorityError,
+  LocalPilotChildGrowthJournalCapacityError,
+  LocalPilotChildGrowthJournalNotFoundError,
+  LocalPilotChildGrowthJournalPersistenceError,
+  LocalPilotChildGrowthJournalProfileRequiredError,
+  LocalPilotChildGrowthJournalValidationError,
+  LocalPilotChildGrowthJournalVersionConflictError,
   LocalPilotHealthExamAuthorityError,
   LocalPilotHealthExamCapacityError,
+  LocalPilotHealthExamLineageError,
   LocalPilotHealthExamNotFoundError,
   LocalPilotHealthExamPersistenceError,
   LocalPilotHealthExamValidationError,
   LocalPilotHealthExamVersionConflictError,
+  LocalPilotToyAuthorityError,
+  LocalPilotToyCapacityError,
+  LocalPilotToyNotFoundError,
+  LocalPilotToyPersistenceError,
+  LocalPilotToyProfileRequiredError,
+  LocalPilotToyReferencedError,
+  LocalPilotToyValidationError,
+  LocalPilotToyVersionConflictError,
+  LocalPilotBookAuthorityError,
+  LocalPilotBookCapacityError,
+  LocalPilotBookNotFoundError,
+  LocalPilotBookPersistenceError,
+  LocalPilotBookProfileRequiredError,
+  LocalPilotBookReferencedError,
+  LocalPilotBookValidationError,
+  LocalPilotBookVersionConflictError,
   LocalPilotDeletionAuthorityError,
   LocalPilotDeletionConflictError,
   LocalPilotDeletionPersistenceError,
   LocalPilotDeletionValidationError,
   LocalPilotRuntimeDatabaseBundle,
+  LocalPilotReviewWorkItemAuthorityError,
+  LocalPilotReviewWorkItemNotFoundError,
+  LocalPilotReviewWorkItemPersistenceError,
+  LocalPilotReviewWorkItemValidationError,
   LocalPilotTurnAuthorityError,
   LocalPilotTurnPersistenceError,
   LocalPilotTurnReplayConflictError,
@@ -44,6 +74,8 @@ import {
   type LocalPilotAsq3Domain,
   type LocalPilotAsq3ReportSource,
   type LocalPilotChildProfile as LocalPilotChildProfileSnapshot,
+  type LocalPilotChildProfileCompleteData,
+  type LocalPilotChildGrowthJournalData,
   type LocalPilotHouseholdDeletionResult,
   type LocalPilotChildProfileData,
   type LocalPilotChildProfileRetirementReason,
@@ -56,7 +88,15 @@ import {
   type LocalPilotHealthExam,
   type LocalPilotHealthExamData,
   type LocalPilotHealthExamSource,
+  type LocalPilotToyData,
+  type LocalPilotToyAbilityLinkData,
+  type LocalPilotToyChallengeData,
+  type LocalPilotToyPlayEventData,
+  type LocalPilotBookData,
+  type LocalPilotBookGoalData,
+  type LocalPilotBookReadingEventData,
   type LocalPilotTurn,
+  type LocalPilotTurnChildResourceSource,
   type LocalPilotTurnFeedbackState,
   type SetLocalPilotTurnFeedbackInput,
   type StoredLocalPilotTurn,
@@ -67,21 +107,46 @@ import type {
   LocalRealTextAlphaBoundGenerationProvider,
   LocalRealTextAlphaConversationDetail,
   LocalRealTextAlphaProviderFallbackFailureCode,
+  LocalRealTextAlphaChildResourceTarget,
   StoreLocalRealTextAlphaFirstInput,
   StoreLocalRealTextAlphaContinuationInput,
   StoredLocalRealTextAlphaTurn,
 } from '@parenting-assistant/local-alpha-core';
-import { LocalRealTextAlphaAsq3ReportBindingError } from '@parenting-assistant/local-alpha-core';
+import {
+  classifyLocalRealTextAlphaChildResourceSelection,
+  effectiveLocalRealTextAlphaChildResourceTarget,
+  isLocalRealTextAlphaTopicFreeContextualFollowUp,
+  LocalRealTextAlphaAsq3ReportBindingError,
+  LocalRealTextAlphaChildResourceTargetBindingError,
+} from '@parenting-assistant/local-alpha-core';
 import {
   MAX_QWEN_DOCUMENT_INLINE_BYTES,
   MAX_QWEN_DOCUMENT_INLINE_PDF_BYTES,
+  MAX_ANYTHINGLLM_KNOWLEDGE_DOCUMENT_BYTES,
+  MAX_BOOK_CATALOG_CANDIDATES,
+  MAX_RESOURCE_PHOTO_BYTES,
+  MAX_RESOURCE_PHOTO_CANDIDATES,
+  MAX_RESOURCE_PHOTO_TOTAL_BYTES,
+  MAX_RESOURCE_PHOTOS,
+  MAX_TOY_CATALOG_CANDIDATES,
+  BOOK_RESOURCE_PHOTO_IDENTITY_FIELDS,
+  RESOURCE_PHOTO_EVIDENCE_KINDS,
+  RESOURCE_PHOTO_MIME_TYPES,
+  TOY_RESOURCE_PHOTO_IDENTITY_FIELDS,
+  bookCatalogLookupRequestSchema,
   DOCLING_RAW_DOCUMENT_MODEL,
   ProviderOperationError,
   QWEN_DOCUMENT_OCR_PROVIDER_ID,
+  toyCatalogLookupRequestSchema,
   type DocumentParsingProvider,
+  type BookCatalogLookupRequest,
   type OcrMimeType,
   type OcrProvider,
   type RawDocumentProvider,
+  type ResourcePhoto,
+  type ResourcePhotoMimeType,
+  type ResourcePhotoUnderstandingResult,
+  type ToyCatalogLookupRequest,
 } from '@parenting-assistant/providers';
 
 import { LOCAL_REAL_TEXT_ALPHA_PRINCIPALS } from './real-text-alpha-bootstrap.js';
@@ -94,6 +159,7 @@ import { parseLocalAsq3Document } from './local-asq3-document-parser.js';
 import {
   LocalRawDocumentAnalysisError,
   analyzeLocalRawDocumentAsq3,
+  localRawDocumentResultEvidenceLines,
 } from './local-raw-document-analysis.js';
 import {
   LOCAL_HEALTH_EXAM_FIELD_PATHS,
@@ -121,9 +187,19 @@ import {
 } from './local-document-intake.js';
 import {
   LocalAlphaProviderAdmin,
+  LOCAL_ALPHA_CATALOG_LOOKUP_TIMEOUT_MS,
+  LOCAL_ALPHA_KNOWLEDGE_LIFECYCLE_TIMEOUT_MS,
+  LOCAL_ALPHA_RESOURCE_PHOTO_UNDERSTANDING_OPERATION_TIMEOUT_MS,
+  LOCAL_ALPHA_RESOURCE_PHOTO_UNDERSTANDING_TIMEOUT_MS,
+  LocalAlphaKnowledgeSourceExternalIncompleteError,
+  LocalAlphaKnowledgeSourceRemoteAmbiguousError,
+  LocalAlphaKnowledgeTargetInUseError,
+  type ConfigureLocalAlphaGoogleBooksInput,
   type ConfigureLocalAlphaKnowledgeEngineInput,
   type ConfigureLocalAlphaProviderInput,
   type LocalAlphaProviderPublicState,
+  type LocalAlphaBookCatalogLookupProvider,
+  type RetargetLocalAlphaKnowledgeEngineInput,
 } from './local-provider-admin.js';
 import {
   LOCAL_ALPHA_DOCUMENT_PARSERS,
@@ -141,6 +217,26 @@ import {
 } from './login-proof.js';
 import { LocalPilotOperationCancelledError, beginLocalPilotOperation } from './operation-signal.js';
 import { LOCAL_PILOT_FIXED_UNAVAILABLE_REPLY } from './local-reply-policy.js';
+import { probeLocalRuntimeDependencies } from './local-runtime-dependency-status.js';
+import {
+  LOCAL_ALPHA_KNOWLEDGE_MIME_TYPES,
+  LOCAL_ALPHA_KNOWLEDGE_SOURCE_TYPES,
+  LocalAlphaKnowledgeSourceCatalogError,
+  type CreateLocalAlphaKnowledgeSourceDraftInput,
+  type LocalAlphaKnowledgeMimeType,
+  type LocalAlphaKnowledgeSourceType,
+} from './local-knowledge-source-catalog.js';
+import { analyzeLocalKnowledgeSourceMetadata } from './local-knowledge-source-metadata.js';
+import { sanitizeLocalResourcePhoto } from './local-resource-photo-sanitizer.js';
+import {
+  LOCAL_ALPHA_REVIEW_INBOX_ACTIONS,
+  LOCAL_ALPHA_REVIEW_INBOX_REQUIRED_ROLES,
+  LOCAL_ALPHA_REVIEW_INBOX_SUBJECT_KINDS,
+  localAlphaReviewInboxCandidates,
+  type LocalAlphaReviewInboxAction,
+  type LocalAlphaReviewInboxRequiredRole,
+  type LocalAlphaReviewInboxSubjectKind,
+} from './local-review-inbox.js';
 import {
   isExactLocalRealTextAlphaWebFetch,
   localRealTextAlphaWebResource,
@@ -173,7 +269,20 @@ const HOUSEHOLD_DELETION_CONFIRMATION = 'DELETE_HOUSEHOLD' as const;
 const LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES = 8 * 1_024 * 1_024;
 const LOCAL_PILOT_ASQ3_UPLOAD_BODY_LIMIT = 12 * 1_024 * 1_024;
 const LOCAL_PILOT_ASQ3_BASE64_MAX_LENGTH = Math.ceil(LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES / 3) * 4;
+const LOCAL_ALPHA_KNOWLEDGE_BASE64_MAX_LENGTH =
+  Math.ceil(MAX_ANYTHINGLLM_KNOWLEDGE_DOCUMENT_BYTES / 3) * 4;
 const LOCAL_PILOT_ASQ3_OCR_TIMEOUT_MS = 90_000;
+const LOCAL_ALPHA_CATALOG_LOOKUP_OPERATION_TIMEOUT_MS =
+  LOCAL_ALPHA_CATALOG_LOOKUP_TIMEOUT_MS + 5_000;
+const LOCAL_PILOT_RESOURCE_PHOTO_UPLOAD_BODY_LIMIT =
+  Math.ceil(MAX_RESOURCE_PHOTO_TOTAL_BYTES / 3) * 4 + 16 * 1_024;
+const LOCAL_PILOT_KNOWLEDGE_METADATA_LAST_PAGE = 4;
+// Docling may consume the full 90 s parser budget before the optional 25 s
+// semantic pass. Keep this below the browser's 155 s bound and do not widen
+// the default deadline used by unrelated API operations.
+const LOCAL_PILOT_KNOWLEDGE_METADATA_OPERATION_TIMEOUT_MS = 125_000;
+const LOCAL_PILOT_KNOWLEDGE_LIFECYCLE_OPERATION_TIMEOUT_MS =
+  LOCAL_ALPHA_KNOWLEDGE_LIFECYCLE_TIMEOUT_MS + 5_000;
 const LOCAL_PILOT_ASQ3_OCR_SOURCE_MIME_TYPES = Object.freeze([
   'application/pdf',
   'image/jpeg',
@@ -193,6 +302,9 @@ const REAL_TEXT_ALPHA_REPLY_SOURCES = new Set([
 type LocalRealTextAlphaReplySource =
   'legacy' | 'legacy_unknown' | 'local_safety' | 'local_policy' | 'provider' | 'provider_fallback';
 
+type ConversationChildResourceTarget = LocalRealTextAlphaChildResourceTarget;
+type ConversationChildResourceTargetDisposition = 'none' | 'applied' | 'ignored';
+
 const PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL = Object.freeze({
   authentication_failed: 'provider_authentication_failed',
   rate_limited: 'provider_rate_limited',
@@ -200,6 +312,7 @@ const PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL = Object.freeze({
   configuration_invalid: 'provider_configuration_invalid',
   upstream_rejected: 'provider_request_rejected',
   invalid_output: 'provider_response_invalid',
+  presentation_limit_exceeded: 'provider_response_invalid',
   upstream_unavailable: 'provider_upstream_error',
   intent_mismatch: 'intent_mismatch',
   post_safety_rejected: 'post_safety_rejected',
@@ -207,6 +320,9 @@ const PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL = Object.freeze({
 
 type PublicProviderFailureCode =
   (typeof PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL)[keyof typeof PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL];
+const PROVIDER_FAILURE_PUBLIC_CODES = Object.freeze([
+  ...new Set(Object.values(PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL)),
+] as PublicProviderFailureCode[]);
 
 export interface LocalPilotTurnRepositoryPort {
   store(input: StoreLocalPilotTurnInput, signal?: AbortSignal): Promise<StoredLocalPilotTurn>;
@@ -666,10 +782,12 @@ async function registerLocalPilotApp(
     );
 
     if (providerAdmin !== undefined) {
-      registerLocalAlphaProviderAdminRoutes(app, composition, providerAdmin);
+      registerLocalAlphaProviderAdminRoutes(app, composition, providerAdmin, rawDocumentProvider);
       registerLocalAlphaConversationWorkspaceRoutes(app, composition, providerAdmin);
     }
+    registerLocalAlphaReviewInboxRoutes(app, composition, providerAdmin);
     registerLocalAlphaChildProfileRoutes(app, composition);
+    registerLocalAlphaChildGrowthJournalRoutes(app, composition);
     registerLocalAlphaAsq3ReportRoutes(
       app,
       composition,
@@ -679,6 +797,7 @@ async function registerLocalPilotApp(
       rawDocumentProvider,
     );
     registerLocalAlphaHealthExamRoutes(app, composition);
+    registerLocalAlphaToyAndBookRoutes(app, composition);
   }
 
   app.post(
@@ -898,6 +1017,238 @@ async function registerLocalPilotApp(
   return app;
 }
 
+function registerLocalAlphaReviewInboxRoutes(
+  app: FastifyInstance,
+  composition: ValidLocalPilotAppComposition,
+  providerAdmin?: LocalAlphaProviderAdmin,
+): void {
+  app.get(
+    '/pilot/v1/review-inbox',
+    {
+      schema: {
+        querystring: reviewInboxQuerySchema,
+        response: { 200: reviewInboxResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const query = requiredReviewInboxQuery(request);
+        let leaseId: number;
+        try {
+          ({ leaseId } = await composition.runtimeDatabase.reviewWorkItems.claimSnapshot(
+            { principal: session.principal },
+            operation.signal,
+          ));
+        } catch (error) {
+          throw mapReviewInboxError(error);
+        }
+        const sourceReads = await Promise.allSettled([
+          composition.runtimeDatabase.childProfiles.getState(
+            { principal: session.principal },
+            operation.signal,
+          ),
+          composition.runtimeDatabase.asq3Reports.list(
+            { principal: session.principal },
+            operation.signal,
+          ),
+          composition.runtimeDatabase.healthExams.list(
+            { principal: session.principal },
+            operation.signal,
+          ),
+          Promise.resolve().then(() => {
+            operation.signal.throwIfAborted();
+            if (providerAdmin === undefined) throw new Error('Knowledge catalog unavailable');
+            return providerAdmin.publicKnowledgeSources();
+          }),
+        ] as const);
+        operation.signal.throwIfAborted();
+
+        const incompleteSources: LocalAlphaReviewInboxSubjectKind[] = [];
+        const completeSubjectKinds: LocalAlphaReviewInboxSubjectKind[] = [];
+        const [profile, asq3, health, knowledge] = sourceReads;
+        if (profile.status === 'fulfilled') {
+          completeSubjectKinds.push('child_profile');
+        } else {
+          incompleteSources.push('child_profile');
+        }
+        if (asq3.status === 'fulfilled') {
+          completeSubjectKinds.push('asq3_report');
+        } else {
+          incompleteSources.push('asq3_report');
+        }
+        if (health.status === 'fulfilled') {
+          completeSubjectKinds.push('health_exam');
+        } else {
+          incompleteSources.push('health_exam');
+        }
+        if (knowledge.status === 'fulfilled') {
+          completeSubjectKinds.push('knowledge_source');
+        } else {
+          incompleteSources.push('knowledge_source');
+        }
+
+        const candidates = localAlphaReviewInboxCandidates({
+          householdId: session.principal.householdId,
+          ...(profile.status === 'fulfilled' ? { childProfile: profile.value } : {}),
+          ...(asq3.status === 'fulfilled' ? { asq3Reports: asq3.value } : {}),
+          ...(health.status === 'fulfilled' ? { healthExams: health.value } : {}),
+          ...(knowledge.status === 'fulfilled' ? { knowledgeSources: knowledge.value } : {}),
+        });
+        try {
+          let reconciliationApplied = true;
+          if (completeSubjectKinds.length > 0) {
+            const reconciliation = await composition.runtimeDatabase.reviewWorkItems.reconcile(
+              {
+                principal: session.principal,
+                leaseId,
+                candidates: candidates.map(
+                  ({ subjectKind, subjectId, subjectVersion, action, requiredRole }) => ({
+                    subjectKind,
+                    subjectId,
+                    subjectVersion,
+                    action,
+                    requiredRole,
+                  }),
+                ),
+                completeSubjectKinds,
+              },
+              operation.signal,
+            );
+            reconciliationApplied = reconciliation.applied;
+          }
+          const page = await composition.runtimeDatabase.reviewWorkItems.list(
+            {
+              principal: session.principal,
+              status: 'open',
+              limit: query.limit,
+              ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
+            },
+            operation.signal,
+          );
+          operation.signal.throwIfAborted();
+          const reportedIncompleteSources = reconciliationApplied
+            ? incompleteSources
+            : [...LOCAL_ALPHA_REVIEW_INBOX_SUBJECT_KINDS];
+          return {
+            items: page.items.map((item) => {
+              if (
+                item.status !== 'open' ||
+                !hasExactReviewInboxRouting(item.subjectKind, item.action, item.requiredRole)
+              ) {
+                throw new LocalPilotReviewWorkItemPersistenceError();
+              }
+              return {
+                itemId: item.itemId,
+                subjectKind: item.subjectKind,
+                subjectId: item.subjectId,
+                subjectVersion: item.subjectVersion,
+                action: item.action,
+                requiredRole: item.requiredRole,
+                status: item.status,
+                read: item.isRead,
+                canAct: canActOnReviewInboxItem(item.requiredRole, session.principal),
+                createdAt: item.createdAt,
+                updatedAt: item.updatedAt,
+              };
+            }),
+            incompleteSources: reportedIncompleteSources,
+            ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+          };
+        } catch (error) {
+          throw mapReviewInboxError(error);
+        }
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/review-inbox/:itemId/read',
+    {
+      schema: {
+        params: reviewInboxItemParamsSchema,
+        body: emptyBodySchema,
+        response: { 200: providerTestResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        requiredExactBody(request, []);
+        try {
+          await composition.runtimeDatabase.reviewWorkItems.markRead(
+            {
+              principal: session.principal,
+              itemId: requiredResourceId(request, 'itemId'),
+            },
+            operation.signal,
+          );
+        } catch (error) {
+          throw mapReviewInboxError(error);
+        }
+        return { status: 'ok' as const };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+}
+
+function canActOnReviewInboxItem(
+  requiredRole: LocalAlphaReviewInboxRequiredRole,
+  principal: LocalPilotPrincipal,
+): boolean {
+  return requiredRole === 'family_steward'
+    ? isChildProfileConfirmer(principal)
+    : isProviderAdministrator(principal);
+}
+
+function hasExactReviewInboxRouting(
+  subjectKind: LocalAlphaReviewInboxSubjectKind,
+  action: LocalAlphaReviewInboxAction,
+  requiredRole: LocalAlphaReviewInboxRequiredRole,
+): boolean {
+  switch (subjectKind) {
+    case 'child_profile':
+      return action === 'confirm_child_profile' && requiredRole === 'family_steward';
+    case 'asq3_report':
+      return action === 'review_asq3_report' && requiredRole === 'family_steward';
+    case 'health_exam':
+      return action === 'review_health_exam' && requiredRole === 'family_steward';
+    case 'knowledge_source':
+      return (
+        requiredRole === 'system_admin' &&
+        (action === 'publish_knowledge_source' ||
+          action === 'resume_knowledge_publication' ||
+          action === 'retry_knowledge_cleanup' ||
+          action === 'repair_knowledge_index')
+      );
+  }
+}
+
+function mapReviewInboxError(error: unknown): PilotApiError {
+  if (error instanceof LocalPilotReviewWorkItemNotFoundError) {
+    return new PilotApiError(404, 'not_found', 'Resource not found');
+  }
+  if (error instanceof LocalPilotReviewWorkItemValidationError) {
+    return new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  if (error instanceof LocalPilotReviewWorkItemAuthorityError) {
+    return new PilotApiError(403, 'forbidden', 'Request forbidden');
+  }
+  if (error instanceof LocalPilotReviewWorkItemPersistenceError) {
+    return new PilotApiError(503, 'review_inbox_unavailable', 'Review inbox unavailable');
+  }
+  return new PilotApiError(503, 'review_inbox_unavailable', 'Review inbox unavailable');
+}
+
 function registerLocalAlphaChildProfileRoutes(
   app: FastifyInstance,
   composition: ValidLocalPilotAppComposition,
@@ -940,6 +1291,16 @@ function registerLocalAlphaChildProfileRoutes(
         requireCsrf(request, composition.sessionCodec, session);
         await requireActiveAlphaMember(composition, session, operation.signal);
         const input = requiredChildProfileDraft(request);
+        const current = await composition.runtimeDatabase.childProfiles.getState(
+          { principal: session.principal },
+          operation.signal,
+        );
+        if (current.version !== input.expectedVersion) {
+          throw new LocalPilotChildProfileVersionConflictError();
+        }
+        if (current.draft !== undefined || current.confirmed !== undefined) {
+          throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+        }
         const state = await composition.runtimeDatabase.childProfiles.saveDraft(
           { principal: session.principal, ...input },
           operation.signal,
@@ -970,15 +1331,14 @@ function registerLocalAlphaChildProfileRoutes(
           { principal: session.principal },
           operation.signal,
         );
-        const source = current.draft?.profile ?? current.confirmed?.profile;
-        if (current.version !== input.expectedVersion || source === undefined) {
+        if (current.version !== input.expectedVersion) {
           throw new LocalPilotChildProfileVersionConflictError();
         }
         const state = await composition.runtimeDatabase.childProfiles.saveDraft(
           {
             principal: session.principal,
             expectedVersion: input.expectedVersion,
-            profile: Object.freeze({ ...source, ...input.identity }),
+            profile: input.identity,
           },
           operation.signal,
         );
@@ -1009,7 +1369,11 @@ function registerLocalAlphaChildProfileRoutes(
           operation.signal,
         );
         const source = current.draft?.profile ?? current.confirmed?.profile;
-        if (current.version !== input.expectedVersion || source === undefined) {
+        if (
+          current.version !== input.expectedVersion ||
+          source === undefined ||
+          !Object.hasOwn(source, 'observedAt')
+        ) {
           throw new LocalPilotChildProfileVersionConflictError();
         }
         const state = await composition.runtimeDatabase.childProfiles.saveDraft(
@@ -1111,6 +1475,196 @@ function registerLocalAlphaChildProfileRoutes(
           operation.signal,
         );
         return publicChildProfileState(state, session.principal);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+}
+
+function registerLocalAlphaChildGrowthJournalRoutes(
+  app: FastifyInstance,
+  composition: ValidLocalPilotAppComposition,
+): void {
+  const journals = composition.runtimeDatabase.childGrowthJournals;
+
+  app.get(
+    '/pilot/v1/child-growth-journals',
+    {
+      schema: {
+        querystring: childGrowthJournalListQuerySchema,
+        response: { 200: childGrowthJournalPageResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const page = await journals.list(
+          {
+            principal: session.principal,
+            ...requiredChildGrowthJournalListQuery(request),
+          },
+          operation.signal,
+        );
+        return { items: page.items, nextCursor: page.nextCursor ?? null };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/child-growth-journals',
+    {
+      schema: {
+        body: createChildGrowthJournalBodySchema,
+        response: { 201: childGrowthJournalMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredCreateChildGrowthJournal(request);
+        const journalId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          input.idempotencyKey,
+          operation.signal,
+        );
+        const journal = await journals.create(
+          { principal: session.principal, journalId, ...input },
+          operation.signal,
+        );
+        return reply.status(201).send({ journal });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/child-growth-journals/:journalId',
+    {
+      schema: {
+        params: childGrowthJournalIdParamsSchema,
+        response: { 200: childGrowthJournalMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const journal = await journals.get(
+          {
+            principal: session.principal,
+            journalId: requiredResourceId(request, 'journalId'),
+          },
+          operation.signal,
+        );
+        if (journal === undefined) throw new LocalPilotChildGrowthJournalNotFoundError();
+        return { journal };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.patch(
+    '/pilot/v1/child-growth-journals/:journalId',
+    {
+      schema: {
+        params: childGrowthJournalIdParamsSchema,
+        body: updateChildGrowthJournalBodySchema,
+        response: { 200: childGrowthJournalMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const journal = await journals.update(
+          {
+            principal: session.principal,
+            journalId: requiredResourceId(request, 'journalId'),
+            ...requiredUpdateChildGrowthJournal(request),
+          },
+          operation.signal,
+        );
+        return { journal };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  for (const [path, action] of [
+    ['/pilot/v1/child-growth-journals/:journalId/archive', 'archive'],
+    ['/pilot/v1/child-growth-journals/:journalId/restore', 'restore'],
+  ] as const) {
+    app.post(
+      path,
+      {
+        schema: {
+          params: childGrowthJournalIdParamsSchema,
+          body: expectedVersionBodySchema,
+          response: { 200: childGrowthJournalMutationResponseSchema, ...errorResponseSchemas },
+        },
+      },
+      async (request, reply) => {
+        const operation = beginLocalPilotOperation(request.raw, reply.raw);
+        try {
+          const session = requireSession(request, composition.sessionCodec);
+          requireCsrf(request, composition.sessionCodec, session);
+          await requireActiveAlphaMember(composition, session, operation.signal);
+          const journal = await journals[action](
+            {
+              principal: session.principal,
+              journalId: requiredResourceId(request, 'journalId'),
+              expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+            },
+            operation.signal,
+          );
+          return { journal };
+        } finally {
+          operation.dispose();
+        }
+      },
+    );
+  }
+
+  app.delete(
+    '/pilot/v1/child-growth-journals/:journalId',
+    {
+      schema: {
+        params: childGrowthJournalIdParamsSchema,
+        body: deleteChildGrowthJournalBodySchema,
+        response: { 200: deletedResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        await journals.deleteJournal(
+          {
+            principal: session.principal,
+            journalId: requiredResourceId(request, 'journalId'),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+            confirmPermanentDeletion: requiredBodyTrue(request, 'confirmPermanentDeletion'),
+          },
+          operation.signal,
+        );
+        return { deleted: true as const };
       } finally {
         operation.dispose();
       }
@@ -1229,6 +1783,63 @@ function registerLocalAlphaAsq3ReportRoutes(
     },
   );
 
+  app.post(
+    '/pilot/v1/asq3-reports/:id/corrections',
+    {
+      bodyLimit: LOCAL_PILOT_ASQ3_UPLOAD_BODY_LIMIT,
+      schema: {
+        params: asq3ReportIdParamsSchema,
+        body: asq3ReportDraftUpdateBodySchema,
+        response: { 201: asq3ReportCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const reportId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          requiredCanonicalIdempotencyKey(request),
+          operation.signal,
+        );
+        const draft = requiredAsq3ReportDraft(request, true);
+        try {
+          await composition.runtimeDatabase.asq3Reports.createCorrectionDraft(
+            {
+              principal: session.principal,
+              reportId,
+              correctsReportId: requiredAsq3ReportId(request),
+              expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+              report: draft.report,
+              ...(draft.source === undefined
+                ? {}
+                : {
+                    source: {
+                      filename: draft.source.fileName,
+                      mediaType: draft.source.mimeType,
+                      bytes: draft.source.bytes,
+                    },
+                  }),
+            },
+            operation.signal,
+          );
+        } finally {
+          draft.source?.bytes.fill(0);
+        }
+        const reports = await composition.runtimeDatabase.asq3Reports.list(
+          { principal: session.principal },
+          operation.signal,
+        );
+        return reply.status(201).send(publicAsq3ReportCollection(reports, session.principal));
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
   app.patch(
     '/pilot/v1/asq3-reports/:id/draft',
     {
@@ -1284,7 +1895,7 @@ function registerLocalAlphaAsq3ReportRoutes(
     {
       schema: {
         params: asq3ReportIdParamsSchema,
-        body: asq3ReportVersionBodySchema,
+        body: asq3ReportConfirmBodySchema,
         response: { 200: asq3ReportCollectionResponseSchema, ...errorResponseSchemas },
       },
     },
@@ -1297,10 +1908,21 @@ function registerLocalAlphaAsq3ReportRoutes(
         if (!isChildProfileConfirmer(session.principal)) {
           throw new PilotApiError(403, 'forbidden', 'Request forbidden');
         }
+        const reportId = requiredAsq3ReportId(request);
+        const reportsBeforeConfirm = await composition.runtimeDatabase.asq3Reports.list(
+          { principal: session.principal },
+          operation.signal,
+        );
+        const reportBeforeConfirm = reportsBeforeConfirm.find(
+          (report) => report.reportId === reportId,
+        );
+        if (reportBeforeConfirm?.correctsId !== undefined) {
+          requiredBodyBoolean(request, 'reviewedCorrectionDiff', true);
+        }
         await composition.runtimeDatabase.asq3Reports.confirmDraft(
           {
             principal: session.principal,
-            reportId: requiredAsq3ReportId(request),
+            reportId,
             expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
           },
           operation.signal,
@@ -1369,6 +1991,44 @@ function registerLocalAlphaAsq3ReportRoutes(
           throw new PilotApiError(403, 'forbidden', 'Request forbidden');
         }
         await composition.runtimeDatabase.asq3Reports.deactivateConfirmed(
+          {
+            principal: session.principal,
+            reportId: requiredAsq3ReportId(request),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+          },
+          operation.signal,
+        );
+        const reports = await composition.runtimeDatabase.asq3Reports.list(
+          { principal: session.principal },
+          operation.signal,
+        );
+        return publicAsq3ReportCollection(reports, session.principal);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.delete(
+    '/pilot/v1/asq3-reports/:id',
+    {
+      schema: {
+        params: asq3ReportIdParamsSchema,
+        body: asq3ReportPermanentDeleteBodySchema,
+        response: { 200: asq3ReportCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        if (!isChildProfileConfirmer(session.principal)) {
+          throw new PilotApiError(403, 'forbidden', 'Request forbidden');
+        }
+        requiredBodyBoolean(request, 'confirmPermanentDeletion', true);
+        await composition.runtimeDatabase.asq3Reports.deleteReport(
           {
             principal: session.principal,
             reportId: requiredAsq3ReportId(request),
@@ -1722,6 +2382,59 @@ function registerLocalAlphaHealthExamRoutes(
     },
   );
 
+  app.post(
+    '/pilot/v1/health-exams/:id/corrections',
+    {
+      bodyLimit: LOCAL_PILOT_ASQ3_UPLOAD_BODY_LIMIT,
+      schema: {
+        params: healthExamIdParamsSchema,
+        body: healthExamDraftUpdateBodySchema,
+        response: { 201: healthExamCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const examId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          requiredCanonicalIdempotencyKey(request),
+          operation.signal,
+        );
+        const draft = requiredHealthExamDraft(request, true);
+        try {
+          await composition.runtimeDatabase.healthExams.createCorrectionDraft(
+            {
+              principal: session.principal,
+              examId,
+              correctsExamId: requiredHealthExamId(request),
+              expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+              exam: draft.exam,
+              ...(draft.source === undefined
+                ? {}
+                : {
+                    source: {
+                      filename: draft.source.fileName,
+                      mediaType: draft.source.mimeType,
+                      bytes: draft.source.bytes,
+                    },
+                  }),
+            },
+            operation.signal,
+          );
+        } finally {
+          draft.source?.bytes.fill(0);
+        }
+        return reply.status(201).send(await collection(session.principal, operation.signal));
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
   app.patch(
     '/pilot/v1/health-exams/:id/draft',
     {
@@ -1777,7 +2490,7 @@ function registerLocalAlphaHealthExamRoutes(
       {
         schema: {
           params: healthExamIdParamsSchema,
-          body: healthExamVersionBodySchema,
+          body: action === 'confirm' ? healthExamConfirmBodySchema : healthExamVersionBodySchema,
           response: { 200: healthExamCollectionResponseSchema, ...errorResponseSchemas },
         },
       },
@@ -1790,9 +2503,22 @@ function registerLocalAlphaHealthExamRoutes(
           if (!isChildProfileConfirmer(session.principal)) {
             throw new PilotApiError(403, 'forbidden', 'Request forbidden');
           }
+          const examId = requiredHealthExamId(request);
+          if (action === 'confirm') {
+            const reportsBeforeConfirm = await composition.runtimeDatabase.healthExams.list(
+              { principal: session.principal },
+              operation.signal,
+            );
+            const reportBeforeConfirm = reportsBeforeConfirm.find(
+              (report) => report.examId === examId,
+            );
+            if (reportBeforeConfirm?.correctsId !== undefined) {
+              requiredBodyBoolean(request, 'reviewedCorrectionDiff', true);
+            }
+          }
           const input = {
             principal: session.principal,
-            examId: requiredHealthExamId(request),
+            examId,
             expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
           };
           if (action === 'confirm') {
@@ -1843,6 +2569,40 @@ function registerLocalAlphaHealthExamRoutes(
     },
   );
 
+  app.delete(
+    '/pilot/v1/health-exams/:id',
+    {
+      schema: {
+        params: healthExamIdParamsSchema,
+        body: healthExamPermanentDeleteBodySchema,
+        response: { 200: healthExamCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        if (!isChildProfileConfirmer(session.principal)) {
+          throw new PilotApiError(403, 'forbidden', 'Request forbidden');
+        }
+        requiredBodyBoolean(request, 'confirmPermanentDeletion', true);
+        await composition.runtimeDatabase.healthExams.deleteExam(
+          {
+            principal: session.principal,
+            examId: requiredHealthExamId(request),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+          },
+          operation.signal,
+        );
+        return await collection(session.principal, operation.signal);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
   app.get(
     '/pilot/v1/health-exams/:id/source',
     { schema: { params: healthExamIdParamsSchema, response: { ...errorResponseSchemas } } },
@@ -1871,6 +2631,1111 @@ function registerLocalAlphaHealthExamRoutes(
         );
         reply.header('x-content-type-options', 'nosniff');
         return reply.type(source.mimeType).send(Buffer.from(source.bytes));
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+}
+
+function registerLocalAlphaToyAndBookRoutes(
+  app: FastifyInstance,
+  composition: ValidLocalPilotAppComposition,
+): void {
+  const toys = composition.runtimeDatabase.toys;
+  const books = composition.runtimeDatabase.books;
+
+  app.get(
+    '/pilot/v1/toys',
+    {
+      schema: {
+        querystring: resourceListQuerySchema,
+        response: { 200: toyPageResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const page = await toys.list(
+          { principal: session.principal, ...requiredResourceListQuery(request) },
+          operation.signal,
+        );
+        return { items: page.items, nextCursor: page.nextCursor ?? null };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/toys',
+    {
+      schema: {
+        body: createToyBodySchema,
+        response: { 201: toyMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredCreateToy(request);
+        const toyId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          input.idempotencyKey,
+          operation.signal,
+        );
+        const toy = await toys.create(
+          { principal: session.principal, toyId, ...input },
+          operation.signal,
+        );
+        return reply.status(201).send({ toy });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/toys/:toyId',
+    {
+      schema: {
+        params: toyIdParamsSchema,
+        response: { 200: toyDetailResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const toyId = requiredResourceId(request, 'toyId');
+        const [detail, playEvents] = await Promise.all([
+          toys.get({ principal: session.principal, toyId }, operation.signal),
+          toys.listPlayEvents({ principal: session.principal, toyId, limit: 50 }, operation.signal),
+        ]);
+        if (detail === undefined) throw new LocalPilotToyNotFoundError();
+        const { abilityLinks, challenges, ...toy } = detail;
+        return {
+          toy,
+          abilityLinks,
+          challenges,
+          playEvents: playEvents.items,
+          nextEventCursor: playEvents.nextCursor ?? null,
+        };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.patch(
+    '/pilot/v1/toys/:toyId',
+    {
+      schema: {
+        params: toyIdParamsSchema,
+        body: updateToyBodySchema,
+        response: { 200: toyMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const toy = await toys.update(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            ...requiredUpdateToy(request),
+          },
+          operation.signal,
+        );
+        return { toy };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  for (const [path, action] of [
+    ['/pilot/v1/toys/:toyId/archive', 'archive'],
+    ['/pilot/v1/toys/:toyId/restore', 'restore'],
+  ] as const) {
+    app.post(
+      path,
+      {
+        schema: {
+          params: toyIdParamsSchema,
+          body: expectedVersionBodySchema,
+          response: { 200: toyMutationResponseSchema, ...errorResponseSchemas },
+        },
+      },
+      async (request, reply) => {
+        const operation = beginLocalPilotOperation(request.raw, reply.raw);
+        try {
+          const session = requireSession(request, composition.sessionCodec);
+          requireCsrf(request, composition.sessionCodec, session);
+          await requireActiveAlphaMember(composition, session, operation.signal);
+          const toy = await toys[action](
+            {
+              principal: session.principal,
+              toyId: requiredResourceId(request, 'toyId'),
+              expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+            },
+            operation.signal,
+          );
+          return { toy };
+        } finally {
+          operation.dispose();
+        }
+      },
+    );
+  }
+
+  app.delete(
+    '/pilot/v1/toys/:toyId',
+    {
+      schema: {
+        params: toyIdParamsSchema,
+        body: cascadeDeleteBodySchema,
+        response: { 200: deletedResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        await toys.deleteToy(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+            confirmCascade: requiredBodyTrue(request, 'confirmCascade'),
+          },
+          operation.signal,
+        );
+        return { deleted: true as const };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  registerLocalAlphaToyNestedRoutes(app, composition);
+
+  app.get(
+    '/pilot/v1/books',
+    {
+      schema: {
+        querystring: resourceListQuerySchema,
+        response: { 200: bookPageResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const page = await books.list(
+          { principal: session.principal, ...requiredResourceListQuery(request) },
+          operation.signal,
+        );
+        return { items: page.items, nextCursor: page.nextCursor ?? null };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/books',
+    {
+      schema: {
+        body: createBookBodySchema,
+        response: { 201: bookMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredCreateBook(request);
+        const bookId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          input.idempotencyKey,
+          operation.signal,
+        );
+        const book = await books.create(
+          { principal: session.principal, bookId, ...input },
+          operation.signal,
+        );
+        return reply.status(201).send({ book });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/books/:bookId',
+    {
+      schema: {
+        params: bookIdParamsSchema,
+        response: { 200: bookDetailResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const bookId = requiredResourceId(request, 'bookId');
+        const [detail, readingEvents] = await Promise.all([
+          books.get({ principal: session.principal, bookId }, operation.signal),
+          books.listReadingEvents(
+            { principal: session.principal, bookId, limit: 50 },
+            operation.signal,
+          ),
+        ]);
+        if (detail === undefined) throw new LocalPilotBookNotFoundError();
+        const { goals, ...book } = detail;
+        return {
+          book,
+          goals,
+          readingEvents: readingEvents.items,
+          nextEventCursor: readingEvents.nextCursor ?? null,
+        };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.patch(
+    '/pilot/v1/books/:bookId',
+    {
+      schema: {
+        params: bookIdParamsSchema,
+        body: updateBookBodySchema,
+        response: { 200: bookMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const book = await books.update(
+          {
+            principal: session.principal,
+            bookId: requiredResourceId(request, 'bookId'),
+            ...requiredUpdateBook(request),
+          },
+          operation.signal,
+        );
+        return { book };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  for (const [path, action] of [
+    ['/pilot/v1/books/:bookId/archive', 'archive'],
+    ['/pilot/v1/books/:bookId/restore', 'restore'],
+  ] as const) {
+    app.post(
+      path,
+      {
+        schema: {
+          params: bookIdParamsSchema,
+          body: expectedVersionBodySchema,
+          response: { 200: bookMutationResponseSchema, ...errorResponseSchemas },
+        },
+      },
+      async (request, reply) => {
+        const operation = beginLocalPilotOperation(request.raw, reply.raw);
+        try {
+          const session = requireSession(request, composition.sessionCodec);
+          requireCsrf(request, composition.sessionCodec, session);
+          await requireActiveAlphaMember(composition, session, operation.signal);
+          const book = await books[action](
+            {
+              principal: session.principal,
+              bookId: requiredResourceId(request, 'bookId'),
+              expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+            },
+            operation.signal,
+          );
+          return { book };
+        } finally {
+          operation.dispose();
+        }
+      },
+    );
+  }
+
+  app.delete(
+    '/pilot/v1/books/:bookId',
+    {
+      schema: {
+        params: bookIdParamsSchema,
+        body: cascadeDeleteBodySchema,
+        response: { 200: deletedResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        await books.deleteBook(
+          {
+            principal: session.principal,
+            bookId: requiredResourceId(request, 'bookId'),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+            confirmCascade: requiredBodyTrue(request, 'confirmCascade'),
+          },
+          operation.signal,
+        );
+        return { deleted: true as const };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  registerLocalAlphaBookNestedRoutes(app, composition);
+}
+
+function registerLocalAlphaToyNestedRoutes(
+  app: FastifyInstance,
+  composition: ValidLocalPilotAppComposition,
+): void {
+  const toys = composition.runtimeDatabase.toys;
+
+  app.get(
+    '/pilot/v1/toys/:toyId/abilities',
+    {
+      schema: {
+        params: toyIdParamsSchema,
+        response: { 200: toyAbilityListResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const abilityLinks = await toys.listAbilityLinks(
+          { principal: session.principal, toyId: requiredResourceId(request, 'toyId') },
+          operation.signal,
+        );
+        return { abilityLinks };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/toys/:toyId/abilities',
+    {
+      schema: {
+        params: toyIdParamsSchema,
+        body: createToyAbilityBodySchema,
+        response: { 201: toyAbilityMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredNestedCreate<LocalPilotToyAbilityLinkData>(request, 'abilityLink');
+        const abilityLinkId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          input.idempotencyKey,
+          operation.signal,
+        );
+        const abilityLink = await toys.createAbilityLink(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            abilityLinkId,
+            idempotencyKey: input.idempotencyKey,
+            data: input.data,
+          },
+          operation.signal,
+        );
+        return reply.status(201).send({ abilityLink });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.patch(
+    '/pilot/v1/toys/:toyId/abilities/:abilityLinkId',
+    {
+      schema: {
+        params: toyAbilityParamsSchema,
+        body: updateToyAbilityBodySchema,
+        response: { 200: toyAbilityMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredNestedUpdate<LocalPilotToyAbilityLinkData>(request, 'abilityLink');
+        const abilityLink = await toys.updateAbilityLink(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            abilityLinkId: requiredResourceId(request, 'abilityLinkId'),
+            expectedVersion: input.expectedVersion,
+            data: input.data,
+          },
+          operation.signal,
+        );
+        return { abilityLink };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.delete(
+    '/pilot/v1/toys/:toyId/abilities/:abilityLinkId',
+    {
+      schema: {
+        params: toyAbilityParamsSchema,
+        body: expectedVersionBodySchema,
+        response: { 200: deletedResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        await toys.deleteAbilityLink(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            abilityLinkId: requiredResourceId(request, 'abilityLinkId'),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+          },
+          operation.signal,
+        );
+        return { deleted: true as const };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/toys/:toyId/challenges',
+    {
+      schema: {
+        params: toyIdParamsSchema,
+        response: { 200: toyChallengeListResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const challenges = await toys.listChallenges(
+          { principal: session.principal, toyId: requiredResourceId(request, 'toyId') },
+          operation.signal,
+        );
+        return { challenges };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/toys/:toyId/challenges',
+    {
+      schema: {
+        params: toyIdParamsSchema,
+        body: createToyChallengeBodySchema,
+        response: { 201: toyChallengeMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredNestedCreate<LocalPilotToyChallengeData>(request, 'challenge');
+        const challengeId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          input.idempotencyKey,
+          operation.signal,
+        );
+        const challenge = await toys.createChallenge(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            challengeId,
+            idempotencyKey: input.idempotencyKey,
+            data: input.data,
+          },
+          operation.signal,
+        );
+        return reply.status(201).send({ challenge });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.patch(
+    '/pilot/v1/toys/:toyId/challenges/:challengeId',
+    {
+      schema: {
+        params: toyChallengeParamsSchema,
+        body: updateToyChallengeBodySchema,
+        response: { 200: toyChallengeMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredNestedUpdate<LocalPilotToyChallengeData>(request, 'challenge');
+        const challenge = await toys.updateChallenge(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            challengeId: requiredResourceId(request, 'challengeId'),
+            expectedVersion: input.expectedVersion,
+            data: input.data,
+          },
+          operation.signal,
+        );
+        return { challenge };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/toys/:toyId/challenges/:challengeId/retire',
+    {
+      schema: {
+        params: toyChallengeParamsSchema,
+        body: expectedVersionBodySchema,
+        response: { 200: toyChallengeMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const challenge = await toys.retireChallenge(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            challengeId: requiredResourceId(request, 'challengeId'),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+          },
+          operation.signal,
+        );
+        return { challenge };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.delete(
+    '/pilot/v1/toys/:toyId/challenges/:challengeId',
+    {
+      schema: {
+        params: toyChallengeParamsSchema,
+        body: expectedVersionBodySchema,
+        response: { 200: deletedResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        await toys.deleteChallenge(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            challengeId: requiredResourceId(request, 'challengeId'),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+          },
+          operation.signal,
+        );
+        return { deleted: true as const };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/toys/:toyId/play-events',
+    {
+      schema: {
+        params: toyIdParamsSchema,
+        querystring: eventListQuerySchema,
+        response: { 200: toyPlayEventPageResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const page = await toys.listPlayEvents(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            ...requiredEventListQuery(request),
+          },
+          operation.signal,
+        );
+        return { playEvents: page.items, nextCursor: page.nextCursor ?? null };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/toys/:toyId/play-events',
+    {
+      schema: {
+        params: toyIdParamsSchema,
+        body: createToyPlayEventBodySchema,
+        response: { 201: toyPlayEventMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredNestedCreate<LocalPilotToyPlayEventData>(request, 'event');
+        const eventId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          input.idempotencyKey,
+          operation.signal,
+        );
+        const playEvent = await toys.createPlayEvent(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            eventId,
+            idempotencyKey: input.idempotencyKey,
+            data: input.data,
+          },
+          operation.signal,
+        );
+        return reply.status(201).send({ playEvent });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.patch(
+    '/pilot/v1/toys/:toyId/play-events/:eventId',
+    {
+      schema: {
+        params: toyEventParamsSchema,
+        body: updateToyPlayEventBodySchema,
+        response: { 200: toyPlayEventMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredNestedUpdate<LocalPilotToyPlayEventData>(request, 'event');
+        const playEvent = await toys.updatePlayEvent(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            eventId: requiredResourceId(request, 'eventId'),
+            expectedVersion: input.expectedVersion,
+            data: input.data,
+          },
+          operation.signal,
+        );
+        return { playEvent };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.delete(
+    '/pilot/v1/toys/:toyId/play-events/:eventId',
+    {
+      schema: {
+        params: toyEventParamsSchema,
+        body: expectedVersionBodySchema,
+        response: { 200: deletedResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        await toys.deletePlayEvent(
+          {
+            principal: session.principal,
+            toyId: requiredResourceId(request, 'toyId'),
+            eventId: requiredResourceId(request, 'eventId'),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+          },
+          operation.signal,
+        );
+        return { deleted: true as const };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+}
+
+function registerLocalAlphaBookNestedRoutes(
+  app: FastifyInstance,
+  composition: ValidLocalPilotAppComposition,
+): void {
+  const books = composition.runtimeDatabase.books;
+
+  app.get(
+    '/pilot/v1/books/:bookId/goals',
+    {
+      schema: {
+        params: bookIdParamsSchema,
+        response: { 200: bookGoalListResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const goals = await books.listGoals(
+          { principal: session.principal, bookId: requiredResourceId(request, 'bookId') },
+          operation.signal,
+        );
+        return { goals };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/books/:bookId/goals',
+    {
+      schema: {
+        params: bookIdParamsSchema,
+        body: createBookGoalBodySchema,
+        response: { 201: bookGoalMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredNestedCreate<LocalPilotBookGoalData>(request, 'goal');
+        const goalId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          input.idempotencyKey,
+          operation.signal,
+        );
+        const goal = await books.createGoal(
+          {
+            principal: session.principal,
+            bookId: requiredResourceId(request, 'bookId'),
+            goalId,
+            idempotencyKey: input.idempotencyKey,
+            data: input.data,
+          },
+          operation.signal,
+        );
+        return reply.status(201).send({ goal });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.patch(
+    '/pilot/v1/books/:bookId/goals/:goalId',
+    {
+      schema: {
+        params: bookGoalParamsSchema,
+        body: updateBookGoalBodySchema,
+        response: { 200: bookGoalMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredNestedUpdate<LocalPilotBookGoalData>(request, 'goal');
+        const goal = await books.updateGoal(
+          {
+            principal: session.principal,
+            bookId: requiredResourceId(request, 'bookId'),
+            goalId: requiredResourceId(request, 'goalId'),
+            expectedVersion: input.expectedVersion,
+            data: input.data,
+          },
+          operation.signal,
+        );
+        return { goal };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/books/:bookId/goals/:goalId/retire',
+    {
+      schema: {
+        params: bookGoalParamsSchema,
+        body: expectedVersionBodySchema,
+        response: { 200: bookGoalMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const goal = await books.retireGoal(
+          {
+            principal: session.principal,
+            bookId: requiredResourceId(request, 'bookId'),
+            goalId: requiredResourceId(request, 'goalId'),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+          },
+          operation.signal,
+        );
+        return { goal };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.delete(
+    '/pilot/v1/books/:bookId/goals/:goalId',
+    {
+      schema: {
+        params: bookGoalParamsSchema,
+        body: expectedVersionBodySchema,
+        response: { 200: deletedResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        await books.deleteGoal(
+          {
+            principal: session.principal,
+            bookId: requiredResourceId(request, 'bookId'),
+            goalId: requiredResourceId(request, 'goalId'),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+          },
+          operation.signal,
+        );
+        return { deleted: true as const };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/books/:bookId/reading-events',
+    {
+      schema: {
+        params: bookIdParamsSchema,
+        querystring: eventListQuerySchema,
+        response: { 200: bookReadingEventPageResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const page = await books.listReadingEvents(
+          {
+            principal: session.principal,
+            bookId: requiredResourceId(request, 'bookId'),
+            ...requiredEventListQuery(request),
+          },
+          operation.signal,
+        );
+        return { readingEvents: page.items, nextCursor: page.nextCursor ?? null };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/books/:bookId/reading-events',
+    {
+      schema: {
+        params: bookIdParamsSchema,
+        body: createBookReadingEventBodySchema,
+        response: { 201: bookReadingEventMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredNestedCreate<LocalPilotBookReadingEventData>(request, 'event');
+        const eventId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          input.idempotencyKey,
+          operation.signal,
+        );
+        const readingEvent = await books.createReadingEvent(
+          {
+            principal: session.principal,
+            bookId: requiredResourceId(request, 'bookId'),
+            eventId,
+            idempotencyKey: input.idempotencyKey,
+            data: input.data,
+          },
+          operation.signal,
+        );
+        return reply.status(201).send({ readingEvent });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.patch(
+    '/pilot/v1/books/:bookId/reading-events/:eventId',
+    {
+      schema: {
+        params: bookEventParamsSchema,
+        body: updateBookReadingEventBodySchema,
+        response: { 200: bookReadingEventMutationResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredNestedUpdate<LocalPilotBookReadingEventData>(request, 'event');
+        const readingEvent = await books.updateReadingEvent(
+          {
+            principal: session.principal,
+            bookId: requiredResourceId(request, 'bookId'),
+            eventId: requiredResourceId(request, 'eventId'),
+            expectedVersion: input.expectedVersion,
+            data: input.data,
+          },
+          operation.signal,
+        );
+        return { readingEvent };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.delete(
+    '/pilot/v1/books/:bookId/reading-events/:eventId',
+    {
+      schema: {
+        params: bookEventParamsSchema,
+        body: expectedVersionBodySchema,
+        response: { 200: deletedResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        await books.deleteReadingEvent(
+          {
+            principal: session.principal,
+            bookId: requiredResourceId(request, 'bookId'),
+            eventId: requiredResourceId(request, 'eventId'),
+            expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+          },
+          operation.signal,
+        );
+        return { deleted: true as const };
       } finally {
         operation.dispose();
       }
@@ -2649,7 +4514,27 @@ function registerLocalAlphaProviderAdminRoutes(
   app: FastifyInstance,
   composition: ValidLocalPilotAppComposition,
   providerAdmin: LocalAlphaProviderAdmin,
+  rawDocumentProvider?: RawDocumentProvider,
 ): void {
+  app.get(
+    '/pilot/v1/admin/local-runtime-status',
+    {
+      schema: {
+        response: { 200: localRuntimeStatusResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        return await probeLocalRuntimeDependencies({ signal: operation.signal });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
   app.get(
     '/pilot/v1/admin/generation-providers',
     {
@@ -2787,6 +4672,178 @@ function registerLocalAlphaProviderAdminRoutes(
   );
 
   app.get(
+    '/pilot/v1/catalog-lookup/status',
+    {
+      schema: {
+        response: { 200: catalogLookupStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        return providerAdmin.publicCatalogLookupState(isProviderAdministrator(session.principal));
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/resource-photo-intake/status',
+    {
+      schema: {
+        response: { 200: resourcePhotoIntakeStatusResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        return providerAdmin.publicResourcePhotoUnderstandingState();
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/resource-photo-intake:preview',
+    {
+      bodyLimit: LOCAL_PILOT_RESOURCE_PHOTO_UPLOAD_BODY_LIMIT,
+      schema: {
+        body: resourcePhotoIntakePreviewBodySchema,
+        response: { 200: resourcePhotoIntakePreviewResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(
+        request.raw,
+        reply.raw,
+        LOCAL_ALPHA_RESOURCE_PHOTO_UNDERSTANDING_OPERATION_TIMEOUT_MS,
+      );
+      let photos: readonly ResourcePhoto[] = Object.freeze([]);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const preview = requiredResourcePhotoIntakePreview(request);
+        photos = preview.photos;
+        try {
+          const result = await providerAdmin.understandResourcePhotos({
+            resourceKind: preview.kind,
+            photos,
+            locale: 'zh-CN',
+            region: 'CN',
+            classification: 'family_sensitive',
+            correlationId: `resource-photo-intake-${request.id}`.slice(0, 128),
+            timeoutMs: LOCAL_ALPHA_RESOURCE_PHOTO_UNDERSTANDING_TIMEOUT_MS,
+            signal: operation.signal,
+          });
+          return publicResourcePhotoIntakePreview(result);
+        } catch (error) {
+          throw mapResourcePhotoUnderstandingError(error);
+        }
+      } finally {
+        for (const photo of photos) photo.bytes.fill(0);
+        operation.dispose();
+      }
+    },
+  );
+
+  app.put(
+    '/pilot/v1/admin/catalog-lookup/google-books',
+    {
+      schema: {
+        body: googleBooksCatalogConfigurationBodySchema,
+        response: { 200: catalogLookupStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        const input: ConfigureLocalAlphaGoogleBooksInput = Object.freeze({
+          apiKey: requiredBodyString(request, 'apiKey', 1, 4_096),
+          approvedForCatalogLookup: requiredBodyTrue(request, 'approvedForCatalogLookup'),
+        });
+        try {
+          await providerAdmin.configureGoogleBooks(input);
+        } catch (error) {
+          throw mapProviderConfigurationError(error);
+        }
+        return providerAdmin.publicCatalogLookupState(true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/toy-catalog:lookup',
+    {
+      schema: {
+        body: toyCatalogLookupBodySchema,
+        response: { 200: toyCatalogLookupResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(
+        request.raw,
+        reply.raw,
+        LOCAL_ALPHA_CATALOG_LOOKUP_OPERATION_TIMEOUT_MS,
+      );
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredToyCatalogLookup(request, operation.signal);
+        try {
+          return await providerAdmin.lookupToyCatalog(input);
+        } catch (error) {
+          throw mapCatalogLookupError(error);
+        }
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/book-catalog:lookup',
+    {
+      schema: {
+        body: bookCatalogLookupBodySchema,
+        response: { 200: bookCatalogLookupResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(
+        request.raw,
+        reply.raw,
+        LOCAL_ALPHA_CATALOG_LOOKUP_OPERATION_TIMEOUT_MS,
+      );
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const input = requiredBookCatalogLookup(request, operation.signal);
+        try {
+          return await providerAdmin.lookupBookCatalog(input.provider, input.request);
+        } catch (error) {
+          throw mapCatalogLookupError(error);
+        }
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
     '/pilot/v1/admin/knowledge-engine',
     {
       schema: {
@@ -2827,6 +4884,37 @@ function registerLocalAlphaProviderAdminRoutes(
         });
         try {
           await providerAdmin.configureKnowledgeEngine(configuration);
+        } catch (error) {
+          throw mapProviderConfigurationError(error);
+        }
+        return providerAdmin.publicKnowledgeState(true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.patch(
+    '/pilot/v1/admin/knowledge-engine/target',
+    {
+      schema: {
+        body: knowledgeEngineTargetBodySchema,
+        response: { 200: knowledgeEngineStateResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        const target: RetargetLocalAlphaKnowledgeEngineInput = Object.freeze({
+          engineId: requiredBodyString(request, 'engineId', 1, 32) as 'anythingllm' | 'ragflow',
+          targetId: requiredBodyString(request, 'targetId', 1, 128),
+          approvedForLocalKnowledge: requiredBodyTrue(request, 'approvedForLocalKnowledge'),
+        });
+        try {
+          await providerAdmin.retargetKnowledgeEngine(target);
         } catch (error) {
           throw mapProviderConfigurationError(error);
         }
@@ -2903,6 +4991,420 @@ function registerLocalAlphaProviderAdminRoutes(
       }
     },
   );
+
+  app.get(
+    '/pilot/v1/admin/knowledge-sources',
+    {
+      schema: {
+        response: { 200: knowledgeSourceCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        return knowledgeSourceCollection(providerAdmin, isProviderAdministrator(session.principal));
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/knowledge-source-metadata-preview',
+    {
+      bodyLimit: LOCAL_PILOT_ASQ3_UPLOAD_BODY_LIMIT,
+      schema: {
+        body: knowledgeSourceMetadataPreviewBodySchema,
+        response: { 200: knowledgeSourceMetadataPreviewResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(
+        request.raw,
+        reply.raw,
+        LOCAL_PILOT_KNOWLEDGE_METADATA_OPERATION_TIMEOUT_MS,
+      );
+      let source: ReturnType<typeof requiredKnowledgeSourceMetadataPreview>['source'] | undefined;
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        const preview = requiredKnowledgeSourceMetadataPreview(request);
+        source = preview.source;
+        let evidenceLines: readonly Readonly<{ text: string; page: number | null }>[];
+        let extractionProvider: 'docling_local' | 'local_text';
+        if (source.mimeType === 'application/pdf') {
+          if (rawDocumentProvider === undefined) {
+            throw new PilotApiError(
+              503,
+              'knowledge_metadata_unavailable',
+              'Knowledge metadata recognition is unavailable',
+            );
+          }
+          const providerBytes = Uint8Array.from(source.bytes);
+          try {
+            const parsed = await rawDocumentProvider.parse({
+              source: Object.freeze({
+                kind: 'inline_pdf' as const,
+                bytes: providerBytes,
+                mimeType: 'application/pdf' as const,
+              }),
+              classification: 'family_sensitive',
+              correlationId: `knowledge-metadata-docling-${request.id}`.slice(0, 128),
+              timeoutMs: LOCAL_PILOT_ASQ3_OCR_TIMEOUT_MS,
+              signal: operation.signal,
+              processing: Object.freeze({
+                pageRange: [1, LOCAL_PILOT_KNOWLEDGE_METADATA_LAST_PAGE] as [number, number],
+                tableStructure: 'disabled' as const,
+              }),
+            });
+            evidenceLines = localRawDocumentResultEvidenceLines(parsed).map((line) =>
+              Object.freeze({
+                text: line.text,
+                page: line.locations[0]?.page ?? null,
+              }),
+            );
+          } catch (error) {
+            if (
+              operation.signal.aborted &&
+              operation.signal.reason instanceof LocalPilotOperationCancelledError
+            ) {
+              throw new PilotApiError(
+                504,
+                'knowledge_metadata_timeout',
+                'Knowledge metadata recognition timed out',
+              );
+            }
+            throw mapAsq3OcrError(error, source.mimeType, 'local');
+          } finally {
+            providerBytes.fill(0);
+          }
+          extractionProvider = 'docling_local';
+        } else {
+          let text: string;
+          try {
+            text = new TextDecoder('utf-8', { fatal: true }).decode(source.bytes);
+          } catch {
+            throw new PilotApiError(400, 'knowledge_source_invalid', 'Knowledge source is invalid');
+          }
+          evidenceLines = text
+            .split(/\r?\n/u)
+            .map((line) => Object.freeze({ text: line, page: null }));
+          extractionProvider = 'local_text';
+        }
+        const generationProvider =
+          preview.semanticAnalysisConsent && (await providerAdmin.readyForGeneration())
+            ? providerAdmin
+            : undefined;
+        const analyzed = await analyzeLocalKnowledgeSourceMetadata({
+          fileName: source.fileName,
+          evidenceLines,
+          ...(generationProvider === undefined ? {} : { generationProvider }),
+          semanticAnalysisConsent: preview.semanticAnalysisConsent,
+          correlationId: `knowledge-metadata-${request.id}`.slice(0, 128),
+          signal: operation.signal,
+        });
+        return Object.freeze({
+          extractionProvider,
+          ...analyzed,
+        });
+      } finally {
+        source?.bytes.fill(0);
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/knowledge-sources',
+    {
+      bodyLimit: LOCAL_PILOT_ASQ3_UPLOAD_BODY_LIMIT,
+      schema: {
+        body: knowledgeSourceDraftBodySchema,
+        response: { 200: knowledgeSourceCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      let bytes: Uint8Array | undefined;
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        const draft = requiredKnowledgeSourceDraft(request);
+        bytes = draft.bytes;
+        try {
+          await providerAdmin.createKnowledgeSourceDraft(draft);
+        } catch (error) {
+          throw mapKnowledgeSourceError(error);
+        }
+        return knowledgeSourceCollection(providerAdmin, true);
+      } finally {
+        bytes?.fill(0);
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/knowledge-sources/:versionId/publish',
+    {
+      schema: {
+        params: knowledgeSourceVersionParamsSchema,
+        body: knowledgeSourcePublishBodySchema,
+        response: { 200: knowledgeSourceCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(
+        request.raw,
+        reply.raw,
+        LOCAL_PILOT_KNOWLEDGE_LIFECYCLE_OPERATION_TIMEOUT_MS,
+      );
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        requiredBodyTrue(request, 'approvedForPublication');
+        try {
+          await providerAdmin.publishKnowledgeSource(
+            requiredKnowledgeSourceVersionId(request),
+            requiredKnowledgeSourceRevision(request),
+            operation.signal,
+          );
+        } catch (error) {
+          if (error instanceof LocalAlphaKnowledgeSourceCatalogError) {
+            throw mapKnowledgeSourceError(error);
+          }
+          if (error instanceof LocalAlphaKnowledgeSourceRemoteAmbiguousError) {
+            throw mapKnowledgeSourceLifecycleError(error);
+          }
+          if (
+            error instanceof ProviderOperationError &&
+            error.code === 'PROVIDER_CONFIGURATION_INVALID'
+          ) {
+            throw mapKnowledgeSourceError(error);
+          }
+          throw mapProviderTestError(error);
+        }
+        return knowledgeSourceCollection(providerAdmin, true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/admin/knowledge-sources/:versionId/source',
+    {
+      schema: {
+        params: knowledgeSourceVersionParamsSchema,
+        response: { ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      let source:
+        Awaited<ReturnType<LocalAlphaProviderAdmin['knowledgeSourceMaterial']>> | undefined;
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        try {
+          source = await providerAdmin.knowledgeSourceMaterial(
+            requiredKnowledgeSourceVersionId(request),
+            operation.signal,
+          );
+        } catch (error) {
+          throw mapKnowledgeSourceSourceError(error);
+        }
+        reply.header(
+          'content-disposition',
+          `attachment; filename="knowledge-source.${knowledgeSourceExtension(source.mimeType)}"; filename*=UTF-8''${encodeRfc5987FileName(source.fileName)}`,
+        );
+        reply.header('x-content-type-options', 'nosniff');
+        return reply.type(source.mimeType).send(Buffer.from(source.bytes));
+      } finally {
+        source?.bytes.fill(0);
+        operation.dispose();
+      }
+    },
+  );
+
+  app.delete(
+    '/pilot/v1/admin/knowledge-sources/:versionId',
+    {
+      schema: {
+        params: knowledgeSourceVersionParamsSchema,
+        body: knowledgeSourceDraftDeleteBodySchema,
+        response: { 200: knowledgeSourceCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        requireKnowledgeSourceConfirmation(request, '永久删除知识资料草稿');
+        try {
+          await providerAdmin.deleteKnowledgeSourceDraft(
+            requiredKnowledgeSourceVersionId(request),
+            requiredKnowledgeSourceRevision(request),
+          );
+        } catch (error) {
+          throw mapKnowledgeSourceLifecycleError(error);
+        }
+        return knowledgeSourceCollection(providerAdmin, true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/knowledge-sources/:versionId/withdraw',
+    {
+      schema: {
+        params: knowledgeSourceVersionParamsSchema,
+        body: knowledgeSourceWithdrawBodySchema,
+        response: { 200: knowledgeSourceCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(
+        request.raw,
+        reply.raw,
+        LOCAL_PILOT_KNOWLEDGE_LIFECYCLE_OPERATION_TIMEOUT_MS,
+      );
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        requireKnowledgeSourceConfirmation(request, '撤回并清理知识资料');
+        try {
+          await providerAdmin.withdrawKnowledgeSource(
+            requiredKnowledgeSourceVersionId(request),
+            requiredKnowledgeSourceRevision(request),
+            operation.signal,
+          );
+        } catch (error) {
+          throw mapKnowledgeSourceLifecycleError(error);
+        }
+        return knowledgeSourceCollection(providerAdmin, true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/knowledge-sources/:versionId/cleanup-retry',
+    {
+      schema: {
+        params: knowledgeSourceVersionParamsSchema,
+        body: knowledgeSourceCleanupRetryBodySchema,
+        response: { 200: knowledgeSourceCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(
+        request.raw,
+        reply.raw,
+        LOCAL_PILOT_KNOWLEDGE_LIFECYCLE_OPERATION_TIMEOUT_MS,
+      );
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        requireKnowledgeSourceConfirmation(request, '重试并清理知识资料');
+        try {
+          await providerAdmin.retryKnowledgeSourceCleanup(
+            requiredKnowledgeSourceVersionId(request),
+            requiredKnowledgeSourceRevision(request),
+            operation.signal,
+          );
+        } catch (error) {
+          throw mapKnowledgeSourceLifecycleError(error);
+        }
+        return knowledgeSourceCollection(providerAdmin, true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/knowledge-sources/:versionId/sync-check',
+    {
+      schema: {
+        params: knowledgeSourceVersionParamsSchema,
+        body: knowledgeSourceRevisionBodySchema,
+        response: { 200: knowledgeSourceCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(
+        request.raw,
+        reply.raw,
+        LOCAL_PILOT_KNOWLEDGE_LIFECYCLE_OPERATION_TIMEOUT_MS,
+      );
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        try {
+          await providerAdmin.checkKnowledgeSourceSync(
+            requiredKnowledgeSourceVersionId(request),
+            requiredKnowledgeSourceRevision(request),
+            operation.signal,
+          );
+        } catch (error) {
+          throw mapKnowledgeSourceSyncLifecycleError(error);
+        }
+        return knowledgeSourceCollection(providerAdmin, true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
+    '/pilot/v1/admin/knowledge-sources/:versionId/rebuild',
+    {
+      schema: {
+        params: knowledgeSourceVersionParamsSchema,
+        body: knowledgeSourceRebuildBodySchema,
+        response: { 200: knowledgeSourceCollectionResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(
+        request.raw,
+        reply.raw,
+        LOCAL_PILOT_KNOWLEDGE_LIFECYCLE_OPERATION_TIMEOUT_MS,
+      );
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireProviderAdministrator(composition, session, operation.signal);
+        requiredBodyTrue(request, 'approvedForRebuild');
+        try {
+          await providerAdmin.rebuildKnowledgeSource(
+            requiredKnowledgeSourceVersionId(request),
+            requiredKnowledgeSourceRevision(request),
+            operation.signal,
+          );
+        } catch (error) {
+          throw mapKnowledgeSourceSyncLifecycleError(error);
+        }
+        return knowledgeSourceCollection(providerAdmin, true);
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
 }
 
 function registerLocalAlphaConversationWorkspaceRoutes(
@@ -2958,6 +5460,11 @@ function registerLocalAlphaConversationWorkspaceRoutes(
             id: { type: 'string' },
             version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
           }),
+          childResourceTarget: strictObjectSchema(['kind', 'resourceId', 'version'], {
+            kind: { type: 'string', enum: ['toy', 'book'] },
+            resourceId: { type: 'string', pattern: UUID_V7_PATTERN.source },
+            version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+          }),
         }),
         response: {
           200: workspaceTurnResponseSchema,
@@ -2974,6 +5481,8 @@ function registerLocalAlphaConversationWorkspaceRoutes(
         await requireActiveAlphaMember(composition, session, operation.signal);
         const text = requiredConversationText(request);
         const asq3Report = optionalConversationAsq3Report(request);
+        const childResourceTarget = optionalConversationChildResourceTarget(request);
+        const childResourceDisposition = childResourceTargetDisposition(text, childResourceTarget);
         const requestId = await derivePrivateRequestId(
           composition,
           session.principal,
@@ -2988,8 +5497,11 @@ function registerLocalAlphaConversationWorkspaceRoutes(
           text,
           operation.signal,
           asq3Report ?? null,
+          childResourceTarget,
         );
-        if (replay !== undefined) return reply.status(200).send(publicWorkspaceTurn(replay));
+        if (replay !== undefined) {
+          return reply.status(200).send(publicWorkspaceTurn(replay, childResourceDisposition));
+        }
 
         let bound: LocalRealTextAlphaBoundGenerationProvider;
         try {
@@ -3001,17 +5513,18 @@ function registerLocalAlphaConversationWorkspaceRoutes(
             'Generation provider is not selected',
           );
         }
-        const stored = await workspace.storeFirst(
-          {
-            principal: session.principal,
-            requestId,
-            request: text,
-            ...(asq3Report === undefined ? {} : { asq3Report }),
-          },
-          bound,
-          operation.signal,
-        );
-        return reply.status(stored.replayed ? 200 : 201).send(publicWorkspaceTurn(stored));
+        const storeInput: StoreLocalRealTextAlphaFirstInput &
+          Readonly<{ childResourceTarget?: ConversationChildResourceTarget }> = {
+          principal: session.principal,
+          requestId,
+          request: text,
+          ...(asq3Report === undefined ? {} : { asq3Report }),
+          ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
+        };
+        const stored = await workspace.storeFirst(storeInput, bound, operation.signal);
+        return reply
+          .status(stored.replayed ? 200 : 201)
+          .send(publicWorkspaceTurn(stored, childResourceDisposition));
       } finally {
         operation.dispose();
       }
@@ -3061,6 +5574,11 @@ function registerLocalAlphaConversationWorkspaceRoutes(
         params: conversationIdParamsSchema,
         body: strictObjectSchema(['text'], {
           text: { type: 'string', minLength: 1, maxLength: 16_000 },
+          childResourceTarget: strictObjectSchema(['kind', 'resourceId', 'version'], {
+            kind: { type: 'string', enum: ['toy', 'book'] },
+            resourceId: { type: 'string', pattern: UUID_V7_PATTERN.source },
+            version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+          }),
         }),
         response: {
           200: workspaceTurnResponseSchema,
@@ -3077,6 +5595,8 @@ function registerLocalAlphaConversationWorkspaceRoutes(
         await requireActiveAlphaMember(composition, session, operation.signal);
         const conversationId = requiredConversationId(request);
         const text = requiredConversationText(request);
+        const childResourceTarget = optionalConversationChildResourceTarget(request);
+        const childResourceDisposition = childResourceTargetDisposition(text, childResourceTarget);
         const requestId = await derivePrivateRequestId(
           composition,
           session.principal,
@@ -3090,8 +5610,12 @@ function registerLocalAlphaConversationWorkspaceRoutes(
           requestId,
           text,
           operation.signal,
+          undefined,
+          childResourceTarget,
         );
-        if (replay !== undefined) return reply.status(200).send(publicWorkspaceTurn(replay));
+        if (replay !== undefined) {
+          return reply.status(200).send(publicWorkspaceTurn(replay, childResourceDisposition));
+        }
 
         const conversation = await workspace.getConversation(
           { principal: session.principal, conversationId },
@@ -3125,12 +5649,18 @@ function registerLocalAlphaConversationWorkspaceRoutes(
             'Conversation provider configuration is unavailable',
           );
         }
-        const stored = await workspace.storeContinuation(
-          { principal: session.principal, conversationId, requestId, request: text },
-          bound,
-          operation.signal,
-        );
-        return reply.status(stored.replayed ? 200 : 201).send(publicWorkspaceTurn(stored));
+        const storeInput: StoreLocalRealTextAlphaContinuationInput &
+          Readonly<{ childResourceTarget?: ConversationChildResourceTarget }> = {
+          principal: session.principal,
+          conversationId,
+          requestId,
+          request: text,
+          ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
+        };
+        const stored = await workspace.storeContinuation(storeInput, bound, operation.signal);
+        return reply
+          .status(stored.replayed ? 200 : 201)
+          .send(publicWorkspaceTurn(stored, childResourceDisposition));
       } finally {
         operation.dispose();
       }
@@ -3249,7 +5779,8 @@ async function exactWorkspaceReplay(
   requestId: string,
   requestText: string,
   signal: AbortSignal,
-  expectedAsq3Report?: LocalRealTextAlphaAsq3ReportBinding | null,
+  expectedAsq3Report: LocalRealTextAlphaAsq3ReportBinding | null | undefined,
+  expectedChildResourceTarget: ConversationChildResourceTarget | undefined,
 ): Promise<(LocalPilotTurn & Readonly<{ replayed: true }>) | undefined> {
   const existing = await workspace.findExact({ principal, requestId }, signal);
   signal.throwIfAborted();
@@ -3270,7 +5801,53 @@ async function exactWorkspaceReplay(
   ) {
     throw new LocalPilotTurnReplayConflictError();
   }
+  const inheritsPriorTurnContext =
+    expectedChildResourceTarget === undefined &&
+    isLocalRealTextAlphaTopicFreeContextualFollowUp(requestText) &&
+    (existing.childResourceContext?.selectionOrigin === 'inherited_context' ||
+      existing.childResourceContext?.selectionOrigin === undefined);
+  if (!inheritsPriorTurnContext) {
+    const expectedSelection = classifyLocalRealTextAlphaChildResourceSelection(
+      requestText,
+      expectedChildResourceTarget,
+    );
+    const actualContext = existing.childResourceContext;
+    const actualContextMissing = actualContext === null || actualContext === undefined;
+    const actualTarget = actualContext?.target ?? null;
+    if (
+      (expectedSelection.mode === 'none' && !actualContextMissing) ||
+      (expectedSelection.mode === 'untargeted' &&
+        (actualContextMissing || actualTarget !== null)) ||
+      (expectedSelection.mode === 'exact' &&
+        (actualContextMissing ||
+          !sameConversationChildResourceTarget(expectedSelection.target, actualTarget)))
+    ) {
+      throw new LocalPilotTurnReplayConflictError();
+    }
+  }
   return Object.freeze({ ...existing, replayed: true as const });
+}
+
+function childResourceTargetDisposition(
+  requestText: string,
+  submittedTarget: ConversationChildResourceTarget | undefined,
+): ConversationChildResourceTargetDisposition {
+  if (submittedTarget === undefined) return 'none';
+  return effectiveLocalRealTextAlphaChildResourceTarget(requestText, submittedTarget) === undefined
+    ? 'ignored'
+    : 'applied';
+}
+
+function sameConversationChildResourceTarget(
+  left: ConversationChildResourceTarget,
+  right: ConversationChildResourceTarget | null,
+): boolean {
+  return (
+    right !== null &&
+    left.kind === right.kind &&
+    left.resourceId === right.resourceId &&
+    left.version === right.version
+  );
 }
 
 function publicConversationSummary(conversation: LocalPilotConversation, first: LocalPilotTurn) {
@@ -3308,7 +5885,10 @@ function conversationTitle(requestText: string): string {
   return characters.length <= 32 ? normalized : `${characters.slice(0, 32).join('')}…`;
 }
 
-function publicWorkspaceTurn(turn: LocalPilotTurn & Readonly<{ replayed: boolean }>) {
+function publicWorkspaceTurn(
+  turn: LocalPilotTurn & Readonly<{ replayed: boolean }>,
+  childResourceTargetDisposition?: ConversationChildResourceTargetDisposition,
+) {
   const replySource = publicStoredReplySource(turn.replySource);
   const publicFailureCode =
     turn.providerFailureCode === undefined
@@ -3323,6 +5903,9 @@ function publicWorkspaceTurn(turn: LocalPilotTurn & Readonly<{ replayed: boolean
     childProfileVersionUsed: publicChildProfileVersionUsed(turn),
     asq3ReportContext: publicAsq3ReportContext(turn),
     healthExamContext: publicHealthExamContext(turn),
+    growthJournalContext: publicGrowthJournalContext(turn),
+    childResourceContext: publicChildResourceContext(turn),
+    ...(childResourceTargetDisposition === undefined ? {} : { childResourceTargetDisposition }),
     ...(publicFailureCode === undefined ? {} : { providerFailureCode: publicFailureCode }),
     createdAt: turn.createdAt,
     replayed: turn.replayed,
@@ -3330,6 +5913,198 @@ function publicWorkspaceTurn(turn: LocalPilotTurn & Readonly<{ replayed: boolean
     feedbackReason: turn.feedbackReason,
     feedbackAt: turn.feedbackAt,
   };
+}
+
+type PublicGrowthJournalSource = Readonly<{
+  journalId: string;
+  version: number;
+  observedOn: string;
+  interestsCount: number;
+  hasRoutineNotes: boolean;
+}>;
+
+type PublicGrowthJournalContext = Readonly<{
+  status: 'retrieved' | 'no_match' | 'unavailable';
+  disclosure: 'provider_context' | 'not_disclosed';
+  sources: readonly PublicGrowthJournalSource[];
+}>;
+
+function publicGrowthJournalContext(turn: LocalPilotTurn): PublicGrowthJournalContext | null {
+  const context: unknown = (turn as LocalPilotTurn & Readonly<{ growthJournalContext?: unknown }>)
+    .growthJournalContext;
+  if (context === undefined || context === null) return null;
+  if (
+    typeof context !== 'object' ||
+    context === null ||
+    !Object.hasOwn(context, 'status') ||
+    !Object.hasOwn(context, 'usedForGeneration') ||
+    !Object.hasOwn(context, 'sources')
+  ) {
+    throw new LocalPilotTurnPersistenceError();
+  }
+  const candidate = context as Readonly<Record<string, unknown>>;
+  if (
+    !['retrieved', 'no_match', 'unavailable'].includes(String(candidate['status'])) ||
+    typeof candidate['usedForGeneration'] !== 'boolean' ||
+    !Array.isArray(candidate['sources']) ||
+    candidate['sources'].length > 5 ||
+    (candidate['status'] === 'retrieved'
+      ? candidate['sources'].length < 1
+      : candidate['sources'].length !== 0 || candidate['usedForGeneration'])
+  ) {
+    throw new LocalPilotTurnPersistenceError();
+  }
+  const journalIds = new Set<string>();
+  const sources = candidate['sources'].map((source: unknown): PublicGrowthJournalSource => {
+    if (
+      typeof source !== 'object' ||
+      source === null ||
+      !Object.hasOwn(source, 'journalId') ||
+      !Object.hasOwn(source, 'version') ||
+      !Object.hasOwn(source, 'observedOn') ||
+      !Object.hasOwn(source, 'interestsCount') ||
+      !Object.hasOwn(source, 'hasRoutineNotes')
+    ) {
+      throw new LocalPilotTurnPersistenceError();
+    }
+    const value = source as Readonly<Record<string, unknown>>;
+    if (
+      typeof value['journalId'] !== 'string' ||
+      !UUID_V7_PATTERN.test(value['journalId']) ||
+      journalIds.has(value['journalId']) ||
+      !Number.isSafeInteger(value['version']) ||
+      (value['version'] as number) < 1 ||
+      (value['version'] as number) > 2_147_483_647 ||
+      typeof value['observedOn'] !== 'string' ||
+      !isCanonicalCalendarDate(value['observedOn']) ||
+      !Number.isSafeInteger(value['interestsCount']) ||
+      (value['interestsCount'] as number) < 0 ||
+      (value['interestsCount'] as number) > 12 ||
+      typeof value['hasRoutineNotes'] !== 'boolean'
+    ) {
+      throw new LocalPilotTurnPersistenceError();
+    }
+    journalIds.add(value['journalId']);
+    return Object.freeze({
+      journalId: value['journalId'],
+      version: value['version'] as number,
+      observedOn: value['observedOn'],
+      interestsCount: value['interestsCount'] as number,
+      hasRoutineNotes: value['hasRoutineNotes'],
+    });
+  });
+  return Object.freeze({
+    status: candidate['status'] as PublicGrowthJournalContext['status'],
+    disclosure: candidate['usedForGeneration'] ? 'provider_context' : 'not_disclosed',
+    sources: Object.freeze(sources),
+  });
+}
+
+function publicChildResourceContext(turn: LocalPilotTurn): Readonly<{
+  intent:
+    | 'toy_progress'
+    | 'book_reading'
+    | 'book_comprehension'
+    | 'mixed_progress'
+    | 'toy_inventory'
+    | 'book_inventory'
+    | 'mixed_inventory';
+  status: 'retrieved' | 'no_match' | 'unavailable';
+  disclosure: 'provider_context' | 'not_disclosed';
+  sources: readonly Readonly<{
+    kind: 'toy' | 'book';
+    resourceId: string;
+    version: number;
+    label: string;
+    events: readonly Readonly<{ eventId: string; version: number; occurredOn: string }>[];
+  }>[];
+}> | null {
+  const context = turn.childResourceContext ?? null;
+  if (context === null) return null;
+  const inventoryIntent =
+    context.intent === 'toy_inventory' ||
+    context.intent === 'book_inventory' ||
+    context.intent === 'mixed_inventory';
+  if (
+    ![
+      'toy_progress',
+      'book_reading',
+      'book_comprehension',
+      'mixed_progress',
+      'toy_inventory',
+      'book_inventory',
+      'mixed_inventory',
+    ].includes(context.intent) ||
+    !['retrieved', 'no_match', 'unavailable'].includes(context.status) ||
+    typeof context.usedForGeneration !== 'boolean' ||
+    (inventoryIntent && context.usedForGeneration) ||
+    !Array.isArray(context.sources) ||
+    context.sources.length > 5 ||
+    (context.status === 'retrieved' ? context.sources.length < 1 : context.sources.length !== 0)
+  ) {
+    throw new LocalPilotTurnPersistenceError();
+  }
+  const resourceIds = new Set<string>();
+  const eventIds = new Set<string>();
+  let eventCount = 0;
+  const sources = context.sources.map((source: LocalPilotTurnChildResourceSource) => {
+    if (
+      (source.kind !== 'toy' && source.kind !== 'book') ||
+      !UUID_V7_PATTERN.test(source.resourceId) ||
+      !Number.isSafeInteger(source.version) ||
+      source.version < 1 ||
+      source.version > 2_147_483_647 ||
+      typeof source.label !== 'string' ||
+      source.label.length < 1 ||
+      Array.from(source.label).length > 512 ||
+      !Array.isArray(source.events) ||
+      (inventoryIntent && source.events.length !== 0)
+    ) {
+      throw new LocalPilotTurnPersistenceError();
+    }
+    const resourceKey = `${source.kind}:${source.resourceId}`;
+    if (resourceIds.has(resourceKey)) throw new LocalPilotTurnPersistenceError();
+    resourceIds.add(resourceKey);
+    const events = source.events.map(
+      (event: Readonly<{ eventId: string; version: number; occurredOn: string }>) => {
+        eventCount += 1;
+        const eventKey = `${source.kind}:${event.eventId}`;
+        if (
+          eventCount > 5 ||
+          eventIds.has(eventKey) ||
+          !UUID_V7_PATTERN.test(event.eventId) ||
+          !Number.isSafeInteger(event.version) ||
+          event.version < 1 ||
+          event.version > 2_147_483_647 ||
+          !isCanonicalCalendarDate(event.occurredOn)
+        ) {
+          throw new LocalPilotTurnPersistenceError();
+        }
+        eventIds.add(eventKey);
+        return Object.freeze({
+          eventId: event.eventId,
+          version: event.version,
+          occurredOn: event.occurredOn,
+        });
+      },
+    );
+    return Object.freeze({
+      kind: source.kind,
+      resourceId: source.resourceId,
+      version: source.version,
+      label: source.label,
+      events: Object.freeze(events),
+    });
+  });
+  return Object.freeze({
+    intent: context.intent,
+    status: context.status,
+    disclosure:
+      !inventoryIntent && context.usedForGeneration
+        ? ('provider_context' as const)
+        : ('not_disclosed' as const),
+    sources: Object.freeze(sources),
+  });
 }
 
 function publicAsq3ReportContext(turn: LocalPilotTurn): Readonly<{
@@ -3575,6 +6350,138 @@ function requiredProviderRetention(request: FastifyRequest): 'none' | 'contractu
   return value;
 }
 
+function requiredToyCatalogLookup(
+  request: FastifyRequest,
+  signal: AbortSignal,
+): ToyCatalogLookupRequest {
+  let body: Record<string, unknown>;
+  let query: Record<string, unknown>;
+  try {
+    body = exactPlainDataRecord(request.body, ['provider', 'query']);
+    query = exactPlainDataRecord(body['query'], [
+      'name',
+      'brand',
+      'model',
+      'barcode',
+      'locale',
+      'region',
+    ]);
+  } catch {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  if (body['provider'] !== 'qwen_web_toy_lookup') {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const name = optionalRecordString(query, 'name', 1, 120);
+  const locale = requiredRecordString(query, 'locale', 2, 35);
+  const region = requiredRecordString(query, 'region', 2, 64);
+  const brand = optionalRecordString(query, 'brand', 1, 120);
+  const model = optionalRecordString(query, 'model', 1, 120);
+  const barcode = optionalRecordString(query, 'barcode', 4, 64);
+  if (name === undefined && barcode === undefined) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const input = Object.freeze({
+    query: Object.freeze({
+      ...(name === undefined ? {} : { name }),
+      ...(brand === undefined ? {} : { brand }),
+      ...(model === undefined ? {} : { model }),
+      ...(barcode === undefined ? {} : { barcode }),
+      locale,
+      region,
+    }),
+    limit: MAX_TOY_CATALOG_CANDIDATES,
+    correlationId: `toy-catalog-${request.id}`.slice(0, 128),
+    timeoutMs: LOCAL_ALPHA_CATALOG_LOOKUP_TIMEOUT_MS,
+    signal,
+  });
+  if (!toyCatalogLookupRequestSchema.safeParse(input).success) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return input;
+}
+
+function requiredBookCatalogLookup(
+  request: FastifyRequest,
+  signal: AbortSignal,
+): Readonly<{
+  provider: LocalAlphaBookCatalogLookupProvider;
+  request: BookCatalogLookupRequest;
+}> {
+  let body: Record<string, unknown>;
+  let query: Record<string, unknown>;
+  try {
+    body = exactPlainDataRecord(request.body, ['provider', 'query']);
+    query = exactPlainDataRecord(body['query'], ['isbn', 'title', 'author', 'publisher', 'locale']);
+  } catch {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const provider = body['provider'];
+  if (
+    provider !== 'open_library_book_lookup' &&
+    provider !== 'google_books_book_lookup' &&
+    provider !== 'qwen_web_book_enrichment'
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const isbn = optionalRecordString(query, 'isbn', 10, 24);
+  const title = optionalRecordString(query, 'title', 1, 300);
+  if (isbn === undefined && title === undefined) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const author = optionalRecordString(query, 'author', 1, 160);
+  const publisher = optionalRecordString(query, 'publisher', 1, 200);
+  const locale = requiredRecordString(query, 'locale', 2, 35);
+  const catalogRequest = Object.freeze({
+    query: Object.freeze({
+      ...(isbn === undefined ? {} : { isbn }),
+      ...(title === undefined ? {} : { title }),
+      ...(author === undefined ? {} : { author }),
+      ...(publisher === undefined ? {} : { publisher }),
+      locale,
+    }),
+    limit: MAX_BOOK_CATALOG_CANDIDATES,
+    correlationId: `book-catalog-${request.id}`.slice(0, 128),
+    timeoutMs: LOCAL_ALPHA_CATALOG_LOOKUP_TIMEOUT_MS,
+    signal,
+  });
+  if (!bookCatalogLookupRequestSchema.safeParse(catalogRequest).success) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    provider,
+    request: catalogRequest,
+  });
+}
+
+function requiredRecordString(
+  record: Record<string, unknown>,
+  key: string,
+  minimum: number,
+  maximum: number,
+): string {
+  const value = record[key];
+  if (
+    typeof value !== 'string' ||
+    value.trim() !== value ||
+    value.length < minimum ||
+    value.length > maximum
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return value;
+}
+
+function optionalRecordString(
+  record: Record<string, unknown>,
+  key: string,
+  minimum: number,
+  maximum: number,
+): string | undefined {
+  if (!Object.hasOwn(record, key)) return undefined;
+  return requiredRecordString(record, key, minimum, maximum);
+}
+
 function requiredBodyTrue(request: FastifyRequest, key: string): true {
   if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
     throw new PilotApiError(400, 'invalid_request', 'Request rejected');
@@ -3583,6 +6490,231 @@ function requiredBodyTrue(request: FastifyRequest, key: string): true {
     throw new PilotApiError(400, 'invalid_request', 'Request rejected');
   }
   return true;
+}
+
+function requiredResourceId(request: FastifyRequest, key: string): string {
+  const id = requestParameter(request, key);
+  if (!UUID_V7_PATTERN.test(id)) {
+    throw new PilotApiError(404, 'not_found', 'Resource not found');
+  }
+  return id;
+}
+
+function requiredReviewInboxQuery(
+  request: FastifyRequest,
+): Readonly<{ cursor?: string; limit: number }> {
+  if (typeof request.query !== 'object' || request.query === null || Array.isArray(request.query)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const query = request.query as Record<string, unknown>;
+  const cursor = query['cursor'];
+  const limit = query['limit'];
+  if (
+    (cursor !== undefined &&
+      (typeof cursor !== 'string' || cursor.length < 1 || cursor.length > 512)) ||
+    (limit !== undefined &&
+      (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > 50))
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    ...(cursor === undefined ? {} : { cursor }),
+    limit: limit === undefined ? 50 : (limit as number),
+  });
+}
+
+function requiredResourceListQuery(
+  request: FastifyRequest,
+): Readonly<{ status?: 'active' | 'archived'; cursor?: string; limit?: number }> {
+  if (typeof request.query !== 'object' || request.query === null || Array.isArray(request.query)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  // Fastify/Ajv has already enforced the route's closed query schema. Its
+  // query parser may expose validated values through a parser-specific
+  // prototype, so read only the three schema-owned names instead of applying
+  // the stricter plain-body object identity check.
+  const query = request.query as Record<string, unknown>;
+  const status = query['status'];
+  const cursor = query['cursor'];
+  const limit = query['limit'];
+  if (
+    (status !== undefined && status !== 'active' && status !== 'archived') ||
+    (cursor !== undefined &&
+      (typeof cursor !== 'string' || cursor.length < 1 || cursor.length > 512)) ||
+    (limit !== undefined &&
+      (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > 50))
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    ...(status === undefined ? {} : { status }),
+    ...(cursor === undefined ? {} : { cursor }),
+    ...(limit === undefined ? {} : { limit: limit as number }),
+  });
+}
+
+function requiredChildGrowthJournalListQuery(request: FastifyRequest): Readonly<{
+  status?: 'active' | 'archived';
+  from?: string;
+  to?: string;
+  cursor?: string;
+  limit?: number;
+}> {
+  if (typeof request.query !== 'object' || request.query === null || Array.isArray(request.query)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const query = request.query as Record<string, unknown>;
+  const status = query['status'];
+  const from = query['from'];
+  const to = query['to'];
+  const cursor = query['cursor'];
+  const limit = query['limit'];
+  if (
+    (status !== undefined && status !== 'active' && status !== 'archived' && status !== 'all') ||
+    (from !== undefined && (typeof from !== 'string' || !isCanonicalCalendarDate(from))) ||
+    (to !== undefined && (typeof to !== 'string' || !isCanonicalCalendarDate(to))) ||
+    (typeof from === 'string' && typeof to === 'string' && from > to) ||
+    (cursor !== undefined &&
+      (typeof cursor !== 'string' || cursor.length < 1 || cursor.length > 512)) ||
+    (limit !== undefined &&
+      (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > 50))
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    ...(status === 'all' ? {} : { status: status ?? ('active' as const) }),
+    ...(from === undefined ? {} : { from }),
+    ...(to === undefined ? {} : { to }),
+    ...(cursor === undefined ? {} : { cursor }),
+    ...(limit === undefined ? {} : { limit: limit as number }),
+  });
+}
+
+function requiredEventListQuery(
+  request: FastifyRequest,
+): Readonly<{ cursor?: string; limit?: number }> {
+  if (typeof request.query !== 'object' || request.query === null || Array.isArray(request.query)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const query = request.query as Record<string, unknown>;
+  const cursor = query['cursor'];
+  const limit = query['limit'];
+  if (
+    (cursor !== undefined &&
+      (typeof cursor !== 'string' || cursor.length < 1 || cursor.length > 512)) ||
+    (limit !== undefined &&
+      (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > 50))
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    ...(cursor === undefined ? {} : { cursor }),
+    ...(limit === undefined ? {} : { limit: limit as number }),
+  });
+}
+
+function requiredCreateToy(
+  request: FastifyRequest,
+): Readonly<{ idempotencyKey: string; toy: LocalPilotToyData }> {
+  const body = requiredExactBody(request, ['idempotencyKey', 'toy']);
+  return Object.freeze({
+    idempotencyKey: requiredMatchingBodyIdempotencyKey(request, body),
+    toy: body['toy'] as LocalPilotToyData,
+  });
+}
+
+function requiredCreateChildGrowthJournal(
+  request: FastifyRequest,
+): Readonly<{ idempotencyKey: string; journal: LocalPilotChildGrowthJournalData }> {
+  const body = requiredExactBody(request, ['idempotencyKey', 'journal']);
+  return Object.freeze({
+    idempotencyKey: requiredMatchingBodyIdempotencyKey(request, body),
+    journal: body['journal'] as LocalPilotChildGrowthJournalData,
+  });
+}
+
+function requiredUpdateChildGrowthJournal(
+  request: FastifyRequest,
+): Readonly<{ expectedVersion: number; journal: LocalPilotChildGrowthJournalData }> {
+  const body = requiredExactBody(request, ['expectedVersion', 'journal']);
+  return Object.freeze({
+    expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+    journal: body['journal'] as LocalPilotChildGrowthJournalData,
+  });
+}
+
+function requiredUpdateToy(
+  request: FastifyRequest,
+): Readonly<{ expectedVersion: number; toy: LocalPilotToyData }> {
+  const body = requiredExactBody(request, ['expectedVersion', 'toy']);
+  return Object.freeze({
+    expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+    toy: body['toy'] as LocalPilotToyData,
+  });
+}
+
+function requiredCreateBook(
+  request: FastifyRequest,
+): Readonly<{ idempotencyKey: string; book: LocalPilotBookData }> {
+  const body = requiredExactBody(request, ['idempotencyKey', 'book']);
+  return Object.freeze({
+    idempotencyKey: requiredMatchingBodyIdempotencyKey(request, body),
+    book: body['book'] as LocalPilotBookData,
+  });
+}
+
+function requiredUpdateBook(
+  request: FastifyRequest,
+): Readonly<{ expectedVersion: number; book: LocalPilotBookData }> {
+  const body = requiredExactBody(request, ['expectedVersion', 'book']);
+  return Object.freeze({
+    expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+    book: body['book'] as LocalPilotBookData,
+  });
+}
+
+function requiredNestedCreate<T>(
+  request: FastifyRequest,
+  dataKey: string,
+): Readonly<{ idempotencyKey: string; data: T }> {
+  const body = requiredExactBody(request, ['idempotencyKey', dataKey]);
+  return Object.freeze({
+    idempotencyKey: requiredMatchingBodyIdempotencyKey(request, body),
+    data: body[dataKey] as T,
+  });
+}
+
+function requiredNestedUpdate<T>(
+  request: FastifyRequest,
+  dataKey: string,
+): Readonly<{ expectedVersion: number; data: T }> {
+  const body = requiredExactBody(request, ['expectedVersion', dataKey]);
+  return Object.freeze({
+    expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+    data: body[dataKey] as T,
+  });
+}
+
+function requiredExactBody(
+  request: FastifyRequest,
+  keys: readonly string[],
+): Record<string, unknown> {
+  try {
+    return exactPlainDataRecord(request.body, keys);
+  } catch {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+}
+
+function requiredMatchingBodyIdempotencyKey(
+  request: FastifyRequest,
+  body: Record<string, unknown>,
+): string {
+  const headerKey = requiredCanonicalIdempotencyKey(request);
+  if (body['idempotencyKey'] !== headerKey) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return headerKey;
 }
 
 function optionalBodyString(
@@ -3603,7 +6735,463 @@ function optionalBodyString(
   return value;
 }
 
+function requiredKnowledgeSourceVersionId(request: FastifyRequest): string {
+  const value = requestParameter(request, 'versionId');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return value;
+}
+
+function requiredResourcePhotoIntakePreview(request: FastifyRequest): Readonly<{
+  kind: 'toy' | 'book';
+  photos: readonly ResourcePhoto[];
+}> {
+  const photos: ResourcePhoto[] = [];
+  try {
+    const body = requiredExactBody(request, ['kind', 'sources', 'cloudDisclosureConsent']);
+    const kind = body['kind'];
+    const sources = body['sources'];
+    if (
+      (kind !== 'toy' && kind !== 'book') ||
+      body['cloudDisclosureConsent'] !== true ||
+      !Array.isArray(sources) ||
+      sources.length < 1 ||
+      sources.length > MAX_RESOURCE_PHOTOS
+    ) {
+      throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+    }
+
+    let totalBytes = 0;
+    for (const source of sources) {
+      const record = exactAsq3RequestRecord(source, ['mimeType', 'dataBase64']);
+      const mimeType = record['mimeType'];
+      const dataBase64 = record['dataBase64'];
+      if (
+        typeof mimeType !== 'string' ||
+        !RESOURCE_PHOTO_MIME_TYPES.includes(mimeType as ResourcePhotoMimeType) ||
+        typeof dataBase64 !== 'string' ||
+        dataBase64.length < 4 ||
+        dataBase64.length > Math.ceil(MAX_RESOURCE_PHOTO_BYTES / 3) * 4 ||
+        !isCanonicalBase64Syntax(dataBase64)
+      ) {
+        throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+      }
+      const decoded = Buffer.from(dataBase64, 'base64');
+      try {
+        totalBytes += decoded.byteLength;
+        if (
+          decoded.byteLength < 1 ||
+          decoded.byteLength > MAX_RESOURCE_PHOTO_BYTES ||
+          totalBytes > MAX_RESOURCE_PHOTO_TOTAL_BYTES ||
+          decoded.toString('base64') !== dataBase64 ||
+          !resourcePhotoMagicMatches(mimeType as ResourcePhotoMimeType, decoded)
+        ) {
+          throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+        }
+        photos.push(
+          Object.freeze({
+            mimeType: mimeType as ResourcePhotoMimeType,
+            bytes: sanitizeLocalResourcePhoto(decoded, mimeType as ResourcePhotoMimeType),
+          }),
+        );
+      } finally {
+        decoded.fill(0);
+      }
+    }
+    return Object.freeze({ kind, photos: Object.freeze(photos) });
+  } catch (error) {
+    for (const photo of photos) photo.bytes.fill(0);
+    if (error instanceof PilotApiError) throw error;
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+}
+
+function resourcePhotoMagicMatches(mimeType: ResourcePhotoMimeType, bytes: Uint8Array): boolean {
+  if (mimeType === 'image/jpeg') {
+    return bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  return (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  );
+}
+
+function publicResourcePhotoIntakePreview(
+  result: ResourcePhotoUnderstandingResult,
+): ResourcePhotoUnderstandingResult {
+  const source = result.metadata;
+  const metadata = Object.freeze({
+    provider: source.provider,
+    model: source.model,
+    version: source.version,
+    region: source.region,
+    retention: source.retention,
+    latencyMs: source.latencyMs,
+    ...(source.inputUnits === undefined ? {} : { inputUnits: source.inputUnits }),
+    ...(source.outputUnits === undefined ? {} : { outputUnits: source.outputUnits }),
+    correlationId: source.correlationId,
+  });
+  if (result.resourceKind === 'toy') {
+    const identityFields = new Set<string>(TOY_RESOURCE_PHOTO_IDENTITY_FIELDS);
+    return Object.freeze({
+      ...result,
+      candidates: Object.freeze(
+        result.candidates.map((candidate) =>
+          Object.freeze({
+            ...candidate,
+            data: Object.freeze({
+              name: candidate.data.name,
+              brand: candidate.data.brand,
+              series: candidate.data.series,
+              model: candidate.data.model,
+              barcode: candidate.data.barcode,
+              manufacturer: candidate.data.manufacturer,
+              toyTypes: [] as string[],
+              playSummary: null,
+              materialsSummary: null,
+              advertisedAge: null,
+              safetyNotice: null,
+            }),
+            fieldEvidence: candidate.fieldEvidence.filter(({ field }) => identityFields.has(field)),
+          }),
+        ),
+      ),
+      metadata,
+    });
+  }
+
+  const identityFields = new Set<string>(BOOK_RESOURCE_PHOTO_IDENTITY_FIELDS);
+  return Object.freeze({
+    ...result,
+    candidates: Object.freeze(
+      result.candidates.map((candidate) =>
+        Object.freeze({
+          ...candidate,
+          data: Object.freeze({
+            title: candidate.data.title,
+            subtitle: candidate.data.subtitle,
+            authors: [...candidate.data.authors],
+            translators: [] as string[],
+            illustrators: [] as string[],
+            publishers: [...candidate.data.publishers],
+            publishedDate: null,
+            editionStatement: null,
+            binding: null,
+            pageCount: null,
+            languages: [] as string[],
+            isbn10: candidate.data.isbn10,
+            isbn13: candidate.data.isbn13,
+            series: candidate.data.series,
+            volume: candidate.data.volume,
+            subjects: [] as string[],
+            audienceAge: null,
+          }),
+          fieldEvidence: candidate.fieldEvidence.filter(({ field }) => identityFields.has(field)),
+        }),
+      ),
+    ),
+    metadata,
+  });
+}
+
+function isCanonicalBase64Syntax(value: string): boolean {
+  if (value.length % 4 !== 0) return false;
+  const firstPadding = value.indexOf('=');
+  const contentLength = firstPadding === -1 ? value.length : firstPadding;
+  const paddingLength = value.length - contentLength;
+  if (paddingLength > 2 || (paddingLength > 0 && contentLength < 2)) return false;
+  for (let index = 0; index < contentLength; index += 1) {
+    const code = value.charCodeAt(index);
+    if (!(
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      (code >= 0x30 && code <= 0x39) ||
+      code === 0x2b ||
+      code === 0x2f
+    )) {
+      return false;
+    }
+  }
+  for (let index = contentLength; index < value.length; index += 1) {
+    if (value.charCodeAt(index) !== 0x3d) return false;
+  }
+  return true;
+}
+
+function requiredKnowledgeSourceMetadataPreview(request: FastifyRequest): Readonly<{
+  source: Readonly<{
+    fileName: string;
+    mimeType: LocalAlphaKnowledgeMimeType;
+    bytes: Uint8Array;
+  }>;
+  semanticAnalysisConsent: boolean;
+}> {
+  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const body = request.body as Record<string, unknown>;
+  const source = body['source'];
+  if (typeof source !== 'object' || source === null || Array.isArray(source)) {
+    throw new PilotApiError(400, 'knowledge_source_invalid', 'Knowledge source is invalid');
+  }
+  if (
+    body['approvedForKnowledge'] !== true ||
+    typeof body['semanticAnalysisConsent'] !== 'boolean'
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    source: decodeKnowledgeSourceFile(source as Record<string, unknown>),
+    semanticAnalysisConsent: body['semanticAnalysisConsent'],
+  });
+}
+
+function decodeKnowledgeSourceFile(source: Record<string, unknown>): Readonly<{
+  fileName: string;
+  mimeType: LocalAlphaKnowledgeMimeType;
+  bytes: Uint8Array;
+}> {
+  const fileName = requiredNestedString(source, 'fileName', 1, 255);
+  const mimeType = source['mimeType'];
+  const dataBase64 = source['dataBase64'];
+  if (
+    typeof mimeType !== 'string' ||
+    !LOCAL_ALPHA_KNOWLEDGE_MIME_TYPES.includes(mimeType as LocalAlphaKnowledgeMimeType) ||
+    typeof dataBase64 !== 'string' ||
+    dataBase64.length < 1 ||
+    dataBase64.length > LOCAL_ALPHA_KNOWLEDGE_BASE64_MAX_LENGTH ||
+    dataBase64.length % 4 !== 0 ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(dataBase64)
+  ) {
+    throw new PilotApiError(400, 'knowledge_source_invalid', 'Knowledge source is invalid');
+  }
+  const decoded = Buffer.from(dataBase64, 'base64');
+  if (
+    decoded.byteLength < 1 ||
+    decoded.byteLength > MAX_ANYTHINGLLM_KNOWLEDGE_DOCUMENT_BYTES ||
+    decoded.toString('base64') !== dataBase64
+  ) {
+    decoded.fill(0);
+    throw new PilotApiError(400, 'knowledge_source_invalid', 'Knowledge source is invalid');
+  }
+  const bytes = Uint8Array.from(decoded);
+  decoded.fill(0);
+  return Object.freeze({
+    fileName,
+    mimeType: mimeType as LocalAlphaKnowledgeMimeType,
+    bytes,
+  });
+}
+
+function requiredKnowledgeSourceDraft(
+  request: FastifyRequest,
+): CreateLocalAlphaKnowledgeSourceDraftInput {
+  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const body = request.body as Record<string, unknown>;
+  const source = body['source'];
+  if (typeof source !== 'object' || source === null || Array.isArray(source)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const sourceRecord = source as Record<string, unknown>;
+  const sourceType = body['sourceType'];
+  const mimeType = sourceRecord['mimeType'];
+  const dataBase64 = sourceRecord['dataBase64'];
+  if (
+    typeof sourceType !== 'string' ||
+    !LOCAL_ALPHA_KNOWLEDGE_SOURCE_TYPES.includes(sourceType as LocalAlphaKnowledgeSourceType) ||
+    typeof mimeType !== 'string' ||
+    !LOCAL_ALPHA_KNOWLEDGE_MIME_TYPES.includes(mimeType as LocalAlphaKnowledgeMimeType) ||
+    typeof dataBase64 !== 'string' ||
+    dataBase64.length < 1 ||
+    dataBase64.length > LOCAL_ALPHA_KNOWLEDGE_BASE64_MAX_LENGTH ||
+    dataBase64.length % 4 !== 0 ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(dataBase64)
+  ) {
+    throw new PilotApiError(400, 'knowledge_source_invalid', 'Knowledge source is invalid');
+  }
+  const sourceKey = requiredBodyString(request, 'sourceKey', 1, 64);
+  const title = requiredBodyString(request, 'title', 1, 512);
+  const versionLabel = requiredBodyString(request, 'versionLabel', 1, 128);
+  const publisher = requiredBodyString(request, 'publisher', 1, 256);
+  const documentNumber = optionalBodyString(request, 'documentNumber', 1, 128);
+  const publishedOn = optionalBodyString(request, 'publishedOn', 10, 10);
+  const effectiveOn = optionalBodyString(request, 'effectiveOn', 10, 10);
+  const sourceUrl = optionalBodyString(request, 'sourceUrl', 1, 2_048);
+  const fileName = requiredNestedString(sourceRecord, 'fileName', 1, 255);
+  requiredBodyTrue(request, 'approvedForKnowledge');
+  const decoded = Buffer.from(dataBase64, 'base64');
+  if (
+    decoded.byteLength < 1 ||
+    decoded.byteLength > MAX_ANYTHINGLLM_KNOWLEDGE_DOCUMENT_BYTES ||
+    decoded.toString('base64') !== dataBase64
+  ) {
+    decoded.fill(0);
+    throw new PilotApiError(400, 'knowledge_source_invalid', 'Knowledge source is invalid');
+  }
+  const bytes = Uint8Array.from(decoded);
+  decoded.fill(0);
+  return Object.freeze({
+    sourceKey,
+    sourceType: sourceType as LocalAlphaKnowledgeSourceType,
+    title,
+    versionLabel,
+    publisher,
+    ...(documentNumber === undefined ? {} : { documentNumber }),
+    ...(publishedOn === undefined ? {} : { publishedOn }),
+    ...(effectiveOn === undefined ? {} : { effectiveOn }),
+    ...(sourceUrl === undefined ? {} : { sourceUrl }),
+    fileName,
+    mimeType: mimeType as LocalAlphaKnowledgeMimeType,
+    bytes,
+    approvedForKnowledge: true,
+  });
+}
+
+function requiredKnowledgeSourceRevision(request: FastifyRequest): number {
+  return requiredBodyInteger(request, 'expectedRevision', 1, 2_147_483_647);
+}
+
+function requireKnowledgeSourceConfirmation(request: FastifyRequest, expected: string): void {
+  if (requiredBodyString(request, 'confirmation', expected.length, expected.length) !== expected) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+}
+
+function knowledgeSourceExtension(mimeType: LocalAlphaKnowledgeMimeType): 'pdf' | 'md' | 'txt' {
+  return mimeType === 'application/pdf' ? 'pdf' : mimeType === 'text/markdown' ? 'md' : 'txt';
+}
+
+function requiredNestedString(
+  record: Record<string, unknown>,
+  key: string,
+  minimum: number,
+  maximum: number,
+): string {
+  const value = record[key];
+  if (typeof value !== 'string' || value.length < minimum || value.length > maximum) {
+    throw new PilotApiError(400, 'knowledge_source_invalid', 'Knowledge source is invalid');
+  }
+  return value;
+}
+
+function knowledgeSourceCollection(
+  providerAdmin: LocalAlphaProviderAdmin,
+  canManage: boolean,
+): Readonly<Record<string, unknown>> {
+  const engine = providerAdmin.publicKnowledgeState(canManage);
+  const sources = providerAdmin.publicKnowledgeSources();
+  return Object.freeze({
+    canManage,
+    engineConfigured: engine.configured,
+    publishSupported: engine.configured && engine.engineId === 'anythingllm',
+    managedRetrievalEnforced: providerAdmin.managedKnowledgeRetrievalEnforced(),
+    sources,
+  });
+}
+
+function mapKnowledgeSourceError(error: unknown): PilotApiError {
+  if (error instanceof LocalAlphaKnowledgeSourceCatalogError) {
+    if (error.reason === 'duplicate_version') {
+      return new PilotApiError(
+        409,
+        'knowledge_source_version_exists',
+        'Knowledge source version already exists',
+      );
+    }
+    if (error.reason === 'not_found') {
+      return new PilotApiError(404, 'not_found', 'Resource not found');
+    }
+    if (error.reason === 'stale_revision') {
+      return new PilotApiError(
+        409,
+        'knowledge_source_version_conflict',
+        'Knowledge source changed; reload before continuing',
+      );
+    }
+    if (error.reason === 'not_allowed') {
+      return new PilotApiError(
+        409,
+        'knowledge_source_action_invalid',
+        'Knowledge source action is no longer available',
+      );
+    }
+    return new PilotApiError(400, 'knowledge_source_invalid', 'Knowledge source is invalid');
+  }
+  if (error instanceof ProviderOperationError && error.code === 'PROVIDER_CONFIGURATION_INVALID') {
+    return new PilotApiError(
+      400,
+      'knowledge_source_target_invalid',
+      'Knowledge source publication target is invalid',
+    );
+  }
+  return new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
+}
+
+function mapKnowledgeSourceLifecycleError(error: unknown): PilotApiError {
+  if (error instanceof LocalAlphaKnowledgeSourceRemoteAmbiguousError) {
+    return new PilotApiError(
+      409,
+      'knowledge_source_remote_ambiguous',
+      'Managed knowledge document identity is ambiguous',
+    );
+  }
+  if (error instanceof LocalAlphaKnowledgeSourceExternalIncompleteError) {
+    return new PilotApiError(
+      503,
+      'knowledge_source_cleanup_incomplete',
+      'Knowledge source is safe locally, but external synchronization is incomplete',
+    );
+  }
+  return mapKnowledgeSourceError(error);
+}
+
+function mapKnowledgeSourceSyncLifecycleError(error: unknown): PilotApiError {
+  if (error instanceof LocalAlphaKnowledgeSourceRemoteAmbiguousError) {
+    return new PilotApiError(
+      409,
+      'knowledge_source_remote_ambiguous',
+      'Managed knowledge document identity is ambiguous',
+    );
+  }
+  if (error instanceof LocalAlphaKnowledgeSourceExternalIncompleteError) {
+    return new PilotApiError(
+      503,
+      'knowledge_source_sync_incomplete',
+      'Knowledge source synchronization could not be confirmed',
+    );
+  }
+  return mapKnowledgeSourceError(error);
+}
+
+function mapKnowledgeSourceSourceError(error: unknown): PilotApiError {
+  if (error instanceof LocalAlphaKnowledgeSourceCatalogError && error.reason === 'not_allowed') {
+    return new PilotApiError(
+      409,
+      'knowledge_source_source_unavailable',
+      'Knowledge source original is unavailable',
+    );
+  }
+  return mapKnowledgeSourceError(error);
+}
+
 function mapProviderConfigurationError(error: unknown): PilotApiError {
+  if (error instanceof LocalAlphaKnowledgeTargetInUseError) {
+    return new PilotApiError(
+      409,
+      'knowledge_source_target_in_use',
+      'Knowledge engine target is bound to managed knowledge sources',
+    );
+  }
   if (error instanceof ProviderOperationError && error.code === 'PROVIDER_CONFIGURATION_INVALID') {
     return new PilotApiError(400, 'invalid_request', 'Request rejected');
   }
@@ -3615,6 +7203,100 @@ function mapProviderConfigurationError(error: unknown): PilotApiError {
  * reuse an upstream message here: it can contain request bodies, credentials,
  * provider request IDs, or other details that do not belong in the browser.
  */
+function mapCatalogLookupError(error: unknown): PilotApiError {
+  if (!(error instanceof ProviderOperationError)) {
+    return new PilotApiError(502, 'catalog_upstream_error', 'Catalog lookup failed');
+  }
+  switch (error.code) {
+    case 'PROVIDER_AUTHENTICATION_FAILED':
+      return new PilotApiError(
+        400,
+        'catalog_authentication_failed',
+        'Catalog provider authentication failed',
+      );
+    case 'PROVIDER_RATE_LIMITED':
+      return new PilotApiError(429, 'catalog_rate_limited', 'Catalog provider rate limit exceeded');
+    case 'PROVIDER_TIMEOUT':
+      return new PilotApiError(504, 'catalog_timeout', 'Catalog lookup timed out');
+    case 'PROVIDER_ABORTED':
+      return new PilotApiError(503, 'catalog_cancelled', 'Catalog lookup was cancelled');
+    case 'PROVIDER_CONFIGURATION_INVALID':
+    case 'PROVIDER_REGION_NOT_APPROVED':
+      return new PilotApiError(
+        400,
+        'catalog_configuration_invalid',
+        'Catalog provider configuration is invalid',
+      );
+    case 'PROVIDER_INPUT_INVALID':
+    case 'PROVIDER_PAYLOAD_TOO_LARGE':
+      return new PilotApiError(400, 'invalid_request', 'Request rejected');
+    case 'PROVIDER_INVALID_OUTPUT':
+      return new PilotApiError(
+        502,
+        'catalog_response_invalid',
+        'Catalog provider returned an invalid response',
+      );
+    default:
+      return new PilotApiError(502, 'catalog_upstream_error', 'Catalog lookup failed');
+  }
+}
+
+function mapResourcePhotoUnderstandingError(error: unknown): PilotApiError {
+  if (!(error instanceof ProviderOperationError)) {
+    return new PilotApiError(
+      502,
+      'resource_photo_upstream_error',
+      'Photo recognition is temporarily unavailable',
+    );
+  }
+  switch (error.code) {
+    case 'PROVIDER_AUTHENTICATION_FAILED':
+      return new PilotApiError(
+        400,
+        'resource_photo_authentication_failed',
+        'Photo recognition provider authentication failed',
+      );
+    case 'PROVIDER_RATE_LIMITED':
+      return new PilotApiError(
+        429,
+        'resource_photo_rate_limited',
+        'Photo recognition provider rate limit exceeded',
+      );
+    case 'PROVIDER_TIMEOUT':
+      return new PilotApiError(504, 'resource_photo_timeout', 'Photo recognition timed out');
+    case 'PROVIDER_ABORTED':
+      return new PilotApiError(503, 'resource_photo_cancelled', 'Photo recognition was cancelled');
+    case 'PROVIDER_CONFIGURATION_INVALID':
+    case 'PROVIDER_REGION_NOT_APPROVED':
+      return new PilotApiError(
+        503,
+        'resource_photo_not_configured',
+        'Photo recognition is not configured',
+      );
+    case 'PROVIDER_INPUT_INVALID':
+    case 'PROVIDER_PAYLOAD_TOO_LARGE':
+      return new PilotApiError(400, 'invalid_request', 'Request rejected');
+    case 'PROVIDER_INVALID_OUTPUT':
+      return new PilotApiError(
+        502,
+        'resource_photo_response_invalid',
+        'Photo recognition provider returned an invalid response',
+      );
+    case 'PROVIDER_CAPABILITY_UNAVAILABLE':
+    case 'PROVIDER_DURATION_EXCEEDED':
+    case 'PROVIDER_LOCAL_EXECUTION_FAILED':
+    case 'PROVIDER_PAGE_LIMIT_EXCEEDED':
+    case 'PROVIDER_UPSTREAM_REJECTED':
+    case 'PROVIDER_UPSTREAM_UNAVAILABLE':
+    default:
+      return new PilotApiError(
+        502,
+        'resource_photo_upstream_error',
+        'Photo recognition is temporarily unavailable',
+      );
+  }
+}
+
 function mapProviderTestError(error: unknown): PilotApiError {
   if (!(error instanceof ProviderOperationError)) {
     return new PilotApiError(502, 'provider_upstream_error', 'Provider connection test failed');
@@ -3745,6 +7427,15 @@ function mapError(error: unknown): Readonly<{
       },
     };
   }
+  if (error instanceof LocalRealTextAlphaChildResourceTargetBindingError) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'child_resource_target_unavailable',
+        message: 'Selected toy or book is unavailable; reopen the current resource',
+      },
+    };
+  }
   if (error instanceof LocalRealTextAlphaAsq3ReportBindingError) {
     return {
       statusCode: 409,
@@ -3772,6 +7463,15 @@ function mapError(error: unknown): Readonly<{
       },
     };
   }
+  if (error instanceof LocalPilotAsq3ReportLineageError) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'report_lineage_conflict',
+        message: 'Report correction lineage changed; reload before continuing',
+      },
+    };
+  }
   if (error instanceof LocalPilotAsq3ReportValidationError) {
     return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
   }
@@ -3788,6 +7488,81 @@ function mapError(error: unknown): Readonly<{
     return {
       statusCode: 503,
       payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
+    };
+  }
+  if (
+    error instanceof LocalPilotToyValidationError ||
+    error instanceof LocalPilotBookValidationError
+  ) {
+    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
+  }
+  if (error instanceof LocalPilotToyNotFoundError || error instanceof LocalPilotBookNotFoundError) {
+    return { statusCode: 404, payload: { code: 'not_found', message: 'Resource not found' } };
+  }
+  if (error instanceof LocalPilotToyVersionConflictError) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'toy_version_conflict',
+        message: 'Toy record changed; reload before saving',
+      },
+    };
+  }
+  if (error instanceof LocalPilotBookVersionConflictError) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'book_version_conflict',
+        message: 'Book record changed; reload before saving',
+      },
+    };
+  }
+  if (error instanceof LocalPilotToyCapacityError || error instanceof LocalPilotBookCapacityError) {
+    return {
+      statusCode: 409,
+      payload: { code: 'resource_capacity_reached', message: 'Resource capacity reached' },
+    };
+  }
+  if (
+    error instanceof LocalPilotToyReferencedError ||
+    error instanceof LocalPilotBookReferencedError
+  ) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'resource_referenced',
+        message: 'Referenced records must be retired instead of deleted',
+      },
+    };
+  }
+  if (
+    error instanceof LocalPilotToyProfileRequiredError ||
+    error instanceof LocalPilotBookProfileRequiredError
+  ) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'child_profile_required',
+        message: 'Confirm the child profile before recording timeline events',
+      },
+    };
+  }
+  if (
+    error instanceof LocalPilotToyAuthorityError ||
+    error instanceof LocalPilotBookAuthorityError
+  ) {
+    return { statusCode: 403, payload: { code: 'forbidden', message: 'Request forbidden' } };
+  }
+  if (
+    error instanceof LocalPilotToyPersistenceError ||
+    error instanceof LocalPilotBookPersistenceError
+  ) {
+    return {
+      statusCode: 503,
+      payload: {
+        code: 'child_resource_unavailable',
+        message: 'Child resource store is unavailable',
+      },
     };
   }
   if (error instanceof LocalPilotHealthExamVersionConflictError) {
@@ -3808,6 +7583,15 @@ function mapError(error: unknown): Readonly<{
       },
     };
   }
+  if (error instanceof LocalPilotHealthExamLineageError) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'report_lineage_conflict',
+        message: 'Report correction lineage changed; reload before continuing',
+      },
+    };
+  }
   if (error instanceof LocalPilotHealthExamValidationError) {
     return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
   }
@@ -3821,6 +7605,51 @@ function mapError(error: unknown): Readonly<{
     return {
       statusCode: 503,
       payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
+    };
+  }
+  if (error instanceof LocalPilotChildGrowthJournalVersionConflictError) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'child_growth_journal_version_conflict',
+        message: 'Growth journal changed; reload before saving',
+      },
+    };
+  }
+  if (error instanceof LocalPilotChildGrowthJournalCapacityError) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'child_growth_journal_capacity_reached',
+        message: 'Growth journal capacity reached',
+      },
+    };
+  }
+  if (error instanceof LocalPilotChildGrowthJournalProfileRequiredError) {
+    return {
+      statusCode: 409,
+      payload: {
+        code: 'child_profile_required',
+        message: 'Confirm the child profile before recording growth journals',
+      },
+    };
+  }
+  if (error instanceof LocalPilotChildGrowthJournalValidationError) {
+    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
+  }
+  if (error instanceof LocalPilotChildGrowthJournalNotFoundError) {
+    return { statusCode: 404, payload: { code: 'not_found', message: 'Resource not found' } };
+  }
+  if (error instanceof LocalPilotChildGrowthJournalAuthorityError) {
+    return { statusCode: 403, payload: { code: 'forbidden', message: 'Request forbidden' } };
+  }
+  if (error instanceof LocalPilotChildGrowthJournalPersistenceError) {
+    return {
+      statusCode: 503,
+      payload: {
+        code: 'child_growth_journal_unavailable',
+        message: 'Growth journal store is unavailable',
+      },
     };
   }
   if (error instanceof LocalPilotChildProfileVersionConflictError) {
@@ -3916,7 +7745,12 @@ function requireExactTransportBoundary(
     throw new PilotApiError(403, 'forbidden', 'Request forbidden');
   }
   const origins = rawHeaderValues(request, 'origin');
-  if (request.method === 'POST' || request.method === 'PUT' || request.method === 'DELETE') {
+  if (
+    request.method === 'POST' ||
+    request.method === 'PUT' ||
+    request.method === 'PATCH' ||
+    request.method === 'DELETE'
+  ) {
     if (origins.length !== 1 || origins[0] !== expectedOrigin) {
       throw new PilotApiError(403, 'forbidden', 'Request forbidden');
     }
@@ -4105,6 +7939,36 @@ function optionalConversationAsq3Report(
   return Object.freeze({ reportId, version: version as number });
 }
 
+function optionalConversationChildResourceTarget(
+  request: FastifyRequest,
+): ConversationChildResourceTarget | undefined {
+  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const body = request.body as Record<string, unknown>;
+  if (!Object.hasOwn(body, 'childResourceTarget')) return undefined;
+  let target: Record<string, unknown>;
+  try {
+    target = exactPlainDataRecord(body['childResourceTarget'], ['kind', 'resourceId', 'version']);
+  } catch {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const kind = target['kind'];
+  const resourceId = target['resourceId'];
+  const version = target['version'];
+  if (
+    (kind !== 'toy' && kind !== 'book') ||
+    typeof resourceId !== 'string' ||
+    !UUID_V7_PATTERN.test(resourceId) ||
+    !Number.isSafeInteger(version) ||
+    (version as number) < 1 ||
+    (version as number) > 2_147_483_647
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({ kind, resourceId, version: version as number });
+}
+
 function requiredBodyInteger(
   request: FastifyRequest,
   key: string,
@@ -4121,9 +7985,18 @@ function requiredBodyInteger(
   return value as number;
 }
 
+function requiredBodyBoolean(request: FastifyRequest, key: string, expected: boolean): boolean {
+  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const value = (request.body as Record<string, unknown>)[key];
+  if (value !== expected) throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  return value;
+}
+
 function requiredChildProfileDraft(
   request: FastifyRequest,
-): Readonly<{ expectedVersion: number; profile: LocalPilotChildProfileData }> {
+): Readonly<{ expectedVersion: number; profile: LocalPilotChildProfileCompleteData }> {
   const expectedVersion = requiredBodyInteger(request, 'expectedVersion', 0, 2_147_483_647);
   if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
     throw new PilotApiError(400, 'invalid_request', 'Request rejected');
@@ -4170,7 +8043,7 @@ function requiredChildProfileIdentityDraft(request: FastifyRequest): Readonly<{
   expectedVersion: number;
   identity: Readonly<{ nickname: string; birthDate: string }>;
 }> {
-  const expectedVersion = requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647);
+  const expectedVersion = requiredBodyInteger(request, 'expectedVersion', 0, 2_147_483_647);
   if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
     throw new PilotApiError(400, 'invalid_request', 'Request rejected');
   }
@@ -4742,6 +8615,143 @@ function exactAsq3RequestRecord(value: unknown, keys: readonly string[]): Record
   }
 }
 
+const ASQ3_CORRECTION_FIELD_PATHS = new Set([
+  'questionnaireIntervalMonths',
+  'assessmentDate',
+  'domains.communication.score',
+  'domains.communication.result',
+  'domains.grossMotor.score',
+  'domains.grossMotor.result',
+  'domains.fineMotor.score',
+  'domains.fineMotor.result',
+  'domains.problemSolving.score',
+  'domains.problemSolving.result',
+  'domains.personalSocial.score',
+  'domains.personalSocial.result',
+  'notes',
+]);
+
+const HEALTH_EXAM_CORRECTION_FIELD_PATHS = new Set([
+  'examDate',
+  'ageMonths',
+  'measurements.heightCm',
+  'measurements.weightKg',
+  'measurements.headCircumferenceCm',
+  'measurements.teethCount',
+  'assessment',
+  'followUpDate',
+]);
+
+type PublicReportLineage = Readonly<{
+  lineageRootId: string;
+  correctedFromId: string | null;
+  revisionNumber: number;
+  isCurrent: boolean;
+  correctionDiff: Readonly<{ changedFields: readonly string[]; sourceChanged: boolean }> | null;
+}>;
+
+function publicReportLineage(
+  value: Readonly<{
+    id: string;
+    lineageRootId: unknown;
+    correctedFromId: unknown;
+    revisionNumber: unknown;
+    isCurrent: unknown;
+    changedFields: unknown;
+    sourceChanged: unknown;
+    status: unknown;
+  }>,
+  allowedChangedFields: ReadonlySet<string>,
+  persistenceError: () => Error,
+): PublicReportLineage {
+  if (
+    typeof value.lineageRootId !== 'string' ||
+    !UUID_V7_PATTERN.test(value.lineageRootId) ||
+    (value.correctedFromId !== null &&
+      (typeof value.correctedFromId !== 'string' ||
+        !UUID_V7_PATTERN.test(value.correctedFromId))) ||
+    !Number.isSafeInteger(value.revisionNumber) ||
+    (value.revisionNumber as number) < 1 ||
+    (value.revisionNumber as number) > 2_147_483_647 ||
+    typeof value.isCurrent !== 'boolean' ||
+    !Array.isArray(value.changedFields) ||
+    typeof value.sourceChanged !== 'boolean' ||
+    value.changedFields.some(
+      (field) => typeof field !== 'string' || !allowedChangedFields.has(field),
+    ) ||
+    new Set(value.changedFields).size !== value.changedFields.length ||
+    (value.isCurrent && value.status !== 'confirmed')
+  ) {
+    throw persistenceError();
+  }
+  const changedFields = Object.freeze([...(value.changedFields as readonly string[])]);
+  if (value.correctedFromId === null) {
+    if (
+      value.lineageRootId !== value.id ||
+      value.revisionNumber !== 1 ||
+      changedFields.length !== 0 ||
+      value.sourceChanged
+    ) {
+      throw persistenceError();
+    }
+    return Object.freeze({
+      lineageRootId: value.lineageRootId,
+      correctedFromId: null,
+      revisionNumber: 1,
+      isCurrent: value.isCurrent,
+      correctionDiff: null,
+    });
+  }
+  if (
+    value.correctedFromId === value.id ||
+    (value.revisionNumber as number) < 2 ||
+    (changedFields.length === 0 && !value.sourceChanged)
+  ) {
+    throw persistenceError();
+  }
+  return Object.freeze({
+    lineageRootId: value.lineageRootId,
+    correctedFromId: value.correctedFromId,
+    revisionNumber: value.revisionNumber as number,
+    isCurrent: value.isCurrent,
+    correctionDiff: Object.freeze({ changedFields, sourceChanged: value.sourceChanged }),
+  });
+}
+
+function hasValidPublicReportLineages(
+  reports: readonly (PublicReportLineage &
+    Readonly<{ id: string; status: string; confirmedAt: string | null }>)[],
+): boolean {
+  const byId = new Map(reports.map((report) => [report.id, report]));
+  const currentRoots = new Set<string>();
+  const lineageRevisions = new Set<string>();
+  const nonDiscardedSuccessorParentIds = new Set<string>();
+  for (const report of reports) {
+    const revisionKey = `${report.lineageRootId}\0${report.revisionNumber}`;
+    if (lineageRevisions.has(revisionKey)) return false;
+    lineageRevisions.add(revisionKey);
+    if (report.isCurrent) {
+      if (currentRoots.has(report.lineageRootId)) return false;
+      currentRoots.add(report.lineageRootId);
+    }
+    if (report.correctedFromId === null) continue;
+    const parent = byId.get(report.correctedFromId);
+    if (
+      parent === undefined ||
+      parent.lineageRootId !== report.lineageRootId ||
+      parent.revisionNumber >= report.revisionNumber
+    ) {
+      return false;
+    }
+    const discardedAttempt = report.status === 'superseded' && report.confirmedAt === null;
+    if (!discardedAttempt) {
+      if (nonDiscardedSuccessorParentIds.has(parent.id)) return false;
+      nonDiscardedSuccessorParentIds.add(parent.id);
+    }
+  }
+  return true;
+}
+
 function publicAsq3ReportCollection(
   value: unknown,
   principal: LocalPilotPrincipal,
@@ -4749,20 +8759,39 @@ function publicAsq3ReportCollection(
   canEdit: true;
   canConfirm: boolean;
   canDeactivate: boolean;
-  reports: readonly ReturnType<typeof publicAsq3Report>[];
+  canDelete: boolean;
+  reports: readonly (ReturnType<typeof publicAsq3Report> &
+    Readonly<{ canPermanentlyDelete: boolean }>)[];
 }> {
   if (!Array.isArray(value)) {
     throw new LocalPilotAsq3ReportPersistenceError();
   }
-  const reports = (value as readonly unknown[]).map((report) => publicAsq3Report(report));
-  if (new Set(reports.map((report) => report.id)).size !== reports.length) {
+  const snapshots = (value as readonly unknown[]).map((report) => publicAsq3Report(report));
+  if (
+    new Set(snapshots.map((report) => report.id)).size !== snapshots.length ||
+    !hasValidPublicReportLineages(snapshots)
+  ) {
     throw new LocalPilotAsq3ReportPersistenceError();
   }
   const canManageLifecycle = isChildProfileConfirmer(principal);
+  const referencedIds = new Set(
+    snapshots.flatMap(({ correctedFromId }) => (correctedFromId === null ? [] : [correctedFromId])),
+  );
+  const reports = snapshots.map((report) =>
+    Object.freeze({
+      ...report,
+      canPermanentlyDelete:
+        canManageLifecycle &&
+        !referencedIds.has(report.id) &&
+        (report.correctedFromId === null ||
+          (report.status === 'superseded' && report.confirmedAt === null)),
+    }),
+  );
   return Object.freeze({
     canEdit: true as const,
     canConfirm: canManageLifecycle,
     canDeactivate: canManageLifecycle,
+    canDelete: canManageLifecycle,
     reports: Object.freeze(reports),
   });
 }
@@ -4777,6 +8806,11 @@ function publicAsq3Report(value: unknown): Readonly<{
   updatedAt: string;
   confirmedAt: string | null;
   retiredAt: string | null;
+  lineageRootId: string;
+  correctedFromId: string | null;
+  revisionNumber: number;
+  isCurrent: boolean;
+  correctionDiff: Readonly<{ changedFields: readonly string[]; sourceChanged: boolean }> | null;
 }> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new LocalPilotAsq3ReportPersistenceError();
@@ -4787,6 +8821,7 @@ function publicAsq3Report(value: unknown): Readonly<{
   const retirementReason = snapshot.retirementReason ?? null;
   const discardedDraft = retirementReason === 'discarded_draft';
   const deactivatedConfirmed = retirementReason === 'deactivated_confirmed';
+  const correctedFromId = snapshot.correctsId ?? null;
   if (
     !UUID_V7_PATTERN.test(snapshot.reportId) ||
     !Number.isSafeInteger(snapshot.version) ||
@@ -4819,6 +8854,20 @@ function publicAsq3Report(value: unknown): Readonly<{
   ) {
     throw new LocalPilotAsq3ReportPersistenceError();
   }
+  const lineage = publicReportLineage(
+    {
+      id: snapshot.reportId,
+      lineageRootId: snapshot.lineageRootId,
+      correctedFromId,
+      revisionNumber: snapshot.revisionNumber,
+      isCurrent: snapshot.isCurrent,
+      changedFields: snapshot.changedFields,
+      sourceChanged: snapshot.sourceChanged,
+      status: snapshot.status,
+    },
+    ASQ3_CORRECTION_FIELD_PATHS,
+    () => new LocalPilotAsq3ReportPersistenceError(),
+  );
   const report = publicAsq3ReportData(snapshot.report);
   const source = publicAsq3SourceMetadata(snapshot.source);
   return Object.freeze({
@@ -4831,6 +8880,7 @@ function publicAsq3Report(value: unknown): Readonly<{
     updatedAt: snapshot.updatedAt,
     confirmedAt,
     retiredAt,
+    ...lineage,
   });
 }
 
@@ -4959,18 +9009,37 @@ function publicHealthExamCollection(
   canEdit: true;
   canConfirm: boolean;
   canDeactivate: boolean;
-  reports: readonly ReturnType<typeof publicHealthExam>[];
+  canDelete: boolean;
+  reports: readonly (ReturnType<typeof publicHealthExam> &
+    Readonly<{ canPermanentlyDelete: boolean }>)[];
 }> {
   if (!Array.isArray(value)) throw new LocalPilotHealthExamPersistenceError();
-  const reports = (value as readonly unknown[]).map((report) => publicHealthExam(report));
-  if (new Set(reports.map(({ id }) => id)).size !== reports.length) {
+  const snapshots = (value as readonly unknown[]).map((report) => publicHealthExam(report));
+  if (
+    new Set(snapshots.map(({ id }) => id)).size !== snapshots.length ||
+    !hasValidPublicReportLineages(snapshots)
+  ) {
     throw new LocalPilotHealthExamPersistenceError();
   }
   const canManageLifecycle = isChildProfileConfirmer(principal);
+  const referencedIds = new Set(
+    snapshots.flatMap(({ correctedFromId }) => (correctedFromId === null ? [] : [correctedFromId])),
+  );
+  const reports = snapshots.map((report) =>
+    Object.freeze({
+      ...report,
+      canPermanentlyDelete:
+        canManageLifecycle &&
+        !referencedIds.has(report.id) &&
+        (report.correctedFromId === null ||
+          (report.status === 'superseded' && report.confirmedAt === null)),
+    }),
+  );
   return Object.freeze({
     canEdit: true as const,
     canConfirm: canManageLifecycle,
     canDeactivate: canManageLifecycle,
+    canDelete: canManageLifecycle,
     reports: Object.freeze(reports),
   });
 }
@@ -4986,6 +9055,11 @@ function publicHealthExam(value: unknown): Readonly<{
   updatedAt: string;
   confirmedAt: string | null;
   retiredAt: string | null;
+  lineageRootId: string;
+  correctedFromId: string | null;
+  revisionNumber: number;
+  isCurrent: boolean;
+  correctionDiff: Readonly<{ changedFields: readonly string[]; sourceChanged: boolean }> | null;
 }> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new LocalPilotHealthExamPersistenceError();
@@ -4996,6 +9070,7 @@ function publicHealthExam(value: unknown): Readonly<{
   const retirementReason = snapshot.retirementReason ?? null;
   const discardedDraft = retirementReason === 'discarded_draft';
   const deactivatedConfirmed = retirementReason === 'deactivated_confirmed';
+  const correctedFromId = snapshot.correctsId ?? null;
   if (
     !UUID_V7_PATTERN.test(snapshot.examId) ||
     snapshot.schemaId !== 'child-health-exam/v1' ||
@@ -5026,6 +9101,20 @@ function publicHealthExam(value: unknown): Readonly<{
   ) {
     throw new LocalPilotHealthExamPersistenceError();
   }
+  const lineage = publicReportLineage(
+    {
+      id: snapshot.examId,
+      lineageRootId: snapshot.lineageRootId,
+      correctedFromId,
+      revisionNumber: snapshot.revisionNumber,
+      isCurrent: snapshot.isCurrent,
+      changedFields: snapshot.changedFields,
+      sourceChanged: snapshot.sourceChanged,
+      status: snapshot.status,
+    },
+    HEALTH_EXAM_CORRECTION_FIELD_PATHS,
+    () => new LocalPilotHealthExamPersistenceError(),
+  );
   return Object.freeze({
     id: snapshot.examId,
     schemaId: 'child-health-exam/v1' as const,
@@ -5037,6 +9126,7 @@ function publicHealthExam(value: unknown): Readonly<{
     updatedAt: snapshot.updatedAt,
     confirmedAt,
     retiredAt,
+    ...lineage,
   });
 }
 
@@ -5295,6 +9385,18 @@ function publicChildProfileData(value: unknown): LocalPilotChildProfileData {
     throw new LocalPilotChildProfilePersistenceError();
   }
   const profile = value as Record<string, unknown>;
+  if (
+    Object.keys(profile).length === 2 &&
+    Object.hasOwn(profile, 'nickname') &&
+    Object.hasOwn(profile, 'birthDate') &&
+    typeof profile['nickname'] === 'string' &&
+    typeof profile['birthDate'] === 'string'
+  ) {
+    return Object.freeze({
+      nickname: profile['nickname'],
+      birthDate: profile['birthDate'],
+    });
+  }
   const interests = profile['interests'];
   const normalizedInterests = Array.isArray(interests)
     ? interests.filter((entry): entry is string => typeof entry === 'string')
@@ -6143,15 +10245,1188 @@ const providerAdminStateResponseSchema = strictObjectSchema(
   },
 );
 
+const catalogLookupProviderStateResponseSchema = strictObjectSchema(
+  [
+    'id',
+    'label',
+    'available',
+    'configured',
+    'model',
+    'region',
+    'retention',
+    'sendsProductTermsToProvider',
+  ],
+  {
+    id: {
+      type: 'string',
+      enum: [
+        'qwen_web_toy_lookup',
+        'open_library_book_lookup',
+        'google_books_book_lookup',
+        'qwen_web_book_enrichment',
+      ],
+    },
+    label: { type: 'string' },
+    available: { type: 'boolean' },
+    configured: { type: 'boolean' },
+    model: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    region: { type: 'string' },
+    retention: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    sendsProductTermsToProvider: { type: 'boolean', const: true },
+  },
+);
+
+const catalogLookupStateResponseSchema = strictObjectSchema(
+  ['canManage', 'persistence', 'toyProviders', 'bookProviders'],
+  {
+    canManage: { type: 'boolean' },
+    persistence: { type: 'string', const: 'local_private_file' },
+    toyProviders: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 1,
+      items: catalogLookupProviderStateResponseSchema,
+    },
+    bookProviders: {
+      type: 'array',
+      minItems: 3,
+      maxItems: 3,
+      items: catalogLookupProviderStateResponseSchema,
+    },
+  },
+);
+
+const googleBooksCatalogConfigurationBodySchema = strictObjectSchema(
+  ['apiKey', 'approvedForCatalogLookup'],
+  {
+    apiKey: { type: 'string', minLength: 1, maxLength: 4_096, pattern: '^[!-~]+$' },
+    approvedForCatalogLookup: { type: 'boolean', const: true },
+  },
+);
+
+const toyCatalogLookupQuerySchema = {
+  ...strictObjectSchema(['locale', 'region'], {
+    name: { type: 'string', minLength: 1, maxLength: 120 },
+    brand: { type: 'string', minLength: 1, maxLength: 120 },
+    model: { type: 'string', minLength: 1, maxLength: 120 },
+    barcode: { type: 'string', minLength: 4, maxLength: 64 },
+    locale: { type: 'string', minLength: 2, maxLength: 35 },
+    region: { type: 'string', minLength: 2, maxLength: 64 },
+  }),
+  anyOf: [{ required: ['name'] }, { required: ['barcode'] }],
+} as const;
+
+const toyCatalogLookupBodySchema = strictObjectSchema(['provider', 'query'], {
+  provider: { type: 'string', const: 'qwen_web_toy_lookup' },
+  query: toyCatalogLookupQuerySchema,
+});
+
+const bookCatalogLookupQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['locale'],
+  anyOf: [{ required: ['isbn'] }, { required: ['title'] }],
+  properties: {
+    isbn: { type: 'string', minLength: 10, maxLength: 24 },
+    title: { type: 'string', minLength: 1, maxLength: 300 },
+    author: { type: 'string', minLength: 1, maxLength: 160 },
+    publisher: { type: 'string', minLength: 1, maxLength: 200 },
+    locale: { type: 'string', minLength: 2, maxLength: 35 },
+  },
+} as const;
+
+const bookCatalogLookupBodySchema = strictObjectSchema(['provider', 'query'], {
+  provider: {
+    type: 'string',
+    enum: ['open_library_book_lookup', 'google_books_book_lookup', 'qwen_web_book_enrichment'],
+  },
+  query: bookCatalogLookupQuerySchema,
+});
+
+const nullableCatalogTextSchema = { anyOf: [{ type: 'string' }, { type: 'null' }] } as const;
+const nullableCatalogIntegerSchema = {
+  anyOf: [{ type: 'integer' }, { type: 'null' }],
+} as const;
+const catalogLookupSourceResponseSchema = strictObjectSchema(
+  ['sourceId', 'sourceType', 'title', 'url', 'summary'],
+  {
+    sourceId: { type: 'string' },
+    sourceType: {
+      type: 'string',
+      enum: [
+        'professional',
+        'manufacturer',
+        'publisher',
+        'bibliographic_database',
+        'retailer_or_media',
+      ],
+    },
+    title: { type: 'string' },
+    url: { type: 'string' },
+    summary: nullableCatalogTextSchema,
+  },
+);
+const catalogFieldProvenanceResponseSchema = strictObjectSchema(['field', 'sourceIds'], {
+  field: { type: 'string' },
+  sourceIds: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' } },
+});
+const catalogAgeRangeResponseSchema = strictObjectSchema(['label', 'minMonths', 'maxMonths'], {
+  label: { type: 'string' },
+  minMonths: nullableCatalogIntegerSchema,
+  maxMonths: nullableCatalogIntegerSchema,
+});
+const nullableCatalogAgeRangeSchema = {
+  anyOf: [catalogAgeRangeResponseSchema, { type: 'null' }],
+} as const;
+const catalogLookupDescriptorResponseSchema = strictObjectSchema(
+  ['capability', 'catalog', 'provider', 'model', 'region', 'retention'],
+  {
+    capability: { type: 'string', const: 'catalog_lookup' },
+    catalog: { type: 'string', enum: ['toy', 'book'] },
+    provider: { type: 'string' },
+    model: nullableCatalogTextSchema,
+    region: { type: 'string' },
+    retention: { type: 'string' },
+  },
+);
+const toyAbilityCandidateResponseSchema = strictObjectSchema(
+  ['dimension', 'mechanism', 'applicableActivity', 'generation', 'evidenceLevel', 'sourceIds'],
+  {
+    dimension: {
+      type: 'string',
+      enum: [
+        'fine_motor',
+        'gross_motor_coordination',
+        'visual_spatial',
+        'cognitive_problem_solving',
+        'language_communication',
+        'attention_executive_function',
+        'social_emotional_cooperation',
+        'imagination_creativity',
+        'sensory_exploration',
+      ],
+    },
+    mechanism: { type: 'string' },
+    applicableActivity: nullableCatalogTextSchema,
+    generation: { type: 'string', enum: ['source_statement', 'model_inference'] },
+    evidenceLevel: {
+      type: 'string',
+      enum: ['professional', 'manufacturer', 'general_web', 'inference_only'],
+    },
+    sourceIds: { type: 'array', maxItems: 5, items: { type: 'string' } },
+  },
+);
+const toyCatalogCandidateResponseSchema = strictObjectSchema(
+  [
+    'externalId',
+    'name',
+    'brand',
+    'series',
+    'model',
+    'barcode',
+    'manufacturer',
+    'toyTypes',
+    'playSummary',
+    'materialsSummary',
+    'advertisedAge',
+    'safetyNotice',
+    'imageUrl',
+    'sources',
+    'fieldProvenance',
+    'abilities',
+  ],
+  {
+    externalId: { type: 'string' },
+    name: { type: 'string' },
+    brand: nullableCatalogTextSchema,
+    series: nullableCatalogTextSchema,
+    model: nullableCatalogTextSchema,
+    barcode: nullableCatalogTextSchema,
+    manufacturer: nullableCatalogTextSchema,
+    toyTypes: { type: 'array', maxItems: 10, items: { type: 'string' } },
+    playSummary: nullableCatalogTextSchema,
+    materialsSummary: nullableCatalogTextSchema,
+    advertisedAge: nullableCatalogAgeRangeSchema,
+    safetyNotice: nullableCatalogTextSchema,
+    imageUrl: nullableCatalogTextSchema,
+    sources: { type: 'array', minItems: 1, maxItems: 12, items: catalogLookupSourceResponseSchema },
+    fieldProvenance: {
+      type: 'array',
+      maxItems: 32,
+      items: catalogFieldProvenanceResponseSchema,
+    },
+    abilities: {
+      type: 'array',
+      maxItems: 9,
+      items: toyAbilityCandidateResponseSchema,
+    },
+  },
+);
+const toyCatalogLookupResponseSchema = strictObjectSchema(
+  ['provider', 'descriptor', 'candidates', 'latencyMs', 'correlationId'],
+  {
+    provider: { type: 'string', const: 'qwen_web_toy_lookup' },
+    descriptor: catalogLookupDescriptorResponseSchema,
+    candidates: {
+      type: 'array',
+      maxItems: MAX_TOY_CATALOG_CANDIDATES,
+      items: toyCatalogCandidateResponseSchema,
+    },
+    latencyMs: { type: 'number', minimum: 0 },
+    correlationId: { type: 'string' },
+  },
+);
+const bookCatalogCandidateResponseSchema = strictObjectSchema(
+  [
+    'externalId',
+    'workId',
+    'editionId',
+    'title',
+    'subtitle',
+    'authors',
+    'translators',
+    'illustrators',
+    'publishers',
+    'publishedDate',
+    'editionStatement',
+    'binding',
+    'pageCount',
+    'languages',
+    'isbn10',
+    'isbn13',
+    'series',
+    'volume',
+    'subjects',
+    'audienceAge',
+    'summary',
+    'coverUrl',
+    'sources',
+    'fieldProvenance',
+  ],
+  {
+    externalId: { type: 'string' },
+    workId: nullableCatalogTextSchema,
+    editionId: nullableCatalogTextSchema,
+    title: { type: 'string' },
+    subtitle: nullableCatalogTextSchema,
+    authors: { type: 'array', maxItems: 24, items: { type: 'string' } },
+    translators: { type: 'array', maxItems: 24, items: { type: 'string' } },
+    illustrators: { type: 'array', maxItems: 24, items: { type: 'string' } },
+    publishers: { type: 'array', maxItems: 12, items: { type: 'string' } },
+    publishedDate: nullableCatalogTextSchema,
+    editionStatement: nullableCatalogTextSchema,
+    binding: nullableCatalogTextSchema,
+    pageCount: nullableCatalogIntegerSchema,
+    languages: { type: 'array', maxItems: 12, items: { type: 'string' } },
+    isbn10: nullableCatalogTextSchema,
+    isbn13: nullableCatalogTextSchema,
+    series: nullableCatalogTextSchema,
+    volume: nullableCatalogTextSchema,
+    subjects: { type: 'array', maxItems: 20, items: { type: 'string' } },
+    audienceAge: nullableCatalogAgeRangeSchema,
+    summary: nullableCatalogTextSchema,
+    coverUrl: nullableCatalogTextSchema,
+    sources: { type: 'array', minItems: 1, maxItems: 12, items: catalogLookupSourceResponseSchema },
+    fieldProvenance: {
+      type: 'array',
+      maxItems: 40,
+      items: catalogFieldProvenanceResponseSchema,
+    },
+  },
+);
+const bookCatalogLookupResponseSchema = strictObjectSchema(
+  ['provider', 'descriptor', 'candidates', 'latencyMs', 'correlationId'],
+  {
+    provider: {
+      type: 'string',
+      enum: ['open_library_book_lookup', 'google_books_book_lookup', 'qwen_web_book_enrichment'],
+    },
+    descriptor: catalogLookupDescriptorResponseSchema,
+    candidates: {
+      type: 'array',
+      maxItems: MAX_BOOK_CATALOG_CANDIDATES,
+      items: bookCatalogCandidateResponseSchema,
+    },
+    latencyMs: { type: 'number', minimum: 0 },
+    correlationId: { type: 'string' },
+  },
+);
+
+const resourcePhotoSourceBodySchema = strictObjectSchema(['mimeType', 'dataBase64'], {
+  mimeType: { type: 'string', enum: [...RESOURCE_PHOTO_MIME_TYPES] },
+  dataBase64: {
+    type: 'string',
+    minLength: 4,
+    maxLength: Math.ceil(MAX_RESOURCE_PHOTO_BYTES / 3) * 4,
+  },
+});
+const resourcePhotoIntakePreviewBodySchema = strictObjectSchema(
+  ['kind', 'sources', 'cloudDisclosureConsent'],
+  {
+    kind: { type: 'string', enum: ['toy', 'book'] },
+    sources: {
+      type: 'array',
+      minItems: 1,
+      maxItems: MAX_RESOURCE_PHOTOS,
+      items: resourcePhotoSourceBodySchema,
+    },
+    cloudDisclosureConsent: { type: 'boolean', const: true },
+  },
+);
+const resourcePhotoIntakeStatusResponseSchema = strictObjectSchema(
+  [
+    'capability',
+    'available',
+    'configured',
+    'providerId',
+    'label',
+    'model',
+    'region',
+    'retention',
+    'execution',
+    'sourceLeavesDevice',
+    'supportedMimeTypes',
+    'maxImages',
+    'maxImageBytes',
+    'maxTotalBytes',
+    'requiresExplicitConsent',
+    'usage',
+  ],
+  {
+    capability: { type: 'string', const: 'resource_photo_understanding' },
+    available: { type: 'boolean' },
+    configured: { type: 'boolean' },
+    providerId: { type: 'string', const: 'qwen-resource-photo-understanding' },
+    label: { type: 'string' },
+    model: { type: 'string' },
+    region: { type: 'string', const: 'cn-beijing' },
+    retention: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    execution: { type: 'string', const: 'cloud' },
+    sourceLeavesDevice: { type: 'boolean', const: true },
+    supportedMimeTypes: {
+      type: 'array',
+      minItems: RESOURCE_PHOTO_MIME_TYPES.length,
+      maxItems: RESOURCE_PHOTO_MIME_TYPES.length,
+      items: { type: 'string', enum: [...RESOURCE_PHOTO_MIME_TYPES] },
+    },
+    maxImages: { type: 'integer', const: MAX_RESOURCE_PHOTOS },
+    maxImageBytes: { type: 'integer', const: MAX_RESOURCE_PHOTO_BYTES },
+    maxTotalBytes: { type: 'integer', const: MAX_RESOURCE_PHOTO_TOTAL_BYTES },
+    requiresExplicitConsent: { type: 'boolean', const: true },
+    usage: { type: 'string', const: 'preview_only' },
+  },
+);
+const resourcePhotoClassificationResponseSchema = strictObjectSchema(['value', 'confidence'], {
+  value: { type: 'string', enum: ['toy', 'book', 'unknown'] },
+  confidence: { type: 'number', minimum: 0, maximum: 1 },
+});
+const resourcePhotoEvidenceResponseSchema = strictObjectSchema(
+  ['sourceIndex', 'evidenceKind', 'confidence', 'evidenceText'],
+  {
+    sourceIndex: { type: 'integer', minimum: 0, maximum: MAX_RESOURCE_PHOTOS - 1 },
+    evidenceKind: { type: 'string', enum: [...RESOURCE_PHOTO_EVIDENCE_KINDS] },
+    confidence: { type: 'number', minimum: 0, maximum: 1 },
+    evidenceText: nullableCatalogTextSchema,
+  },
+);
+const resourcePhotoMetadataResponseSchema = strictObjectSchema(
+  ['provider', 'model', 'version', 'region', 'retention', 'latencyMs', 'correlationId'],
+  {
+    provider: { type: 'string' },
+    model: { type: 'string' },
+    version: { type: 'string' },
+    region: { type: 'string' },
+    retention: { type: 'string' },
+    latencyMs: { type: 'number', minimum: 0 },
+    inputUnits: { type: 'number', minimum: 0 },
+    outputUnits: { type: 'number', minimum: 0 },
+    correlationId: { type: 'string' },
+  },
+);
+const resourcePhotoAgeRangeResponseSchema = strictObjectSchema(
+  ['label', 'minMonths', 'maxMonths'],
+  {
+    label: nullableCatalogTextSchema,
+    minMonths: nullableCatalogIntegerSchema,
+    maxMonths: nullableCatalogIntegerSchema,
+  },
+);
+const resourcePhotoFieldEvidenceResponseSchema = (fields: readonly string[]) =>
+  strictObjectSchema(['field', 'evidence'], {
+    field: { type: 'string', enum: [...fields] },
+    evidence: {
+      type: 'array',
+      minItems: 1,
+      maxItems: MAX_RESOURCE_PHOTOS,
+      items: resourcePhotoEvidenceResponseSchema,
+    },
+  });
+const toyResourcePhotoDataResponseSchema = strictObjectSchema(
+  [
+    'name',
+    'brand',
+    'series',
+    'model',
+    'barcode',
+    'manufacturer',
+    'toyTypes',
+    'playSummary',
+    'materialsSummary',
+    'advertisedAge',
+    'safetyNotice',
+  ],
+  {
+    name: nullableCatalogTextSchema,
+    brand: nullableCatalogTextSchema,
+    series: nullableCatalogTextSchema,
+    model: nullableCatalogTextSchema,
+    barcode: nullableCatalogTextSchema,
+    manufacturer: nullableCatalogTextSchema,
+    toyTypes: { type: 'array', maxItems: 10, items: { type: 'string' } },
+    playSummary: nullableCatalogTextSchema,
+    materialsSummary: nullableCatalogTextSchema,
+    advertisedAge: { anyOf: [resourcePhotoAgeRangeResponseSchema, { type: 'null' }] },
+    safetyNotice: nullableCatalogTextSchema,
+  },
+);
+const bookResourcePhotoDataResponseSchema = strictObjectSchema(
+  [
+    'title',
+    'subtitle',
+    'authors',
+    'translators',
+    'illustrators',
+    'publishers',
+    'publishedDate',
+    'editionStatement',
+    'binding',
+    'pageCount',
+    'languages',
+    'isbn10',
+    'isbn13',
+    'series',
+    'volume',
+    'subjects',
+    'audienceAge',
+  ],
+  {
+    title: nullableCatalogTextSchema,
+    subtitle: nullableCatalogTextSchema,
+    authors: { type: 'array', maxItems: 24, items: { type: 'string' } },
+    translators: { type: 'array', maxItems: 24, items: { type: 'string' } },
+    illustrators: { type: 'array', maxItems: 24, items: { type: 'string' } },
+    publishers: { type: 'array', maxItems: 12, items: { type: 'string' } },
+    publishedDate: nullableCatalogTextSchema,
+    editionStatement: nullableCatalogTextSchema,
+    binding: nullableCatalogTextSchema,
+    pageCount: nullableCatalogIntegerSchema,
+    languages: { type: 'array', maxItems: 12, items: { type: 'string' } },
+    isbn10: nullableCatalogTextSchema,
+    isbn13: nullableCatalogTextSchema,
+    series: nullableCatalogTextSchema,
+    volume: nullableCatalogTextSchema,
+    subjects: { type: 'array', maxItems: 20, items: { type: 'string' } },
+    audienceAge: { anyOf: [resourcePhotoAgeRangeResponseSchema, { type: 'null' }] },
+  },
+);
+const toyResourcePhotoLookupQueryResponseSchema = strictObjectSchema(
+  ['name', 'brand', 'model', 'barcode', 'locale', 'region'],
+  {
+    name: nullableCatalogTextSchema,
+    brand: nullableCatalogTextSchema,
+    model: nullableCatalogTextSchema,
+    barcode: nullableCatalogTextSchema,
+    locale: { type: 'string' },
+    region: { type: 'string' },
+  },
+);
+const bookResourcePhotoLookupQueryResponseSchema = strictObjectSchema(
+  ['isbn', 'title', 'author', 'publisher', 'locale'],
+  {
+    isbn: nullableCatalogTextSchema,
+    title: nullableCatalogTextSchema,
+    author: nullableCatalogTextSchema,
+    publisher: nullableCatalogTextSchema,
+    locale: { type: 'string' },
+  },
+);
+const toyResourcePhotoCandidateResponseSchema = strictObjectSchema(
+  ['data', 'fieldEvidence', 'lookupQuery'],
+  {
+    data: toyResourcePhotoDataResponseSchema,
+    fieldEvidence: {
+      type: 'array',
+      maxItems: TOY_RESOURCE_PHOTO_IDENTITY_FIELDS.length,
+      items: resourcePhotoFieldEvidenceResponseSchema(TOY_RESOURCE_PHOTO_IDENTITY_FIELDS),
+    },
+    lookupQuery: { anyOf: [toyResourcePhotoLookupQueryResponseSchema, { type: 'null' }] },
+  },
+);
+const bookResourcePhotoCandidateResponseSchema = strictObjectSchema(
+  ['data', 'fieldEvidence', 'lookupQuery'],
+  {
+    data: bookResourcePhotoDataResponseSchema,
+    fieldEvidence: {
+      type: 'array',
+      maxItems: BOOK_RESOURCE_PHOTO_IDENTITY_FIELDS.length,
+      items: resourcePhotoFieldEvidenceResponseSchema(BOOK_RESOURCE_PHOTO_IDENTITY_FIELDS),
+    },
+    lookupQuery: { anyOf: [bookResourcePhotoLookupQueryResponseSchema, { type: 'null' }] },
+  },
+);
+const toyResourcePhotoIntakePreviewResponseSchema = strictObjectSchema(
+  ['resourceKind', 'classification', 'insufficient', 'candidates', 'metadata'],
+  {
+    resourceKind: { type: 'string', const: 'toy' },
+    classification: resourcePhotoClassificationResponseSchema,
+    insufficient: { type: 'boolean' },
+    candidates: {
+      type: 'array',
+      maxItems: MAX_RESOURCE_PHOTO_CANDIDATES,
+      items: toyResourcePhotoCandidateResponseSchema,
+    },
+    metadata: resourcePhotoMetadataResponseSchema,
+  },
+);
+const bookResourcePhotoIntakePreviewResponseSchema = strictObjectSchema(
+  ['resourceKind', 'classification', 'insufficient', 'candidates', 'metadata'],
+  {
+    resourceKind: { type: 'string', const: 'book' },
+    classification: resourcePhotoClassificationResponseSchema,
+    insufficient: { type: 'boolean' },
+    candidates: {
+      type: 'array',
+      maxItems: MAX_RESOURCE_PHOTO_CANDIDATES,
+      items: bookResourcePhotoCandidateResponseSchema,
+    },
+    metadata: resourcePhotoMetadataResponseSchema,
+  },
+);
+const resourcePhotoIntakePreviewResponseSchema = {
+  anyOf: [
+    toyResourcePhotoIntakePreviewResponseSchema,
+    bookResourcePhotoIntakePreviewResponseSchema,
+  ],
+} as const;
+
+const childResourceIdSchema = {
+  type: 'string',
+  pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+} as const;
+const childResourceIdempotencyKeySchema = {
+  type: 'string',
+  pattern: '^[A-Za-z0-9_-]{43}$',
+} as const;
+const childResourceNullableTextSchema = {
+  // Keep null first: Ajv's coercion inside `anyOf` is not rolled back after a
+  // successful string branch, so string-first would turn JSON null into ''.
+  anyOf: [{ type: 'null' }, { type: 'string' }],
+} as const;
+const childResourceNullableIdSchema = {
+  anyOf: [{ type: 'null' }, childResourceIdSchema],
+} as const;
+const childResourceStringArraySchema = {
+  type: 'array',
+  items: { type: 'string' },
+} as const;
+const childResourceAgeRangeSchema = strictObjectSchema(['minimumMonths', 'maximumMonths'], {
+  minimumMonths: {
+    // A union type lets Ajv recognize an already-valid integer before trying
+    // coercion. With a null-first `anyOf`, JSON numeric 0 was coerced to null.
+    type: ['integer', 'null'],
+    minimum: 0,
+    maximum: 216,
+  },
+  maximumMonths: {
+    type: ['integer', 'null'],
+    minimum: 0,
+    maximum: 216,
+  },
+});
+const childResourceCatalogSourceSchema = {
+  anyOf: [
+    { type: 'null' },
+    strictObjectSchema(['providerId', 'candidateId', 'retrievedAt'], {
+      providerId: { type: 'string', minLength: 1, maxLength: 80 },
+      candidateId: { type: 'string', minLength: 1, maxLength: 200 },
+      retrievedAt: { type: 'string', minLength: 1, maxLength: 64 },
+    }),
+  ],
+} as const;
+const childResourceFieldSourceSchema = strictObjectSchema(
+  ['field', 'origin', 'providerId', 'sourceUrl'],
+  {
+    field: { type: 'string', minLength: 1, maxLength: 80 },
+    origin: { type: 'string', enum: ['user', 'catalog'] },
+    providerId: childResourceNullableTextSchema,
+    sourceUrl: childResourceNullableTextSchema,
+  },
+);
+const childResourceFieldSourcesSchema = {
+  type: 'array',
+  maxItems: 48,
+  items: childResourceFieldSourceSchema,
+} as const;
+
+const toyDataSchema = strictObjectSchema(
+  [
+    'name',
+    'brand',
+    'series',
+    'model',
+    'barcode',
+    'manufacturer',
+    'toyType',
+    'playDescription',
+    'material',
+    'recommendedAge',
+    'safetyNotes',
+    'acquiredOn',
+    'acquisitionMethod',
+    'tags',
+    'notes',
+    'imageUrl',
+    'catalogSource',
+    'fieldSources',
+  ],
+  {
+    name: { type: 'string', minLength: 1, maxLength: 200 },
+    brand: childResourceNullableTextSchema,
+    series: childResourceNullableTextSchema,
+    model: childResourceNullableTextSchema,
+    barcode: childResourceNullableTextSchema,
+    manufacturer: childResourceNullableTextSchema,
+    toyType: childResourceNullableTextSchema,
+    playDescription: childResourceNullableTextSchema,
+    material: childResourceNullableTextSchema,
+    recommendedAge: childResourceAgeRangeSchema,
+    safetyNotes: childResourceNullableTextSchema,
+    acquiredOn: childResourceNullableTextSchema,
+    acquisitionMethod: childResourceNullableTextSchema,
+    tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 60 } },
+    notes: childResourceNullableTextSchema,
+    imageUrl: childResourceNullableTextSchema,
+    catalogSource: childResourceCatalogSourceSchema,
+    fieldSources: {
+      ...childResourceFieldSourcesSchema,
+      maxItems: 32,
+    },
+  },
+);
+const toyRecordResponseSchema = strictObjectSchema(
+  ['toyId', 'version', 'status', 'toy', 'createdAt', 'updatedAt'],
+  {
+    toyId: childResourceIdSchema,
+    version: { type: 'integer', minimum: 1 },
+    status: { type: 'string', enum: ['active', 'archived'] },
+    toy: toyDataSchema,
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+    archivedAt: { type: 'string' },
+  },
+);
+const toyAbilityDataSchema = strictObjectSchema(
+  ['dimension', 'summary', 'sourceType', 'evidenceLevel', 'derivation', 'sourceUrls', 'notes'],
+  {
+    dimension: {
+      type: 'string',
+      enum: [
+        'fine_motor',
+        'gross_motor_coordination',
+        'visual_spatial',
+        'cognitive_problem_solving',
+        'language_communication',
+        'attention_executive_function',
+        'social_emotional_cooperation',
+        'imagination_creativity',
+        'sensory_exploration',
+      ],
+    },
+    summary: { type: 'string', minLength: 1, maxLength: 1_000 },
+    sourceType: {
+      type: 'string',
+      enum: ['professional_standard', 'manufacturer', 'retailer', 'general_web', 'model_inference'],
+    },
+    evidenceLevel: {
+      type: 'string',
+      enum: ['professional', 'manufacturer', 'general_web', 'inference_only'],
+    },
+    derivation: { type: 'string', enum: ['source_statement', 'model_inference'] },
+    sourceUrls: { type: 'array', maxItems: 8, items: { type: 'string' } },
+    notes: childResourceNullableTextSchema,
+  },
+);
+const toyAbilityResponseSchema = strictObjectSchema(
+  ['abilityLinkId', 'toyId', 'version', 'link', 'createdAt', 'updatedAt'],
+  {
+    abilityLinkId: childResourceIdSchema,
+    toyId: childResourceIdSchema,
+    version: { type: 'integer', minimum: 1 },
+    link: toyAbilityDataSchema,
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+  },
+);
+const toyChallengeDataSchema = strictObjectSchema(['title', 'successCriteria', 'sortOrder'], {
+  title: { type: 'string', minLength: 1, maxLength: 160 },
+  successCriteria: childResourceNullableTextSchema,
+  sortOrder: { type: 'integer', minimum: 0, maximum: 10_000 },
+});
+const toyChallengeResponseSchema = strictObjectSchema(
+  ['challengeId', 'toyId', 'version', 'status', 'challenge', 'createdAt', 'updatedAt'],
+  {
+    challengeId: childResourceIdSchema,
+    toyId: childResourceIdSchema,
+    version: { type: 'integer', minimum: 1 },
+    status: { type: 'string', enum: ['active', 'retired'] },
+    challenge: toyChallengeDataSchema,
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+    retiredAt: { type: 'string' },
+  },
+);
+const observationStageSchema = {
+  type: 'string',
+  enum: [
+    'introduced',
+    'exploring',
+    'completed_with_support',
+    'completed_independently',
+    'repeated_independently',
+  ],
+} as const;
+const toyPlayEventDataSchema = strictObjectSchema(
+  ['occurredOn', 'challengeId', 'playMode', 'observationStage', 'notes'],
+  {
+    occurredOn: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    challengeId: childResourceNullableIdSchema,
+    playMode: { type: 'string', enum: ['guided', 'independent', 'shared', 'other'] },
+    observationStage: observationStageSchema,
+    notes: childResourceNullableTextSchema,
+  },
+);
+const toyPlayEventResponseSchema = strictObjectSchema(
+  ['eventId', 'toyId', 'version', 'event', 'createdAt', 'updatedAt'],
+  {
+    eventId: childResourceIdSchema,
+    toyId: childResourceIdSchema,
+    version: { type: 'integer', minimum: 1 },
+    event: toyPlayEventDataSchema,
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+  },
+);
+
+const bookDataSchema = strictObjectSchema(
+  [
+    'title',
+    'subtitle',
+    'authors',
+    'translators',
+    'illustrators',
+    'publisher',
+    'publishedOn',
+    'edition',
+    'binding',
+    'pageCount',
+    'language',
+    'isbn10',
+    'isbn13',
+    'series',
+    'volumeNumber',
+    'subjects',
+    'bookType',
+    'recommendedAge',
+    'description',
+    'coverUrl',
+    'acquiredOn',
+    'acquisitionMethod',
+    'tags',
+    'notes',
+    'catalogSource',
+    'fieldSources',
+  ],
+  {
+    title: { type: 'string', minLength: 1, maxLength: 300 },
+    subtitle: childResourceNullableTextSchema,
+    authors: childResourceStringArraySchema,
+    translators: childResourceStringArraySchema,
+    illustrators: childResourceStringArraySchema,
+    publisher: childResourceNullableTextSchema,
+    publishedOn: childResourceNullableTextSchema,
+    edition: childResourceNullableTextSchema,
+    binding: childResourceNullableTextSchema,
+    pageCount: {
+      type: ['integer', 'null'],
+      minimum: 1,
+      maximum: 100_000,
+    },
+    language: { type: 'string', minLength: 2, maxLength: 35 },
+    isbn10: childResourceNullableTextSchema,
+    isbn13: childResourceNullableTextSchema,
+    series: childResourceNullableTextSchema,
+    volumeNumber: childResourceNullableTextSchema,
+    subjects: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 100 } },
+    bookType: childResourceNullableTextSchema,
+    recommendedAge: childResourceAgeRangeSchema,
+    description: childResourceNullableTextSchema,
+    coverUrl: childResourceNullableTextSchema,
+    acquiredOn: childResourceNullableTextSchema,
+    acquisitionMethod: childResourceNullableTextSchema,
+    tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 60 } },
+    notes: childResourceNullableTextSchema,
+    catalogSource: childResourceCatalogSourceSchema,
+    fieldSources: childResourceFieldSourcesSchema,
+  },
+);
+const bookRecordResponseSchema = strictObjectSchema(
+  ['bookId', 'version', 'status', 'book', 'createdAt', 'updatedAt'],
+  {
+    bookId: childResourceIdSchema,
+    version: { type: 'integer', minimum: 1 },
+    status: { type: 'string', enum: ['active', 'archived'] },
+    book: bookDataSchema,
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+    archivedAt: { type: 'string' },
+  },
+);
+const bookGoalDataSchema = strictObjectSchema(['type', 'title', 'successCriteria', 'sortOrder'], {
+  type: { type: 'string', enum: ['reading', 'comprehension'] },
+  title: { type: 'string', minLength: 1, maxLength: 160 },
+  successCriteria: childResourceNullableTextSchema,
+  sortOrder: { type: 'integer', minimum: 0, maximum: 10_000 },
+});
+const bookGoalResponseSchema = strictObjectSchema(
+  ['goalId', 'bookId', 'version', 'status', 'goal', 'createdAt', 'updatedAt'],
+  {
+    goalId: childResourceIdSchema,
+    bookId: childResourceIdSchema,
+    version: { type: 'integer', minimum: 1 },
+    status: { type: 'string', enum: ['active', 'retired'] },
+    goal: bookGoalDataSchema,
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+    retiredAt: { type: 'string' },
+  },
+);
+const bookReadingEventDataSchema = strictObjectSchema(
+  ['occurredOn', 'goalId', 'readingMode', 'observationStage', 'comprehensionSignals', 'notes'],
+  {
+    occurredOn: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    goalId: childResourceNullableIdSchema,
+    readingMode: {
+      type: 'string',
+      enum: [
+        'co_reading',
+        'listening',
+        'independent_browsing',
+        'independent_reading',
+        'discussion',
+      ],
+    },
+    observationStage: observationStageSchema,
+    comprehensionSignals: {
+      type: 'array',
+      maxItems: 5,
+      uniqueItems: true,
+      items: {
+        type: 'string',
+        enum: ['recognition', 'recall', 'retell', 'explanation', 'connection_application'],
+      },
+    },
+    notes: childResourceNullableTextSchema,
+  },
+);
+const bookReadingEventResponseSchema = strictObjectSchema(
+  ['eventId', 'bookId', 'version', 'event', 'createdAt', 'updatedAt'],
+  {
+    eventId: childResourceIdSchema,
+    bookId: childResourceIdSchema,
+    version: { type: 'integer', minimum: 1 },
+    event: bookReadingEventDataSchema,
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+  },
+);
+
+const resourceListQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    status: { type: 'string', enum: ['active', 'archived'] },
+    cursor: { type: 'string', minLength: 1, maxLength: 512 },
+    limit: { type: 'integer', minimum: 1, maximum: 50 },
+  },
+} as const;
+const eventListQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    cursor: { type: 'string', minLength: 1, maxLength: 512 },
+    limit: { type: 'integer', minimum: 1, maximum: 50 },
+  },
+} as const;
+const toyIdParamsSchema = strictObjectSchema(['toyId'], { toyId: childResourceIdSchema });
+const toyAbilityParamsSchema = strictObjectSchema(['toyId', 'abilityLinkId'], {
+  toyId: childResourceIdSchema,
+  abilityLinkId: childResourceIdSchema,
+});
+const toyChallengeParamsSchema = strictObjectSchema(['toyId', 'challengeId'], {
+  toyId: childResourceIdSchema,
+  challengeId: childResourceIdSchema,
+});
+const toyEventParamsSchema = strictObjectSchema(['toyId', 'eventId'], {
+  toyId: childResourceIdSchema,
+  eventId: childResourceIdSchema,
+});
+const bookIdParamsSchema = strictObjectSchema(['bookId'], { bookId: childResourceIdSchema });
+const bookGoalParamsSchema = strictObjectSchema(['bookId', 'goalId'], {
+  bookId: childResourceIdSchema,
+  goalId: childResourceIdSchema,
+});
+const bookEventParamsSchema = strictObjectSchema(['bookId', 'eventId'], {
+  bookId: childResourceIdSchema,
+  eventId: childResourceIdSchema,
+});
+const expectedVersionBodySchema = strictObjectSchema(['expectedVersion'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+});
+const cascadeDeleteBodySchema = strictObjectSchema(['expectedVersion', 'confirmCascade'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  confirmCascade: { type: 'boolean', const: true },
+});
+const deletedResponseSchema = strictObjectSchema(['deleted'], {
+  deleted: { type: 'boolean', const: true },
+});
+const createToyBodySchema = strictObjectSchema(['idempotencyKey', 'toy'], {
+  idempotencyKey: childResourceIdempotencyKeySchema,
+  toy: toyDataSchema,
+});
+const updateToyBodySchema = strictObjectSchema(['expectedVersion', 'toy'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  toy: toyDataSchema,
+});
+const createBookBodySchema = strictObjectSchema(['idempotencyKey', 'book'], {
+  idempotencyKey: childResourceIdempotencyKeySchema,
+  book: bookDataSchema,
+});
+const updateBookBodySchema = strictObjectSchema(['expectedVersion', 'book'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  book: bookDataSchema,
+});
+const createToyAbilityBodySchema = strictObjectSchema(['idempotencyKey', 'abilityLink'], {
+  idempotencyKey: childResourceIdempotencyKeySchema,
+  abilityLink: toyAbilityDataSchema,
+});
+const updateToyAbilityBodySchema = strictObjectSchema(['expectedVersion', 'abilityLink'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  abilityLink: toyAbilityDataSchema,
+});
+const createToyChallengeBodySchema = strictObjectSchema(['idempotencyKey', 'challenge'], {
+  idempotencyKey: childResourceIdempotencyKeySchema,
+  challenge: toyChallengeDataSchema,
+});
+const updateToyChallengeBodySchema = strictObjectSchema(['expectedVersion', 'challenge'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  challenge: toyChallengeDataSchema,
+});
+const createToyPlayEventBodySchema = strictObjectSchema(['idempotencyKey', 'event'], {
+  idempotencyKey: childResourceIdempotencyKeySchema,
+  event: toyPlayEventDataSchema,
+});
+const updateToyPlayEventBodySchema = strictObjectSchema(['expectedVersion', 'event'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  event: toyPlayEventDataSchema,
+});
+const createBookGoalBodySchema = strictObjectSchema(['idempotencyKey', 'goal'], {
+  idempotencyKey: childResourceIdempotencyKeySchema,
+  goal: bookGoalDataSchema,
+});
+const updateBookGoalBodySchema = strictObjectSchema(['expectedVersion', 'goal'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  goal: bookGoalDataSchema,
+});
+const createBookReadingEventBodySchema = strictObjectSchema(['idempotencyKey', 'event'], {
+  idempotencyKey: childResourceIdempotencyKeySchema,
+  event: bookReadingEventDataSchema,
+});
+const updateBookReadingEventBodySchema = strictObjectSchema(['expectedVersion', 'event'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  event: bookReadingEventDataSchema,
+});
+
+const toyMutationResponseSchema = strictObjectSchema(['toy'], { toy: toyRecordResponseSchema });
+const toyPageResponseSchema = strictObjectSchema(['items', 'nextCursor'], {
+  items: { type: 'array', maxItems: 50, items: toyRecordResponseSchema },
+  nextCursor: childResourceNullableTextSchema,
+});
+const toyAbilityListResponseSchema = strictObjectSchema(['abilityLinks'], {
+  abilityLinks: { type: 'array', items: toyAbilityResponseSchema },
+});
+const toyAbilityMutationResponseSchema = strictObjectSchema(['abilityLink'], {
+  abilityLink: toyAbilityResponseSchema,
+});
+const toyChallengeListResponseSchema = strictObjectSchema(['challenges'], {
+  challenges: { type: 'array', items: toyChallengeResponseSchema },
+});
+const toyChallengeMutationResponseSchema = strictObjectSchema(['challenge'], {
+  challenge: toyChallengeResponseSchema,
+});
+const toyPlayEventPageResponseSchema = strictObjectSchema(['playEvents', 'nextCursor'], {
+  playEvents: { type: 'array', maxItems: 50, items: toyPlayEventResponseSchema },
+  nextCursor: childResourceNullableTextSchema,
+});
+const toyPlayEventMutationResponseSchema = strictObjectSchema(['playEvent'], {
+  playEvent: toyPlayEventResponseSchema,
+});
+const toyDetailResponseSchema = strictObjectSchema(
+  ['toy', 'abilityLinks', 'challenges', 'playEvents', 'nextEventCursor'],
+  {
+    toy: toyRecordResponseSchema,
+    abilityLinks: { type: 'array', items: toyAbilityResponseSchema },
+    challenges: { type: 'array', items: toyChallengeResponseSchema },
+    playEvents: { type: 'array', maxItems: 50, items: toyPlayEventResponseSchema },
+    nextEventCursor: childResourceNullableTextSchema,
+  },
+);
+const bookMutationResponseSchema = strictObjectSchema(['book'], { book: bookRecordResponseSchema });
+const bookPageResponseSchema = strictObjectSchema(['items', 'nextCursor'], {
+  items: { type: 'array', maxItems: 50, items: bookRecordResponseSchema },
+  nextCursor: childResourceNullableTextSchema,
+});
+const bookGoalListResponseSchema = strictObjectSchema(['goals'], {
+  goals: { type: 'array', items: bookGoalResponseSchema },
+});
+const bookGoalMutationResponseSchema = strictObjectSchema(['goal'], {
+  goal: bookGoalResponseSchema,
+});
+const bookReadingEventPageResponseSchema = strictObjectSchema(['readingEvents', 'nextCursor'], {
+  readingEvents: { type: 'array', maxItems: 50, items: bookReadingEventResponseSchema },
+  nextCursor: childResourceNullableTextSchema,
+});
+const bookReadingEventMutationResponseSchema = strictObjectSchema(['readingEvent'], {
+  readingEvent: bookReadingEventResponseSchema,
+});
+const bookDetailResponseSchema = strictObjectSchema(
+  ['book', 'goals', 'readingEvents', 'nextEventCursor'],
+  {
+    book: bookRecordResponseSchema,
+    goals: { type: 'array', items: bookGoalResponseSchema },
+    readingEvents: { type: 'array', maxItems: 50, items: bookReadingEventResponseSchema },
+    nextEventCursor: childResourceNullableTextSchema,
+  },
+);
+
+const reviewInboxQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    cursor: { type: 'string', minLength: 1, maxLength: 512 },
+    limit: { type: 'integer', minimum: 1, maximum: 50 },
+  },
+} as const;
+const reviewInboxItemIdSchema = {
+  type: 'string',
+  pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+} as const;
+const reviewInboxSubjectIdSchema = {
+  type: 'string',
+  pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+} as const;
+const reviewInboxItemParamsSchema = strictObjectSchema(['itemId'], {
+  itemId: reviewInboxItemIdSchema,
+});
+const reviewInboxItemResponseSchema = strictObjectSchema(
+  [
+    'itemId',
+    'subjectKind',
+    'subjectId',
+    'subjectVersion',
+    'action',
+    'requiredRole',
+    'status',
+    'read',
+    'canAct',
+    'createdAt',
+    'updatedAt',
+  ],
+  {
+    itemId: reviewInboxItemIdSchema,
+    subjectKind: { type: 'string', enum: [...LOCAL_ALPHA_REVIEW_INBOX_SUBJECT_KINDS] },
+    subjectId: reviewInboxSubjectIdSchema,
+    subjectVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    action: { type: 'string', enum: [...LOCAL_ALPHA_REVIEW_INBOX_ACTIONS] },
+    requiredRole: { type: 'string', enum: [...LOCAL_ALPHA_REVIEW_INBOX_REQUIRED_ROLES] },
+    status: { type: 'string', const: 'open' },
+    read: { type: 'boolean' },
+    canAct: { type: 'boolean' },
+    createdAt: { type: 'string', minLength: 1, maxLength: 64 },
+    updatedAt: { type: 'string', minLength: 1, maxLength: 64 },
+  },
+);
+const reviewInboxResponseSchema = strictObjectSchema(['items', 'incompleteSources'], {
+  items: { type: 'array', maxItems: 50, items: reviewInboxItemResponseSchema },
+  incompleteSources: {
+    type: 'array',
+    maxItems: LOCAL_ALPHA_REVIEW_INBOX_SUBJECT_KINDS.length,
+    uniqueItems: true,
+    items: { type: 'string', enum: [...LOCAL_ALPHA_REVIEW_INBOX_SUBJECT_KINDS] },
+  },
+  nextCursor: { type: 'string', minLength: 1, maxLength: 512 },
+});
+
 const providerTestResponseSchema = strictObjectSchema(['status'], {
   status: { type: 'string', const: 'ok' },
 });
+
+const localRuntimeServiceResponseSchema = strictObjectSchema(
+  ['id', 'label', 'status', 'endpoint', 'optional'],
+  {
+    id: { type: 'string', enum: ['alpha_web', 'anythingllm', 'docling'] },
+    label: { type: 'string', enum: ['Alpha Web', 'AnythingLLM', 'Docling'] },
+    status: { type: 'string', enum: ['ready', 'unavailable'] },
+    endpoint: {
+      type: 'string',
+      enum: ['https://127.0.0.1:3444', 'http://127.0.0.1:3001', 'http://127.0.0.1:5002'],
+    },
+    optional: { type: 'boolean' },
+  },
+);
+
+const localRuntimeStatusResponseSchema = strictObjectSchema(
+  ['schemaVersion', 'checkedAt', 'services'],
+  {
+    schemaVersion: { type: 'string', const: '1' },
+    checkedAt: { type: 'string' },
+    services: {
+      type: 'array',
+      minItems: 3,
+      maxItems: 3,
+      items: localRuntimeServiceResponseSchema,
+    },
+  },
+);
 
 const knowledgeEngineConfigurationBodySchema = strictObjectSchema(
   ['engineId', 'apiKey', 'targetId', 'approvedForLocalKnowledge'],
   {
     engineId: { type: 'string', enum: ['anythingllm', 'ragflow'] },
     apiKey: { type: 'string', minLength: 1, maxLength: 4_096, pattern: '^[!-~]+$' },
+    targetId: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$',
+    },
+    approvedForLocalKnowledge: { type: 'boolean', const: true },
+  },
+);
+
+const knowledgeEngineTargetBodySchema = strictObjectSchema(
+  ['engineId', 'targetId', 'approvedForLocalKnowledge'],
+  {
+    engineId: { type: 'string', enum: ['anythingllm', 'ragflow'] },
     targetId: {
       type: 'string',
       minLength: 1,
@@ -6239,7 +11514,329 @@ const knowledgeRetrievalPreviewResponseSchema = strictObjectSchema(
   },
 );
 
-const childProfileDataSchema = strictObjectSchema(
+const knowledgeSourceVersionParamsSchema = strictObjectSchema(['versionId'], {
+  versionId: {
+    type: 'string',
+    pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  },
+});
+
+const knowledgeSourceDraftBodySchema = strictObjectSchema(
+  [
+    'sourceKey',
+    'sourceType',
+    'title',
+    'versionLabel',
+    'publisher',
+    'source',
+    'approvedForKnowledge',
+  ],
+  {
+    sourceKey: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 64,
+      pattern: '^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$',
+    },
+    sourceType: { type: 'string', enum: [...LOCAL_ALPHA_KNOWLEDGE_SOURCE_TYPES] },
+    title: { type: 'string', minLength: 1, maxLength: 512 },
+    versionLabel: { type: 'string', minLength: 1, maxLength: 128 },
+    publisher: { type: 'string', minLength: 1, maxLength: 256 },
+    documentNumber: { type: 'string', minLength: 1, maxLength: 128 },
+    publishedOn: {
+      type: 'string',
+      minLength: 10,
+      maxLength: 10,
+      pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+    },
+    effectiveOn: {
+      type: 'string',
+      minLength: 10,
+      maxLength: 10,
+      pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+    },
+    sourceUrl: { type: 'string', minLength: 1, maxLength: 2_048 },
+    source: strictObjectSchema(['fileName', 'mimeType', 'dataBase64'], {
+      fileName: { type: 'string', minLength: 1, maxLength: 255 },
+      mimeType: { type: 'string', enum: [...LOCAL_ALPHA_KNOWLEDGE_MIME_TYPES] },
+      dataBase64: {
+        type: 'string',
+        minLength: 1,
+        maxLength: LOCAL_ALPHA_KNOWLEDGE_BASE64_MAX_LENGTH,
+      },
+    }),
+    approvedForKnowledge: { type: 'boolean', const: true },
+  },
+);
+
+const knowledgeSourceMetadataPreviewBodySchema = strictObjectSchema(
+  ['source', 'approvedForKnowledge', 'semanticAnalysisConsent'],
+  {
+    source: strictObjectSchema(['fileName', 'mimeType', 'dataBase64'], {
+      fileName: { type: 'string', minLength: 1, maxLength: 255 },
+      mimeType: { type: 'string', enum: [...LOCAL_ALPHA_KNOWLEDGE_MIME_TYPES] },
+      dataBase64: {
+        type: 'string',
+        minLength: 1,
+        maxLength: LOCAL_ALPHA_KNOWLEDGE_BASE64_MAX_LENGTH,
+      },
+    }),
+    approvedForKnowledge: { type: 'boolean', const: true },
+    semanticAnalysisConsent: { type: 'boolean' },
+  },
+);
+
+const knowledgeSourceMetadataSuggestionsResponseSchema = strictObjectSchema(
+  [
+    'sourceKey',
+    'sourceType',
+    'title',
+    'versionLabel',
+    'publisher',
+    'documentNumber',
+    'publishedOn',
+    'effectiveOn',
+  ],
+  {
+    sourceKey: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    sourceType: { type: 'string', enum: [...LOCAL_ALPHA_KNOWLEDGE_SOURCE_TYPES] },
+    title: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    versionLabel: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    publisher: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    documentNumber: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    publishedOn: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    effectiveOn: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  },
+);
+
+const knowledgeSourceMetadataPreviewResponseSchema = strictObjectSchema(
+  ['extractionProvider', 'analysisVersion', 'recognizedLineCount', 'suggestions', 'model'],
+  {
+    extractionProvider: { type: 'string', enum: ['docling_local', 'local_text'] },
+    analysisVersion: { type: 'string', const: 'local-alpha-knowledge-metadata-v1' },
+    recognizedLineCount: { type: 'integer', minimum: 0, maximum: 160 },
+    suggestions: knowledgeSourceMetadataSuggestionsResponseSchema,
+    model: strictObjectSchema(['status', 'failureCode'], {
+      status: {
+        type: 'string',
+        enum: ['applied', 'not_requested', 'not_configured', 'failed'],
+      },
+      failureCode: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    }),
+  },
+);
+
+const knowledgeSourcePublishBodySchema = strictObjectSchema(
+  ['expectedRevision', 'approvedForPublication'],
+  {
+    expectedRevision: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    approvedForPublication: { type: 'boolean', const: true },
+  },
+);
+
+const knowledgeSourceRevisionBodySchema = strictObjectSchema(['expectedRevision'], {
+  expectedRevision: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+});
+
+const knowledgeSourceDraftDeleteBodySchema = strictObjectSchema(
+  ['expectedRevision', 'confirmation'],
+  {
+    expectedRevision: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    confirmation: { type: 'string', const: '永久删除知识资料草稿' },
+  },
+);
+
+const knowledgeSourceWithdrawBodySchema = strictObjectSchema(['expectedRevision', 'confirmation'], {
+  expectedRevision: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  confirmation: { type: 'string', const: '撤回并清理知识资料' },
+});
+
+const knowledgeSourceCleanupRetryBodySchema = strictObjectSchema(
+  ['expectedRevision', 'confirmation'],
+  {
+    expectedRevision: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    confirmation: { type: 'string', const: '重试并清理知识资料' },
+  },
+);
+
+const knowledgeSourceRebuildBodySchema = strictObjectSchema(
+  ['expectedRevision', 'approvedForRebuild'],
+  {
+    expectedRevision: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    approvedForRebuild: { type: 'boolean', const: true },
+  },
+);
+
+const knowledgeSourceEngineResponseSchema = strictObjectSchema(
+  ['provider', 'workspaceSlug', 'publishedAt'],
+  {
+    provider: { type: 'string', const: 'anythingllm' },
+    workspaceSlug: { type: 'string', minLength: 1, maxLength: 63 },
+    publishedAt: { type: 'string' },
+  },
+);
+
+const knowledgeSourceResponseSchema = strictObjectSchema(
+  [
+    'versionId',
+    'sourceKey',
+    'sourceType',
+    'title',
+    'versionLabel',
+    'publisher',
+    'documentNumber',
+    'publishedOn',
+    'effectiveOn',
+    'sourceUrl',
+    'status',
+    'contentSha256',
+    'fileName',
+    'mimeType',
+    'sizeBytes',
+    'createdAt',
+    'engine',
+    'recordRevision',
+    'sourceAvailable',
+    'syncState',
+    'lastSyncAt',
+  ],
+  {
+    versionId: { type: 'string' },
+    sourceKey: { type: 'string' },
+    sourceType: { type: 'string', enum: [...LOCAL_ALPHA_KNOWLEDGE_SOURCE_TYPES] },
+    title: { type: 'string' },
+    versionLabel: { type: 'string' },
+    publisher: { type: 'string' },
+    documentNumber: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    publishedOn: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    effectiveOn: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    sourceUrl: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    status: { type: 'string', enum: ['draft', 'published', 'superseded', 'withdrawn'] },
+    contentSha256: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+    fileName: { type: 'string' },
+    mimeType: { type: 'string', enum: [...LOCAL_ALPHA_KNOWLEDGE_MIME_TYPES] },
+    sizeBytes: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_ANYTHINGLLM_KNOWLEDGE_DOCUMENT_BYTES,
+    },
+    createdAt: { type: 'string' },
+    engine: { anyOf: [knowledgeSourceEngineResponseSchema, { type: 'null' }] },
+    recordRevision: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    sourceAvailable: { type: 'boolean' },
+    syncState: {
+      anyOf: [
+        {
+          type: 'string',
+          enum: [
+            'publish_pending',
+            'indexed',
+            'remote_missing',
+            'ambiguous',
+            'unavailable',
+            'cleanup_pending',
+            'cleanup_failed',
+            'cleanup_complete',
+          ],
+        },
+        { type: 'null' },
+      ],
+    },
+    lastSyncAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+  },
+);
+
+const knowledgeSourceCollectionResponseSchema = strictObjectSchema(
+  ['canManage', 'engineConfigured', 'publishSupported', 'managedRetrievalEnforced', 'sources'],
+  {
+    canManage: { type: 'boolean' },
+    engineConfigured: { type: 'boolean' },
+    publishSupported: { type: 'boolean' },
+    managedRetrievalEnforced: { type: 'boolean' },
+    sources: {
+      type: 'array',
+      maxItems: 256,
+      items: knowledgeSourceResponseSchema,
+    },
+  },
+);
+
+const childGrowthJournalDataSchema = strictObjectSchema(
+  ['observedAt', 'interests', 'routineNotes'],
+  {
+    observedAt: {
+      type: 'string',
+      minLength: 10,
+      maxLength: 10,
+      pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+    },
+    interests: {
+      type: 'array',
+      maxItems: 12,
+      uniqueItems: true,
+      items: { type: 'string', minLength: 1, maxLength: 80 },
+    },
+    routineNotes: { type: 'string', maxLength: 2_000 },
+  },
+);
+
+const childGrowthJournalRecordResponseSchema = strictObjectSchema(
+  ['journalId', 'version', 'status', 'journal', 'createdAt', 'updatedAt'],
+  {
+    journalId: childResourceIdSchema,
+    version: { type: 'integer', minimum: 1 },
+    status: { type: 'string', enum: ['active', 'archived'] },
+    journal: childGrowthJournalDataSchema,
+    createdAt: { type: 'string' },
+    updatedAt: { type: 'string' },
+    archivedAt: { type: 'string' },
+  },
+);
+
+const childGrowthJournalListQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    status: { type: 'string', enum: ['active', 'archived', 'all'] },
+    from: { type: 'string', minLength: 10, maxLength: 10, pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    to: { type: 'string', minLength: 10, maxLength: 10, pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    cursor: { type: 'string', minLength: 1, maxLength: 512 },
+    limit: { type: 'integer', minimum: 1, maximum: 50 },
+  },
+} as const;
+
+const childGrowthJournalIdParamsSchema = strictObjectSchema(['journalId'], {
+  journalId: childResourceIdSchema,
+});
+const createChildGrowthJournalBodySchema = strictObjectSchema(['idempotencyKey', 'journal'], {
+  idempotencyKey: childResourceIdempotencyKeySchema,
+  journal: childGrowthJournalDataSchema,
+});
+const updateChildGrowthJournalBodySchema = strictObjectSchema(['expectedVersion', 'journal'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  journal: childGrowthJournalDataSchema,
+});
+const deleteChildGrowthJournalBodySchema = strictObjectSchema(
+  ['expectedVersion', 'confirmPermanentDeletion'],
+  {
+    expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    confirmPermanentDeletion: { type: 'boolean', const: true },
+  },
+);
+const childGrowthJournalMutationResponseSchema = strictObjectSchema(['journal'], {
+  journal: childGrowthJournalRecordResponseSchema,
+});
+const childGrowthJournalPageResponseSchema = strictObjectSchema(['items', 'nextCursor'], {
+  items: { type: 'array', maxItems: 50, items: childGrowthJournalRecordResponseSchema },
+  nextCursor: childResourceNullableTextSchema,
+});
+
+const childProfileIdentityDataSchema = strictObjectSchema(['nickname', 'birthDate'], {
+  nickname: { type: 'string', minLength: 1, maxLength: 64 },
+  birthDate: { type: 'string', minLength: 10, maxLength: 10, pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+});
+
+const childProfileCompleteDataSchema = strictObjectSchema(
   ['nickname', 'birthDate', 'observedAt', 'interests', 'routineNotes'],
   {
     nickname: { type: 'string', minLength: 1, maxLength: 64 },
@@ -6260,22 +11857,18 @@ const childProfileDataSchema = strictObjectSchema(
   },
 );
 
+const childProfileDataSchema = {
+  anyOf: [childProfileIdentityDataSchema, childProfileCompleteDataSchema],
+} as const;
+
 const childProfileDraftBodySchema = strictObjectSchema(['expectedVersion', 'profile'], {
-  expectedVersion: { type: 'integer', const: 0 },
-  profile: childProfileDataSchema,
+  expectedVersion: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
+  profile: childProfileCompleteDataSchema,
 });
 
 const childProfileIdentityDraftBodySchema = strictObjectSchema(['expectedVersion', 'identity'], {
-  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
-  identity: strictObjectSchema(['nickname', 'birthDate'], {
-    nickname: { type: 'string', minLength: 1, maxLength: 64 },
-    birthDate: {
-      type: 'string',
-      minLength: 10,
-      maxLength: 10,
-      pattern: '^\\d{4}-\\d{2}-\\d{2}$',
-    },
-  }),
+  expectedVersion: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
+  identity: childProfileIdentityDataSchema,
 });
 
 const childProfileObservationDraftBodySchema = strictObjectSchema(
@@ -7140,6 +12733,19 @@ const healthExamVersionBodySchema = strictObjectSchema(['expectedVersion'], {
   expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
 });
 
+const healthExamConfirmBodySchema = strictObjectSchema(['expectedVersion'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  reviewedCorrectionDiff: { type: 'boolean', const: true },
+});
+
+const healthExamPermanentDeleteBodySchema = strictObjectSchema(
+  ['expectedVersion', 'confirmPermanentDeletion'],
+  {
+    expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    confirmPermanentDeletion: { type: 'boolean', const: true },
+  },
+);
+
 const healthExamIdParamsSchema = strictObjectSchema(['id'], { id: { type: 'string' } });
 
 const healthExamSourceMetadataResponseSchema = strictObjectSchema(
@@ -7163,6 +12769,12 @@ const healthExamResponseSchema = strictObjectSchema(
     'updatedAt',
     'confirmedAt',
     'retiredAt',
+    'lineageRootId',
+    'correctedFromId',
+    'revisionNumber',
+    'isCurrent',
+    'correctionDiff',
+    'canPermanentlyDelete',
   ],
   {
     id: { type: 'string' },
@@ -7175,15 +12787,37 @@ const healthExamResponseSchema = strictObjectSchema(
     updatedAt: { type: 'string' },
     confirmedAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     retiredAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    lineageRootId: { type: 'string', pattern: UUID_V7_PATTERN.source },
+    correctedFromId: {
+      anyOf: [{ type: 'string', pattern: UUID_V7_PATTERN.source }, { type: 'null' }],
+    },
+    revisionNumber: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    isCurrent: { type: 'boolean' },
+    correctionDiff: {
+      anyOf: [
+        strictObjectSchema(['changedFields', 'sourceChanged'], {
+          changedFields: {
+            type: 'array',
+            maxItems: HEALTH_EXAM_CORRECTION_FIELD_PATHS.size,
+            uniqueItems: true,
+            items: { type: 'string', enum: [...HEALTH_EXAM_CORRECTION_FIELD_PATHS] },
+          },
+          sourceChanged: { type: 'boolean' },
+        }),
+        { type: 'null' },
+      ],
+    },
+    canPermanentlyDelete: { type: 'boolean' },
   },
 );
 
 const healthExamCollectionResponseSchema = strictObjectSchema(
-  ['canEdit', 'canConfirm', 'canDeactivate', 'reports'],
+  ['canEdit', 'canConfirm', 'canDeactivate', 'canDelete', 'reports'],
   {
     canEdit: { type: 'boolean', const: true },
     canConfirm: { type: 'boolean' },
     canDeactivate: { type: 'boolean' },
+    canDelete: { type: 'boolean' },
     reports: { type: 'array', maxItems: 256, items: healthExamResponseSchema },
   },
 );
@@ -7227,6 +12861,19 @@ const asq3ReportVersionBodySchema = strictObjectSchema(['expectedVersion'], {
   expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
 });
 
+const asq3ReportConfirmBodySchema = strictObjectSchema(['expectedVersion'], {
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+  reviewedCorrectionDiff: { type: 'boolean', const: true },
+});
+
+const asq3ReportPermanentDeleteBodySchema = strictObjectSchema(
+  ['expectedVersion', 'confirmPermanentDeletion'],
+  {
+    expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    confirmPermanentDeletion: { type: 'boolean', const: true },
+  },
+);
+
 const asq3ReportIdParamsSchema = strictObjectSchema(['id'], {
   id: { type: 'string' },
 });
@@ -7248,6 +12895,12 @@ const asq3ReportResponseSchema = strictObjectSchema(
     'updatedAt',
     'confirmedAt',
     'retiredAt',
+    'lineageRootId',
+    'correctedFromId',
+    'revisionNumber',
+    'isCurrent',
+    'correctionDiff',
+    'canPermanentlyDelete',
   ],
   {
     id: { type: 'string' },
@@ -7259,15 +12912,37 @@ const asq3ReportResponseSchema = strictObjectSchema(
     updatedAt: { type: 'string' },
     confirmedAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     retiredAt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    lineageRootId: { type: 'string', pattern: UUID_V7_PATTERN.source },
+    correctedFromId: {
+      anyOf: [{ type: 'string', pattern: UUID_V7_PATTERN.source }, { type: 'null' }],
+    },
+    revisionNumber: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    isCurrent: { type: 'boolean' },
+    correctionDiff: {
+      anyOf: [
+        strictObjectSchema(['changedFields', 'sourceChanged'], {
+          changedFields: {
+            type: 'array',
+            maxItems: ASQ3_CORRECTION_FIELD_PATHS.size,
+            uniqueItems: true,
+            items: { type: 'string', enum: [...ASQ3_CORRECTION_FIELD_PATHS] },
+          },
+          sourceChanged: { type: 'boolean' },
+        }),
+        { type: 'null' },
+      ],
+    },
+    canPermanentlyDelete: { type: 'boolean' },
   },
 );
 
 const asq3ReportCollectionResponseSchema = strictObjectSchema(
-  ['canEdit', 'canConfirm', 'canDeactivate', 'reports'],
+  ['canEdit', 'canConfirm', 'canDeactivate', 'canDelete', 'reports'],
   {
     canEdit: { type: 'boolean', const: true },
     canConfirm: { type: 'boolean' },
     canDeactivate: { type: 'boolean' },
+    canDelete: { type: 'boolean' },
     reports: { type: 'array', items: asq3ReportResponseSchema },
   },
 );
@@ -7317,6 +12992,96 @@ const healthExamTurnContextResponseSchema = strictObjectSchema(['id', 'version',
   version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
   disclosure: { type: 'string', enum: ['disclosed', 'not_disclosed'] },
 });
+
+const growthJournalSourceContextResponseSchema = strictObjectSchema(
+  ['journalId', 'version', 'observedOn', 'interestsCount', 'hasRoutineNotes'],
+  {
+    journalId: { type: 'string', pattern: UUID_V7_PATTERN.source },
+    version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    observedOn: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    interestsCount: { type: 'integer', minimum: 0, maximum: 12 },
+    hasRoutineNotes: { type: 'boolean' },
+  },
+);
+
+const growthJournalTurnContextResponseSchema = strictObjectSchema(
+  ['status', 'disclosure', 'sources'],
+  {
+    status: { type: 'string', enum: ['retrieved', 'no_match', 'unavailable'] },
+    disclosure: { type: 'string', enum: ['provider_context', 'not_disclosed'] },
+    sources: {
+      type: 'array',
+      maxItems: 5,
+      items: growthJournalSourceContextResponseSchema,
+    },
+  },
+);
+
+const childResourceEventContextResponseSchema = strictObjectSchema(
+  ['eventId', 'version', 'occurredOn'],
+  {
+    eventId: { type: 'string', pattern: UUID_V7_PATTERN.source },
+    version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    occurredOn: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+  },
+);
+
+const childResourceSourceContextResponseSchema = strictObjectSchema(
+  ['kind', 'resourceId', 'version', 'label', 'events'],
+  {
+    kind: { type: 'string', enum: ['toy', 'book'] },
+    resourceId: { type: 'string', pattern: UUID_V7_PATTERN.source },
+    version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    label: { type: 'string', minLength: 1, maxLength: 512 },
+    events: {
+      type: 'array',
+      maxItems: 5,
+      items: childResourceEventContextResponseSchema,
+    },
+  },
+);
+
+const childResourceInventorySourceContextResponseSchema = strictObjectSchema(
+  ['kind', 'resourceId', 'version', 'label', 'events'],
+  {
+    kind: { type: 'string', enum: ['toy', 'book'] },
+    resourceId: { type: 'string', pattern: UUID_V7_PATTERN.source },
+    version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
+    label: { type: 'string', minLength: 1, maxLength: 512 },
+    events: { type: 'array', maxItems: 0, items: childResourceEventContextResponseSchema },
+  },
+);
+
+const childResourceTurnContextResponseSchema = {
+  anyOf: [
+    strictObjectSchema(['intent', 'status', 'disclosure', 'sources'], {
+      intent: {
+        type: 'string',
+        enum: ['toy_progress', 'book_reading', 'book_comprehension', 'mixed_progress'],
+      },
+      status: { type: 'string', enum: ['retrieved', 'no_match', 'unavailable'] },
+      disclosure: { type: 'string', enum: ['provider_context', 'not_disclosed'] },
+      sources: {
+        type: 'array',
+        maxItems: 5,
+        items: childResourceSourceContextResponseSchema,
+      },
+    }),
+    strictObjectSchema(['intent', 'status', 'disclosure', 'sources'], {
+      intent: {
+        type: 'string',
+        enum: ['toy_inventory', 'book_inventory', 'mixed_inventory'],
+      },
+      status: { type: 'string', enum: ['retrieved', 'no_match', 'unavailable'] },
+      disclosure: { type: 'string', const: 'not_disclosed' },
+      sources: {
+        type: 'array',
+        maxItems: 5,
+        items: childResourceInventorySourceContextResponseSchema,
+      },
+    }),
+  ],
+} as const;
 
 const turnFeedbackBodySchema = strictObjectSchema(['feedback', 'reason'], {
   feedback: nullableFeedbackSchema,
@@ -7368,6 +13133,8 @@ const workspaceTurnResponseSchema = strictObjectSchema(
     'childProfileVersionUsed',
     'asq3ReportContext',
     'healthExamContext',
+    'growthJournalContext',
+    'childResourceContext',
     'createdAt',
     'replayed',
     'feedback',
@@ -7385,9 +13152,19 @@ const workspaceTurnResponseSchema = strictObjectSchema(
     },
     asq3ReportContext: { anyOf: [asq3TurnContextResponseSchema, { type: 'null' }] },
     healthExamContext: { anyOf: [healthExamTurnContextResponseSchema, { type: 'null' }] },
+    growthJournalContext: {
+      anyOf: [growthJournalTurnContextResponseSchema, { type: 'null' }],
+    },
+    childResourceContext: {
+      anyOf: [childResourceTurnContextResponseSchema, { type: 'null' }],
+    },
+    childResourceTargetDisposition: {
+      type: 'string',
+      enum: ['none', 'applied', 'ignored'],
+    },
     providerFailureCode: {
       type: 'string',
-      enum: Object.values(PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL),
+      enum: PROVIDER_FAILURE_PUBLIC_CODES,
     },
     createdAt: { type: 'string' },
     replayed: { type: 'boolean' },
@@ -7434,7 +13211,7 @@ const realTextAlphaStoredTurnResponseSchema = strictObjectSchema(
     },
     providerFailureCode: {
       type: 'string',
-      enum: Object.values(PROVIDER_FAILURE_PUBLIC_CODE_BY_INTERNAL),
+      enum: PROVIDER_FAILURE_PUBLIC_CODES,
     },
     createdAt: { type: 'string' },
     replayed: { type: 'boolean' },

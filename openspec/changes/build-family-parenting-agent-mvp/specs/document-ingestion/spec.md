@@ -93,14 +93,6 @@ RawDocument MUST NOT 包含业务资料类型、表单、命令、数据库目�
 ### Requirement: 使用经批准的成熟云服务执行 OCR
 默认和生产 composition SHALL 通过可替换的 `OcrProvider` 适配器调用经 P0 区域、保留、数据处理和故障行为审批的成熟云 OCR 服务；在满足审批与合成报告质量门槛时 SHOULD 优先使用阿里云文字识别 OCR 服务。MVP 的默认和生产 composition SHALL NOT 自研、训练、部署或维护 OCR 模型与推理引擎。本地代码 MAY 提取 PDF/DOCX 原生文本，但对于扫描页和图片 SHALL 仅负责安全预处理、最小必要数据传输、结果 schema 校验、坐标与置信度保留以及保守降级。
 
-受监督、默认关闭且 `productionReady=false` 的本地 Alpha MAY 在同一台机器通过受限 provider adapter
-运行固定 image digest 的 Docling Serve OCR/版面引擎，先验证 RawDocument 合同，再把该瞬态证据接入
-现有 ASQ-3 或独立 `child-health-exam/v1` 的人工核对 preview。该例外 MUST 只发布 host loopback、不得向 sidecar 提供数据库/provider
-凭证或宿主报告挂载；Docling 失败 MUST 只回退一次本机 OCR，不得把原件改发云端。识别文字只有逐次
-同意后才可发给当前所选 generation provider。该例外 MUST NOT 进入默认或生产 composition、不得满足
-生产 OCR provider 任务、不得在处理请求时安装依赖或下载模型，也不得被描述为通用资料入库、
-真实家庭资料质量或 P2 阶段出口证据。
-
 #### Scenario: 启用生产 OCR
 - **WHEN** 一个成熟云 OCR 服务已通过提供者审批并完成合成报告合同测试
 - **THEN** 系统允许通过其适配器处理批准范围内的扫描页或图片，并记录提供者、模型版本、区域、保留配置和请求关联号
@@ -112,6 +104,16 @@ RawDocument MUST NOT 包含业务资料类型、表单、命令、数据库目�
 #### Scenario: 尚无获批云 OCR 服务
 - **WHEN** 没有云 OCR 服务满足区域、保留或数据处理门槛
 - **THEN** 系统保持 OCR 关闭、不得将真实家庭图片或扫描报告发送给任何提供者，并将资料置为可恢复的待处理状态
+
+### Requirement: 本地 Alpha 只可在隔离边界内使用 Docling
+
+受监督、默认关闭且 `productionReady=false` 的本地 Alpha MAY 在同一台机器通过受限 provider adapter
+运行固定 image digest 的 Docling Serve OCR/版面引擎，先验证 RawDocument 合同，再把该瞬态证据接入
+现有 ASQ-3 或独立 `child-health-exam/v1` 的人工核对 preview。该例外 MUST 只发布 host loopback、不得向 sidecar 提供数据库/provider
+凭证或宿主报告挂载；Docling 失败 MUST 只回退一次本机 OCR，不得把原件改发云端。识别文字只有逐次
+同意后才可发给当前所选 generation provider。该例外 MUST NOT 进入默认或生产 composition、不得满足
+生产 OCR provider 任务、不得在处理请求时安装依赖或下载模型，也不得被描述为通用资料入库、
+真实家庭资料质量或 P2 阶段出口证据。
 
 #### Scenario: 本地 Alpha 使用 Docling 预填 ASQ-3
 

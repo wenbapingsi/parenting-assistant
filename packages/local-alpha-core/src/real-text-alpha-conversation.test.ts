@@ -11,6 +11,10 @@ import {
   type ListLocalPilotConversationsInput,
   type ListRecentLocalPilotTurnsInput,
   type LocalPilotConversation,
+  type LocalPilotBookAssistantContext,
+  type LocalPilotChildGrowthJournal,
+  type LocalPilotChildGrowthJournalAssistantContext,
+  type LocalPilotToyAssistantContext,
   type LocalPilotTurn,
   type LocalPilotTurnFeedbackState,
   type LocalPilotTurnPrincipal,
@@ -26,6 +30,7 @@ import {
 } from '@parenting-assistant/config';
 import {
   OPENAI_SYNTHETIC_APPROVED_MODEL,
+  ProviderOperationError,
   type GenerationProvider,
   type GenerationProviderDescriptor,
   type GenerationRequest,
@@ -38,9 +43,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createOpenAIAlphaConversationFromConfig } from './openai-alpha-conversation.js';
 import {
-  LOCAL_REAL_TEXT_ALPHA_OVERSIZED_REPLY,
   LOCAL_REAL_TEXT_ALPHA_RECENT_TURN_LIMIT,
   LocalRealTextAlphaAsq3ReportBindingError,
+  LocalRealTextAlphaChildResourceTargetBindingError,
   LocalRealTextAlphaConfigurationError,
   LocalRealTextAlphaConversation,
   type GetConfirmedExactLocalRealTextAlphaAsq3ReportInput,
@@ -49,8 +54,11 @@ import {
   type LocalRealTextAlphaChildProfile,
   type LocalRealTextAlphaChildProfileStore,
   type LocalRealTextAlphaBoundGenerationProvider,
+  type LocalRealTextAlphaBookContextStore,
   type LocalRealTextAlphaHealthExam,
   type LocalRealTextAlphaHealthExamStore,
+  type LocalRealTextAlphaGrowthJournalStore,
+  type LocalRealTextAlphaToyContextStore,
   type LocalRealTextAlphaTurnStore,
 } from './real-text-alpha-conversation.js';
 
@@ -60,8 +68,20 @@ const PRINCIPAL = Object.freeze({
 });
 const REQUEST_ID = '018f2b6c-7a00-7000-8000-333333333333';
 const SECOND_REQUEST_ID = '018f2b6c-7a01-7000-8000-333333333333';
+const THIRD_REQUEST_ID = '018f2b6c-7a01-7000-8000-333333333334';
+const FOURTH_REQUEST_ID = '018f2b6c-7a01-7000-8000-333333333335';
 const CONFIGURATION_ID = '018f2b6c-7a00-8000-8000-555555555555';
 const ASQ3_REPORT_ID = '018f2b6c-7a02-7000-8000-777777777777';
+const BOOK_ID = '018f2b6c-7a04-7000-8000-999999999991';
+const READING_EVENT_ID = '018f2b6c-7a04-7000-8000-999999999992';
+const SECOND_READING_EVENT_ID = '018f2b6c-7a04-7000-8000-999999999993';
+const BOOK_GOAL_ID = '018f2b6c-7a04-7000-8000-999999999994';
+const TOY_ID = '018f2b6c-7a05-7000-8000-999999999991';
+const TOY_CHALLENGE_ID = '018f2b6c-7a05-7000-8000-999999999992';
+const TOY_EVENT_ID = '018f2b6c-7a05-7000-8000-999999999993';
+const SECOND_TOY_EVENT_ID = '018f2b6c-7a05-7000-8000-999999999994';
+const GROWTH_JOURNAL_ID = '018f2b6c-7a06-7000-8000-999999999991';
+const SECOND_GROWTH_JOURNAL_ID = '018f2b6c-7a06-7000-8000-999999999992';
 
 function safeDecision() {
   return {
@@ -126,6 +146,19 @@ class ApprovedWorkspaceProvider extends ApprovedTestProvider {
   });
 }
 
+class UpstreamUnavailableWorkspaceProvider extends ApprovedWorkspaceProvider {
+  override async generateStructured<T>(
+    request: GenerationRequest<T>,
+  ): Promise<GenerationResult<T>> {
+    this.calls.push(request);
+    throw new ProviderOperationError(
+      'PROVIDER_UPSTREAM_UNAVAILABLE',
+      'private upstream detail must not escape',
+      true,
+    );
+  }
+}
+
 function boundWorkspaceProvider(
   provider = new ApprovedWorkspaceProvider(),
 ): LocalRealTextAlphaBoundGenerationProvider {
@@ -143,6 +176,7 @@ class MemoryAlphaTurns implements LocalRealTextAlphaTurnStore {
   active = true;
   readonly turns: StoredLocalPilotTurn[] = [];
   readonly conversations: LocalPilotConversation[] = [];
+  conversationContextListCalls = 0;
 
   async hasActiveAuthority(principal: LocalPilotTurnPrincipal): Promise<boolean> {
     return this.active && samePrincipal(principal, PRINCIPAL);
@@ -221,6 +255,7 @@ class MemoryAlphaTurns implements LocalRealTextAlphaTurnStore {
   async listConversationContextTurns(
     input: ListLocalPilotConversationTurnsInput,
   ): Promise<readonly LocalPilotTurn[]> {
+    this.conversationContextListCalls += 1;
     const conversation = await this.getConversation(input);
     if (conversation === undefined || !conversation.contextEligible) return [];
     return this.turns
@@ -347,6 +382,20 @@ class MemoryAlphaTurns implements LocalRealTextAlphaTurnStore {
         'healthExamContext' in input && input.healthExamContext !== undefined
           ? Object.freeze({ ...input.healthExamContext })
           : null,
+      childResourceContext:
+        'childResourceContext' in input && input.childResourceContext !== undefined
+          ? Object.freeze({
+              ...input.childResourceContext,
+              sources: Object.freeze(input.childResourceContext.sources),
+            })
+          : null,
+      growthJournalContext:
+        'growthJournalContext' in input && input.growthJournalContext !== undefined
+          ? Object.freeze({
+              ...input.growthJournalContext,
+              sources: Object.freeze(input.growthJournalContext.sources),
+            })
+          : null,
       ...('providerMetadata' in input && input.providerMetadata !== undefined
         ? { providerMetadata: input.providerMetadata }
         : {}),
@@ -419,13 +468,92 @@ class MemoryAlphaAsq3Reports implements LocalRealTextAlphaAsq3ReportStore {
 class MemoryAlphaHealthExams implements LocalRealTextAlphaHealthExamStore {
   readonly calls: LocalPilotTurnPrincipal[] = [];
 
-  constructor(readonly snapshot?: LocalRealTextAlphaHealthExam) {}
+  constructor(public snapshot?: LocalRealTextAlphaHealthExam) {}
 
   async getLatestConfirmed(
     principal: LocalPilotTurnPrincipal,
   ): Promise<LocalRealTextAlphaHealthExam | undefined> {
     this.calls.push(principal);
     return this.snapshot;
+  }
+}
+
+class MemoryAlphaToys implements LocalRealTextAlphaToyContextStore {
+  readonly calls: Parameters<LocalRealTextAlphaToyContextStore['readAssistantContext']>[0][] = [];
+
+  constructor(
+    public context: LocalPilotToyAssistantContext = Object.freeze({
+      selector: 'recent' as const,
+      resources: Object.freeze([]),
+      events: Object.freeze([]),
+      potentialAbilityLinks: Object.freeze([]),
+      challenges: Object.freeze([]),
+    }),
+  ) {}
+
+  async readAssistantContext(
+    input: Parameters<LocalRealTextAlphaToyContextStore['readAssistantContext']>[0],
+  ): Promise<LocalPilotToyAssistantContext> {
+    this.calls.push(input);
+    return this.context;
+  }
+}
+
+class MemoryAlphaBooks implements LocalRealTextAlphaBookContextStore {
+  readonly calls: Parameters<LocalRealTextAlphaBookContextStore['readAssistantContext']>[0][] = [];
+
+  constructor(
+    public context: LocalPilotBookAssistantContext = Object.freeze({
+      selector: 'recent' as const,
+      resources: Object.freeze([]),
+      events: Object.freeze([]),
+      goals: Object.freeze([]),
+    }),
+  ) {}
+
+  async readAssistantContext(
+    input: Parameters<LocalRealTextAlphaBookContextStore['readAssistantContext']>[0],
+  ): Promise<LocalPilotBookAssistantContext> {
+    this.calls.push(input);
+    return this.context;
+  }
+}
+
+class MemoryAlphaGrowthJournals implements LocalRealTextAlphaGrowthJournalStore {
+  readonly readCalls: Parameters<
+    LocalRealTextAlphaGrowthJournalStore['readAssistantContext']
+  >[0][] = [];
+  readonly exactCalls: Parameters<LocalRealTextAlphaGrowthJournalStore['getActiveExact']>[0][] = [];
+  failRead = false;
+  failExact = false;
+
+  constructor(
+    public context: LocalPilotChildGrowthJournalAssistantContext = Object.freeze({
+      filter: 'all' as const,
+      journals: Object.freeze([]),
+    }),
+    public exact: LocalPilotChildGrowthJournal[] = [],
+  ) {}
+
+  async readAssistantContext(
+    input: Parameters<LocalRealTextAlphaGrowthJournalStore['readAssistantContext']>[0],
+  ): Promise<LocalPilotChildGrowthJournalAssistantContext> {
+    this.readCalls.push(input);
+    if (this.failRead) throw new LocalPilotTurnPersistenceError();
+    return Object.freeze({ ...this.context, filter: input.filter });
+  }
+
+  async getActiveExact(
+    input: Parameters<LocalRealTextAlphaGrowthJournalStore['getActiveExact']>[0],
+  ): Promise<LocalPilotChildGrowthJournal | undefined> {
+    this.exactCalls.push(input);
+    if (this.failExact) throw new LocalPilotTurnPersistenceError();
+    return this.exact.find(
+      (journal) =>
+        journal.status === 'active' &&
+        journal.journalId === input.journalId &&
+        journal.version === input.version,
+    );
   }
 }
 
@@ -454,9 +582,35 @@ function confirmedChildProfile(version: number, nickname = '豆豆'): LocalRealT
   });
 }
 
+function activeGrowthJournal(
+  journalId: string,
+  version: number,
+  observedAt: string,
+  interests: readonly string[],
+  routineNotes: string,
+): LocalPilotChildGrowthJournal {
+  return Object.freeze({
+    journalId,
+    version,
+    status: 'active' as const,
+    journal: Object.freeze({
+      observedAt,
+      interests: Object.freeze([...interests]),
+      routineNotes,
+    }),
+    createdAt: `${observedAt}T08:00:00.000Z`,
+    updatedAt: `${observedAt}T09:00:00.000Z`,
+  });
+}
+
 function confirmedAsq3Report(version = 2): LocalRealTextAlphaAsq3Report {
   return Object.freeze({
     reportId: ASQ3_REPORT_ID,
+    lineageRootId: ASQ3_REPORT_ID,
+    revisionNumber: 1,
+    isCurrent: true,
+    changedFields: Object.freeze([]),
+    sourceChanged: false,
     version,
     status: 'confirmed' as const,
     report: Object.freeze({
@@ -483,8 +637,14 @@ function confirmedAsq3Report(version = 2): LocalRealTextAlphaAsq3Report {
 }
 
 function confirmedHealthExam(): LocalRealTextAlphaHealthExam {
+  const examId = '018f2b6c-7a03-7000-8000-888888888888';
   return Object.freeze({
-    examId: '018f2b6c-7a03-7000-8000-888888888888',
+    examId,
+    lineageRootId: examId,
+    revisionNumber: 1,
+    isCurrent: true,
+    changedFields: Object.freeze([]),
+    sourceChanged: false,
     schemaId: 'child-health-exam/v1' as const,
     version: 3,
     status: 'confirmed' as const,
@@ -511,6 +671,175 @@ function confirmedHealthExam(): LocalRealTextAlphaHealthExam {
   });
 }
 
+function bookAssistantContext(): LocalPilotBookAssistantContext {
+  return Object.freeze({
+    selector: 'comprehension' as const,
+    resources: Object.freeze([
+      Object.freeze({
+        bookId: BOOK_ID,
+        version: 2,
+        title: '猜猜我有多爱你',
+        authors: Object.freeze(['山姆·麦克布雷尼']),
+        updatedAt: '2026-09-19T08:00:00.000Z',
+      }),
+    ]),
+    events: Object.freeze([
+      Object.freeze({
+        eventId: READING_EVENT_ID,
+        bookId: BOOK_ID,
+        version: 3,
+        occurredOn: '2026-09-18',
+        goalId: null,
+        readingMode: 'co_reading' as const,
+        observationStage: 'completed_with_support' as const,
+        comprehensionSignals: Object.freeze(['recall' as const, 'retell' as const]),
+        notes: '能复述小兔子张开手臂的情节。',
+        updatedAt: '2026-09-18T09:00:00.000Z',
+      }),
+    ]),
+    goals: Object.freeze([]),
+  });
+}
+
+function exactBookAssistantContext(): LocalPilotBookAssistantContext {
+  return Object.freeze({
+    selector: 'comprehension' as const,
+    resources: Object.freeze([
+      Object.freeze({
+        bookId: BOOK_ID,
+        version: 2,
+        title: '猜猜我有多爱你',
+        authors: Object.freeze(['山姆·麦克布雷尼']),
+        updatedAt: '2026-09-19T08:00:00.000Z',
+      }),
+    ]),
+    events: Object.freeze([
+      Object.freeze({
+        eventId: READING_EVENT_ID,
+        bookId: BOOK_ID,
+        version: 3,
+        occurredOn: '2026-09-18',
+        goalId: BOOK_GOAL_ID,
+        readingMode: 'co_reading' as const,
+        observationStage: 'completed_with_support' as const,
+        comprehensionSignals: Object.freeze(['recall' as const, 'retell' as const]),
+        notes: '能复述小兔子张开手臂的情节。',
+        updatedAt: '2026-09-18T09:00:00.000Z',
+      }),
+      Object.freeze({
+        eventId: SECOND_READING_EVENT_ID,
+        bookId: BOOK_ID,
+        version: 1,
+        occurredOn: '2026-08-10',
+        goalId: BOOK_GOAL_ID,
+        readingMode: 'co_reading' as const,
+        observationStage: 'exploring' as const,
+        comprehensionSignals: Object.freeze(['recognition' as const]),
+        notes: null,
+        updatedAt: '2026-08-10T09:00:00.000Z',
+      }),
+    ]),
+    goals: Object.freeze([
+      Object.freeze({
+        goalId: BOOK_GOAL_ID,
+        bookId: BOOK_ID,
+        version: 1,
+        status: 'active' as const,
+        type: 'comprehension' as const,
+        title: '复述关键情节',
+        successCriteria: '能按顺序说出两个主要情节',
+        sortOrder: 1,
+        updatedAt: '2026-08-01T09:00:00.000Z',
+      }),
+      Object.freeze({
+        goalId: '018f2b6c-7a04-7000-8000-999999999995',
+        bookId: BOOK_ID,
+        version: 1,
+        status: 'active' as const,
+        type: 'reading' as const,
+        title: '独立翻阅',
+        successCriteria: null,
+        sortOrder: 2,
+        updatedAt: '2026-08-01T09:00:00.000Z',
+      }),
+    ]),
+  });
+}
+
+function exactToyAssistantContext(): LocalPilotToyAssistantContext {
+  return Object.freeze({
+    selector: 'specific' as const,
+    resources: Object.freeze([
+      Object.freeze({
+        toyId: TOY_ID,
+        version: 4,
+        name: '彩虹积木',
+        toyType: '积木',
+        updatedAt: '2026-09-20T08:00:00.000Z',
+      }),
+    ]),
+    events: Object.freeze([
+      Object.freeze({
+        eventId: TOY_EVENT_ID,
+        toyId: TOY_ID,
+        version: 2,
+        occurredOn: '2026-09-19',
+        challengeId: TOY_CHALLENGE_ID,
+        playMode: 'independent' as const,
+        observationStage: 'completed_independently' as const,
+        notes: '独立完成三层。',
+        updatedAt: '2026-09-19T09:00:00.000Z',
+      }),
+      Object.freeze({
+        eventId: SECOND_TOY_EVENT_ID,
+        toyId: TOY_ID,
+        version: 1,
+        occurredOn: '2026-08-15',
+        challengeId: TOY_CHALLENGE_ID,
+        playMode: 'guided' as const,
+        observationStage: 'exploring' as const,
+        notes: null,
+        updatedAt: '2026-08-15T09:00:00.000Z',
+      }),
+    ]),
+    potentialAbilityLinks: Object.freeze([
+      Object.freeze({
+        abilityLinkId: '018f2b6c-7a05-7000-8000-999999999995',
+        toyId: TOY_ID,
+        version: 1,
+        dimension: 'visual_spatial' as const,
+        summary: '可能支持空间关系探索',
+        sourceType: 'general_web' as const,
+        derivation: 'source_statement' as const,
+        evidenceLevel: 'general_web' as const,
+        updatedAt: '2026-08-01T09:00:00.000Z',
+      }),
+    ]),
+    challenges: Object.freeze([
+      Object.freeze({
+        challengeId: TOY_CHALLENGE_ID,
+        toyId: TOY_ID,
+        version: 1,
+        status: 'active' as const,
+        title: '独立搭三层',
+        successCriteria: '不经成人扶正',
+        sortOrder: 1,
+        updatedAt: '2026-08-01T09:00:00.000Z',
+      }),
+      Object.freeze({
+        challengeId: '018f2b6c-7a05-7000-8000-999999999996',
+        toyId: TOY_ID,
+        version: 1,
+        status: 'active' as const,
+        title: '按颜色分类',
+        successCriteria: null,
+        sortOrder: 2,
+        updatedAt: '2026-08-01T09:00:00.000Z',
+      }),
+    ]),
+  });
+}
+
 describe('product-first local real-text alpha core conversation', () => {
   it('accepts arbitrary non-health text and sends it as family-sensitive input', async () => {
     const turns = new MemoryAlphaTurns();
@@ -534,6 +863,305 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(provider.calls).toHaveLength(1);
     expect(provider.calls[0]?.classification).toBe('family_sensitive');
     expect(provider.calls[0]?.userInput).toBe(result.request);
+  });
+
+  it('loads a bounded growth-journal projection, keeps legacy timeline fields out, and persists exact sources', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const first = activeGrowthJournal(
+      GROWTH_JOURNAL_ID,
+      2,
+      '2026-08-15',
+      ['拼图'],
+      '晚上九点入睡。',
+    );
+    const second = activeGrowthJournal(
+      SECOND_GROWTH_JOURNAL_ID,
+      1,
+      '2026-09-15',
+      ['绘画'],
+      '午睡约一小时。',
+    );
+    const growthJournals = new MemoryAlphaGrowthJournals(
+      Object.freeze({
+        filter: 'all' as const,
+        journals: Object.freeze([
+          Object.freeze({
+            journalId: second.journalId,
+            version: second.version,
+            observedOn: second.journal.observedAt,
+            interests: second.journal.interests,
+            routineNotes: second.journal.routineNotes,
+          }),
+          Object.freeze({
+            journalId: first.journalId,
+            version: first.version,
+            observedOn: first.journal.observedAt,
+            interests: first.journal.interests,
+            routineNotes: first.journal.routineNotes,
+          }),
+        ]),
+      }),
+      [first, second],
+    );
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: new MemoryAlphaChildProfiles(confirmedChildProfile(3, '小蛮')),
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      growthJournals,
+      generationProvider: provider,
+      now: () => new Date('2026-10-15T00:00:00.000Z'),
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '小蛮最近的兴趣和作息有什么变化？',
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(growthJournals.readCalls).toEqual([{ principal: PRINCIPAL, filter: 'all', limit: 5 }]);
+    expect(provider.calls[0]?.context['confirmedChildFacts']).toEqual({
+      nickname: '小蛮',
+      ageMonths: 31,
+    });
+    expect(provider.calls[0]?.context['growthJournalContext']).toEqual({
+      status: 'retrieved',
+      filter: 'all',
+      journals: [
+        {
+          observedAt: '2026-09-15',
+          interests: ['绘画'],
+          routineNotes: '午睡约一小时。',
+        },
+        {
+          observedAt: '2026-08-15',
+          interests: ['拼图'],
+          routineNotes: '晚上九点入睡。',
+        },
+      ],
+    });
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain(GROWTH_JOURNAL_ID);
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain('version');
+    expect(stored.growthJournalContext).toEqual({
+      status: 'retrieved',
+      usedForGeneration: true,
+      sources: [
+        {
+          journalId: SECOND_GROWTH_JOURNAL_ID,
+          version: 1,
+          observedOn: '2026-09-15',
+          interestsCount: 1,
+          hasRoutineNotes: true,
+        },
+        {
+          journalId: GROWTH_JOURNAL_ID,
+          version: 2,
+          observedOn: '2026-08-15',
+          interestsCount: 1,
+          hasRoutineNotes: true,
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ['no_match', false, '当前没有找到包含兴趣偏好的有效成长日志'],
+    ['unavailable', true, '当前成长日志暂时无法读取，不能据此判断没有记录'],
+  ] as const)(
+    'answers growth-journal %s locally without model or knowledge retrieval',
+    async (expectedStatus, failRead, expectedReply) => {
+      const turns = new MemoryAlphaTurns();
+      const provider = new ApprovedWorkspaceProvider();
+      const growthJournals = new MemoryAlphaGrowthJournals();
+      growthJournals.failRead = failRead;
+      let knowledgeCalls = 0;
+      const knowledgeProvider: KnowledgeRetrievalProvider = Object.freeze({
+        provider: 'anythingllm',
+        approvedForSensitiveData: true,
+        async retrieve(input: KnowledgeRetrievalRequest) {
+          knowledgeCalls += 1;
+          return Object.freeze({
+            provider: 'anythingllm',
+            scopeId: 'parenting-standards',
+            total: 0,
+            chunks: Object.freeze([]),
+            latencyMs: 1,
+            correlationId: input.correlationId,
+          });
+        },
+      });
+      const conversation = new LocalRealTextAlphaConversation({
+        turns,
+        childProfiles: new MemoryAlphaChildProfiles(confirmedChildProfile(3, '小蛮')),
+        asq3Reports: EMPTY_ASQ3_REPORTS,
+        growthJournals,
+        generationProvider: provider,
+        knowledgeProvider,
+      });
+
+      const stored = await conversation.storeFirst(
+        {
+          principal: PRINCIPAL,
+          requestId: REQUEST_ID,
+          request: '小蛮最近喜欢什么？',
+        },
+        boundWorkspaceProvider(provider),
+      );
+
+      expect(provider.calls).toHaveLength(0);
+      expect(knowledgeCalls).toBe(0);
+      expect(stored.replySource).toBe('local_policy');
+      expect(stored.reply).toContain(expectedReply);
+      expect(stored.growthJournalContext).toEqual({
+        status: expectedStatus,
+        usedForGeneration: false,
+        sources: [],
+      });
+    },
+  );
+
+  it('re-reads exact active growth-journal versions for a follow-up and fails closed on drift', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const journal = activeGrowthJournal(
+      GROWTH_JOURNAL_ID,
+      3,
+      '2026-09-20',
+      ['拼图'],
+      '晚上九点入睡。',
+    );
+    const growthJournals = new MemoryAlphaGrowthJournals(
+      Object.freeze({
+        filter: 'all' as const,
+        journals: Object.freeze([
+          Object.freeze({
+            journalId: journal.journalId,
+            version: journal.version,
+            observedOn: journal.journal.observedAt,
+            interests: journal.journal.interests,
+            routineNotes: journal.journal.routineNotes,
+          }),
+        ]),
+      }),
+      [journal],
+    );
+    let knowledgeCalls = 0;
+    const knowledgeProvider: KnowledgeRetrievalProvider = Object.freeze({
+      provider: 'anythingllm',
+      approvedForSensitiveData: true,
+      async retrieve(input: KnowledgeRetrievalRequest) {
+        knowledgeCalls += 1;
+        return Object.freeze({
+          provider: 'anythingllm',
+          scopeId: 'parenting-standards',
+          total: 0,
+          chunks: Object.freeze([]),
+          latencyMs: 1,
+          correlationId: input.correlationId,
+        });
+      },
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: new MemoryAlphaChildProfiles(confirmedChildProfile(3, '小蛮')),
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      growthJournals,
+      generationProvider: provider,
+      knowledgeProvider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '小蛮最近的兴趣和作息怎么样？',
+      },
+      bound,
+    );
+    growthJournals.exact = [];
+    const followUp = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '为什么呢？',
+      },
+      bound,
+    );
+
+    expect(growthJournals.exactCalls).toEqual([
+      { principal: PRINCIPAL, journalId: GROWTH_JOURNAL_ID, version: 3 },
+    ]);
+    expect(provider.calls).toHaveLength(1);
+    expect(knowledgeCalls).toBe(1);
+    expect(followUp.replySource).toBe('local_policy');
+    expect(followUp.reply).toContain('上一轮参考的成长日志已经更新、归档或删除');
+    expect(followUp.growthJournalContext).toEqual({
+      status: 'unavailable',
+      usedForGeneration: false,
+      sources: [],
+    });
+  });
+
+  it('does not place a growth-journal-backed answer into ordinary provider history', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const journal = activeGrowthJournal(
+      GROWTH_JOURNAL_ID,
+      1,
+      '2026-09-20',
+      ['拼图'],
+      '晚上九点入睡。',
+    );
+    const growthJournals = new MemoryAlphaGrowthJournals(
+      Object.freeze({
+        filter: 'interest' as const,
+        journals: Object.freeze([
+          Object.freeze({
+            journalId: journal.journalId,
+            version: journal.version,
+            observedOn: journal.journal.observedAt,
+            interests: journal.journal.interests,
+            routineNotes: journal.journal.routineNotes,
+          }),
+        ]),
+      }),
+      [journal],
+    );
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: new MemoryAlphaChildProfiles(confirmedChildProfile(3, '小蛮')),
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      growthJournals,
+      generationProvider: provider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '小蛮最近喜欢什么？',
+      },
+      bound,
+    );
+    await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '今天怎么安排十分钟亲子活动？',
+      },
+      bound,
+    );
+
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls[1]?.context['recentMemberTurns']).toEqual([]);
+    expect(provider.calls[1]?.context).not.toHaveProperty('growthJournalContext');
   });
 
   it('stores deterministic knowledge references with a provider-backed conversation reply', async () => {
@@ -613,6 +1241,250 @@ describe('product-first local real-text alpha core conversation', () => {
     ).toBe(true);
   });
 
+  it('re-runs knowledge retrieval with the verified prior topic for a pure elaboration', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const queries: string[] = [];
+    const knowledgeProvider: KnowledgeRetrievalProvider = Object.freeze({
+      provider: 'anythingllm',
+      approvedForSensitiveData: true,
+      async retrieve(input: KnowledgeRetrievalRequest) {
+        queries.push(input.query);
+        return Object.freeze({
+          provider: 'anythingllm',
+          scopeId: 'parenting-standards',
+          total: 1,
+          chunks: Object.freeze([
+            Object.freeze({
+              id: 'chunk-1',
+              scopeId: 'parenting-standards',
+              documentId: 'a'.repeat(64),
+              documentName: '儿童发育标准 2026',
+              content: '亲子活动应结合孩子当下反应逐步调整。',
+              similarity: 0.91,
+              termSimilarity: null,
+              vectorSimilarity: 0.91,
+            }),
+          ]),
+          latencyMs: 2,
+          correlationId: input.correlationId,
+        });
+      },
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+      knowledgeProvider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    const topic = '18～24 月龄适合什么亲子活动？';
+    await conversation.storeFirst(
+      { principal: PRINCIPAL, requestId: REQUEST_ID, request: topic },
+      bound,
+    );
+
+    await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '详细解释一下',
+      },
+      bound,
+    );
+
+    expect(queries).toEqual([topic, topic]);
+    expect(provider.calls[1]?.context['elaborationTopic']).toEqual({ request: topic });
+    expect(provider.calls[1]?.context['recentMemberTurns']).toEqual([]);
+  });
+
+  it('inherits only the prior request topic for a general pure elaboration', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    const topic = '18～24 月龄适合什么亲子活动？';
+    await conversation.storeFirst(
+      { principal: PRINCIPAL, requestId: REQUEST_ID, request: topic },
+      bound,
+    );
+
+    await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '请展开讲讲',
+      },
+      bound,
+    );
+
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls[1]?.context['elaborationTopic']).toEqual({ request: topic });
+    expect(provider.calls[1]?.context['recentMemberTurns']).toEqual([]);
+  });
+
+  it('keeps the original topic across a bounded chain of pure elaborations', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    const topic = '18～24 月龄适合什么亲子活动？';
+    await conversation.storeFirst(
+      { principal: PRINCIPAL, requestId: REQUEST_ID, request: topic },
+      bound,
+    );
+    await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '详细解释一下',
+      },
+      bound,
+    );
+
+    await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: THIRD_REQUEST_ID,
+        request: '那为什么呢？',
+      },
+      bound,
+    );
+
+    expect(provider.calls).toHaveLength(3);
+    expect(provider.calls[2]?.userInput).toBe('那为什么呢？');
+    expect(provider.calls[2]?.context['elaborationTopic']).toEqual({ request: topic });
+    expect(provider.calls[2]?.context['recentMemberTurns']).toEqual([]);
+  });
+
+  it('fails closed when a pure elaboration chain exceeds the bounded lineage window', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '18～24 月龄适合什么亲子活动？',
+      },
+      bound,
+    );
+    for (let index = 0; index < 8; index += 1) {
+      await conversation.storeContinuation(
+        {
+          principal: PRINCIPAL,
+          conversationId: REQUEST_ID,
+          requestId: `018f2b6c-7a10-7000-8000-${String(index).padStart(12, '0')}`,
+          request: index % 2 === 0 ? '详细解释一下' : '请展开讲讲',
+        },
+        bound,
+      );
+    }
+
+    const unavailable = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: '018f2b6c-7a10-7000-8000-999999999999',
+        request: '再具体说说',
+      },
+      bound,
+    );
+
+    expect(provider.calls).toHaveLength(9);
+    expect(unavailable.replySource).toBe('local_policy');
+    expect(unavailable.reply).toContain('无法确认你在追问哪一条回答');
+  });
+
+  it('does not skip over an intervening local turn when resolving an elaboration topic', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const childProfiles = new MemoryAlphaChildProfiles(confirmedChildProfile(1));
+    const asq3Reports = new MemoryAlphaAsq3Reports(confirmedAsq3Report());
+    const knowledgeQueries: string[] = [];
+    const knowledgeProvider: KnowledgeRetrievalProvider = Object.freeze({
+      provider: 'anythingllm',
+      approvedForSensitiveData: true,
+      async retrieve(input: KnowledgeRetrievalRequest) {
+        knowledgeQueries.push(input.query);
+        return Object.freeze({
+          provider: 'anythingllm',
+          scopeId: 'parenting-standards',
+          total: 0,
+          chunks: Object.freeze([]),
+          latencyMs: 1,
+          correlationId: input.correlationId,
+        });
+      },
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles,
+      asq3Reports,
+      generationProvider: provider,
+      knowledgeProvider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    const topic = '今天适合安排什么亲子活动？';
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: topic,
+        asq3Report: { reportId: ASQ3_REPORT_ID, version: 2 },
+      },
+      bound,
+    );
+    await turns.storeResolved({
+      principal: PRINCIPAL,
+      conversationId: REQUEST_ID,
+      requestId: '018f2b6c-7a01-7000-8000-333333333332',
+      request: '列出本地状态',
+      reply: '本地策略回答',
+      replySource: 'local_policy',
+    });
+    asq3Reports.report = undefined;
+
+    const elaborated = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '详细解释一下',
+      },
+      bound,
+    );
+
+    expect(provider.calls).toHaveLength(1);
+    expect(knowledgeQueries).toEqual([topic]);
+    expect(asq3Reports.calls).toHaveLength(1);
+    expect(childProfiles.calls).toHaveLength(1);
+    expect(turns.conversationContextListCalls).toBe(0);
+    expect(elaborated.replySource).toBe('local_policy');
+    expect(elaborated.reply).toContain('无法确认你在追问哪一条回答');
+  });
+
   it('keeps a knowledge outage non-blocking and records that the reply used no knowledge', async () => {
     const turns = new MemoryAlphaTurns();
     const provider = new ApprovedWorkspaceProvider();
@@ -643,6 +1515,1458 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(stored.reply).toContain('知识库：本次检索不可用，回答未使用知识库资料。');
     expect(stored.reply).not.toContain('private anythingllm detail');
     expect(provider.calls).toHaveLength(1);
+  });
+
+  it('loads a bounded book observation only for an explicit comprehension question', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys();
+    const books = new MemoryAlphaBooks(bookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '《猜猜我有多爱你》这本绘本她现在理解到什么程度？',
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(toys.calls).toEqual([]);
+    expect(books.calls).toEqual([
+      {
+        principal: PRINCIPAL,
+        selector: 'comprehension',
+        terms: ['《猜猜我有多爱你》这本绘本她现在理解到什么程度?'],
+      },
+    ]);
+    expect(provider.calls).toHaveLength(1);
+    expect(provider.calls[0]?.promptTemplateVersion).toBe('26');
+    expect(provider.calls[0]?.context['childResourceContext']).toEqual({
+      status: 'retrieved',
+      resources: [
+        {
+          kind: 'book',
+          title: '猜猜我有多爱你',
+          authors: ['山姆·麦克布雷尼'],
+          updatedAt: '2026-09-19T08:00:00.000Z',
+          events: [
+            {
+              occurredOn: '2026-09-18',
+              readingMode: 'co_reading',
+              observationStage: 'completed_with_support',
+              comprehensionSignals: ['recall', 'retell'],
+              notes: '能复述小兔子张开手臂的情节。',
+            },
+          ],
+        },
+      ],
+    });
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain(BOOK_ID);
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain(READING_EVENT_ID);
+    expect(stored.childResourceContext).toEqual({
+      intent: 'book_comprehension',
+      status: 'retrieved',
+      usedForGeneration: true,
+      selectionOrigin: 'text_selection',
+      target: null,
+      sources: [
+        {
+          kind: 'book',
+          resourceId: BOOK_ID,
+          version: 2,
+          label: '猜猜我有多爱你',
+          events: [{ eventId: READING_EVENT_ID, version: 3, occurredOn: '2026-09-18' }],
+        },
+      ],
+    });
+    expect(provider.calls[0]?.systemInstructions).toContain('阅读次数尤其不得被表述为理解证据');
+  });
+
+  it('localizes provider implementation vocabulary before returning and persisting a reply', async () => {
+    const turns = new MemoryAlphaTurns();
+    const childProfiles = new MemoryAlphaChildProfiles(confirmedChildProfile(2, '小蛮'));
+    const sourceContext = bookAssistantContext();
+    const books = new MemoryAlphaBooks(
+      Object.freeze({
+        ...sourceContext,
+        resources: Object.freeze([
+          Object.freeze({
+            ...sourceContext.resources[0]!,
+            title: 'listening',
+          }),
+        ]),
+      }),
+    );
+    const provider = new ApprovedWorkspaceProvider(false, {
+      ...safeDecision(),
+      answer: {
+        conclusion: 'confirmedChildFacts 显示小蛮有一本《listening》。',
+        explanation:
+          'childResourceContext 中《listening》的 readingMode 为 listening，observationStage 为 exploring。',
+        actions: ['结合 childResourceContext 继续阅读《listening》。'],
+        observe: ['观察 observationStage 是否仍为 exploring。'],
+        escalation: '如果 confirmedChildFacts 不完整，先补充记录。',
+      },
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys: new MemoryAlphaToys(),
+      books,
+      generationProvider: provider,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '《listening》这本书她现在理解到什么程度？',
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(provider.calls).toHaveLength(1);
+    expect(stored.replySource).toBe('provider');
+    expect(stored.reply).toContain('已确认的宝宝资料');
+    expect(stored.reply).toContain('家庭玩具和图书记录');
+    expect(stored.reply).toContain('阅读方式为听读');
+    expect(stored.reply).toContain('观察阶段为正在探索');
+    expect(stored.reply).toContain('《listening》');
+    expect(stored.reply).not.toMatch(
+      /confirmedChildFacts|childResourceContext|readingMode|observationStage|\bexploring\b/u,
+    );
+    expect(stored.reply).not.toContain('readingMode 为 listening');
+    expect(turns.turns).toHaveLength(1);
+    expect(turns.turns[0]?.reply).toBe(stored.reply);
+  });
+
+  it('loads recent toy play events for a natural-language toy progress question', async () => {
+    const turns = new MemoryAlphaTurns();
+    const sourceContext = exactToyAssistantContext();
+    const toys = new MemoryAlphaToys(
+      Object.freeze({
+        ...sourceContext,
+        selector: 'recent' as const,
+        potentialAbilityLinks: Object.freeze([]),
+        challenges: Object.freeze([]),
+      }),
+    );
+    const books = new MemoryAlphaBooks();
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: new MemoryAlphaChildProfiles(confirmedChildProfile(2, '小蛮')),
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '小蛮最近玩具玩的怎样',
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(toys.calls).toEqual([{ principal: PRINCIPAL, selector: 'recent', terms: [] }]);
+    expect(books.calls).toEqual([]);
+    expect(provider.calls).toHaveLength(1);
+    expect(provider.calls[0]?.context['childResourceContext']).toEqual({
+      status: 'retrieved',
+      resources: [
+        {
+          kind: 'toy',
+          name: '彩虹积木',
+          toyType: '积木',
+          updatedAt: '2026-09-20T08:00:00.000Z',
+          events: [
+            {
+              occurredOn: '2026-09-19',
+              playMode: 'independent',
+              observationStage: 'completed_independently',
+              notes: '独立完成三层。',
+            },
+            {
+              occurredOn: '2026-08-15',
+              playMode: 'guided',
+              observationStage: 'exploring',
+            },
+          ],
+        },
+      ],
+    });
+    expect(stored.childResourceContext).toEqual({
+      intent: 'toy_progress',
+      status: 'retrieved',
+      usedForGeneration: true,
+      selectionOrigin: 'text_selection',
+      target: null,
+      sources: [
+        {
+          kind: 'toy',
+          resourceId: TOY_ID,
+          version: 4,
+          label: '彩虹积木',
+          events: [
+            { eventId: TOY_EVENT_ID, version: 2, occurredOn: '2026-09-19' },
+            { eventId: SECOND_TOY_EVENT_ID, version: 1, occurredOn: '2026-08-15' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('reauthorizes toy provenance across pure elaborations and stops on later drift', async () => {
+    const turns = new MemoryAlphaTurns();
+    const sourceContext = exactToyAssistantContext();
+    const toys = new MemoryAlphaToys(
+      Object.freeze({
+        ...sourceContext,
+        selector: 'recent' as const,
+        potentialAbilityLinks: Object.freeze([]),
+        challenges: Object.freeze([]),
+      }),
+    );
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: new MemoryAlphaChildProfiles(confirmedChildProfile(2, '小蛮')),
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books: new MemoryAlphaBooks(),
+      generationProvider: provider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+
+    const first = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '小蛮最近玩具玩的怎么样',
+      },
+      bound,
+    );
+    const firstElaboration = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '详细解释一下',
+      },
+      bound,
+    );
+    const secondElaboration = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: THIRD_REQUEST_ID,
+        request: '为什么呢？',
+      },
+      bound,
+    );
+
+    expect(toys.calls).toEqual([
+      { principal: PRINCIPAL, selector: 'recent', terms: [] },
+      { principal: PRINCIPAL, selector: 'recent', terms: [] },
+      { principal: PRINCIPAL, selector: 'recent', terms: [] },
+    ]);
+    expect(provider.calls).toHaveLength(3);
+    expect(provider.calls[2]?.userInput).toBe('为什么呢？');
+    expect(provider.calls[2]?.context['elaborationTopic']).toEqual({
+      request: '小蛮最近玩具玩的怎么样',
+    });
+    expect(provider.calls[2]?.context['recentMemberTurns']).toEqual([]);
+    expect(provider.calls[2]?.context['childResourceContext']).toEqual(
+      provider.calls[0]?.context['childResourceContext'],
+    );
+    expect(first.childResourceContext).toMatchObject({
+      status: 'retrieved',
+      selectionOrigin: 'text_selection',
+    });
+    expect(firstElaboration.childResourceContext).toEqual({
+      ...first.childResourceContext,
+      selectionOrigin: 'inherited_context',
+    });
+    expect(secondElaboration.childResourceContext).toEqual({
+      ...first.childResourceContext,
+      selectionOrigin: 'inherited_context',
+    });
+
+    toys.context = Object.freeze({
+      ...toys.context,
+      resources: Object.freeze([Object.freeze({ ...toys.context.resources[0]!, version: 5 })]),
+    });
+    const drifted = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: FOURTH_REQUEST_ID,
+        request: '再具体说说',
+      },
+      bound,
+    );
+
+    expect(toys.calls).toHaveLength(4);
+    expect(provider.calls).toHaveLength(3);
+    expect(drifted).toMatchObject({
+      replySource: 'local_policy',
+      childResourceContext: {
+        intent: 'toy_progress',
+        status: 'unavailable',
+        usedForGeneration: false,
+        target: null,
+        sources: [],
+      },
+    });
+  });
+
+  it('reauthorizes an exact book target without reusing its prior answer or snapshot', async () => {
+    const turns = new MemoryAlphaTurns();
+    const books = new MemoryAlphaBooks(exactBookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys: new MemoryAlphaToys(),
+      books,
+      generationProvider: provider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+
+    const first = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '分析它目前的理解进展',
+        childResourceTarget: { kind: 'book', resourceId: BOOK_ID, version: 2 },
+      },
+      bound,
+    );
+    const elaborated = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '请展开讲讲',
+      },
+      bound,
+    );
+
+    expect(books.calls).toHaveLength(2);
+    expect(books.calls[1]).toEqual({
+      principal: PRINCIPAL,
+      selector: 'comprehension',
+      terms: [],
+      target: { resourceId: BOOK_ID, version: 2 },
+    });
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls[1]?.context['recentMemberTurns']).toEqual([]);
+    expect(provider.calls[1]?.context['elaborationTopic']).toEqual({
+      request: '分析它目前的理解进展',
+    });
+    expect(first.childResourceContext?.selectionOrigin).toBe('explicit_target');
+    expect(elaborated.childResourceContext).toEqual({
+      ...first.childResourceContext,
+      selectionOrigin: 'inherited_context',
+    });
+  });
+
+  it('lets an exact target establish a new contextual topic and keeps replay coordinates strict', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys(exactToyAssistantContext());
+    const books = new MemoryAlphaBooks(exactBookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '分析它目前的理解进展',
+        childResourceTarget: { kind: 'book', resourceId: BOOK_ID, version: 2 },
+      },
+      bound,
+    );
+    const targetedFollowUpInput = {
+      principal: PRINCIPAL,
+      conversationId: REQUEST_ID,
+      requestId: SECOND_REQUEST_ID,
+      request: '请展开讲讲',
+      childResourceTarget: {
+        kind: 'toy' as const,
+        resourceId: TOY_ID,
+        version: 4,
+      },
+    };
+
+    const targeted = await conversation.storeContinuation(targetedFollowUpInput, bound);
+    const replay = await conversation.storeContinuation(targetedFollowUpInput, bound);
+
+    expect(replay).toEqual({ ...targeted, replayed: true });
+    expect(targeted.childResourceContext).toMatchObject({
+      intent: 'toy_progress',
+      selectionOrigin: 'explicit_target',
+      target: { kind: 'toy', resourceId: TOY_ID, version: 4 },
+      sources: [{ kind: 'toy', resourceId: TOY_ID, version: 4 }],
+    });
+    expect(books.calls).toHaveLength(1);
+    expect(toys.calls).toEqual([
+      {
+        principal: PRINCIPAL,
+        selector: 'specific',
+        terms: [],
+        target: { resourceId: TOY_ID, version: 4 },
+      },
+    ]);
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls[1]?.context).not.toHaveProperty('elaborationTopic');
+    expect(provider.calls[1]?.context['childResourceContext']).toMatchObject({
+      selection: 'explicit_target',
+      resources: [{ kind: 'toy', name: '彩虹积木' }],
+    });
+
+    await expect(
+      conversation.storeContinuation(
+        {
+          ...targetedFollowUpInput,
+          childResourceTarget: { ...targetedFollowUpInput.childResourceTarget, version: 5 },
+        },
+        bound,
+      ),
+    ).rejects.toBeInstanceOf(LocalPilotTurnReplayConflictError);
+    await expect(
+      conversation.storeContinuation(
+        {
+          principal: targetedFollowUpInput.principal,
+          conversationId: targetedFollowUpInput.conversationId,
+          requestId: targetedFollowUpInput.requestId,
+          request: targetedFollowUpInput.request,
+        },
+        bound,
+      ),
+    ).rejects.toBeInstanceOf(LocalPilotTurnReplayConflictError);
+
+    const why = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: THIRD_REQUEST_ID,
+        request: '那为什么呢？',
+      },
+      bound,
+    );
+    expect(why.childResourceContext).toEqual({
+      ...targeted.childResourceContext,
+      selectionOrigin: 'inherited_context',
+    });
+    expect(toys.calls).toHaveLength(2);
+    expect(provider.calls[2]?.context['elaborationTopic']).toEqual({ request: '请展开讲讲' });
+    expect(provider.calls[2]?.context['childResourceContext']).toMatchObject({
+      selection: 'inherited_target',
+      resources: [{ kind: 'toy', name: '彩虹积木' }],
+    });
+  });
+
+  it.each(['first_turn', 'after_local', 'after_fallback'] as const)(
+    'treats an explicit target on a contextual phrase as a root %s',
+    async (position) => {
+      const turns = new MemoryAlphaTurns();
+      const toys = new MemoryAlphaToys(exactToyAssistantContext());
+      const provider = new ApprovedWorkspaceProvider();
+      const conversation = new LocalRealTextAlphaConversation({
+        turns,
+        childProfiles: EMPTY_CHILD_PROFILES,
+        asq3Reports: EMPTY_ASQ3_REPORTS,
+        toys,
+        books: new MemoryAlphaBooks(),
+        generationProvider: provider,
+      });
+      const bound = boundWorkspaceProvider(provider);
+
+      if (position !== 'first_turn') {
+        await turns.storeResolved({
+          principal: PRINCIPAL,
+          requestId: REQUEST_ID,
+          request: '前一条不应成为资源追问根',
+          reply: '前一条回答',
+          replySource: position === 'after_local' ? 'local_policy' : 'provider_fallback',
+          newConversation: {
+            conversationId: REQUEST_ID,
+            providerId: 'minimax',
+            providerConfigurationId: CONFIGURATION_ID,
+            model: provider.descriptor.model,
+          },
+          ...(position === 'after_fallback'
+            ? { providerFailureCode: 'upstream_unavailable' as const }
+            : {}),
+        });
+      }
+
+      const explicitInput = {
+        principal: PRINCIPAL,
+        requestId: position === 'first_turn' ? REQUEST_ID : SECOND_REQUEST_ID,
+        request: '为什么呢？',
+        childResourceTarget: { kind: 'toy' as const, resourceId: TOY_ID, version: 4 },
+      };
+      const explicit =
+        position === 'first_turn'
+          ? await conversation.storeFirst(explicitInput, bound)
+          : await conversation.storeContinuation(
+              { ...explicitInput, conversationId: REQUEST_ID },
+              bound,
+            );
+      const followed = await conversation.storeContinuation(
+        {
+          principal: PRINCIPAL,
+          conversationId: REQUEST_ID,
+          requestId: position === 'first_turn' ? SECOND_REQUEST_ID : THIRD_REQUEST_ID,
+          request: '详细解释一下',
+        },
+        bound,
+      );
+
+      expect(explicit.childResourceContext).toMatchObject({
+        selectionOrigin: 'explicit_target',
+        target: { kind: 'toy', resourceId: TOY_ID, version: 4 },
+      });
+      expect(followed.childResourceContext).toMatchObject({
+        selectionOrigin: 'inherited_context',
+        target: { kind: 'toy', resourceId: TOY_ID, version: 4 },
+      });
+      expect(provider.calls).toHaveLength(2);
+      expect(provider.calls[0]?.context).not.toHaveProperty('elaborationTopic');
+      expect(provider.calls[1]?.context['elaborationTopic']).toEqual({ request: '为什么呢？' });
+      expect(provider.calls[1]?.context['childResourceContext']).toMatchObject({
+        selection: 'inherited_target',
+        resources: [{ kind: 'toy', name: '彩虹积木' }],
+      });
+      expect(toys.calls).toHaveLength(2);
+    },
+  );
+
+  it('replays a legacy contextual turn whose selection origin was not persisted', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys(exactToyAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books: new MemoryAlphaBooks(),
+      generationProvider: provider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '分析这个玩具最近的进展',
+        childResourceTarget: { kind: 'toy', resourceId: TOY_ID, version: 4 },
+      },
+      bound,
+    );
+    const followUpInput = {
+      principal: PRINCIPAL,
+      conversationId: REQUEST_ID,
+      requestId: SECOND_REQUEST_ID,
+      request: '详细解释一下',
+    } as const;
+    const stored = await conversation.storeContinuation(followUpInput, bound);
+    const context = stored.childResourceContext;
+    if (context === null || context === undefined) throw new Error('missing resource context');
+    const storedIndex = turns.turns.findIndex(({ requestId }) => requestId === SECOND_REQUEST_ID);
+    if (storedIndex < 0) throw new Error('missing stored follow-up');
+    turns.turns[storedIndex] = Object.freeze({
+      ...turns.turns[storedIndex]!,
+      childResourceContext: Object.freeze({
+        intent: context.intent,
+        status: context.status,
+        usedForGeneration: context.usedForGeneration,
+        target: context.target,
+        sources: context.sources,
+      }),
+    });
+
+    const replay = await conversation.storeContinuation(followUpInput, bound);
+
+    expect(replay).toMatchObject({ requestId: SECOND_REQUEST_ID, replayed: true });
+    expect(replay.childResourceContext).not.toHaveProperty('selectionOrigin');
+    expect(provider.calls).toHaveLength(2);
+    expect(toys.calls).toHaveLength(2);
+  });
+
+  it.each(['deleted', 'archived', 'version_changed'] as const)(
+    'refuses stale child-resource provenance when the exact target is %s',
+    async (change) => {
+      const turns = new MemoryAlphaTurns();
+      const toys = new MemoryAlphaToys(exactToyAssistantContext());
+      const provider = new ApprovedWorkspaceProvider();
+      const conversation = new LocalRealTextAlphaConversation({
+        turns,
+        childProfiles: EMPTY_CHILD_PROFILES,
+        asq3Reports: EMPTY_ASQ3_REPORTS,
+        toys,
+        books: new MemoryAlphaBooks(),
+        generationProvider: provider,
+      });
+      const bound = boundWorkspaceProvider(provider);
+      await conversation.storeFirst(
+        {
+          principal: PRINCIPAL,
+          requestId: REQUEST_ID,
+          request: '分析它最近的进展',
+          childResourceTarget: { kind: 'toy', resourceId: TOY_ID, version: 4 },
+        },
+        bound,
+      );
+      const changedContext = exactToyAssistantContext();
+      toys.context =
+        change === 'deleted' || change === 'archived'
+          ? Object.freeze({
+              selector: 'specific' as const,
+              resources: Object.freeze([]),
+              events: Object.freeze([]),
+              potentialAbilityLinks: Object.freeze([]),
+              challenges: Object.freeze([]),
+            })
+          : Object.freeze({
+              ...changedContext,
+              resources: Object.freeze([
+                Object.freeze({ ...changedContext.resources[0]!, version: 5 }),
+              ]),
+            });
+
+      const elaborated = await conversation.storeContinuation(
+        {
+          principal: PRINCIPAL,
+          conversationId: REQUEST_ID,
+          requestId: SECOND_REQUEST_ID,
+          request: '详细解释一下',
+        },
+        bound,
+      );
+
+      expect(provider.calls).toHaveLength(1);
+      expect(elaborated).toMatchObject({
+        replySource: 'local_policy',
+        childResourceContext: {
+          intent: 'toy_progress',
+          status: 'unavailable',
+          usedForGeneration: false,
+          target: null,
+          sources: [],
+        },
+      });
+    },
+  );
+
+  it('answers mixed saved inventory from active identities without events or provider work', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys(
+      Object.freeze({
+        selector: 'inventory' as const,
+        resources: Object.freeze([
+          Object.freeze({
+            toyId: TOY_ID,
+            version: 4,
+            name: '彩虹积木',
+            toyType: '积木',
+            updatedAt: '2026-09-20T08:00:00.000Z',
+          }),
+        ]),
+        events: Object.freeze([]),
+        potentialAbilityLinks: Object.freeze([]),
+        challenges: Object.freeze([]),
+      }),
+    );
+    const books = new MemoryAlphaBooks(
+      Object.freeze({
+        selector: 'inventory' as const,
+        resources: Object.freeze([
+          Object.freeze({
+            bookId: BOOK_ID,
+            version: 2,
+            title: '猜猜我有多爱你',
+            authors: Object.freeze(['山姆·麦克布雷尼']),
+            updatedAt: '2026-09-19T08:00:00.000Z',
+          }),
+        ]),
+        events: Object.freeze([]),
+        goals: Object.freeze([]),
+      }),
+    );
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '小蛮有哪些书和玩具？',
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(toys.calls).toEqual([{ principal: PRINCIPAL, selector: 'inventory', terms: [] }]);
+    expect(books.calls).toEqual([{ principal: PRINCIPAL, selector: 'inventory', terms: [] }]);
+    expect(provider.calls).toEqual([]);
+    expect(stored.replySource).toBe('local_policy');
+    expect(stored.reply).toContain('已保存玩具：彩虹积木');
+    expect(stored.reply).toContain('已保存图书：猜猜我有多爱你');
+    expect(stored.reply).toContain('“已保存”不代表');
+    expect(stored.childResourceContext).toEqual({
+      intent: 'mixed_inventory',
+      status: 'retrieved',
+      usedForGeneration: false,
+      selectionOrigin: 'text_selection',
+      target: null,
+      sources: [
+        {
+          kind: 'toy',
+          resourceId: TOY_ID,
+          version: 4,
+          label: '彩虹积木',
+          events: [],
+        },
+        {
+          kind: 'book',
+          resourceId: BOOK_ID,
+          version: 2,
+          label: '猜猜我有多爱你',
+          events: [],
+        },
+      ],
+    });
+  });
+
+  it('answers an explicit no-match locally and exact replay does not re-read resources', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys();
+    const books = new MemoryAlphaBooks();
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+    const input = {
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '最近读过哪些绘本？',
+    } as const;
+
+    const first = await conversation.storeFirst(input, boundWorkspaceProvider(provider));
+    const replay = await conversation.storeFirst(input, boundWorkspaceProvider(provider));
+
+    expect(first.replySource).toBe('local_policy');
+    expect(first.reply).toContain('没有找到');
+    expect(first.childResourceContext).toEqual({
+      intent: 'book_reading',
+      status: 'no_match',
+      usedForGeneration: false,
+      selectionOrigin: 'text_selection',
+      target: null,
+      sources: [],
+    });
+    expect(replay).toEqual({ ...first, replayed: true });
+    expect(books.calls).toHaveLength(1);
+    expect(toys.calls).toEqual([]);
+    expect(provider.calls).toEqual([]);
+  });
+
+  it('records that retrieved family resources entered an attempted provider generation on fallback', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys();
+    const books = new MemoryAlphaBooks(bookAssistantContext());
+    const provider = new UpstreamUnavailableWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '《猜猜我有多爱你》这本绘本她现在理解到什么程度？',
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(stored.replySource).toBe('provider_fallback');
+    expect(stored.providerFallbackFailureCode).toBe('upstream_unavailable');
+    expect(stored.reply).toContain('2026-09-18');
+    expect(stored.reply).toContain('图书《猜猜我有多爱你》');
+    expect(stored.reply).toContain('协助下完成');
+    expect(stored.reply).toContain('不能据此判断已经理解或掌握');
+    expect(stored.reply).not.toContain('能复述小兔子张开手臂的情节');
+    expect(stored.reply).not.toContain('当前智能回答暂时不可用');
+    expect(stored.childResourceContext).toMatchObject({
+      status: 'retrieved',
+      usedForGeneration: true,
+    });
+    expect(provider.calls).toHaveLength(1);
+  });
+
+  it('restores grounded and generic provider fallbacks unchanged after rebuilding the conversation instance', async () => {
+    const turns = new MemoryAlphaTurns();
+    const books = new MemoryAlphaBooks(bookAssistantContext());
+    const failingProvider = new UpstreamUnavailableWorkspaceProvider();
+    const input = {
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '《猜猜我有多爱你》这本绘本她现在理解到什么程度？',
+    } as const;
+    const initial = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys: new MemoryAlphaToys(),
+      books,
+      generationProvider: failingProvider,
+    });
+
+    const stored = await initial.storeFirst(input, boundWorkspaceProvider(failingProvider));
+    const genericReply = '当前智能回答暂时不可用，已停止本次生成；请稍后重试。';
+    await turns.storeResolved({
+      principal: PRINCIPAL,
+      requestId: SECOND_REQUEST_ID,
+      request: '这是一条变更前保存的通用回退。',
+      reply: genericReply,
+      replySource: 'provider_fallback',
+      providerFailureCode: 'invalid_output',
+      newConversation: {
+        conversationId: SECOND_REQUEST_ID,
+        providerId: 'minimax',
+        providerConfigurationId: CONFIGURATION_ID,
+        model: failingProvider.descriptor.model,
+      },
+    });
+
+    const restartedBooks = new MemoryAlphaBooks(bookAssistantContext());
+    const restartedProvider = new ApprovedWorkspaceProvider();
+    const restarted = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys: new MemoryAlphaToys(),
+      books: restartedBooks,
+      generationProvider: restartedProvider,
+    });
+
+    const refreshed = await restarted.getConversationDetail({
+      principal: PRINCIPAL,
+      conversationId: REQUEST_ID,
+      limit: 50,
+    });
+    expect(refreshed?.turns).toEqual([
+      expect.objectContaining({
+        requestId: REQUEST_ID,
+        reply: stored.reply,
+        replySource: 'provider_fallback',
+        providerFailureCode: 'upstream_unavailable',
+        childResourceContext: stored.childResourceContext,
+      }),
+    ]);
+
+    const replayed = await restarted.storeFirst(input, boundWorkspaceProvider(restartedProvider));
+    expect(replayed).toEqual({ ...stored, replayed: true });
+    expect(restartedBooks.calls).toEqual([]);
+    expect(restartedProvider.calls).toEqual([]);
+
+    const legacyGeneric = await restarted.getConversationDetail({
+      principal: PRINCIPAL,
+      conversationId: SECOND_REQUEST_ID,
+      limit: 50,
+    });
+    expect(legacyGeneric?.turns).toEqual([
+      expect.objectContaining({
+        requestId: SECOND_REQUEST_ID,
+        reply: genericReply,
+        replySource: 'provider_fallback',
+        providerFailureCode: 'invalid_output',
+        childResourceContext: null,
+      }),
+    ]);
+    expect(books.calls).toHaveLength(1);
+    expect(failingProvider.calls).toHaveLength(1);
+  });
+
+  it('binds a pronoun question to one exact book version and projects deterministic progress', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys();
+    const books = new MemoryAlphaBooks(exactBookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+    const target = { kind: 'book' as const, resourceId: BOOK_ID, version: 2 };
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '分析它目前的理解进展',
+        childResourceTarget: target,
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(toys.calls).toEqual([]);
+    expect(books.calls).toEqual([
+      {
+        principal: PRINCIPAL,
+        selector: 'comprehension',
+        terms: [],
+        target: { resourceId: BOOK_ID, version: 2 },
+      },
+    ]);
+    expect(provider.calls).toHaveLength(1);
+    expect(provider.calls[0]?.promptTemplateVersion).toBe('28');
+    expect(provider.calls[0]?.context['childResourceContext']).toEqual({
+      status: 'retrieved',
+      selection: 'explicit_target',
+      resources: [
+        {
+          kind: 'book',
+          title: '猜猜我有多爱你',
+          authors: ['山姆·麦克布雷尼'],
+          updatedAt: '2026-09-19T08:00:00.000Z',
+          goals: [
+            {
+              type: 'comprehension',
+              title: '复述关键情节',
+              successCriteria: '能按顺序说出两个主要情节',
+            },
+            { type: 'reading', title: '独立翻阅' },
+          ],
+          events: [
+            {
+              occurredOn: '2026-09-18',
+              readingMode: 'co_reading',
+              observationStage: 'completed_with_support',
+              comprehensionSignals: ['recall', 'retell'],
+              goalTitle: '复述关键情节',
+              notes: '能复述小兔子张开手臂的情节。',
+            },
+            {
+              occurredOn: '2026-08-10',
+              readingMode: 'co_reading',
+              observationStage: 'exploring',
+              comprehensionSignals: ['recognition'],
+              goalTitle: '复述关键情节',
+            },
+          ],
+          progressSummary: {
+            includedEventWindow: {
+              eventLimit: 5,
+              eventCount: 2,
+              earliestObservedOn: '2026-08-10',
+              latestObservedOn: '2026-09-18',
+              earliestObservationStage: 'exploring',
+              latestObservationStage: 'completed_with_support',
+              stageChanged: true,
+              stageObservations: [
+                { occurredOn: '2026-08-10', observationStage: 'exploring' },
+                { occurredOn: '2026-09-18', observationStage: 'completed_with_support' },
+              ],
+            },
+            goalEvidence: [
+              {
+                title: '复述关键情节',
+                eventCount: 2,
+                earliestObservedOn: '2026-08-10',
+                latestObservedOn: '2026-09-18',
+                latestObservationStage: 'completed_with_support',
+              },
+            ],
+            goalsWithoutObservation: ['独立翻阅'],
+            comprehensionEvidence: [
+              {
+                signal: 'recognition',
+                eventCount: 1,
+                earliestObservedOn: '2026-08-10',
+                latestObservedOn: '2026-08-10',
+              },
+              {
+                signal: 'recall',
+                eventCount: 1,
+                earliestObservedOn: '2026-09-18',
+                latestObservedOn: '2026-09-18',
+              },
+              {
+                signal: 'retell',
+                eventCount: 1,
+                earliestObservedOn: '2026-09-18',
+                latestObservedOn: '2026-09-18',
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain(BOOK_ID);
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain(BOOK_GOAL_ID);
+    expect(stored.childResourceContext).toMatchObject({
+      intent: 'book_comprehension',
+      status: 'retrieved',
+      usedForGeneration: true,
+      target,
+    });
+  });
+
+  it('uses a selected toy for a reference-free progress follow-up without treating abilities as observations', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys(exactToyAssistantContext());
+    const books = new MemoryAlphaBooks();
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+
+    const stored = await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '最近有什么变化？',
+        childResourceTarget: { kind: 'toy', resourceId: TOY_ID, version: 4 },
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(toys.calls).toEqual([
+      {
+        principal: PRINCIPAL,
+        selector: 'specific',
+        terms: [],
+        target: { resourceId: TOY_ID, version: 4 },
+      },
+    ]);
+    expect(books.calls).toEqual([]);
+    expect(provider.calls[0]?.context['childResourceContext']).toMatchObject({
+      status: 'retrieved',
+      selection: 'explicit_target',
+      resources: [
+        {
+          kind: 'toy',
+          name: '彩虹积木',
+          potentialAbilities: [
+            {
+              dimension: 'visual_spatial',
+              summary: '可能支持空间关系探索',
+              evidenceLevel: 'general_web',
+            },
+          ],
+          challenges: [
+            { title: '独立搭三层', successCriteria: '不经成人扶正' },
+            { title: '按颜色分类' },
+          ],
+          progressSummary: {
+            includedEventWindow: {
+              eventLimit: 5,
+              eventCount: 2,
+              earliestObservedOn: '2026-08-15',
+              latestObservedOn: '2026-09-19',
+              earliestObservationStage: 'exploring',
+              latestObservationStage: 'completed_independently',
+              stageChanged: true,
+            },
+            challengeEvidence: [
+              {
+                title: '独立搭三层',
+                eventCount: 2,
+                earliestObservedOn: '2026-08-15',
+                latestObservedOn: '2026-09-19',
+                latestObservationStage: 'completed_independently',
+              },
+            ],
+            challengesWithoutObservation: ['按颜色分类'],
+          },
+        },
+      ],
+    });
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain(TOY_ID);
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain(TOY_CHALLENGE_ID);
+    expect(provider.calls[0]?.systemInstructions).toContain(
+      '它们都不是孩子已经具备能力、完成挑战或理解图书的证据',
+    );
+    expect(stored.childResourceContext?.target).toEqual({
+      kind: 'toy',
+      resourceId: TOY_ID,
+      version: 4,
+    });
+  });
+
+  it('rejects an unavailable exact resource target without generation or persistence', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys();
+    const books = new MemoryAlphaBooks();
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+
+    await expect(
+      conversation.storeFirst(
+        {
+          principal: PRINCIPAL,
+          requestId: REQUEST_ID,
+          request: '这本书最近怎么样？',
+          childResourceTarget: { kind: 'book', resourceId: BOOK_ID, version: 2 },
+        },
+        boundWorkspaceProvider(provider),
+      ),
+    ).rejects.toBeInstanceOf(LocalRealTextAlphaChildResourceTargetBindingError);
+    expect(provider.calls).toEqual([]);
+    expect(turns.turns).toEqual([]);
+  });
+
+  it('fails closed when an exact resource target is requested without resource read ports', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+    });
+
+    await expect(
+      conversation.storeFirst(
+        {
+          principal: PRINCIPAL,
+          requestId: REQUEST_ID,
+          request: '分析它目前的理解进展',
+          childResourceTarget: { kind: 'book', resourceId: BOOK_ID, version: 2 },
+        },
+        boundWorkspaceProvider(provider),
+      ),
+    ).rejects.toBeInstanceOf(LocalPilotTurnPersistenceError);
+    expect(provider.calls).toEqual([]);
+    expect(turns.turns).toEqual([]);
+  });
+
+  it('includes an exact resource target in replay identity', async () => {
+    const turns = new MemoryAlphaTurns();
+    const books = new MemoryAlphaBooks(exactBookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys: new MemoryAlphaToys(),
+      books,
+      generationProvider: provider,
+    });
+    const firstInput = {
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '分析它目前的理解进展',
+      childResourceTarget: { kind: 'book' as const, resourceId: BOOK_ID, version: 2 },
+    };
+
+    const first = await conversation.storeFirst(firstInput, boundWorkspaceProvider(provider));
+    const replay = await conversation.storeFirst(firstInput, boundWorkspaceProvider(provider));
+    expect(replay).toEqual({ ...first, replayed: true });
+    expect(books.calls).toHaveLength(1);
+    expect(provider.calls).toHaveLength(1);
+    await expect(
+      conversation.storeFirst(
+        {
+          ...firstInput,
+          childResourceTarget: {
+            kind: 'book',
+            resourceId: '018f2b6c-7a04-7000-8000-999999999996',
+            version: 1,
+          },
+        },
+        boundWorkspaceProvider(provider),
+      ),
+    ).rejects.toBeInstanceOf(LocalPilotTurnReplayConflictError);
+    expect(books.calls).toHaveLength(1);
+    expect(provider.calls).toHaveLength(1);
+  });
+
+  it('accepts a new exact resource target on a provider-bound continuation', async () => {
+    const turns = new MemoryAlphaTurns();
+    const books = new MemoryAlphaBooks(exactBookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const bound = boundWorkspaceProvider(provider);
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys: new MemoryAlphaToys(),
+      books,
+      generationProvider: provider,
+    });
+
+    await conversation.storeFirst(
+      { principal: PRINCIPAL, requestId: REQUEST_ID, request: '今天安排什么亲子活动？' },
+      bound,
+    );
+    const continuation = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '分析它目前的理解进展',
+        childResourceTarget: { kind: 'book', resourceId: BOOK_ID, version: 2 },
+      },
+      bound,
+    );
+
+    expect(books.calls).toHaveLength(1);
+    expect(provider.calls).toHaveLength(2);
+    expect(continuation.childResourceContext?.target).toEqual({
+      kind: 'book',
+      resourceId: BOOK_ID,
+      version: 2,
+    });
+  });
+
+  it('does not resolve a resource pronoun when no exact target is supplied', async () => {
+    const books = new MemoryAlphaBooks(exactBookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns: new MemoryAlphaTurns(),
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys: new MemoryAlphaToys(),
+      books,
+      generationProvider: provider,
+    });
+
+    await conversation.storeFirst(
+      { principal: PRINCIPAL, requestId: REQUEST_ID, request: '分析它目前的理解进展' },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(books.calls).toEqual([]);
+    expect(provider.calls).toHaveLength(1);
+    expect(provider.calls[0]?.context).not.toHaveProperty('childResourceContext');
+  });
+
+  it('does not fall back to fuzzy retrieval when selected target kind conflicts with the text', async () => {
+    const toys = new MemoryAlphaToys(exactToyAssistantContext());
+    const books = new MemoryAlphaBooks(exactBookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns: new MemoryAlphaTurns(),
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '这本书理解得怎么样？',
+        childResourceTarget: { kind: 'toy', resourceId: TOY_ID, version: 4 },
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(toys.calls).toEqual([]);
+    expect(books.calls).toEqual([]);
+    expect(provider.calls).toHaveLength(1);
+    expect(provider.calls[0]?.context).not.toHaveProperty('childResourceContext');
+  });
+
+  it.each([
+    '最近睡眠情况如何？',
+    '疫苗记录',
+    '家庭历史',
+    '作业完成了吗？',
+    '今天情况如何？',
+    '分析一下它的作息变化',
+    '回顾它的疫苗记录',
+    '它的家庭历史有什么变化',
+  ])('does not read a selected toy for unrelated text: %s', async (request) => {
+    const toys = new MemoryAlphaToys(exactToyAssistantContext());
+    const books = new MemoryAlphaBooks(exactBookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns: new MemoryAlphaTurns(),
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request,
+        childResourceTarget: { kind: 'toy', resourceId: TOY_ID, version: 4 },
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(toys.calls).toEqual([]);
+    expect(books.calls).toEqual([]);
+    expect(provider.calls[0]?.context).not.toHaveProperty('childResourceContext');
+  });
+
+  it('does not replay an untargeted resource answer for the same text with an ignored target', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys();
+    const books = new MemoryAlphaBooks(exactBookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+    const base = {
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '这本书理解得怎么样？',
+    } as const;
+
+    await conversation.storeFirst(base, boundWorkspaceProvider(provider));
+    await expect(
+      conversation.storeFirst(
+        {
+          ...base,
+          childResourceTarget: { kind: 'toy', resourceId: TOY_ID, version: 4 },
+        },
+        boundWorkspaceProvider(provider),
+      ),
+    ).rejects.toBeInstanceOf(LocalPilotTurnReplayConflictError);
+    expect(books.calls).toHaveLength(1);
+    expect(toys.calls).toEqual([]);
+  });
+
+  it('does not replay an ignored-target answer as an untargeted resource read', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys();
+    const books = new MemoryAlphaBooks(exactBookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+    const base = {
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '这本书理解得怎么样？',
+    } as const;
+
+    await conversation.storeFirst(
+      {
+        ...base,
+        childResourceTarget: { kind: 'toy', resourceId: TOY_ID, version: 4 },
+      },
+      boundWorkspaceProvider(provider),
+    );
+    await expect(
+      conversation.storeFirst(base, boundWorkspaceProvider(provider)),
+    ).rejects.toBeInstanceOf(LocalPilotTurnReplayConflictError);
+    expect(books.calls).toEqual([]);
+    expect(toys.calls).toEqual([]);
+  });
+
+  it('does not read family resources for catalog advice and never carries a resource reply forward', async () => {
+    const turns = new MemoryAlphaTurns();
+    const toys = new MemoryAlphaToys();
+    const books = new MemoryAlphaBooks(bookAssistantContext());
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      toys,
+      books,
+      generationProvider: provider,
+    });
+
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '《猜猜我有多爱你》这本绘本她现在理解到什么程度？',
+      },
+      boundWorkspaceProvider(provider),
+    );
+    await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '推荐几本适合20个月宝宝的绘本',
+      },
+      boundWorkspaceProvider(provider),
+    );
+
+    expect(books.calls).toHaveLength(1);
+    expect(toys.calls).toEqual([]);
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls[1]?.context).not.toHaveProperty('childResourceContext');
+    expect(provider.calls[1]?.context['recentMemberTurns']).toEqual([]);
   });
 
   it('projects only confirmed child facts and derives age in UTC calendar months', async () => {
@@ -683,13 +3007,44 @@ describe('product-first local real-text alpha core conversation', () => {
       interests: '积木、绘本',
       routineNotes: '通常在午饭后午睡。',
     });
-    expect(provider.calls[0]?.promptTemplateVersion).toBe('6');
+    expect(provider.calls[0]?.promptTemplateVersion).toBe('24');
     expect(provider.calls[0]?.systemInstructions).toContain('observationAgeMonths');
     expect(JSON.stringify(provider.calls[0]?.context)).not.toContain('2024-03-15');
     expect(childProfiles.calls).toEqual([PRINCIPAL]);
     expect(LocalRealTextAlphaConversation.isBoundToChildProfiles(conversation, childProfiles)).toBe(
       true,
     );
+  });
+
+  it('projects identity-only confirmed profiles without inventing a legacy observation', async () => {
+    const turns = new MemoryAlphaTurns();
+    const childProfiles = new MemoryAlphaChildProfiles({
+      version: 1,
+      status: 'confirmed',
+      profile: { nickname: '豆豆', birthDate: '2024-03-15' },
+      updatedAt: '2026-09-01T01:00:00.000Z',
+      confirmedAt: '2026-09-01T02:00:00.000Z',
+    });
+    const provider = new ApprovedTestProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+      now: () => new Date('2026-09-14T23:59:59.000Z'),
+    });
+
+    await conversation.store({
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '今天怎么安排亲子阅读？',
+    });
+
+    expect(provider.calls[0]?.context['confirmedChildFacts']).toEqual({
+      nickname: '豆豆',
+      ageMonths: 29,
+    });
+    expect(JSON.stringify(provider.calls[0]?.context)).not.toContain('observationDate');
   });
 
   it('keeps draft-only child data out of provider context', async () => {
@@ -808,6 +3163,165 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(LocalRealTextAlphaConversation.isBoundToHealthExams(conversation, healthExams)).toBe(
       true,
     );
+  });
+
+  it('reprojects an unchanged health exam and keeps safety across pure elaborations', async () => {
+    const turns = new MemoryAlphaTurns();
+    const healthExams = new MemoryAlphaHealthExams(confirmedHealthExam());
+    const provider = new ApprovedWorkspaceProvider(false, {
+      ...safeDecision(),
+      intent: 'query_memory' as const,
+      riskLevel: 'routine' as const,
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      healthExams,
+      generationProvider: provider,
+      healthAnswersEnabled: true,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    const topic = '小蛮上次体检情况是什么？';
+    await conversation.storeFirst(
+      { principal: PRINCIPAL, requestId: REQUEST_ID, request: topic },
+      bound,
+    );
+
+    const firstElaboration = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '详细解释一下',
+      },
+      bound,
+    );
+    const secondElaboration = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: THIRD_REQUEST_ID,
+        request: '为什么呢？',
+      },
+      bound,
+    );
+
+    expect(healthExams.calls).toEqual([PRINCIPAL, PRINCIPAL, PRINCIPAL]);
+    expect(provider.calls).toHaveLength(3);
+    expect(provider.calls[2]?.context['elaborationTopic']).toEqual({ request: topic });
+    expect(provider.calls[2]?.context['latestConfirmedHealthExam']).toEqual(
+      provider.calls[0]?.context['latestConfirmedHealthExam'],
+    );
+    expect(provider.calls[2]?.context['recentMemberTurns']).toEqual([]);
+    expect(provider.calls[2]?.maxOutputTokens).toBe(1_024);
+    expect(firstElaboration.healthExamContext).toEqual({
+      examId: confirmedHealthExam().examId,
+      version: 3,
+      usedForGeneration: true,
+    });
+    expect(secondElaboration.healthExamContext).toEqual({
+      examId: confirmedHealthExam().examId,
+      version: 3,
+      usedForGeneration: true,
+    });
+  });
+
+  it('loads a newly confirmed exam when a contextual follow-up inherits a health topic', async () => {
+    const turns = new MemoryAlphaTurns();
+    const healthExams = new MemoryAlphaHealthExams();
+    const provider = new ApprovedWorkspaceProvider(false, {
+      ...safeDecision(),
+      intent: 'query_memory' as const,
+      riskLevel: 'routine' as const,
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      healthExams,
+      generationProvider: provider,
+      healthAnswersEnabled: true,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    const topic = '小蛮上次体检情况是什么？';
+    const first = await conversation.storeFirst(
+      { principal: PRINCIPAL, requestId: REQUEST_ID, request: topic },
+      bound,
+    );
+    expect(first.healthExamContext).toBeNull();
+    expect(provider.calls[0]?.context).not.toHaveProperty('latestConfirmedHealthExam');
+
+    healthExams.snapshot = confirmedHealthExam();
+    const elaborated = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '为什么呢？',
+      },
+      bound,
+    );
+
+    expect(healthExams.calls).toEqual([PRINCIPAL, PRINCIPAL]);
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls[1]?.context['elaborationTopic']).toEqual({ request: topic });
+    expect(provider.calls[1]?.context['latestConfirmedHealthExam']).toMatchObject({
+      examDate: '2026-09-10',
+      ageMonths: 18,
+    });
+    expect(provider.calls[1]?.maxOutputTokens).toBe(1_024);
+    expect(elaborated.healthExamContext).toEqual({
+      examId: confirmedHealthExam().examId,
+      version: 3,
+      usedForGeneration: true,
+    });
+  });
+
+  it('stops a pure health elaboration when the confirmed exam version changed', async () => {
+    const turns = new MemoryAlphaTurns();
+    const healthExams = new MemoryAlphaHealthExams(confirmedHealthExam());
+    const provider = new ApprovedWorkspaceProvider(false, {
+      ...safeDecision(),
+      intent: 'query_memory' as const,
+      riskLevel: 'routine' as const,
+    });
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      healthExams,
+      generationProvider: provider,
+      healthAnswersEnabled: true,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    const topic = '小蛮上次体检情况是什么？';
+    await conversation.storeFirst(
+      { principal: PRINCIPAL, requestId: REQUEST_ID, request: topic },
+      bound,
+    );
+    healthExams.snapshot = Object.freeze({
+      ...confirmedHealthExam(),
+      version: 4,
+      updatedAt: '2026-09-11T02:00:00.000Z',
+    });
+
+    const elaborated = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '详细解释一下',
+      },
+      bound,
+    );
+
+    expect(healthExams.calls).toEqual([PRINCIPAL, PRINCIPAL]);
+    expect(provider.calls).toHaveLength(1);
+    expect(elaborated.replySource).toBe('local_policy');
+    expect(elaborated.reply).toContain('资料已经变化');
+    expect(elaborated.healthExamContext).toBeNull();
+    expect(elaborated).not.toHaveProperty('providerMetadata');
   });
 
   it('treats a previous-exam memory question as health and projects the latest confirmed exam', async () => {
@@ -1110,6 +3624,113 @@ describe('product-first local real-text alpha core conversation', () => {
     );
   });
 
+  it('re-reads the bound exact ASQ-3 report for a topic-free elaboration', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const asq3Reports = new MemoryAlphaAsq3Reports(confirmedAsq3Report());
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports,
+      generationProvider: provider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    const topic = '请帮我理解这份 ASQ-3 评测。';
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: topic,
+        asq3Report: { reportId: ASQ3_REPORT_ID, version: 2 },
+      },
+      bound,
+    );
+
+    const elaborated = await conversation.storeContinuation(
+      {
+        principal: PRINCIPAL,
+        conversationId: REQUEST_ID,
+        requestId: SECOND_REQUEST_ID,
+        request: '请展开讲讲',
+      },
+      bound,
+    );
+
+    expect(asq3Reports.calls).toEqual([
+      { principal: PRINCIPAL, reportId: ASQ3_REPORT_ID, version: 2 },
+      { principal: PRINCIPAL, reportId: ASQ3_REPORT_ID, version: 2 },
+    ]);
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls[1]?.context['elaborationTopic']).toEqual({ request: topic });
+    expect(provider.calls[1]?.context['recentMemberTurns']).toEqual([]);
+    expect(provider.calls[1]?.context['selectedAsq3Report']).toEqual(
+      provider.calls[0]?.context['selectedAsq3Report'],
+    );
+    expect(elaborated.asq3ReportContext).toEqual({
+      reportId: ASQ3_REPORT_ID,
+      version: 2,
+      usedForGeneration: true,
+    });
+  });
+
+  it('keeps an exact historical ASQ-3 binding readable but rejects every new generation', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const asq3Reports = new MemoryAlphaAsq3Reports(confirmedAsq3Report());
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports,
+      generationProvider: provider,
+    });
+    const bound = boundWorkspaceProvider(provider);
+    await conversation.storeFirst(
+      {
+        principal: PRINCIPAL,
+        requestId: REQUEST_ID,
+        request: '请帮我理解这份评测。',
+        asq3Report: { reportId: ASQ3_REPORT_ID, version: 2 },
+      },
+      bound,
+    );
+    asq3Reports.report = Object.freeze({ ...confirmedAsq3Report(), isCurrent: false });
+
+    const history = await conversation.getConversationDetail({
+      principal: PRINCIPAL,
+      conversationId: REQUEST_ID,
+      limit: 20,
+    });
+    expect(history?.turns[0]?.asq3ReportContext).toMatchObject({
+      reportId: ASQ3_REPORT_ID,
+      version: 2,
+    });
+
+    await expect(
+      conversation.storeContinuation(
+        {
+          principal: PRINCIPAL,
+          conversationId: REQUEST_ID,
+          requestId: SECOND_REQUEST_ID,
+          request: '请继续解释。',
+        },
+        bound,
+      ),
+    ).rejects.toBeInstanceOf(LocalRealTextAlphaAsq3ReportBindingError);
+
+    await expect(
+      conversation.storeFirst(
+        {
+          principal: PRINCIPAL,
+          requestId: THIRD_REQUEST_ID,
+          request: '新对话里再解读这份旧报告。',
+          asq3Report: { reportId: ASQ3_REPORT_ID, version: 2 },
+        },
+        bound,
+      ),
+    ).rejects.toBeInstanceOf(LocalRealTextAlphaAsq3ReportBindingError);
+    expect(provider.calls).toHaveLength(1);
+  });
+
   it('restores the ASQ-3 binding from the first turn and fails closed if it is deactivated', async () => {
     const turns = new MemoryAlphaTurns();
     const provider = new ApprovedWorkspaceProvider();
@@ -1133,6 +3754,7 @@ describe('product-first local real-text alpha core conversation', () => {
     asq3Reports.report = Object.freeze({
       ...confirmedAsq3Report(3),
       status: 'superseded' as const,
+      isCurrent: false,
       retirementReason: 'deactivated_confirmed' as const,
       retiredAt: '2026-09-03T00:00:00.000Z',
     });
@@ -1533,7 +4155,7 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(result.reply).not.toContain('private upstream detail');
   });
 
-  it('replaces an oversized generated reply with a bounded local reply', async () => {
+  it('replaces an oversized generated answer with the provider fallback', async () => {
     const turns = new MemoryAlphaTurns();
     const provider = new ApprovedTestProvider(false, {
       ...safeDecision(),
@@ -1559,7 +4181,11 @@ describe('product-first local real-text alpha core conversation', () => {
     });
 
     expect(provider.calls).toHaveLength(1);
-    expect(result.reply).toBe(LOCAL_REAL_TEXT_ALPHA_OVERSIZED_REPLY);
+    expect(result).toMatchObject({
+      reply: '当前智能回答暂时不可用，已停止本次生成；请稍后重试。',
+      replySource: 'legacy',
+    });
+    expect(result).not.toHaveProperty('providerFallbackFailureCode');
   });
 
   it('replays an existing encrypted turn without calling the provider again', async () => {

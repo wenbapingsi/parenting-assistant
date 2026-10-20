@@ -173,6 +173,14 @@ export async function prepareLocalRealTextAlphaRuntime(
         '私有 runtime bundle 不存在、内容无效或权限不符合要求；请核对 bootstrap 输出路径。',
       );
     }
+    try {
+      await dependencies.checkTls(secrets);
+    } catch {
+      fail(
+        'ALPHA_TLS_CERTIFICATE_INVALID',
+        '本地 HTTPS 证书已过期、即将过期或不符合固定 127.0.0.1 合同；请运行 npm run alpha:tls:renew。',
+      );
+    }
     databaseUrl = secrets.databaseUrl;
     const runtimeEnvironment = buildLocalRealTextAlphaRuntimeEnvironment(
       sourceEnvironment,
@@ -447,6 +455,7 @@ function defaultDependencies() {
     versions: detectVersions,
     loadSecrets: loadSecrets,
     assertConfiguration: assertConfiguration,
+    checkTls: checkTls,
     checkDatabase: checkDatabase,
     checkPort: checkPort,
     start: startService,
@@ -456,6 +465,14 @@ function defaultDependencies() {
     stopManaged: stopManagedService,
     clearManagedState: clearManagedState,
   });
+}
+
+async function checkTls(secrets) {
+  const { createExactLocalPilotHttpsHost } = await import(
+    new URL('../apps/pilot-api/dist/synthetic-https-host.js', import.meta.url).href
+  );
+  const host = createExactLocalPilotHttpsHost(secrets);
+  await host.dispose();
 }
 
 async function detectVersions(environment) {

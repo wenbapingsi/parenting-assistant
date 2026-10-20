@@ -17,7 +17,7 @@
       deterministic OCR or Qwen KIE remains available when semantic analysis is skipped or fails
 - [x] 2.3 Bound recognized lines/characters and exclude files, names, stable coordinates, conversation
       history, tools, arbitrary destinations, and persistence capabilities from the model request
-- [ ] 2.4 Cover provider switching during a request, missing provider/approval/consent, timeout,
+- [x] 2.4 Cover provider switching during a request, missing provider/approval/consent, timeout,
       cancellation, wrapper/schema failure, prompt-like source text, and zero secondary provider calls
 
 ## 3. API and Web UI — `local-alpha-semantic-document-prefill`, `local-real-text-alpha`
@@ -43,8 +43,9 @@
       or new report type was added and existing active-payload purge remains sufficient
 - [x] 4.4 Update the local runbook and provider matrix to explain that local OCR plus a cloud model sends
       recognized text off-device while deterministic-only mode remains local
-- [ ] 4.5 Run formatting, typecheck, lint, focused/full tests, strict OpenSpec validation, and an attended
-      synthetic browser exercise before using real family documents
+- [x] 4.5 Run formatting, typecheck, lint, focused/full tests, and strict OpenSpec validation
+- [ ] 4.6 Complete an attended browser exercise with the synthetic fixture before exercising one
+      explicitly approved real family document through the same preview-only/manual-review boundary
 
 ## 5. Qwen evidence, near-synonym matching, and baseline fusion
 

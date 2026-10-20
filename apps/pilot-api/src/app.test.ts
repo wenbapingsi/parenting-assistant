@@ -9,12 +9,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LocalPilotAsq3ReportAuthorityError,
   LocalPilotAsq3ReportCapacityError,
+  LocalPilotAsq3ReportLineageError,
   LocalPilotAsq3ReportNotFoundError,
   LocalPilotAsq3ReportValidationError,
   LocalPilotAsq3ReportVersionConflictError,
+  LocalPilotBookProfileRequiredError,
+  LocalPilotBookPersistenceError,
+  LocalPilotChildGrowthJournalAuthorityError,
+  LocalPilotChildGrowthJournalCapacityError,
+  LocalPilotChildGrowthJournalNotFoundError,
+  LocalPilotChildGrowthJournalPersistenceError,
+  LocalPilotChildGrowthJournalProfileRequiredError,
+  LocalPilotChildGrowthJournalValidationError,
+  LocalPilotChildGrowthJournalVersionConflictError,
   LocalPilotChildProfileAuthorityError,
   LocalPilotChildProfileVersionConflictError,
   LocalPilotHealthExamAuthorityError,
+  LocalPilotHealthExamLineageError,
   LocalPilotHealthExamNotFoundError,
   LocalPilotHealthExamVersionConflictError,
   LocalPilotDeletionAuthorityError,
@@ -29,15 +40,19 @@ import {
   type ListLocalPilotAsq3ReportsInput,
   type ListLocalPilotHealthExamsInput,
   type LocalPilotAsq3Report,
+  type LocalPilotAsq3ReportChangedField,
   type LocalPilotAsq3ReportData,
   type LocalPilotAsq3ReportLifecycleInput,
   type LocalPilotAsq3ReportSource,
   type LocalPilotHealthExam,
+  type LocalPilotHealthExamChangedField,
   type LocalPilotHealthExamData,
   type LocalPilotHealthExamLifecycleInput,
   type LocalPilotHealthExamSource,
   type LocalPilotHouseholdDeletionResult,
   type LocalPilotChildProfile,
+  type LocalPilotChildGrowthJournal,
+  type LocalPilotChildGrowthJournalData,
   type LocalPilotChildProfileData,
   type LocalPilotChildProfileState,
   type FindExactLocalPilotTurnInput,
@@ -58,8 +73,13 @@ import {
 } from '@parenting-assistant/db';
 import { LocalRealTextAlphaConversation } from '@parenting-assistant/local-alpha-core';
 import {
+  DEFAULT_QWEN_WEB_CATALOG_MODEL,
   DOCLING_RAW_DOCUMENT_MODEL,
+  MAX_RESOURCE_PHOTO_BYTES,
+  MAX_RESOURCE_PHOTO_TOTAL_BYTES,
+  MAX_RESOURCE_PHOTOS,
   ProviderOperationError,
+  QWEN_RESOURCE_PHOTO_UNDERSTANDING_MODEL,
   type DocumentParsingProvider,
   type DocumentParsingRequest,
   type DocumentParsingResult,
@@ -94,6 +114,7 @@ import {
   LocalAlphaProviderAdmin,
 } from './local-provider-admin.js';
 import { openLocalAlphaProviderVault } from './local-provider-vault.js';
+import { openLocalAlphaKnowledgeSourceCatalog } from './local-knowledge-source-catalog.js';
 import {
   buildLocalPilotRealTextAlphaApp,
   buildLocalPilotRealTextAlphaHttpsApp,
@@ -146,8 +167,12 @@ const proofDbMocks = vi.hoisted(() => {
   class ExactTestRuntimeDatabase {
     readonly turns: unknown;
     readonly childProfiles: unknown;
+    readonly childGrowthJournals: unknown;
     readonly asq3Reports: unknown;
     readonly healthExams: unknown;
+    readonly toys: unknown;
+    readonly books: unknown;
+    readonly reviewWorkItems: unknown;
 
     constructor(
       turns: unknown,
@@ -165,6 +190,7 @@ const proofDbMocks = vi.hoisted(() => {
         confirmDraft: vi.fn(),
         discardDraft: vi.fn(),
         deactivateConfirmed: vi.fn(),
+        deleteReport: vi.fn(),
         getSource: vi.fn(),
       }),
       healthExams: unknown = Object.freeze({
@@ -177,11 +203,91 @@ const proofDbMocks = vi.hoisted(() => {
         deactivateConfirmed: vi.fn(),
         getSource: vi.fn(),
       }),
+      childGrowthJournals: unknown = Object.freeze({
+        list: vi.fn(async () => Object.freeze({ items: Object.freeze([]) })),
+        get: vi.fn(async () => undefined),
+        getLatestActive: vi.fn(async () => undefined),
+        readAssistantContext: vi.fn(async (input: { filter: string }) =>
+          Object.freeze({ filter: input.filter, journals: Object.freeze([]) }),
+        ),
+        getActiveExact: vi.fn(async () => undefined),
+        create: vi.fn(),
+        update: vi.fn(),
+        archive: vi.fn(),
+        restore: vi.fn(),
+        deleteJournal: vi.fn(),
+      }),
+      toys: unknown = Object.freeze({
+        list: vi.fn(async () => Object.freeze({ items: Object.freeze([]) })),
+        readAssistantContext: vi.fn(async () =>
+          Object.freeze({
+            selector: 'recent',
+            resources: Object.freeze([]),
+            events: Object.freeze([]),
+          }),
+        ),
+        get: vi.fn(async () => undefined),
+        create: vi.fn(),
+        update: vi.fn(),
+        archive: vi.fn(),
+        restore: vi.fn(),
+        deleteToy: vi.fn(),
+        listAbilityLinks: vi.fn(async () => Object.freeze([])),
+        createAbilityLink: vi.fn(),
+        updateAbilityLink: vi.fn(),
+        deleteAbilityLink: vi.fn(),
+        listChallenges: vi.fn(async () => Object.freeze([])),
+        createChallenge: vi.fn(),
+        updateChallenge: vi.fn(),
+        retireChallenge: vi.fn(),
+        deleteChallenge: vi.fn(),
+        listPlayEvents: vi.fn(async () => Object.freeze({ items: Object.freeze([]) })),
+        createPlayEvent: vi.fn(),
+        updatePlayEvent: vi.fn(),
+        deletePlayEvent: vi.fn(),
+      }),
+      books: unknown = Object.freeze({
+        list: vi.fn(async () => Object.freeze({ items: Object.freeze([]) })),
+        readAssistantContext: vi.fn(async () =>
+          Object.freeze({
+            selector: 'recent',
+            resources: Object.freeze([]),
+            events: Object.freeze([]),
+          }),
+        ),
+        get: vi.fn(async () => undefined),
+        create: vi.fn(),
+        update: vi.fn(),
+        archive: vi.fn(),
+        restore: vi.fn(),
+        deleteBook: vi.fn(),
+        listGoals: vi.fn(async () => Object.freeze([])),
+        createGoal: vi.fn(),
+        updateGoal: vi.fn(),
+        retireGoal: vi.fn(),
+        deleteGoal: vi.fn(),
+        listReadingEvents: vi.fn(async () => Object.freeze({ items: Object.freeze([]) })),
+        createReadingEvent: vi.fn(),
+        updateReadingEvent: vi.fn(),
+        deleteReadingEvent: vi.fn(),
+      }),
+      reviewWorkItems: unknown = Object.freeze({
+        claimSnapshot: vi.fn(async () => Object.freeze({ leaseId: 1 })),
+        reconcile: vi.fn(async () =>
+          Object.freeze({ applied: true, changedCount: 0, closedCount: 0, openCount: 0 }),
+        ),
+        list: vi.fn(async () => Object.freeze({ items: Object.freeze([]) })),
+        markRead: vi.fn(async () => undefined),
+      }),
     ) {
       this.turns = turns;
       this.childProfiles = childProfiles;
       this.asq3Reports = asq3Reports;
       this.healthExams = healthExams;
+      this.childGrowthJournals = childGrowthJournals;
+      this.toys = toys;
+      this.books = books;
+      this.reviewWorkItems = reviewWorkItems;
       active.add(this);
       Object.freeze(this);
     }
@@ -266,6 +372,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   for (const resource of PROVIDER_ADMIN_TEST_RESOURCES) {
     await resource.app.close().catch(() => undefined);
@@ -609,6 +716,9 @@ describe('local real-text Alpha private turns', () => {
       childProfiles: proof.runtimeDatabase.childProfiles,
       asq3Reports: proof.runtimeDatabase.asq3Reports,
       healthExams: proof.runtimeDatabase.healthExams,
+      growthJournals: proof.runtimeDatabase.childGrowthJournals,
+      toys: proof.runtimeDatabase.toys,
+      books: proof.runtimeDatabase.books,
       generationProvider: approvedAlphaProvider().provider,
     });
     const tlsApp = Fastify({ logger: false, exposeHeadRoutes: false });
@@ -722,6 +832,9 @@ describe('local real-text Alpha private turns', () => {
       childProfiles: proof.runtimeDatabase.childProfiles,
       asq3Reports: proof.runtimeDatabase.asq3Reports,
       healthExams: proof.runtimeDatabase.healthExams,
+      growthJournals: proof.runtimeDatabase.childGrowthJournals,
+      toys: proof.runtimeDatabase.toys,
+      books: proof.runtimeDatabase.books,
       generationProvider: approvedAlphaProvider().provider,
       healthAnswersEnabled: true,
     });
@@ -938,6 +1051,7 @@ describe('local real-text Alpha private turns', () => {
     ['configuration_invalid', 'provider_configuration_invalid'],
     ['upstream_rejected', 'provider_request_rejected'],
     ['invalid_output', 'provider_response_invalid'],
+    ['presentation_limit_exceeded', 'provider_response_invalid'],
     ['upstream_unavailable', 'provider_upstream_error'],
     ['intent_mismatch', 'intent_mismatch'],
     ['post_safety_rejected', 'post_safety_rejected'],
@@ -992,6 +1106,9 @@ describe('local real-text Alpha private turns', () => {
       childProfiles: proof.runtimeDatabase.childProfiles,
       asq3Reports: proof.runtimeDatabase.asq3Reports,
       healthExams: proof.runtimeDatabase.healthExams,
+      growthJournals: proof.runtimeDatabase.childGrowthJournals,
+      toys: proof.runtimeDatabase.toys,
+      books: proof.runtimeDatabase.books,
       generationProvider: approvedAlphaProvider().provider,
     });
 
@@ -1016,6 +1133,46 @@ describe('local real-text Alpha private turns', () => {
 });
 
 describe('local Alpha generation provider administration', () => {
+  it('reports authenticated fixed-loopback runtime readiness without returning probe bodies', async () => {
+    const fetcher = vi.fn<typeof fetch>(
+      async (input) =>
+        new Response('{"private":"ignored"}', {
+          status: fetchInputUrl(input).endsWith('/ready') ? 503 : 200,
+        }),
+    );
+    vi.stubGlobal('fetch', fetcher);
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+
+    const unauthenticated = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/local-runtime-status',
+      headers: transportHeaders(false),
+    });
+    expect(unauthenticated.statusCode).toBe(401);
+
+    const credentials = credentialsFrom(await login(harness.app));
+    const response = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/local-runtime-status',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(fetcher.mock.calls.map(([input]) => fetchInputUrl(input))).toEqual([
+      'http://127.0.0.1:3001/api/ping',
+      'http://127.0.0.1:5002/ready',
+    ]);
+    expect(response.json()).toMatchObject({
+      schemaVersion: '1',
+      services: [
+        { id: 'alpha_web', status: 'ready', optional: false },
+        { id: 'anythingllm', status: 'ready', optional: true },
+        { id: 'docling', status: 'unavailable', optional: true },
+      ],
+    });
+    expect(response.body).not.toContain('private');
+  });
+
   it('requires an authenticated active Alpha member for the provider catalog', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
 
@@ -1117,6 +1274,772 @@ describe('local Alpha generation provider administration', () => {
     expect(wifeState.json()).toEqual({ ...husbandBody, canManage: false });
   });
 
+  it('reports catalog lookup coordinates and configures Google Books without returning its key', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const mutationHeaders = providerMutationHeaders(credentials);
+    const readHeaders = { ...transportHeaders(false), cookie: credentials.cookie };
+
+    const initial = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/catalog-lookup/status',
+      headers: readHeaders,
+    });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json()).toMatchObject({
+      canManage: true,
+      persistence: 'local_private_file',
+      toyProviders: [
+        {
+          id: 'qwen_web_toy_lookup',
+          available: false,
+          configured: false,
+          model: DEFAULT_QWEN_WEB_CATALOG_MODEL,
+          region: 'cn-beijing',
+          retention: null,
+        },
+      ],
+      bookProviders: [
+        { id: 'open_library_book_lookup', available: true, configured: true },
+        { id: 'google_books_book_lookup', available: false, configured: false },
+        { id: 'qwen_web_book_enrichment', available: false, configured: false },
+      ],
+    });
+
+    const qwen = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/qwen',
+      headers: mutationHeaders,
+      payload: validProviderConfiguration('qwen'),
+    });
+    expect(qwen.statusCode).toBe(200);
+    const googleBooksKey = 'google-books-route-key-do-not-echo';
+    const configured = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/catalog-lookup/google-books',
+      headers: mutationHeaders,
+      payload: { apiKey: googleBooksKey, approvedForCatalogLookup: true },
+    });
+    expect(configured.statusCode).toBe(200);
+    expect(configured.body).not.toContain(googleBooksKey);
+    expect(configured.json()).toMatchObject({
+      toyProviders: [
+        {
+          id: 'qwen_web_toy_lookup',
+          available: true,
+          configured: true,
+          model: DEFAULT_QWEN_WEB_CATALOG_MODEL,
+          retention: 'none',
+        },
+      ],
+      bookProviders: [
+        { id: 'open_library_book_lookup', available: true },
+        { id: 'google_books_book_lookup', available: true, configured: true },
+        { id: 'qwen_web_book_enrichment', available: true, configured: true },
+      ],
+    });
+  });
+
+  it('previews toy photos through the independently configured Qwen capability', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+
+    const initial = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/resource-photo-intake/status',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json()).toEqual({
+      capability: 'resource_photo_understanding',
+      available: false,
+      configured: false,
+      providerId: 'qwen-resource-photo-understanding',
+      label: 'Qwen 玩具/图书关键线索识别',
+      model: QWEN_RESOURCE_PHOTO_UNDERSTANDING_MODEL,
+      region: 'cn-beijing',
+      retention: null,
+      execution: 'cloud',
+      sourceLeavesDevice: true,
+      supportedMimeTypes: ['image/jpeg', 'image/png'],
+      maxImages: MAX_RESOURCE_PHOTOS,
+      maxImageBytes: MAX_RESOURCE_PHOTO_BYTES,
+      maxTotalBytes: MAX_RESOURCE_PHOTO_TOTAL_BYTES,
+      requiresExplicitConsent: true,
+      usage: 'preview_only',
+    });
+
+    const configured = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/qwen',
+      headers,
+      payload: validProviderConfiguration('qwen'),
+    });
+    expect(configured.statusCode).toBe(200);
+    expect(configured.json<ProviderAdminResponseBody>().selectedProvider).toBeNull();
+
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      const output = {
+        classification: { value: 'toy', confidence: 0.98 },
+        insufficient: false,
+        candidates: [
+          {
+            data: {
+              name: null,
+              brand: null,
+              series: null,
+              model: null,
+              barcode: '6901234567892',
+              manufacturer: null,
+            },
+            fieldEvidence: [
+              {
+                field: 'barcode',
+                evidence: [
+                  {
+                    sourceIndex: 0,
+                    evidenceKind: 'visible_text',
+                    confidence: 0.98,
+                    evidenceText: '6901234567892',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      return new Response(
+        JSON.stringify({
+          id: 'qwen-photo-request-1',
+          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+          usage: { prompt_tokens: 100, completion_tokens: 20 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const png = resourcePhotoPngFixture();
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/resource-photo-intake:preview',
+      headers,
+      payload: {
+        kind: 'toy',
+        sources: [{ mimeType: 'image/png', dataBase64: png.toString('base64') }],
+        cloudDisclosureConsent: true,
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      resourceKind: 'toy',
+      classification: { value: 'toy', confidence: 0.98 },
+      insufficient: false,
+      candidates: [
+        {
+          data: {
+            name: null,
+            barcode: '6901234567892',
+            toyTypes: [],
+            playSummary: null,
+            materialsSummary: null,
+            advertisedAge: null,
+            safetyNotice: null,
+          },
+          lookupQuery: {
+            name: null,
+            brand: null,
+            model: null,
+            barcode: '6901234567892',
+            locale: 'zh-CN',
+            region: 'CN',
+          },
+        },
+      ],
+      metadata: {
+        provider: 'qwen-resource-photo-understanding',
+        model: QWEN_RESOURCE_PHOTO_UNDERSTANDING_MODEL,
+        region: 'cn-beijing',
+        retention: 'none',
+      },
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    const body = fetcher.mock.calls[0]?.[1]?.body;
+    expect(typeof body).toBe('string');
+    expect(body).toContain(`data:image/png;base64,${png.toString('base64')}`);
+
+    const ready = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/resource-photo-intake/status',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(ready.json()).toMatchObject({ available: true, configured: true, retention: 'none' });
+  });
+
+  it('keeps a cover-only book title usable when the visual model overstates insufficiency', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/qwen',
+      headers,
+      payload: validProviderConfiguration('qwen'),
+    });
+
+    const title = '猜猜我有多爱你';
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      const output = {
+        classification: { value: 'book', confidence: 0.96 },
+        // A visual model can confuse an unknown edition with an unusable lookup.
+        // The validated title candidate remains the authoritative sufficiency signal.
+        insufficient: true,
+        candidates: [
+          {
+            data: {
+              title,
+              subtitle: null,
+              authors: [],
+              publishers: [],
+              isbn10: null,
+              isbn13: null,
+              series: null,
+              volume: null,
+            },
+            fieldEvidence: [
+              {
+                field: 'title',
+                evidence: [
+                  {
+                    sourceIndex: 0,
+                    evidenceKind: 'visible_text',
+                    confidence: 0.96,
+                    evidenceText: title,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      return new Response(
+        JSON.stringify({
+          id: 'qwen-book-cover-request-1',
+          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+          usage: { prompt_tokens: 80, completion_tokens: 16 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const png = resourcePhotoPngFixture();
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/resource-photo-intake:preview',
+      headers,
+      payload: {
+        kind: 'book',
+        sources: [{ mimeType: 'image/png', dataBase64: png.toString('base64') }],
+        cloudDisclosureConsent: true,
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      resourceKind: 'book',
+      classification: { value: 'book', confidence: 0.96 },
+      insufficient: false,
+      candidates: [
+        {
+          data: {
+            title,
+            authors: [],
+            publishers: [],
+            isbn10: null,
+            isbn13: null,
+          },
+          lookupQuery: {
+            isbn: null,
+            title,
+            author: null,
+            publisher: null,
+            locale: 'zh-CN',
+          },
+        },
+      ],
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('strips JPEG and PNG metadata before any photo bytes leave the process', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/qwen',
+      headers,
+      payload: validProviderConfiguration('qwen'),
+    });
+
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      const output = {
+        classification: { value: 'unknown', confidence: 0 },
+        insufficient: true,
+        candidates: [],
+      };
+      return new Response(
+        JSON.stringify({
+          id: 'private-upstream-request-id',
+          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const jpeg = resourcePhotoJpegFixture([
+      { marker: 0xe1, data: Buffer.from('Exif\0\0GPSLatitude=31.2', 'latin1') },
+      { marker: 0xef, data: Buffer.from('private-app15', 'latin1') },
+      { marker: 0xfe, data: Buffer.from('private-comment', 'latin1') },
+    ]);
+    const png = resourcePhotoPngFixture([
+      { type: 'tEXt', data: Buffer.from('Comment\0GPSLongitude=121.5', 'latin1') },
+      { type: 'eXIf', data: Buffer.from('Exif private metadata', 'latin1') },
+      { type: 'tRNS', data: Buffer.from([0x00]) },
+    ]);
+
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/resource-photo-intake:preview',
+      headers,
+      payload: {
+        kind: 'toy',
+        sources: [
+          { mimeType: 'image/jpeg', dataBase64: jpeg.toString('base64') },
+          { mimeType: 'image/png', dataBase64: png.toString('base64') },
+        ],
+        cloudDisclosureConsent: true,
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).not.toHaveProperty('metadata.upstreamRequestId');
+    expect(response.body).not.toContain('private-upstream-request-id');
+    const requestBody = fetcher.mock.calls[0]?.[1]?.body;
+    if (typeof requestBody !== 'string') throw new Error('Expected one JSON request body');
+    const decoded = JSON.parse(requestBody) as {
+      messages: Array<{ content: string | Array<{ type: string; image_url?: { url?: string } }> }>;
+    };
+    const content = decoded.messages[1]?.content;
+    if (!Array.isArray(content)) throw new Error('Expected multimodal user content');
+    const sentImages = content
+      .filter((part) => part.type === 'image_url')
+      .map((part) => Buffer.from((part.image_url?.url ?? '').split(',')[1] ?? '', 'base64'));
+    expect(sentImages).toHaveLength(2);
+    const sentJpegText = sentImages[0]?.toString('latin1') ?? '';
+    expect(sentJpegText).not.toContain('JFIF');
+    expect(sentJpegText).not.toContain('Exif');
+    expect(sentJpegText).not.toContain('GPSLatitude');
+    expect(sentJpegText).not.toContain('private-app15');
+    expect(sentJpegText).not.toContain('private-comment');
+    const sentPngText = sentImages[1]?.toString('latin1') ?? '';
+    expect(sentPngText).toContain('IHDR');
+    expect(sentPngText).toContain('IDAT');
+    expect(sentPngText).toContain('tRNS');
+    expect(sentPngText).toContain('IEND');
+    expect(sentPngText).not.toContain('tEXt');
+    expect(sentPngText).not.toContain('eXIf');
+    expect(sentPngText).not.toContain('GPSLongitude');
+  });
+
+  it('rejects unconsented, noncanonical and MIME-spoofed photo preview bodies before dispatch', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetcher);
+    const pngBase64 = resourcePhotoPngFixture().toString('base64');
+
+    const attempts = [
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/toy-catalog:lookup',
+        headers,
+        payload: {
+          provider: 'qwen_web_toy_lookup',
+          query: { brand: '只有品牌', model: 'M100', locale: 'zh-CN', region: 'CN' },
+        },
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/resource-photo-intake:preview',
+        headers,
+        payload: {
+          kind: 'book',
+          sources: [{ mimeType: 'image/png', dataBase64: pngBase64 }],
+          cloudDisclosureConsent: false,
+        },
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/resource-photo-intake:preview',
+        headers,
+        payload: {
+          kind: 'toy',
+          sources: [{ mimeType: 'image/jpeg', dataBase64: pngBase64 }],
+          cloudDisclosureConsent: true,
+        },
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/resource-photo-intake:preview',
+        headers,
+        payload: {
+          kind: 'toy',
+          sources: [{ mimeType: 'image/png', dataBase64: `${pngBase64}\n` }],
+          cloudDisclosureConsent: true,
+        },
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/resource-photo-intake:preview',
+        headers,
+        payload: {
+          kind: 'toy',
+          sources: [{ mimeType: 'image/png', dataBase64: pngBase64 }],
+          cloudDisclosureConsent: true,
+          unexpected: true,
+        },
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/resource-photo-intake:preview',
+        headers,
+        payload: {
+          kind: 'toy',
+          sources: Array.from({ length: MAX_RESOURCE_PHOTOS + 1 }, () => ({
+            mimeType: 'image/png',
+            dataBase64: pngBase64,
+          })),
+          cloudDisclosureConsent: true,
+        },
+      }),
+    ];
+
+    for (const response of attempts) {
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('rejects an otherwise valid three-photo batch over the aggregate byte limit', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const bytes = resourcePhotoPngFixture([], Math.floor(MAX_RESOURCE_PHOTO_TOTAL_BYTES / 3) - 56);
+    const dataBase64 = bytes.toString('base64');
+    bytes.fill(0);
+
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/resource-photo-intake:preview',
+      headers,
+      payload: {
+        kind: 'book',
+        sources: Array.from({ length: MAX_RESOURCE_PHOTOS }, () => ({
+          mimeType: 'image/png',
+          dataBase64,
+        })),
+        cloudDisclosureConsent: true,
+      },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+  });
+
+  it('maps unavailable configuration and provider timeouts without exposing diagnostics', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const jpeg = resourcePhotoJpegFixture().toString('base64');
+    const payload = {
+      kind: 'book',
+      sources: [{ mimeType: 'image/jpeg', dataBase64: jpeg }],
+      cloudDisclosureConsent: true,
+    };
+
+    const unavailable = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/resource-photo-intake:preview',
+      headers,
+      payload,
+    });
+    expect(unavailable.statusCode).toBe(503);
+    expect(unavailable.json()).toEqual({
+      code: 'resource_photo_not_configured',
+      message: 'Photo recognition is not configured',
+    });
+
+    const understand = vi
+      .spyOn(LocalAlphaProviderAdmin.prototype, 'understandResourcePhotos')
+      .mockRejectedValueOnce(
+        new ProviderOperationError('PROVIDER_TIMEOUT', 'upstream private detail', true),
+      );
+    const timeout = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/resource-photo-intake:preview',
+      headers,
+      payload,
+    });
+    expect(timeout.statusCode).toBe(504);
+    expect(timeout.json()).toEqual({
+      code: 'resource_photo_timeout',
+      message: 'Photo recognition timed out',
+    });
+    expect(timeout.body).not.toContain('private detail');
+
+    understand.mockRejectedValueOnce(
+      new ProviderOperationError('PROVIDER_ABORTED', 'abort private detail', false),
+    );
+    const cancelled = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/resource-photo-intake:preview',
+      headers,
+      payload,
+    });
+    expect(cancelled.statusCode).toBe(503);
+    expect(cancelled.json()).toEqual({
+      code: 'resource_photo_cancelled',
+      message: 'Photo recognition was cancelled',
+    });
+    expect(cancelled.body).not.toContain('private detail');
+  });
+
+  it('dispatches an explicitly selected Open Library lookup without provider fallback', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const fetcher = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            'ISBN:9780306406157': {
+              bib_key: 'ISBN:9780306406157',
+              title: 'The Example Book',
+              authors: [{ name: 'A. Author' }],
+              publishers: [{ name: 'Example Press' }],
+              publish_date: '1980',
+              number_of_pages: 96,
+              identifiers: { isbn_13: ['9780306406157'], openlibrary: ['OL123M'] },
+              subjects: [{ name: 'Children' }],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    vi.stubGlobal('fetch', fetcher);
+
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/book-catalog:lookup',
+      headers: providerMutationHeaders(credentials),
+      payload: {
+        provider: 'open_library_book_lookup',
+        query: { isbn: '978-0-306-40615-7', locale: 'zh-CN' },
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      provider: 'open_library_book_lookup',
+      candidates: [
+        {
+          editionId: 'openlibrary:OL123M',
+          title: 'The Example Book',
+          isbn13: '9780306406157',
+        },
+      ],
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(fetchInputUrl(fetcher.mock.calls[0]![0])).toContain('openlibrary.org/api/books');
+  });
+
+  it('uses the separately configured Qwen catalog path for barcode-only toy queries', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const configured = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/qwen',
+      headers,
+      payload: validProviderConfiguration('qwen'),
+    });
+    expect(configured.statusCode).toBe(200);
+
+    const candidate = {
+      externalId: 'toy:api-example',
+      name: '示例磁力片',
+      brand: '示例品牌',
+      series: null,
+      model: 'M100',
+      barcode: null,
+      manufacturer: '示例厂商',
+      toyTypes: ['积木'],
+      playSummary: '连接磁力片搭建立体结构',
+      materialsSummary: null,
+      advertisedAge: { label: '3 岁以上', minMonths: 36, maxMonths: null },
+      safetyNotice: '以实物包装说明为准',
+      imageUrl: null,
+      sources: [
+        {
+          sourceId: 'source:manufacturer',
+          sourceType: 'manufacturer',
+          title: '厂商产品页',
+          url: 'https://example.com/toy',
+          summary: '产品玩法简介',
+        },
+      ],
+      fieldProvenance: [
+        'name',
+        'brand',
+        'model',
+        'manufacturer',
+        'toyTypes',
+        'playSummary',
+        'advertisedAge',
+        'safetyNotice',
+      ].map((field) => ({ field, sourceIds: ['source:manufacturer'] })),
+      abilities: [
+        {
+          dimension: 'visual_spatial',
+          mechanism: '搭建时需要组合平面和立体形状',
+          applicableActivity: '自由搭建',
+          generation: 'source_statement',
+          evidenceLevel: 'manufacturer',
+          sourceIds: ['source:manufacturer'],
+        },
+      ],
+    };
+    const fetcher = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: { content: JSON.stringify({ candidates: [candidate] }) },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    vi.stubGlobal('fetch', fetcher);
+
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/toy-catalog:lookup',
+      headers,
+      payload: {
+        provider: 'qwen_web_toy_lookup',
+        query: { barcode: '6901234567892', locale: 'zh-CN', region: 'CN' },
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      provider: 'qwen_web_toy_lookup',
+      descriptor: {
+        capability: 'catalog_lookup',
+        catalog: 'toy',
+        model: DEFAULT_QWEN_WEB_CATALOG_MODEL,
+      },
+      candidates: [
+        {
+          name: '示例磁力片',
+          abilities: [
+            {
+              dimension: 'visual_spatial',
+              evidenceLevel: 'manufacturer',
+              generation: 'source_statement',
+            },
+          ],
+        },
+      ],
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    const rawRequestBody = fetcher.mock.calls[0]![1]?.body;
+    expect(typeof rawRequestBody).toBe('string');
+    if (typeof rawRequestBody !== 'string') throw new TypeError('Expected a JSON request body');
+    const requestBody = JSON.parse(rawRequestBody) as {
+      enable_search?: unknown;
+      model?: unknown;
+      messages?: { content: string }[];
+    };
+    expect(requestBody.enable_search).toBe(true);
+    expect(requestBody.model).toBe(DEFAULT_QWEN_WEB_CATALOG_MODEL);
+    expect(JSON.parse(requestBody.messages?.[1]?.content ?? '')).toEqual({
+      schemaVersion: '1',
+      limit: 5,
+      query: { barcode: '6901234567892', locale: 'zh-CN', region: 'CN' },
+    });
+  });
+
+  it('rejects catalog queries at the API boundary when shared byte and identifier contracts fail', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetcher);
+
+    const attempts = [
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/toy-catalog:lookup',
+        headers,
+        payload: {
+          provider: 'qwen_web_toy_lookup',
+          query: { name: '中'.repeat(41), locale: 'zh-CN', region: 'CN' },
+        },
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/toy-catalog:lookup',
+        headers,
+        payload: {
+          provider: 'qwen_web_toy_lookup',
+          query: { name: '积木', barcode: 'ABC.123', locale: 'zh-CN', region: 'CN' },
+        },
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/toy-catalog:lookup',
+        headers,
+        payload: {
+          provider: 'qwen_web_toy_lookup',
+          query: { barcode: '6901234567890', locale: 'zh-CN', region: 'CN' },
+        },
+      }),
+      await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/book-catalog:lookup',
+        headers,
+        payload: {
+          provider: 'open_library_book_lookup',
+          query: { isbn: '9780306406158', locale: 'zh-CN' },
+        },
+      }),
+    ];
+
+    for (const response of attempts) {
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('configures RAGFlow and exposes bounded retrieval preview without echoing its key', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
     const credentials = credentialsFrom(await login(harness.app));
@@ -1175,6 +2098,25 @@ describe('local Alpha generation provider administration', () => {
       targetId: datasetId,
     });
 
+    const correctedDatasetId = 'd8ff85178b3d22f0c32e1353bd230117';
+    const retargeted = await harness.app.inject({
+      method: 'PATCH',
+      url: '/pilot/v1/admin/knowledge-engine/target',
+      headers,
+      payload: {
+        engineId: 'ragflow',
+        targetId: correctedDatasetId,
+        approvedForLocalKnowledge: true,
+      },
+    });
+    expect(retargeted.statusCode).toBe(200);
+    expect(retargeted.body).not.toContain(apiKey);
+    expect(retargeted.json()).toMatchObject({
+      engineId: 'ragflow',
+      configured: true,
+      targetId: correctedDatasetId,
+    });
+
     const fetcher = vi.fn<typeof fetch>(
       async () =>
         new Response(
@@ -1185,7 +2127,7 @@ describe('local Alpha generation provider administration', () => {
               chunks: [
                 {
                   id: 'd78435d142bd5cf6704da62c778795c5',
-                  dataset_id: datasetId,
+                  dataset_id: correctedDatasetId,
                   document_id: '5c5999ec7be811ef9cab0242ac120005',
                   document_keyword: '儿童健康检查服务技术规范.pdf',
                   content: '18～24 月龄儿童应进行健康检查。',
@@ -1216,7 +2158,7 @@ describe('local Alpha generation provider administration', () => {
       expect(preview.statusCode).toBe(200);
       expect(preview.json()).toEqual({
         engine: 'ragflow',
-        targetId: datasetId,
+        targetId: correctedDatasetId,
         total: 1,
         chunks: [
           {
@@ -1231,6 +2173,1217 @@ describe('local Alpha generation provider administration', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('downloads and deletes only the exact current knowledge draft behind admin, CSRF, and confirmation gates', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const sourceBytes = Buffer.from('synthetic draft source');
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/knowledge-sources',
+      headers,
+      payload: {
+        sourceKey: 'draft-to-delete',
+        sourceType: 'other',
+        title: '待删除草稿',
+        versionLabel: 'v1',
+        publisher: '本地测试',
+        source: {
+          fileName: 'draft.txt',
+          mimeType: 'text/plain',
+          dataBase64: sourceBytes.toString('base64'),
+        },
+        approvedForKnowledge: true,
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    const draft = created.json<{
+      sources: Array<{ versionId: string; recordRevision: number; syncState: null }>;
+    }>().sources[0]!;
+    expect(draft).toMatchObject({ recordRevision: 1, syncState: null });
+
+    const downloaded = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/source`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(downloaded.statusCode).toBe(200);
+    expect(downloaded.rawPayload).toEqual(sourceBytes);
+    expect(downloaded.headers['content-disposition']).toContain('filename="knowledge-source.txt"');
+    expect(downloaded.headers['content-disposition']).toContain("filename*=UTF-8''draft.txt");
+    expect(downloaded.body).not.toContain('knowledge-catalog');
+
+    const missingCsrf = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}`,
+      headers: { ...transportHeaders(true), cookie: credentials.cookie },
+      payload: {
+        expectedRevision: draft.recordRevision,
+        confirmation: '永久删除知识资料草稿',
+      },
+    });
+    expect(missingCsrf.statusCode).toBe(403);
+
+    const stale = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}`,
+      headers,
+      payload: {
+        expectedRevision: draft.recordRevision + 1,
+        confirmation: '永久删除知识资料草稿',
+      },
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toEqual({
+      code: 'knowledge_source_version_conflict',
+      message: 'Knowledge source changed; reload before continuing',
+    });
+
+    const deleted = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}`,
+      headers,
+      payload: {
+        expectedRevision: draft.recordRevision,
+        confirmation: '永久删除知识资料草稿',
+      },
+    });
+    expect(deleted.statusCode).toBe(200);
+    expect(deleted.json()).toMatchObject({ managedRetrievalEnforced: false, sources: [] });
+
+    const gone = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/source`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(gone.statusCode).toBe(404);
+
+    const wifeHarness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const wifeCredentials = credentialsFrom(await login(wifeHarness.app));
+    const forbidden = await wifeHarness.app.inject({
+      method: 'DELETE',
+      url: '/pilot/v1/admin/knowledge-sources/11111111-1111-4111-8111-111111111111',
+      headers: providerMutationHeaders(wifeCredentials),
+      payload: { expectedRevision: 1, confirmation: '永久删除知识资料草稿' },
+    });
+    expect(forbidden.statusCode).toBe(403);
+  });
+
+  it('creates an immutable public knowledge draft, publishes it to AnythingLLM, and allowlists retrieval', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const configured = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/knowledge-engine',
+      headers,
+      payload: {
+        engineId: 'anythingllm',
+        apiKey: 'anythingllm-secret-do-not-echo',
+        targetId: 'parenting-standards',
+        approvedForLocalKnowledge: true,
+      },
+    });
+    expect(configured.statusCode).toBe(200);
+
+    const initial = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/knowledge-sources',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json()).toEqual({
+      canManage: true,
+      engineConfigured: true,
+      publishSupported: true,
+      managedRetrievalEnforced: false,
+      sources: [],
+    });
+
+    const draftPayload = {
+      sourceKey: 'ws-t-423',
+      sourceType: 'official_standard',
+      title: '7岁以下儿童生长标准',
+      versionLabel: '2022',
+      publisher: '国家卫生健康委员会',
+      documentNumber: 'WS/T 423—2022',
+      publishedOn: '2022-09-19',
+      effectiveOn: '2023-03-01',
+      sourceUrl: 'https://www.nhc.gov.cn/official.pdf',
+      source: {
+        fileName: 'WS-T-423-2022.pdf',
+        mimeType: 'application/pdf',
+        dataBase64: Buffer.from('%PDF-1.7 synthetic official standard').toString('base64'),
+      },
+      approvedForKnowledge: true,
+    } as const;
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/knowledge-sources',
+      headers,
+      payload: draftPayload,
+    });
+    expect(created.statusCode).toBe(200);
+    const draft = created.json<{
+      sources: Array<{
+        versionId: string;
+        status: string;
+        contentSha256: string;
+        recordRevision: number;
+      }>;
+    }>().sources[0]!;
+    expect(draft).toMatchObject({ status: 'draft' });
+    expect(draft.versionId).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(draft.contentSha256).toMatch(/^[0-9a-f]{64}$/u);
+
+    const duplicate = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/knowledge-sources',
+      headers,
+      payload: draftPayload,
+    });
+    expect(duplicate.statusCode).toBe(409);
+    expect(duplicate.json()).toEqual({
+      code: 'knowledge_source_version_exists',
+      message: 'Knowledge source version already exists',
+    });
+
+    const managedDocumentName = `pakb-${draft.versionId}.pdf-upload.json`;
+    const managedDocumentLocation = `custom-documents/${managedDocumentName}`;
+    let managedTitle = '';
+    let managedDocumentPresent = false;
+    let managedDocumentAttached = false;
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/workspaces')) {
+        return new Response(
+          JSON.stringify({
+            workspaces: [{ name: 'Parenting standards', slug: 'parenting-standards' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/workspace/parenting-standards')) {
+        return new Response(
+          JSON.stringify({
+            workspace: [
+              {
+                slug: 'parenting-standards',
+                documents: managedDocumentAttached ? [{ docpath: managedDocumentLocation }] : [],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/documents/folder/custom-documents')) {
+        const documents = managedDocumentPresent
+          ? [{ name: managedDocumentName, title: managedTitle }]
+          : [];
+        return new Response(
+          JSON.stringify({
+            folder: 'custom-documents',
+            documents,
+            totalCount: documents.length,
+            hasMore: false,
+            error: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/document/upload')) {
+        const form = init?.body as FormData;
+        const metadataValue = form.get('metadata');
+        if (typeof metadataValue !== 'string') throw new TypeError('Expected metadata');
+        const metadata = JSON.parse(metadataValue) as { title: string };
+        managedTitle = metadata.title;
+        managedDocumentPresent = true;
+        managedDocumentAttached = true;
+        expect(form.get('addToWorkspaces')).toBe('parenting-standards');
+        return new Response(
+          JSON.stringify({
+            success: true,
+            error: null,
+            documents: [
+              {
+                location: managedDocumentLocation,
+                name: managedDocumentName,
+                title: managedTitle,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              id: 'manual-document',
+              text: '不受产品目录管理的旧文档。',
+              metadata: { title: 'manual.pdf' },
+              score: 0.99,
+            },
+            {
+              id: 'managed-document',
+              text: '本标准规定了7岁以下儿童生长水平与营养状况的评价方法。',
+              metadata: { title: managedTitle },
+              score: 0.96,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      const stalePublish = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/publish`,
+        headers,
+        payload: {
+          expectedRevision: draft.recordRevision + 1,
+          approvedForPublication: true,
+        },
+      });
+      expect(stalePublish.statusCode).toBe(409);
+      expect(stalePublish.json()).toMatchObject({ code: 'knowledge_source_version_conflict' });
+      expect(fetcher).not.toHaveBeenCalled();
+
+      const published = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/publish`,
+        headers,
+        payload: { expectedRevision: draft.recordRevision, approvedForPublication: true },
+      });
+      expect(published.statusCode).toBe(200);
+      expect(published.json()).toMatchObject({
+        managedRetrievalEnforced: true,
+        sources: [{ versionId: draft.versionId, status: 'published' }],
+      });
+
+      const preview = await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/admin/knowledge-retrieval-preview',
+        headers,
+        payload: { query: '20月龄儿童生长评价' },
+      });
+      expect(preview.statusCode).toBe(200);
+      expect(preview.json()).toMatchObject({
+        total: 1,
+        chunks: [
+          {
+            id: 'managed-document',
+            documentId: draft.versionId,
+            documentName: '7岁以下儿童生长标准（2022）',
+          },
+        ],
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preflights publication, persists unknown outcomes, and resumes one exact managed identity', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/knowledge-engine',
+      headers,
+      payload: {
+        engineId: 'anythingllm',
+        apiKey: 'anythingllm-publish-fence-secret-do-not-echo',
+        targetId: 'wrong-workspace',
+        approvedForLocalKnowledge: true,
+      },
+    });
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/knowledge-sources',
+      headers,
+      payload: {
+        sourceKey: 'publish-fence',
+        sourceType: 'official_standard',
+        title: '发布恢复测试资料',
+        versionLabel: '2026',
+        publisher: '本地测试',
+        source: {
+          fileName: 'publish-fence.txt',
+          mimeType: 'text/plain',
+          dataBase64: Buffer.from('publication recovery source').toString('base64'),
+        },
+        approvedForKnowledge: true,
+      },
+    });
+    const draft = created.json<{
+      sources: Array<{ versionId: string; recordRevision: number }>;
+    }>().sources[0]!;
+    const documentName = `pakb-${draft.versionId}.txt-upload.json`;
+    const documentLocation = `custom-documents/${documentName}`;
+    let managedTitle = '';
+    let documentPresent = false;
+    let attached = false;
+    let loseFirstUploadResponse = true;
+    let ambiguousInventory = false;
+    const json = (value: unknown) =>
+      new Response(JSON.stringify(value), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = fetchInputUrl(input);
+      if (url.endsWith('/api/v1/workspaces')) {
+        return json({ workspaces: [{ slug: 'parenting-standards' }] });
+      }
+      if (url.includes('/api/v1/documents/folder/custom-documents')) {
+        const documents = documentPresent
+          ? ambiguousInventory
+            ? [
+                { name: documentName, title: managedTitle },
+                { name: `${documentName}-duplicate`, title: managedTitle },
+              ]
+            : [{ name: documentName, title: managedTitle }]
+          : [];
+        return json({
+          folder: 'custom-documents',
+          documents,
+          totalCount: documents.length,
+          hasMore: false,
+          error: null,
+        });
+      }
+      if (url.endsWith('/api/v1/document/upload')) {
+        const form = init?.body;
+        if (!(form instanceof FormData)) throw new TypeError('Expected upload form');
+        const metadataValue = form.get('metadata');
+        if (typeof metadataValue !== 'string') throw new TypeError('Expected upload metadata');
+        managedTitle = (JSON.parse(metadataValue) as { title: string }).title;
+        documentPresent = true;
+        attached = true;
+        if (loseFirstUploadResponse) {
+          loseFirstUploadResponse = false;
+          throw new TypeError('Synthetic response loss after remote commit');
+        }
+        throw new TypeError('A recovered document must not be uploaded again');
+      }
+      if (url.endsWith('/api/v1/workspace/parenting-standards')) {
+        return json({
+          workspace: [
+            {
+              slug: 'parenting-standards',
+              documents: attached ? [{ docpath: documentLocation }] : [],
+            },
+          ],
+        });
+      }
+      throw new TypeError(`Unexpected AnythingLLM request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      const invalidTarget = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/publish`,
+        headers,
+        payload: { expectedRevision: 1, approvedForPublication: true },
+      });
+      expect(invalidTarget.statusCode).toBe(400);
+      expect(invalidTarget.json()).toMatchObject({ code: 'knowledge_source_target_invalid' });
+      expect(fetcher).toHaveBeenCalledOnce();
+
+      const afterInvalidTarget = await harness.app.inject({
+        method: 'GET',
+        url: '/pilot/v1/admin/knowledge-sources',
+        headers: { ...transportHeaders(false), cookie: credentials.cookie },
+      });
+      expect(afterInvalidTarget.json()).toMatchObject({
+        managedRetrievalEnforced: false,
+        sources: [{ recordRevision: 1, syncState: null }],
+      });
+
+      const retargeted = await harness.app.inject({
+        method: 'PATCH',
+        url: '/pilot/v1/admin/knowledge-engine/target',
+        headers,
+        payload: {
+          engineId: 'anythingllm',
+          targetId: 'parenting-standards',
+          approvedForLocalKnowledge: true,
+        },
+      });
+      expect(retargeted.statusCode).toBe(200);
+
+      const callsBeforeStale = fetcher.mock.calls.length;
+      const stale = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/publish`,
+        headers,
+        payload: { expectedRevision: 2, approvedForPublication: true },
+      });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json()).toMatchObject({ code: 'knowledge_source_version_conflict' });
+      expect(fetcher).toHaveBeenCalledTimes(callsBeforeStale);
+
+      const unknown = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/publish`,
+        headers,
+        payload: { expectedRevision: 1, approvedForPublication: true },
+      });
+      expect(unknown.statusCode).toBe(502);
+      expect(unknown.json()).toMatchObject({ code: 'provider_upstream_error' });
+
+      const pending = await harness.app.inject({
+        method: 'GET',
+        url: '/pilot/v1/admin/knowledge-sources',
+        headers: { ...transportHeaders(false), cookie: credentials.cookie },
+      });
+      expect(pending.json()).toMatchObject({
+        managedRetrievalEnforced: true,
+        sources: [
+          {
+            status: 'draft',
+            recordRevision: 2,
+            syncState: 'publish_pending',
+          },
+        ],
+      });
+
+      const pendingDelete = await harness.app.inject({
+        method: 'DELETE',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}`,
+        headers,
+        payload: {
+          expectedRevision: 2,
+          confirmation: '永久删除知识资料草稿',
+        },
+      });
+      expect(pendingDelete.statusCode).toBe(409);
+      expect(pendingDelete.json()).toMatchObject({ code: 'knowledge_source_action_invalid' });
+
+      const blockedRetarget = await harness.app.inject({
+        method: 'PATCH',
+        url: '/pilot/v1/admin/knowledge-engine/target',
+        headers,
+        payload: {
+          engineId: 'anythingllm',
+          targetId: 'other-workspace',
+          approvedForLocalKnowledge: true,
+        },
+      });
+      expect(blockedRetarget.statusCode).toBe(409);
+      expect(blockedRetarget.json()).toMatchObject({ code: 'knowledge_source_target_in_use' });
+
+      ambiguousInventory = true;
+      const ambiguousRetry = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/publish`,
+        headers,
+        payload: { expectedRevision: 2, approvedForPublication: true },
+      });
+      expect(ambiguousRetry.statusCode).toBe(409);
+      expect(ambiguousRetry.json()).toMatchObject({ code: 'knowledge_source_remote_ambiguous' });
+
+      ambiguousInventory = false;
+      const recovered = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/publish`,
+        headers,
+        payload: { expectedRevision: 2, approvedForPublication: true },
+      });
+      expect(recovered.statusCode).toBe(200);
+      expect(recovered.json()).toMatchObject({
+        managedRetrievalEnforced: true,
+        sources: [{ status: 'published', recordRevision: 3, syncState: 'indexed' }],
+      });
+      expect(
+        fetcher.mock.calls.filter(([input]) =>
+          fetchInputUrl(input).endsWith('/api/v1/document/upload'),
+        ),
+      ).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('recovers a rebuild whose remote upload committed before the local mapping update', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/knowledge-engine',
+      headers,
+      payload: {
+        engineId: 'anythingllm',
+        apiKey: 'anythingllm-rebuild-recovery-secret-do-not-echo',
+        targetId: 'parenting-standards',
+        approvedForLocalKnowledge: true,
+      },
+    });
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/knowledge-sources',
+      headers,
+      payload: {
+        sourceKey: 'rebuild-recovery',
+        sourceType: 'clinical_guideline',
+        title: '重建恢复测试资料',
+        versionLabel: 'v1',
+        publisher: '本地测试',
+        source: {
+          fileName: 'rebuild-recovery.txt',
+          mimeType: 'text/plain',
+          dataBase64: Buffer.from('rebuild recovery source').toString('base64'),
+        },
+        approvedForKnowledge: true,
+      },
+    });
+    const draft = created.json<{
+      sources: Array<{ versionId: string; recordRevision: number }>;
+    }>().sources[0]!;
+    let uploadCount = 0;
+    let documentName: string | undefined;
+    let managedTitle = '';
+    let attached = false;
+    let forceLocalRevisionDuringUpload = false;
+    const documentLocation = () =>
+      documentName === undefined ? undefined : `custom-documents/${documentName}`;
+    const json = (value: unknown) =>
+      new Response(JSON.stringify(value), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = fetchInputUrl(input);
+      if (url.endsWith('/api/v1/workspaces')) {
+        return json({ workspaces: [{ slug: 'parenting-standards' }] });
+      }
+      if (url.includes('/api/v1/documents/folder/custom-documents')) {
+        const documents =
+          documentName === undefined ? [] : [{ name: documentName, title: managedTitle }];
+        return json({
+          folder: 'custom-documents',
+          documents,
+          totalCount: documents.length,
+          hasMore: false,
+          error: null,
+        });
+      }
+      if (url.endsWith('/api/v1/document/upload')) {
+        const form = init?.body;
+        if (!(form instanceof FormData)) throw new TypeError('Expected upload form');
+        const metadataValue = form.get('metadata');
+        if (typeof metadataValue !== 'string') throw new TypeError('Expected upload metadata');
+        managedTitle = (JSON.parse(metadataValue) as { title: string }).title;
+        uploadCount += 1;
+        documentName = `pakb-${draft.versionId}.txt-upload-${uploadCount}.json`;
+        attached = true;
+        if (forceLocalRevisionDuringUpload) {
+          forceLocalRevisionDuringUpload = false;
+          await harness.knowledgeCatalog.recordSyncCheck({
+            versionId: draft.versionId,
+            expectedRevision: 4,
+            syncState: 'unavailable',
+          });
+        }
+        return json({
+          success: true,
+          error: null,
+          documents: [{ location: documentLocation(), name: documentName, title: managedTitle }],
+        });
+      }
+      if (url.endsWith('/api/v1/workspace/parenting-standards')) {
+        const location = documentLocation();
+        return json({
+          workspace: [
+            {
+              slug: 'parenting-standards',
+              documents: attached && location !== undefined ? [{ docpath: location }] : [],
+            },
+          ],
+        });
+      }
+      throw new TypeError(`Unexpected AnythingLLM request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      const published = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/publish`,
+        headers,
+        payload: { expectedRevision: 1, approvedForPublication: true },
+      });
+      expect(published.statusCode).toBe(200);
+      expect(published.json()).toMatchObject({
+        sources: [{ recordRevision: 3, syncState: 'indexed' }],
+      });
+
+      documentName = undefined;
+      attached = false;
+      const missing = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/sync-check`,
+        headers,
+        payload: { expectedRevision: 3 },
+      });
+      expect(missing.statusCode).toBe(200);
+      expect(missing.json()).toMatchObject({
+        sources: [{ recordRevision: 4, syncState: 'remote_missing' }],
+      });
+
+      forceLocalRevisionDuringUpload = true;
+      const unknown = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/rebuild`,
+        headers,
+        payload: { expectedRevision: 4, approvedForRebuild: true },
+      });
+      expect(unknown.statusCode).toBe(503);
+      expect(unknown.json()).toMatchObject({ code: 'knowledge_source_sync_incomplete' });
+      expect(uploadCount).toBe(2);
+
+      const checked = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/sync-check`,
+        headers,
+        payload: { expectedRevision: 5 },
+      });
+      expect(checked.statusCode).toBe(200);
+      expect(checked.json()).toMatchObject({
+        sources: [{ recordRevision: 6, syncState: 'remote_missing' }],
+      });
+
+      const recovered = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/rebuild`,
+        headers,
+        payload: { expectedRevision: 6, approvedForRebuild: true },
+      });
+      expect(recovered.statusCode).toBe(200);
+      expect(recovered.json()).toMatchObject({
+        sources: [{ recordRevision: 7, syncState: 'indexed' }],
+      });
+      expect(uploadCount).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('persists partial withdrawal, retries exact cleanup, and keeps zero-candidate governance latched', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/knowledge-engine',
+      headers,
+      payload: {
+        engineId: 'anythingllm',
+        apiKey: 'anythingllm-lifecycle-secret-do-not-echo',
+        targetId: 'parenting-standards',
+        approvedForLocalKnowledge: true,
+      },
+    });
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/knowledge-sources',
+      headers,
+      payload: {
+        sourceKey: 'managed-lifecycle',
+        sourceType: 'official_standard',
+        title: '受管知识资料',
+        versionLabel: '2026',
+        publisher: '本地测试',
+        source: {
+          fileName: 'managed.txt',
+          mimeType: 'text/plain',
+          dataBase64: Buffer.from('managed lifecycle source').toString('base64'),
+        },
+        approvedForKnowledge: true,
+      },
+    });
+    const draft = created.json<{
+      sources: Array<{ versionId: string; recordRevision: number }>;
+    }>().sources[0]!;
+    const documentName = `pakb-${draft.versionId}.txt-upload.json`;
+    const documentLocation = `custom-documents/${documentName}`;
+    let managedTitle = '';
+    let documentPresent = false;
+    let attached = false;
+    let ambiguousInventory = false;
+    let prefixAmbiguousInventory = false;
+    let recoverableInventory = false;
+    let failNextPermanentDelete = true;
+    let lastRetrievalLimit: number | undefined;
+    const json = (value: unknown, status = 200) =>
+      new Response(JSON.stringify(value), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = fetchInputUrl(input);
+      if (url.endsWith('/api/v1/workspaces')) {
+        return json({ workspaces: [{ slug: 'parenting-standards' }] });
+      }
+      if (url.includes('/api/v1/documents/folder/custom-documents')) {
+        const documents = prefixAmbiguousInventory
+          ? [
+              { name: `pakb-${draft.versionId}.txt-first.json`, title: managedTitle },
+              { name: `pakb-${draft.versionId}.txt-second.json`, title: managedTitle },
+            ]
+          : recoverableInventory
+            ? [{ name: `pakb-${draft.versionId}.txt-alternate.json`, title: managedTitle }]
+            : documentPresent
+              ? ambiguousInventory
+                ? [
+                    { name: documentName, title: managedTitle },
+                    { name: documentName, title: managedTitle },
+                  ]
+                : [{ name: documentName, title: managedTitle }]
+              : [];
+        return json({
+          folder: 'custom-documents',
+          documents,
+          totalCount: documents.length,
+          hasMore: false,
+          error: null,
+        });
+      }
+      if (url.endsWith('/api/v1/document/upload')) {
+        const form = init?.body;
+        if (!(form instanceof FormData)) throw new TypeError('Expected upload form');
+        const metadataValue = form.get('metadata');
+        if (typeof metadataValue !== 'string') throw new TypeError('Expected upload metadata');
+        managedTitle = (JSON.parse(metadataValue) as { title: string }).title;
+        documentPresent = true;
+        attached = true;
+        return json({
+          success: true,
+          error: null,
+          documents: [{ location: documentLocation, name: documentName, title: managedTitle }],
+        });
+      }
+      if (
+        url.endsWith('/api/v1/workspace/parenting-standards') &&
+        (init?.method ?? 'GET') === 'GET'
+      ) {
+        return json({
+          workspace: [
+            {
+              slug: 'parenting-standards',
+              documents: attached ? [{ docpath: documentLocation }] : [],
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/api/v1/workspace/parenting-standards/update-embeddings')) {
+        if (typeof init?.body !== 'string') throw new TypeError('Expected JSON request body');
+        const body = JSON.parse(init.body) as { adds: string[]; deletes: string[] };
+        if (body.deletes.includes(documentLocation)) attached = false;
+        if (body.adds.includes(documentLocation)) attached = true;
+        return json({ workspace: { slug: 'parenting-standards' } });
+      }
+      if (url.endsWith('/api/v1/system/remove-documents')) {
+        if (failNextPermanentDelete) {
+          failNextPermanentDelete = false;
+          return json({ error: 'synthetic failure' }, 503);
+        }
+        documentPresent = false;
+        return json({ success: true, message: 'removed' });
+      }
+      if (url.endsWith('/api/v1/workspace/parenting-standards/vector-search')) {
+        if (typeof init?.body !== 'string') throw new TypeError('Expected JSON request body');
+        const body = JSON.parse(init.body) as { topN: number };
+        lastRetrievalLimit = body.topN;
+        return json({
+          results: [
+            {
+              id: 'unmanaged-manual-document',
+              text: '不属于产品目录的手工文档。',
+              metadata: { title: 'manual-document.txt' },
+              score: 0.99,
+            },
+          ],
+        });
+      }
+      throw new TypeError(`Unexpected AnythingLLM request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      const published = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/publish`,
+        headers,
+        payload: { expectedRevision: draft.recordRevision, approvedForPublication: true },
+      });
+      expect(published.statusCode).toBe(200);
+      const publishedSource = published.json<{
+        sources: Array<{ recordRevision: number; syncState: string }>;
+      }>().sources[0]!;
+      expect(publishedSource).toMatchObject({ recordRevision: 3, syncState: 'indexed' });
+
+      const blockedPublishedRetarget = await harness.app.inject({
+        method: 'PATCH',
+        url: '/pilot/v1/admin/knowledge-engine/target',
+        headers,
+        payload: {
+          engineId: 'anythingllm',
+          targetId: 'other-workspace',
+          approvedForLocalKnowledge: true,
+        },
+      });
+      expect(blockedPublishedRetarget.statusCode).toBe(409);
+      expect(blockedPublishedRetarget.json()).toMatchObject({
+        code: 'knowledge_source_target_in_use',
+      });
+
+      const checked = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/sync-check`,
+        headers,
+        payload: { expectedRevision: publishedSource.recordRevision },
+      });
+      expect(checked.statusCode).toBe(200);
+      const checkedSource = checked.json<{
+        sources: Array<{ recordRevision: number; syncState: string }>;
+      }>().sources[0]!;
+      expect(checkedSource).toMatchObject({ recordRevision: 4, syncState: 'indexed' });
+
+      documentPresent = false;
+      attached = false;
+      const missingCheck = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/sync-check`,
+        headers,
+        payload: { expectedRevision: 4 },
+      });
+      expect(missingCheck.statusCode).toBe(200);
+      expect(missingCheck.json()).toMatchObject({
+        sources: [{ recordRevision: 5, syncState: 'remote_missing' }],
+      });
+
+      const rebuilt = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/rebuild`,
+        headers,
+        payload: { expectedRevision: 5, approvedForRebuild: true },
+      });
+      expect(rebuilt.statusCode).toBe(200);
+      expect(rebuilt.json()).toMatchObject({
+        sources: [{ recordRevision: 6, syncState: 'indexed' }],
+      });
+      expect(documentPresent).toBe(true);
+      expect(attached).toBe(true);
+
+      documentPresent = false;
+      attached = false;
+      prefixAmbiguousInventory = true;
+      const ambiguousRebuild = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/rebuild`,
+        headers,
+        payload: { expectedRevision: 6, approvedForRebuild: true },
+      });
+      expect(ambiguousRebuild.statusCode).toBe(409);
+      expect(ambiguousRebuild.json()).toMatchObject({
+        code: 'knowledge_source_remote_ambiguous',
+      });
+      prefixAmbiguousInventory = false;
+      documentPresent = true;
+      attached = true;
+      ambiguousInventory = true;
+      const destructiveCallCount = () =>
+        fetcher.mock.calls.filter(([input]) => {
+          const url = fetchInputUrl(input);
+          return (
+            url.endsWith('/api/v1/workspace/parenting-standards/update-embeddings') ||
+            url.endsWith('/api/v1/system/remove-documents')
+          );
+        }).length;
+      const destructiveCallsBeforeAmbiguousWithdrawal = destructiveCallCount();
+
+      const partial = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/withdraw`,
+        headers,
+        payload: {
+          expectedRevision: 7,
+          confirmation: '撤回并清理知识资料',
+        },
+      });
+      expect(partial.statusCode).toBe(503);
+      expect(partial.json()).toEqual({
+        code: 'knowledge_source_cleanup_incomplete',
+        message: 'Knowledge source is safe locally, but external synchronization is incomplete',
+      });
+      expect(destructiveCallCount()).toBe(destructiveCallsBeforeAmbiguousWithdrawal);
+      ambiguousInventory = false;
+
+      const afterPartial = await harness.app.inject({
+        method: 'GET',
+        url: '/pilot/v1/admin/knowledge-sources',
+        headers: { ...transportHeaders(false), cookie: credentials.cookie },
+      });
+      const failedSource = afterPartial.json<{
+        managedRetrievalEnforced: boolean;
+        sources: Array<{
+          status: string;
+          recordRevision: number;
+          syncState: string;
+          sourceAvailable: boolean;
+        }>;
+      }>();
+      expect(failedSource).toMatchObject({
+        managedRetrievalEnforced: true,
+        sources: [
+          {
+            status: 'withdrawn',
+            recordRevision: 9,
+            syncState: 'cleanup_failed',
+            sourceAvailable: true,
+          },
+        ],
+      });
+
+      const blockedCleanupRetarget = await harness.app.inject({
+        method: 'PATCH',
+        url: '/pilot/v1/admin/knowledge-engine/target',
+        headers,
+        payload: {
+          engineId: 'anythingllm',
+          targetId: 'other-workspace',
+          approvedForLocalKnowledge: true,
+        },
+      });
+      expect(blockedCleanupRetarget.statusCode).toBe(409);
+      expect(blockedCleanupRetarget.json()).toMatchObject({
+        code: 'knowledge_source_target_in_use',
+      });
+      const blockedCleanupReconfiguration = await harness.app.inject({
+        method: 'PUT',
+        url: '/pilot/v1/admin/knowledge-engine',
+        headers,
+        payload: {
+          engineId: 'ragflow',
+          apiKey: 'ragflow-replacement-secret-do-not-echo',
+          targetId: 'c7ee74067a2c11efb21d0242ac120006',
+          approvedForLocalKnowledge: true,
+        },
+      });
+      expect(blockedCleanupReconfiguration.statusCode).toBe(409);
+      expect(blockedCleanupReconfiguration.json()).toMatchObject({
+        code: 'knowledge_source_target_in_use',
+      });
+
+      const callsBeforeUnconfirmedRetry = fetcher.mock.calls.length;
+      const unconfirmedRetry = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/cleanup-retry`,
+        headers,
+        payload: { expectedRevision: 9 },
+      });
+      expect(unconfirmedRetry.statusCode).toBe(400);
+      expect(fetcher).toHaveBeenCalledTimes(callsBeforeUnconfirmedRetry);
+
+      const callsBeforeStaleRetry = fetcher.mock.calls.length;
+      const staleRetry = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/cleanup-retry`,
+        headers,
+        payload: { expectedRevision: 8, confirmation: '重试并清理知识资料' },
+      });
+      expect(staleRetry.statusCode).toBe(409);
+      expect(fetcher).toHaveBeenCalledTimes(callsBeforeStaleRetry);
+
+      const preview = await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/admin/knowledge-retrieval-preview',
+        headers,
+        payload: { query: '已撤回的资料' },
+      });
+      expect(preview.statusCode).toBe(200);
+      expect(preview.json()).toMatchObject({ total: 0, chunks: [] });
+      expect(lastRetrievalLimit).toBe(12);
+
+      documentPresent = false;
+      attached = false;
+      recoverableInventory = true;
+      const destructiveCallsBeforeRecoverableRetry = destructiveCallCount();
+      const recoverableRetry = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/cleanup-retry`,
+        headers,
+        payload: { expectedRevision: 9, confirmation: '重试并清理知识资料' },
+      });
+      expect(recoverableRetry.statusCode).toBe(503);
+      expect(destructiveCallCount()).toBe(destructiveCallsBeforeRecoverableRetry);
+
+      recoverableInventory = false;
+      documentPresent = true;
+      attached = true;
+
+      const failedRetry = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/cleanup-retry`,
+        headers,
+        payload: { expectedRevision: 10, confirmation: '重试并清理知识资料' },
+      });
+      expect(failedRetry.statusCode).toBe(503);
+
+      documentPresent = false;
+      attached = false;
+      const destructiveCallsBeforeMissingRetry = destructiveCallCount();
+      const cleaned = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/cleanup-retry`,
+        headers,
+        payload: { expectedRevision: 11, confirmation: '重试并清理知识资料' },
+      });
+      expect(cleaned.statusCode).toBe(200);
+      expect(cleaned.json()).toMatchObject({
+        managedRetrievalEnforced: true,
+        sources: [
+          {
+            status: 'withdrawn',
+            recordRevision: 12,
+            syncState: 'cleanup_complete',
+            sourceAvailable: false,
+          },
+        ],
+      });
+      expect(destructiveCallCount()).toBe(destructiveCallsBeforeMissingRetry);
+      const callsAfterCleanup = fetcher.mock.calls.length;
+      const repeatedCleanup = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/cleanup-retry`,
+        headers,
+        payload: { expectedRevision: 12, confirmation: '重试并清理知识资料' },
+      });
+      expect(repeatedCleanup.statusCode).toBe(409);
+      expect(repeatedCleanup.json()).toMatchObject({ code: 'knowledge_source_action_invalid' });
+      expect(fetcher).toHaveBeenCalledTimes(callsAfterCleanup);
+
+      const releasedRetarget = await harness.app.inject({
+        method: 'PATCH',
+        url: '/pilot/v1/admin/knowledge-engine/target',
+        headers,
+        payload: {
+          engineId: 'anythingllm',
+          targetId: 'other-workspace',
+          approvedForLocalKnowledge: true,
+        },
+      });
+      expect(releasedRetarget.statusCode).toBe(200);
+
+      const unavailableSource = await harness.app.inject({
+        method: 'GET',
+        url: `/pilot/v1/admin/knowledge-sources/${draft.versionId}/source`,
+        headers: { ...transportHeaders(false), cookie: credentials.cookie },
+      });
+      expect(unavailableSource.statusCode).toBe(409);
+      expect(unavailableSource.json()).toEqual({
+        code: 'knowledge_source_source_unavailable',
+        message: 'Knowledge source original is unavailable',
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('previews public knowledge metadata without creating a draft or calling a model', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const sourceText = [
+      '中华人民共和国卫生行业标准',
+      'WS/T 423—2022',
+      '7岁以下儿童生长标准',
+      '2022年9月19日 发布',
+      '2023年3月1日 实施',
+      '国家卫生健康委员会 发布',
+    ].join('\n');
+    const preview = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/knowledge-source-metadata-preview',
+      headers,
+      payload: {
+        source: {
+          fileName: 'WS-T-423-2022.txt',
+          mimeType: 'text/plain',
+          dataBase64: Buffer.from(sourceText).toString('base64'),
+        },
+        approvedForKnowledge: true,
+        semanticAnalysisConsent: false,
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toEqual({
+      extractionProvider: 'local_text',
+      analysisVersion: 'local-alpha-knowledge-metadata-v1',
+      recognizedLineCount: 6,
+      suggestions: {
+        sourceKey: 'ws-t-423',
+        sourceType: 'official_standard',
+        title: '7岁以下儿童生长标准',
+        versionLabel: '2022',
+        publisher: '国家卫生健康委员会',
+        documentNumber: 'WS/T 423—2022',
+        publishedOn: '2022-09-19',
+        effectiveOn: '2023-03-01',
+      },
+      model: { status: 'not_requested', failureCode: null },
+    });
+
+    const collection = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/knowledge-sources',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(collection.json()).toMatchObject({ sources: [] });
+  });
+
+  it('uses the fast front-matter Docling profile for PDF knowledge metadata', async () => {
+    const rawDocument = new TestRawDocumentProvider();
+    const harness = await createProviderAdminHarness(
+      alphaPrincipal('husband'),
+      undefined,
+      undefined,
+      rawDocument,
+    );
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const preview = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/knowledge-source-metadata-preview',
+      headers,
+      payload: {
+        source: {
+          fileName: 'large-public-standard.pdf',
+          mimeType: 'application/pdf',
+          dataBase64: Buffer.from('%PDF-1.7\nsynthetic').toString('base64'),
+        },
+        approvedForKnowledge: true,
+        semanticAnalysisConsent: false,
+      },
+    });
+
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toMatchObject({ extractionProvider: 'docling_local' });
+    expect(rawDocument.calls).toHaveLength(1);
+    expect(rawDocument.calls[0]).toMatchObject({
+      sourceKind: 'inline_pdf',
+      mimeType: 'application/pdf',
+      timeoutMs: 90_000,
+      processing: {
+        pageRange: [1, 4],
+        tableStructure: 'disabled',
+      },
+    });
   });
 
   it('keeps provider mutation routes husband-only', async () => {
@@ -1263,8 +3416,39 @@ describe('local Alpha generation provider administration', () => {
       headers,
       payload: {},
     });
+    const knowledgeMetadataPreviewed = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/admin/knowledge-source-metadata-preview',
+      headers,
+      payload: {
+        source: {
+          fileName: 'standard.txt',
+          mimeType: 'text/plain',
+          dataBase64: Buffer.from('public standard').toString('base64'),
+        },
+        approvedForKnowledge: true,
+        semanticAnalysisConsent: false,
+      },
+    });
+    const knowledgeRetargeted = await harness.app.inject({
+      method: 'PATCH',
+      url: '/pilot/v1/admin/knowledge-engine/target',
+      headers,
+      payload: {
+        engineId: 'anythingllm',
+        targetId: 'parenting-standards',
+        approvedForLocalKnowledge: true,
+      },
+    });
 
-    for (const response of [configured, selected, documentParserSelected, tested]) {
+    for (const response of [
+      configured,
+      selected,
+      documentParserSelected,
+      tested,
+      knowledgeMetadataPreviewed,
+      knowledgeRetargeted,
+    ]) {
       expect(response.statusCode).toBe(403);
       expect(response.json()).toEqual({ code: 'forbidden', message: 'Request forbidden' });
     }
@@ -1333,6 +3517,26 @@ describe('local Alpha generation provider administration', () => {
         url: '/pilot/v1/admin/generation-providers/minimax/test',
         headers: withCsrfOnly,
         payload: {},
+      }),
+      await harness.app.inject({
+        method: 'PATCH',
+        url: '/pilot/v1/admin/knowledge-engine/target',
+        headers: withOriginOnly,
+        payload: {
+          engineId: 'anythingllm',
+          targetId: 'parenting-standards',
+          approvedForLocalKnowledge: true,
+        },
+      }),
+      await harness.app.inject({
+        method: 'PATCH',
+        url: '/pilot/v1/admin/knowledge-engine/target',
+        headers: withCsrfOnly,
+        payload: {
+          engineId: 'anythingllm',
+          targetId: 'parenting-standards',
+          approvedForLocalKnowledge: true,
+        },
       }),
     ];
 
@@ -1658,6 +3862,1268 @@ describe('local Alpha generation provider administration', () => {
   });
 });
 
+const D1_TOY_ID = '018f2b6c-7a10-7000-8000-444444444444';
+const D1_BOOK_ID = '018f2b6c-7a11-7000-8000-555555555555';
+const D1_ABILITY_ID = '018f2b6c-7a12-7000-8000-666666666666';
+const D1_CHALLENGE_ID = '018f2b6c-7a13-7000-8000-777777777777';
+const D1_GOAL_ID = '018f2b6c-7a14-7000-8000-888888888888';
+const D1_PLAY_EVENT_ID = '018f2b6c-7a15-7000-8000-999999999999';
+const D1_READING_EVENT_ID = '018f2b6c-7a16-7000-8000-aaaaaaaaaaaa';
+const D1_CREATED_AT = '2026-08-28T00:00:01.000Z';
+const D1_UPDATED_AT = '2026-08-28T00:00:02.000Z';
+const UUID_V7_TEST_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+type D1ToyRepositoryMethod =
+  | 'list'
+  | 'get'
+  | 'create'
+  | 'update'
+  | 'archive'
+  | 'restore'
+  | 'deleteToy'
+  | 'listAbilityLinks'
+  | 'createAbilityLink'
+  | 'updateAbilityLink'
+  | 'deleteAbilityLink'
+  | 'listChallenges'
+  | 'createChallenge'
+  | 'updateChallenge'
+  | 'retireChallenge'
+  | 'deleteChallenge'
+  | 'listPlayEvents'
+  | 'createPlayEvent'
+  | 'updatePlayEvent'
+  | 'deletePlayEvent';
+
+type D1BookRepositoryMethod =
+  | 'list'
+  | 'get'
+  | 'create'
+  | 'update'
+  | 'archive'
+  | 'restore'
+  | 'deleteBook'
+  | 'listGoals'
+  | 'createGoal'
+  | 'updateGoal'
+  | 'retireGoal'
+  | 'deleteGoal'
+  | 'listReadingEvents'
+  | 'createReadingEvent'
+  | 'updateReadingEvent'
+  | 'deleteReadingEvent';
+
+type D1AsyncRepositoryMock = ReturnType<typeof vi.fn<(...args: unknown[]) => Promise<unknown>>>;
+
+type D1RepositoryMocks = Readonly<{
+  toys: Record<D1ToyRepositoryMethod, D1AsyncRepositoryMock>;
+  books: Record<D1BookRepositoryMethod, D1AsyncRepositoryMock>;
+}>;
+
+function d1RepositoryMocks(runtimeDatabase: LocalPilotRuntimeDatabaseBundle): D1RepositoryMocks {
+  return runtimeDatabase as unknown as D1RepositoryMocks;
+}
+
+function d1ToyData() {
+  return {
+    name: '12 片动物拼图',
+    brand: '测试品牌',
+    series: null,
+    model: 'PUZZLE-12',
+    barcode: null,
+    manufacturer: null,
+    toyType: '拼图',
+    playDescription: '把动物拼片放回对应位置',
+    material: '木质',
+    recommendedAge: { minimumMonths: 18, maximumMonths: 36 },
+    safetyNotes: null,
+    acquiredOn: '2026-08-01',
+    acquisitionMethod: '购买',
+    tags: ['拼图'],
+    notes: null,
+    imageUrl: null,
+    catalogSource: null,
+    fieldSources: [{ field: 'name', origin: 'user', providerId: null, sourceUrl: null }],
+  };
+}
+
+function d1BookData() {
+  return {
+    title: '小熊和最好的爸爸',
+    subtitle: null,
+    authors: ['阿兰德·丹姆'],
+    translators: ['漆仰平'],
+    illustrators: [],
+    publisher: '贵州人民出版社',
+    publishedOn: '2020年6月',
+    edition: null,
+    binding: '平装',
+    pageCount: 28,
+    language: 'zh-CN',
+    isbn10: null,
+    isbn13: '9787221078809',
+    series: null,
+    volumeNumber: null,
+    subjects: ['亲子关系'],
+    bookType: '绘本',
+    recommendedAge: { minimumMonths: 18, maximumMonths: 48 },
+    description: null,
+    coverUrl: null,
+    acquiredOn: '2026-08-02',
+    acquisitionMethod: '购买',
+    tags: ['睡前阅读'],
+    notes: null,
+    catalogSource: null,
+    fieldSources: [{ field: 'title', origin: 'user', providerId: null, sourceUrl: null }],
+  };
+}
+
+function d1ToyRecord(status: 'active' | 'archived' = 'active') {
+  return {
+    toyId: D1_TOY_ID,
+    version: status === 'archived' ? 4 : 3,
+    status,
+    toy: d1ToyData(),
+    createdAt: D1_CREATED_AT,
+    updatedAt: D1_UPDATED_AT,
+    ...(status === 'archived' ? { archivedAt: D1_UPDATED_AT } : {}),
+  };
+}
+
+function d1BookRecord(status: 'active' | 'archived' = 'active') {
+  return {
+    bookId: D1_BOOK_ID,
+    version: status === 'archived' ? 6 : 5,
+    status,
+    book: d1BookData(),
+    createdAt: D1_CREATED_AT,
+    updatedAt: D1_UPDATED_AT,
+    ...(status === 'archived' ? { archivedAt: D1_UPDATED_AT } : {}),
+  };
+}
+
+function d1AbilityLink(abilityLinkId = D1_ABILITY_ID) {
+  return {
+    abilityLinkId,
+    toyId: D1_TOY_ID,
+    version: 2,
+    link: {
+      dimension: 'fine_motor',
+      summary: '练习手眼协调和精细动作',
+      sourceType: 'manufacturer',
+      evidenceLevel: 'manufacturer',
+      derivation: 'source_statement',
+      sourceUrls: ['https://example.com/toy'],
+      notes: null,
+    },
+    createdAt: D1_CREATED_AT,
+    updatedAt: D1_UPDATED_AT,
+  };
+}
+
+function d1Challenge(challengeId = D1_CHALLENGE_ID, status: 'active' | 'retired' = 'active') {
+  return {
+    challengeId,
+    toyId: D1_TOY_ID,
+    version: status === 'retired' ? 4 : 3,
+    status,
+    challenge: { title: '独立完成拼图', successCriteria: '无需提示完成', sortOrder: 1 },
+    createdAt: D1_CREATED_AT,
+    updatedAt: D1_UPDATED_AT,
+    ...(status === 'retired' ? { retiredAt: D1_UPDATED_AT } : {}),
+  };
+}
+
+function d1Goal(goalId = D1_GOAL_ID, status: 'active' | 'retired' = 'active') {
+  return {
+    goalId,
+    bookId: D1_BOOK_ID,
+    version: status === 'retired' ? 8 : 7,
+    status,
+    goal: {
+      type: 'comprehension',
+      title: '复述主要情节',
+      successCriteria: '能说出两个关键情节',
+      sortOrder: 2,
+    },
+    createdAt: D1_CREATED_AT,
+    updatedAt: D1_UPDATED_AT,
+    ...(status === 'retired' ? { retiredAt: D1_UPDATED_AT } : {}),
+  };
+}
+
+function d1PlayEvent() {
+  return {
+    eventId: D1_PLAY_EVENT_ID,
+    toyId: D1_TOY_ID,
+    version: 9,
+    event: {
+      occurredOn: '2026-08-20',
+      challengeId: D1_CHALLENGE_ID,
+      playMode: 'independent',
+      observationStage: 'completed_independently',
+      notes: '独立完成',
+    },
+    createdAt: D1_CREATED_AT,
+    updatedAt: D1_UPDATED_AT,
+  };
+}
+
+function d1ReadingEvent() {
+  return {
+    eventId: D1_READING_EVENT_ID,
+    bookId: D1_BOOK_ID,
+    version: 10,
+    event: {
+      occurredOn: '2026-08-21',
+      goalId: D1_GOAL_ID,
+      readingMode: 'discussion',
+      observationStage: 'completed_with_support',
+      comprehensionSignals: ['recall', 'retell'],
+      notes: '能够复述开头',
+    },
+    createdAt: D1_CREATED_AT,
+    updatedAt: D1_UPDATED_AT,
+  };
+}
+
+describe('local Alpha toy and book routes', () => {
+  it('reports child-resource persistence failures without blaming the model provider', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const credentials = credentialsFrom(await login(harness.app));
+    const database = d1RepositoryMocks(harness.runtimeDatabase);
+    database.books.createReadingEvent.mockRejectedValueOnce(new LocalPilotBookPersistenceError());
+    const readingKey = Buffer.alloc(32, 37).toString('base64url');
+
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/books/${D1_BOOK_ID}/reading-events`,
+      headers: { ...providerMutationHeaders(credentials), 'idempotency-key': readingKey },
+      payload: {
+        idempotencyKey: readingKey,
+        event: {
+          occurredOn: '2026-08-21',
+          goalId: null,
+          readingMode: 'co_reading',
+          observationStage: 'completed_with_support',
+          comprehensionSignals: ['recognition'],
+          notes: '能够指出封面角色',
+        },
+      },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toEqual({
+      code: 'child_resource_unavailable',
+      message: 'Child resource store is unavailable',
+    });
+  });
+
+  it('maps a missing child profile for reading events without calling another event path', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const credentials = credentialsFrom(await login(harness.app));
+    const database = d1RepositoryMocks(harness.runtimeDatabase);
+    database.books.createReadingEvent.mockRejectedValueOnce(
+      new LocalPilotBookProfileRequiredError(),
+    );
+    const readingKey = Buffer.alloc(32, 38).toString('base64url');
+
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/books/${D1_BOOK_ID}/reading-events`,
+      headers: { ...providerMutationHeaders(credentials), 'idempotency-key': readingKey },
+      payload: {
+        idempotencyKey: readingKey,
+        event: {
+          occurredOn: '2026-08-21',
+          goalId: null,
+          readingMode: 'co_reading',
+          observationStage: 'completed_with_support',
+          comprehensionSignals: ['recognition'],
+          notes: '能够指出封面角色',
+        },
+      },
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({
+      code: 'child_profile_required',
+      message: 'Confirm the child profile before recording timeline events',
+    });
+    expect(database.books.createReadingEvent).toHaveBeenCalledOnce();
+    expect(database.books.updateReadingEvent).not.toHaveBeenCalled();
+    expect(database.toys.createPlayEvent).not.toHaveBeenCalled();
+  });
+
+  it('preserves a zero-month lower age bound and rejects a zero page count before persistence', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const credentials = credentialsFrom(await login(harness.app));
+    const database = d1RepositoryMocks(harness.runtimeDatabase);
+    database.toys.create.mockImplementation(async (...args: unknown[]) => {
+      const input = args[0] as Readonly<{ toyId: string; toy: unknown }>;
+      return Object.freeze({
+        toyId: input.toyId,
+        version: 1,
+        status: 'active' as const,
+        toy: input.toy,
+        createdAt: D1_CREATED_AT,
+        updatedAt: D1_CREATED_AT,
+      });
+    });
+    const toyKey = Buffer.alloc(32, 39).toString('base64url');
+    const toy = {
+      ...d1ToyData(),
+      recommendedAge: { minimumMonths: 0, maximumMonths: 12 },
+    };
+
+    const createdToy = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/toys',
+      headers: { ...providerMutationHeaders(credentials), 'idempotency-key': toyKey },
+      payload: { idempotencyKey: toyKey, toy },
+    });
+
+    expect(createdToy.statusCode).toBe(201);
+    expect(
+      createdToy.json<{ toy: { toy: { recommendedAge: unknown } } }>().toy.toy.recommendedAge,
+    ).toEqual({ minimumMonths: 0, maximumMonths: 12 });
+    const createInput = database.toys.create.mock.calls[0]?.[0] as
+      Readonly<{ toy: Readonly<{ recommendedAge: unknown }> }> | undefined;
+    expect(createInput?.toy.recommendedAge).toEqual(toy.recommendedAge);
+
+    const bookKey = Buffer.alloc(32, 40).toString('base64url');
+    const invalidBook = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/books',
+      headers: { ...providerMutationHeaders(credentials), 'idempotency-key': bookKey },
+      payload: {
+        idempotencyKey: bookKey,
+        book: { ...d1BookData(), pageCount: 0 },
+      },
+    });
+
+    expect(invalidBook.statusCode).toBe(400);
+    expect(invalidBook.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+    expect(database.books.create).not.toHaveBeenCalled();
+  });
+
+  it('creates independent toy/book records and dated events with server-derived UUIDv7 IDs', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const credentials = credentialsFrom(await login(harness.app));
+    const database = harness.runtimeDatabase as unknown as {
+      toys: { create: D1AsyncRepositoryMock; createPlayEvent: D1AsyncRepositoryMock };
+      books: { create: D1AsyncRepositoryMock; createReadingEvent: D1AsyncRepositoryMock };
+    };
+    database.toys.create.mockImplementation(async (...args: unknown[]) => {
+      const input = args[0] as Readonly<{ toyId: string; toy: unknown }>;
+      return Object.freeze({
+        toyId: input.toyId,
+        version: 1,
+        status: 'active' as const,
+        toy: input.toy,
+        createdAt: '2026-08-28T00:00:01.000Z',
+        updatedAt: '2026-08-28T00:00:01.000Z',
+      });
+    });
+    database.books.create.mockImplementation(async (...args: unknown[]) => {
+      const input = args[0] as Readonly<{ bookId: string; book: unknown }>;
+      return Object.freeze({
+        bookId: input.bookId,
+        version: 1,
+        status: 'active' as const,
+        book: input.book,
+        createdAt: '2026-08-28T00:00:01.000Z',
+        updatedAt: '2026-08-28T00:00:01.000Z',
+      });
+    });
+    database.toys.createPlayEvent.mockImplementation(async (...args: unknown[]) => {
+      const input = args[0] as Readonly<{ toyId: string; eventId: string; data: unknown }>;
+      return Object.freeze({
+        eventId: input.eventId,
+        toyId: input.toyId,
+        version: 1,
+        event: input.data,
+        createdAt: '2026-08-28T00:00:02.000Z',
+        updatedAt: '2026-08-28T00:00:02.000Z',
+      });
+    });
+    database.books.createReadingEvent.mockImplementation(async (...args: unknown[]) => {
+      const input = args[0] as Readonly<{ bookId: string; eventId: string; data: unknown }>;
+      return Object.freeze({
+        eventId: input.eventId,
+        bookId: input.bookId,
+        version: 1,
+        event: input.data,
+        createdAt: '2026-08-28T00:00:02.000Z',
+        updatedAt: '2026-08-28T00:00:02.000Z',
+      });
+    });
+
+    const toyKey = Buffer.alloc(32, 41).toString('base64url');
+    const toy = {
+      name: '12 片动物拼图',
+      brand: '测试品牌',
+      series: null,
+      model: 'PUZZLE-12',
+      barcode: null,
+      manufacturer: null,
+      toyType: '拼图',
+      playDescription: '把动物拼片放回对应位置',
+      material: '木质',
+      recommendedAge: { minimumMonths: 18, maximumMonths: 36 },
+      safetyNotes: null,
+      acquiredOn: '2026-08-01',
+      acquisitionMethod: '购买',
+      tags: ['拼图'],
+      notes: null,
+      imageUrl: null,
+      catalogSource: null,
+      fieldSources: [{ field: 'name', origin: 'user', providerId: null, sourceUrl: null }],
+    };
+    const createdToy = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/toys',
+      headers: { ...providerMutationHeaders(credentials), 'idempotency-key': toyKey },
+      payload: { idempotencyKey: toyKey, toy },
+    });
+    expect(createdToy.statusCode).toBe(201);
+    const toyId = createdToy.json<{ toy: { toyId: string } }>().toy.toyId;
+    expect(toyId).toMatch(/^[0-9a-f-]+$/u);
+    expect(toyId.slice(14, 15)).toBe('7');
+
+    const bookKey = Buffer.alloc(32, 42).toString('base64url');
+    const book = {
+      title: '小熊和最好的爸爸',
+      subtitle: null,
+      authors: ['阿兰德·丹姆'],
+      translators: ['漆仰平'],
+      illustrators: [],
+      publisher: '贵州人民出版社',
+      publishedOn: null,
+      edition: null,
+      binding: '平装',
+      pageCount: 28,
+      language: 'zh-CN',
+      isbn10: null,
+      isbn13: '9787221078809',
+      series: null,
+      volumeNumber: null,
+      subjects: ['亲子关系'],
+      bookType: '绘本',
+      recommendedAge: { minimumMonths: 18, maximumMonths: 48 },
+      description: null,
+      coverUrl: null,
+      acquiredOn: '2026-08-02',
+      acquisitionMethod: '购买',
+      tags: ['睡前阅读'],
+      notes: null,
+      catalogSource: null,
+      fieldSources: [{ field: 'title', origin: 'user', providerId: null, sourceUrl: null }],
+    };
+    const createdBook = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/books',
+      headers: { ...providerMutationHeaders(credentials), 'idempotency-key': bookKey },
+      payload: { idempotencyKey: bookKey, book },
+    });
+    expect(createdBook.statusCode).toBe(201);
+    const bookId = createdBook.json<{ book: { bookId: string } }>().book.bookId;
+    expect(bookId.slice(14, 15)).toBe('7');
+    expect(bookId).not.toBe(toyId);
+
+    const playKey = Buffer.alloc(32, 43).toString('base64url');
+    const play = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/toys/${toyId}/play-events`,
+      headers: { ...providerMutationHeaders(credentials), 'idempotency-key': playKey },
+      payload: {
+        idempotencyKey: playKey,
+        event: {
+          occurredOn: '2026-08-20',
+          challengeId: null,
+          playMode: 'guided',
+          observationStage: 'exploring',
+          notes: '会主动寻找边角拼片',
+        },
+      },
+    });
+    expect(play.statusCode).toBe(201);
+    const playBody = play.json<{ playEvent: { eventId: string } }>();
+    expect(playBody).toMatchObject({
+      playEvent: { toyId, version: 1, event: { observationStage: 'exploring' } },
+    });
+    expect(playBody.playEvent.eventId).toMatch(UUID_V7_TEST_PATTERN);
+
+    const readingKey = Buffer.alloc(32, 44).toString('base64url');
+    const reading = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/books/${bookId}/reading-events`,
+      headers: { ...providerMutationHeaders(credentials), 'idempotency-key': readingKey },
+      payload: {
+        idempotencyKey: readingKey,
+        event: {
+          occurredOn: '2026-08-21',
+          goalId: null,
+          readingMode: 'co_reading',
+          observationStage: 'completed_with_support',
+          comprehensionSignals: ['recognition', 'recall'],
+          notes: '能指出小熊和爸爸',
+        },
+      },
+    });
+    expect(reading.statusCode).toBe(201);
+    const readingBody = reading.json<{ readingEvent: { eventId: string } }>();
+    expect(readingBody).toMatchObject({
+      readingEvent: {
+        bookId,
+        version: 1,
+        event: { readingMode: 'co_reading', comprehensionSignals: ['recognition', 'recall'] },
+      },
+    });
+    expect(readingBody.readingEvent.eventId).toMatch(UUID_V7_TEST_PATTERN);
+
+    expect(database.toys.create).toHaveBeenCalledOnce();
+    expect(database.books.create).toHaveBeenCalledOnce();
+    expect(database.toys.createPlayEvent).toHaveBeenCalledOnce();
+    expect(database.books.createReadingEvent).toHaveBeenCalledOnce();
+    expect(database.toys.create).toHaveBeenCalledWith(
+      { principal, toyId, idempotencyKey: toyKey, toy },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.create).toHaveBeenCalledWith(
+      { principal, bookId, idempotencyKey: bookKey, book },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.createPlayEvent).toHaveBeenCalledWith(
+      {
+        principal,
+        toyId,
+        eventId: playBody.playEvent.eventId,
+        idempotencyKey: playKey,
+        data: {
+          occurredOn: '2026-08-20',
+          challengeId: null,
+          playMode: 'guided',
+          observationStage: 'exploring',
+          notes: '会主动寻找边角拼片',
+        },
+      },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.createReadingEvent).toHaveBeenCalledWith(
+      {
+        principal,
+        bookId,
+        eventId: readingBody.readingEvent.eventId,
+        idempotencyKey: readingKey,
+        data: {
+          occurredOn: '2026-08-21',
+          goalId: null,
+          readingMode: 'co_reading',
+          observationStage: 'completed_with_support',
+          comprehensionSignals: ['recognition', 'recall'],
+          notes: '能指出小熊和爸爸',
+        },
+      },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('routes complete toy/book top-level lifecycle calls with scoped query and version inputs', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const credentials = credentialsFrom(await login(harness.app));
+    const readHeaders = { ...transportHeaders(false), cookie: credentials.cookie };
+    const mutationHeaders = providerMutationHeaders(credentials);
+    const database = d1RepositoryMocks(harness.runtimeDatabase);
+
+    database.toys.list.mockResolvedValue({
+      items: Object.freeze([d1ToyRecord()]),
+      nextCursor: 'toy-cursor-out',
+    });
+    database.toys.get.mockResolvedValue({
+      ...d1ToyRecord(),
+      abilityLinks: Object.freeze([d1AbilityLink()]),
+      challenges: Object.freeze([d1Challenge()]),
+    });
+    database.toys.listPlayEvents.mockResolvedValue({
+      items: Object.freeze([d1PlayEvent()]),
+      nextCursor: 'toy-event-cursor-out',
+    });
+    database.toys.update.mockResolvedValue(d1ToyRecord());
+    database.toys.archive.mockResolvedValue(d1ToyRecord('archived'));
+    database.toys.restore.mockResolvedValue(d1ToyRecord());
+    database.toys.deleteToy.mockResolvedValue(undefined);
+
+    database.books.list.mockResolvedValue({
+      items: Object.freeze([d1BookRecord()]),
+      nextCursor: 'book-cursor-out',
+    });
+    database.books.get.mockResolvedValue({
+      ...d1BookRecord(),
+      goals: Object.freeze([d1Goal()]),
+    });
+    database.books.listReadingEvents.mockResolvedValue({
+      items: Object.freeze([d1ReadingEvent()]),
+      nextCursor: 'book-event-cursor-out',
+    });
+    database.books.update.mockResolvedValue(d1BookRecord());
+    database.books.archive.mockResolvedValue(d1BookRecord('archived'));
+    database.books.restore.mockResolvedValue(d1BookRecord());
+    database.books.deleteBook.mockResolvedValue(undefined);
+
+    const toyList = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/toys?status=archived&cursor=toy-cursor-in&limit=17',
+      headers: readHeaders,
+    });
+    expect(
+      toyList.statusCode,
+      `${toyList.body}; list calls=${String(database.toys.list.mock.calls.length)}`,
+    ).toBe(200);
+    expect(toyList.json()).toMatchObject({
+      items: [{ toyId: D1_TOY_ID }],
+      nextCursor: 'toy-cursor-out',
+    });
+    const toyDetail = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/toys/${D1_TOY_ID}`,
+      headers: readHeaders,
+    });
+    expect(toyDetail.statusCode).toBe(200);
+    expect(toyDetail.json()).toMatchObject({
+      toy: { toyId: D1_TOY_ID },
+      abilityLinks: [{ abilityLinkId: D1_ABILITY_ID }],
+      challenges: [{ challengeId: D1_CHALLENGE_ID }],
+      playEvents: [{ eventId: D1_PLAY_EVENT_ID }],
+      nextEventCursor: 'toy-event-cursor-out',
+    });
+    expect(
+      (
+        await harness.app.inject({
+          method: 'PATCH',
+          url: `/pilot/v1/toys/${D1_TOY_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 3, toy: d1ToyData() },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'POST',
+          url: `/pilot/v1/toys/${D1_TOY_ID}/archive`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 4 },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'POST',
+          url: `/pilot/v1/toys/${D1_TOY_ID}/restore`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 5 },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'DELETE',
+          url: `/pilot/v1/toys/${D1_TOY_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 6, confirmCascade: true },
+        })
+      ).json(),
+    ).toEqual({ deleted: true });
+
+    const bookList = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/books?status=active&cursor=book-cursor-in&limit=23',
+      headers: readHeaders,
+    });
+    expect(bookList.statusCode).toBe(200);
+    expect(bookList.json()).toMatchObject({
+      items: [{ bookId: D1_BOOK_ID }],
+      nextCursor: 'book-cursor-out',
+    });
+    const bookDetail = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/books/${D1_BOOK_ID}`,
+      headers: readHeaders,
+    });
+    expect(bookDetail.statusCode).toBe(200);
+    expect(bookDetail.json()).toMatchObject({
+      book: { bookId: D1_BOOK_ID },
+      goals: [{ goalId: D1_GOAL_ID }],
+      readingEvents: [{ eventId: D1_READING_EVENT_ID }],
+      nextEventCursor: 'book-event-cursor-out',
+    });
+    expect(
+      (
+        await harness.app.inject({
+          method: 'PATCH',
+          url: `/pilot/v1/books/${D1_BOOK_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 5, book: d1BookData() },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'POST',
+          url: `/pilot/v1/books/${D1_BOOK_ID}/archive`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 6 },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'POST',
+          url: `/pilot/v1/books/${D1_BOOK_ID}/restore`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 7 },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'DELETE',
+          url: `/pilot/v1/books/${D1_BOOK_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 8, confirmCascade: true },
+        })
+      ).json(),
+    ).toEqual({ deleted: true });
+
+    expect(database.toys.list).toHaveBeenCalledWith(
+      { principal, status: 'archived', cursor: 'toy-cursor-in', limit: 17 },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.get).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.listPlayEvents).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID, limit: 50 },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.update).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID, expectedVersion: 3, toy: d1ToyData() },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.archive).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID, expectedVersion: 4 },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.restore).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID, expectedVersion: 5 },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.deleteToy).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID, expectedVersion: 6, confirmCascade: true },
+      expect.any(AbortSignal),
+    );
+
+    expect(database.books.list).toHaveBeenCalledWith(
+      { principal, status: 'active', cursor: 'book-cursor-in', limit: 23 },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.get).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.listReadingEvents).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID, limit: 50 },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.update).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID, expectedVersion: 5, book: d1BookData() },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.archive).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID, expectedVersion: 6 },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.restore).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID, expectedVersion: 7 },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.deleteBook).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID, expectedVersion: 8, confirmCascade: true },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('routes ability, challenge, goal, and paged event lifecycle inputs without losing IDs', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const credentials = credentialsFrom(await login(harness.app));
+    const readHeaders = { ...transportHeaders(false), cookie: credentials.cookie };
+    const mutationHeaders = providerMutationHeaders(credentials);
+    const database = d1RepositoryMocks(harness.runtimeDatabase);
+    const abilityData = d1AbilityLink().link;
+    const challengeData = d1Challenge().challenge;
+    const goalData = d1Goal().goal;
+    const playEventData = d1PlayEvent().event;
+    const readingEventData = d1ReadingEvent().event;
+
+    database.toys.listAbilityLinks.mockResolvedValue(Object.freeze([d1AbilityLink()]));
+    database.toys.createAbilityLink.mockImplementation(async (...args: unknown[]) => {
+      const input = args[0] as Readonly<{ abilityLinkId: string; data: typeof abilityData }>;
+      return { ...d1AbilityLink(input.abilityLinkId), link: input.data };
+    });
+    database.toys.updateAbilityLink.mockResolvedValue(d1AbilityLink());
+    database.toys.deleteAbilityLink.mockResolvedValue(undefined);
+    database.toys.listChallenges.mockResolvedValue(Object.freeze([d1Challenge()]));
+    database.toys.createChallenge.mockImplementation(async (...args: unknown[]) => {
+      const input = args[0] as Readonly<{ challengeId: string; data: typeof challengeData }>;
+      return { ...d1Challenge(input.challengeId), challenge: input.data };
+    });
+    database.toys.updateChallenge.mockResolvedValue(d1Challenge());
+    database.toys.retireChallenge.mockResolvedValue(d1Challenge(D1_CHALLENGE_ID, 'retired'));
+    database.toys.deleteChallenge.mockResolvedValue(undefined);
+    database.toys.listPlayEvents.mockResolvedValue({
+      items: Object.freeze([d1PlayEvent()]),
+      nextCursor: 'play-cursor-out',
+    });
+    database.toys.updatePlayEvent.mockResolvedValue(d1PlayEvent());
+    database.toys.deletePlayEvent.mockResolvedValue(undefined);
+
+    database.books.listGoals.mockResolvedValue(Object.freeze([d1Goal()]));
+    database.books.createGoal.mockImplementation(async (...args: unknown[]) => {
+      const input = args[0] as Readonly<{ goalId: string; data: typeof goalData }>;
+      return { ...d1Goal(input.goalId), goal: input.data };
+    });
+    database.books.updateGoal.mockResolvedValue(d1Goal());
+    database.books.retireGoal.mockResolvedValue(d1Goal(D1_GOAL_ID, 'retired'));
+    database.books.deleteGoal.mockResolvedValue(undefined);
+    database.books.listReadingEvents.mockResolvedValue({
+      items: Object.freeze([d1ReadingEvent()]),
+      nextCursor: 'reading-cursor-out',
+    });
+    database.books.updateReadingEvent.mockResolvedValue(d1ReadingEvent());
+    database.books.deleteReadingEvent.mockResolvedValue(undefined);
+
+    const abilityList = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/toys/${D1_TOY_ID}/abilities`,
+      headers: readHeaders,
+    });
+    expect(abilityList.statusCode).toBe(200);
+    expect(abilityList.json()).toMatchObject({
+      abilityLinks: [{ abilityLinkId: D1_ABILITY_ID }],
+    });
+    const abilityKey = Buffer.alloc(32, 61).toString('base64url');
+    const createdAbility = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/toys/${D1_TOY_ID}/abilities`,
+      headers: { ...mutationHeaders, 'idempotency-key': abilityKey },
+      payload: { idempotencyKey: abilityKey, abilityLink: abilityData },
+    });
+    expect(createdAbility.statusCode).toBe(201);
+    const createdAbilityId = createdAbility.json<{
+      abilityLink: { abilityLinkId: string };
+    }>().abilityLink.abilityLinkId;
+    expect(createdAbilityId).toMatch(UUID_V7_TEST_PATTERN);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'PATCH',
+          url: `/pilot/v1/toys/${D1_TOY_ID}/abilities/${D1_ABILITY_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 2, abilityLink: abilityData },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'DELETE',
+          url: `/pilot/v1/toys/${D1_TOY_ID}/abilities/${D1_ABILITY_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 3 },
+        })
+      ).json(),
+    ).toEqual({ deleted: true });
+
+    const challengeList = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/toys/${D1_TOY_ID}/challenges`,
+      headers: readHeaders,
+    });
+    expect(challengeList.statusCode).toBe(200);
+    expect(challengeList.json()).toMatchObject({
+      challenges: [{ challengeId: D1_CHALLENGE_ID }],
+    });
+    const challengeKey = Buffer.alloc(32, 62).toString('base64url');
+    const createdChallenge = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/toys/${D1_TOY_ID}/challenges`,
+      headers: { ...mutationHeaders, 'idempotency-key': challengeKey },
+      payload: { idempotencyKey: challengeKey, challenge: challengeData },
+    });
+    expect(createdChallenge.statusCode).toBe(201);
+    const createdChallengeId = createdChallenge.json<{
+      challenge: { challengeId: string };
+    }>().challenge.challengeId;
+    expect(createdChallengeId).toMatch(UUID_V7_TEST_PATTERN);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'PATCH',
+          url: `/pilot/v1/toys/${D1_TOY_ID}/challenges/${D1_CHALLENGE_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 3, challenge: challengeData },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'POST',
+          url: `/pilot/v1/toys/${D1_TOY_ID}/challenges/${D1_CHALLENGE_ID}/retire`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 4 },
+        })
+      ).json(),
+    ).toMatchObject({ challenge: { status: 'retired' } });
+    expect(
+      (
+        await harness.app.inject({
+          method: 'DELETE',
+          url: `/pilot/v1/toys/${D1_TOY_ID}/challenges/${D1_CHALLENGE_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 5 },
+        })
+      ).json(),
+    ).toEqual({ deleted: true });
+
+    const playEvents = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/toys/${D1_TOY_ID}/play-events?cursor=play-cursor-in&limit=11`,
+      headers: readHeaders,
+    });
+    expect(
+      playEvents.statusCode,
+      `${playEvents.body}; list calls=${String(database.toys.listPlayEvents.mock.calls.length)}`,
+    ).toBe(200);
+    expect(playEvents.json()).toMatchObject({
+      playEvents: [{ eventId: D1_PLAY_EVENT_ID }],
+      nextCursor: 'play-cursor-out',
+    });
+    expect(
+      (
+        await harness.app.inject({
+          method: 'PATCH',
+          url: `/pilot/v1/toys/${D1_TOY_ID}/play-events/${D1_PLAY_EVENT_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 9, event: playEventData },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'DELETE',
+          url: `/pilot/v1/toys/${D1_TOY_ID}/play-events/${D1_PLAY_EVENT_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 10 },
+        })
+      ).json(),
+    ).toEqual({ deleted: true });
+
+    const goalList = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/books/${D1_BOOK_ID}/goals`,
+      headers: readHeaders,
+    });
+    expect(goalList.statusCode).toBe(200);
+    expect(goalList.json()).toMatchObject({ goals: [{ goalId: D1_GOAL_ID }] });
+    const goalKey = Buffer.alloc(32, 63).toString('base64url');
+    const createdGoal = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/books/${D1_BOOK_ID}/goals`,
+      headers: { ...mutationHeaders, 'idempotency-key': goalKey },
+      payload: { idempotencyKey: goalKey, goal: goalData },
+    });
+    expect(createdGoal.statusCode).toBe(201);
+    const createdGoalId = createdGoal.json<{ goal: { goalId: string } }>().goal.goalId;
+    expect(createdGoalId).toMatch(UUID_V7_TEST_PATTERN);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'PATCH',
+          url: `/pilot/v1/books/${D1_BOOK_ID}/goals/${D1_GOAL_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 7, goal: goalData },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'POST',
+          url: `/pilot/v1/books/${D1_BOOK_ID}/goals/${D1_GOAL_ID}/retire`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 8 },
+        })
+      ).json(),
+    ).toMatchObject({ goal: { status: 'retired' } });
+    expect(
+      (
+        await harness.app.inject({
+          method: 'DELETE',
+          url: `/pilot/v1/books/${D1_BOOK_ID}/goals/${D1_GOAL_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 9 },
+        })
+      ).json(),
+    ).toEqual({ deleted: true });
+
+    const readingEvents = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/books/${D1_BOOK_ID}/reading-events?cursor=reading-cursor-in&limit=13`,
+      headers: readHeaders,
+    });
+    expect(readingEvents.statusCode).toBe(200);
+    expect(readingEvents.json()).toMatchObject({
+      readingEvents: [{ eventId: D1_READING_EVENT_ID }],
+      nextCursor: 'reading-cursor-out',
+    });
+    expect(
+      (
+        await harness.app.inject({
+          method: 'PATCH',
+          url: `/pilot/v1/books/${D1_BOOK_ID}/reading-events/${D1_READING_EVENT_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 10, event: readingEventData },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await harness.app.inject({
+          method: 'DELETE',
+          url: `/pilot/v1/books/${D1_BOOK_ID}/reading-events/${D1_READING_EVENT_ID}`,
+          headers: mutationHeaders,
+          payload: { expectedVersion: 11 },
+        })
+      ).json(),
+    ).toEqual({ deleted: true });
+
+    expect(database.toys.listAbilityLinks).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.createAbilityLink).toHaveBeenCalledWith(
+      {
+        principal,
+        toyId: D1_TOY_ID,
+        abilityLinkId: createdAbilityId,
+        idempotencyKey: abilityKey,
+        data: abilityData,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.updateAbilityLink).toHaveBeenCalledWith(
+      {
+        principal,
+        toyId: D1_TOY_ID,
+        abilityLinkId: D1_ABILITY_ID,
+        expectedVersion: 2,
+        data: abilityData,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.deleteAbilityLink).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID, abilityLinkId: D1_ABILITY_ID, expectedVersion: 3 },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.listChallenges).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.createChallenge).toHaveBeenCalledWith(
+      {
+        principal,
+        toyId: D1_TOY_ID,
+        challengeId: createdChallengeId,
+        idempotencyKey: challengeKey,
+        data: challengeData,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.updateChallenge).toHaveBeenCalledWith(
+      {
+        principal,
+        toyId: D1_TOY_ID,
+        challengeId: D1_CHALLENGE_ID,
+        expectedVersion: 3,
+        data: challengeData,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.retireChallenge).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID, challengeId: D1_CHALLENGE_ID, expectedVersion: 4 },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.deleteChallenge).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID, challengeId: D1_CHALLENGE_ID, expectedVersion: 5 },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.listPlayEvents).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID, cursor: 'play-cursor-in', limit: 11 },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.updatePlayEvent).toHaveBeenCalledWith(
+      {
+        principal,
+        toyId: D1_TOY_ID,
+        eventId: D1_PLAY_EVENT_ID,
+        expectedVersion: 9,
+        data: playEventData,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(database.toys.deletePlayEvent).toHaveBeenCalledWith(
+      { principal, toyId: D1_TOY_ID, eventId: D1_PLAY_EVENT_ID, expectedVersion: 10 },
+      expect.any(AbortSignal),
+    );
+
+    expect(database.books.listGoals).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.createGoal).toHaveBeenCalledWith(
+      {
+        principal,
+        bookId: D1_BOOK_ID,
+        goalId: createdGoalId,
+        idempotencyKey: goalKey,
+        data: goalData,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.updateGoal).toHaveBeenCalledWith(
+      {
+        principal,
+        bookId: D1_BOOK_ID,
+        goalId: D1_GOAL_ID,
+        expectedVersion: 7,
+        data: goalData,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.retireGoal).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID, goalId: D1_GOAL_ID, expectedVersion: 8 },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.deleteGoal).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID, goalId: D1_GOAL_ID, expectedVersion: 9 },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.listReadingEvents).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID, cursor: 'reading-cursor-in', limit: 13 },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.updateReadingEvent).toHaveBeenCalledWith(
+      {
+        principal,
+        bookId: D1_BOOK_ID,
+        eventId: D1_READING_EVENT_ID,
+        expectedVersion: 10,
+        data: readingEventData,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(database.books.deleteReadingEvent).toHaveBeenCalledWith(
+      { principal, bookId: D1_BOOK_ID, eventId: D1_READING_EVENT_ID, expectedVersion: 11 },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('rejects D1 writes missing Origin or CSRF before calling resource persistence', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const database = d1RepositoryMocks(harness.runtimeDatabase);
+
+    const missingOrigin = await harness.app.inject({
+      method: 'PATCH',
+      url: `/pilot/v1/toys/${D1_TOY_ID}`,
+      headers: {
+        ...transportHeaders(false),
+        cookie: credentials.cookie,
+        'x-csrf-token': credentials.csrfToken,
+      },
+      payload: { expectedVersion: 3, toy: d1ToyData() },
+    });
+    const missingCsrf = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/books/${D1_BOOK_ID}/goals/${D1_GOAL_ID}/retire`,
+      headers: { ...transportHeaders(true), cookie: credentials.cookie },
+      payload: { expectedVersion: 8 },
+    });
+
+    expect(missingOrigin.statusCode).toBe(403);
+    expect(missingCsrf.statusCode).toBe(403);
+    expect(database.toys.update).not.toHaveBeenCalled();
+    expect(database.books.retireGoal).not.toHaveBeenCalled();
+  });
+
+  it('rejects a body/header idempotency mismatch without calling persistence', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const database = harness.runtimeDatabase as unknown as {
+      toys: { create: ReturnType<typeof vi.fn> };
+    };
+    const headerKey = Buffer.alloc(32, 51).toString('base64url');
+    const bodyKey = Buffer.alloc(32, 52).toString('base64url');
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/toys',
+      headers: { ...providerMutationHeaders(credentials), 'idempotency-key': headerKey },
+      payload: {
+        idempotencyKey: bodyKey,
+        toy: {
+          name: '积木',
+          brand: null,
+          series: null,
+          model: null,
+          barcode: null,
+          manufacturer: null,
+          toyType: '积木',
+          playDescription: null,
+          material: null,
+          recommendedAge: { minimumMonths: null, maximumMonths: null },
+          safetyNotes: null,
+          acquiredOn: null,
+          acquisitionMethod: null,
+          tags: [],
+          notes: null,
+          imageUrl: null,
+          catalogSource: null,
+          fieldSources: [],
+        },
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+    expect(database.toys.create).not.toHaveBeenCalled();
+  });
+});
+
 describe('local Alpha private conversation workspace', () => {
   it('creates, restores, continues, rates, and physically deletes one provider-bound conversation', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
@@ -1692,6 +5158,8 @@ describe('local Alpha private conversation workspace', () => {
       requestId: string;
       request: string;
       replySource: string;
+      growthJournalContext: unknown;
+      childResourceContext: unknown;
       feedback: string | null;
       feedbackReason: string | null;
     }>();
@@ -1703,6 +5171,8 @@ describe('local Alpha private conversation workspace', () => {
       feedbackReason: null,
     });
     expect(first.request).toBe('孩子不愿意收玩具，怎么沟通？');
+    expect(first.growthJournalContext).toBeNull();
+    expect(first.childResourceContext).toBeNull();
     expect(conversationId).toMatch(/^[0-9a-f-]{36}$/u);
 
     const replayedFirst = await harness.app.inject({
@@ -1811,6 +5281,1235 @@ describe('local Alpha private conversation workspace', () => {
     expect(afterDelete.statusCode).toBe(404);
   });
 
+  it('projects bounded growth-journal provenance without exposing the persistence boolean', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const provider = approvedAlphaProvider();
+    const bound = Object.freeze({
+      binding: Object.freeze({
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-888888888888',
+        model: 'alpha-test-model',
+      }),
+      generationProvider: provider.provider,
+    });
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider').mockResolvedValue(
+      bound,
+    );
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': Buffer.alloc(32, 87).toString('base64url'),
+      },
+      payload: { text: '今天适合做什么亲子活动？' },
+    });
+    expect(created.statusCode).toBe(201);
+    const conversationId = created.json<{ conversationId: string }>().conversationId;
+    const principal = alphaPrincipal('wife');
+    const storedTurn = (
+      await harness.repository.listConversationTurns({ principal, conversationId, limit: 50 })
+    )[0];
+    if (storedTurn === undefined) throw new Error('expected stored turn');
+    const journalId = '018f2b6c-7a04-7000-8000-888888888881';
+    const listTurns = vi.spyOn(harness.repository, 'listConversationTurns');
+    listTurns.mockResolvedValueOnce([
+      Object.freeze({
+        ...storedTurn,
+        growthJournalContext: Object.freeze({
+          status: 'retrieved' as const,
+          usedForGeneration: true,
+          sources: Object.freeze([
+            Object.freeze({
+              journalId,
+              version: 3,
+              observedOn: '2026-10-12',
+              interestsCount: 2,
+              hasRoutineNotes: true,
+              privateNote: 'must not leave the server',
+            }),
+          ]),
+        }),
+      }),
+    ]);
+    const detail = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/private-conversations/${conversationId}`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(detail.statusCode).toBe(200);
+    const publicContext = detail.json<{
+      turns: Array<{ growthJournalContext: Record<string, unknown> | null }>;
+    }>().turns[0]?.growthJournalContext;
+    expect(publicContext).toEqual({
+      status: 'retrieved',
+      disclosure: 'provider_context',
+      sources: [
+        {
+          journalId,
+          version: 3,
+          observedOn: '2026-10-12',
+          interestsCount: 2,
+          hasRoutineNotes: true,
+        },
+      ],
+    });
+    expect(publicContext).not.toHaveProperty('usedForGeneration');
+    expect(JSON.stringify(publicContext)).not.toContain('privateNote');
+
+    listTurns.mockResolvedValueOnce([
+      Object.freeze({
+        ...storedTurn,
+        growthJournalContext: Object.freeze({
+          status: 'no_match' as const,
+          usedForGeneration: true,
+          sources: Object.freeze([]),
+        }),
+      }),
+    ]);
+    const invalid = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/private-conversations/${conversationId}`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(invalid.statusCode).toBe(503);
+    expect(invalid.json()).toEqual({ code: 'pilot_unavailable', message: 'Pilot is unavailable' });
+  });
+
+  it('projects bounded child-resource provenance without exposing persistence flags or notes', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const provider = approvedAlphaProvider();
+    const bound = Object.freeze({
+      binding: Object.freeze({
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-999999999999',
+        model: 'alpha-test-model',
+      }),
+      generationProvider: provider.provider,
+    });
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider').mockResolvedValue(
+      bound,
+    );
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindGenerationProvider').mockResolvedValue(bound);
+
+    const bookId = '018f2b6c-7a04-7000-8000-999999999991';
+    const eventId = '018f2b6c-7a04-7000-8000-999999999992';
+    const books = harness.runtimeDatabase.books as unknown as {
+      readAssistantContext: ReturnType<typeof vi.fn>;
+    };
+    books.readAssistantContext.mockResolvedValueOnce(
+      Object.freeze({
+        selector: 'comprehension' as const,
+        resources: Object.freeze([
+          Object.freeze({
+            bookId,
+            version: 2,
+            title: '猜猜我有多爱你',
+            authors: Object.freeze(['山姆·麦克布雷尼']),
+            updatedAt: '2026-09-19T08:00:00.000Z',
+          }),
+        ]),
+        events: Object.freeze([
+          Object.freeze({
+            eventId,
+            bookId,
+            version: 3,
+            occurredOn: '2026-09-18',
+            readingMode: 'co_reading' as const,
+            observationStage: 'completed_with_support' as const,
+            comprehensionSignals: Object.freeze(['recall' as const, 'retell' as const]),
+            notes: '能复述小兔子张开手臂的情节。',
+            updatedAt: '2026-09-18T09:00:00.000Z',
+          }),
+        ]),
+      }),
+    );
+    const idempotencyKey = Buffer.alloc(32, 53).toString('base64url');
+    const request = '《猜猜我有多爱你》这本绘本她现在理解到什么程度？';
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': idempotencyKey,
+      },
+      payload: { text: request },
+    });
+    expect(created.statusCode).toBe(201);
+    const turn = created.json<{
+      conversationId: string;
+      childResourceContext: Record<string, unknown> | null;
+    }>();
+    expect(turn.childResourceContext).toEqual({
+      intent: 'book_comprehension',
+      status: 'retrieved',
+      disclosure: 'provider_context',
+      sources: [
+        {
+          kind: 'book',
+          resourceId: bookId,
+          version: 2,
+          label: '猜猜我有多爱你',
+          events: [{ eventId, version: 3, occurredOn: '2026-09-18' }],
+        },
+      ],
+    });
+    expect(turn.childResourceContext).not.toHaveProperty('usedForGeneration');
+    expect(JSON.stringify(turn.childResourceContext)).not.toContain('能复述');
+
+    const replayed = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': idempotencyKey,
+      },
+      payload: { text: request },
+    });
+    expect(replayed.statusCode).toBe(200);
+    expect(replayed.json()).toMatchObject({
+      replayed: true,
+      childResourceContext: turn.childResourceContext,
+    });
+    expect(books.readAssistantContext).toHaveBeenCalledTimes(1);
+    expect(provider.calls).toHaveLength(1);
+
+    const detail = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/private-conversations/${turn.conversationId}`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(detail.statusCode).toBe(200);
+    expect(
+      detail.json<{ turns: Array<{ childResourceContext: unknown }> }>().turns[0]
+        ?.childResourceContext,
+    ).toEqual(turn.childResourceContext);
+  });
+
+  it('persists and restores a grounded toy answer when the exact natural query gets invalid provider output', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const approved = approvedAlphaProvider();
+    const providerCalls: GenerationRequest<unknown>[] = [];
+    const invalidOutputProvider: GenerationProvider = {
+      ...approved.provider,
+      async generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>> {
+        providerCalls.push(request);
+        throw new ProviderOperationError(
+          'PROVIDER_INVALID_OUTPUT',
+          'private invalid structured output',
+          true,
+        );
+      },
+    };
+    const bound = Object.freeze({
+      binding: Object.freeze({
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-999999999996',
+        model: 'alpha-test-model',
+      }),
+      generationProvider: invalidOutputProvider,
+    });
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider').mockResolvedValue(
+      bound,
+    );
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindGenerationProvider').mockResolvedValue(bound);
+
+    const toyId = '018f2b6c-7a04-7000-8000-999999999976';
+    const eventId = '018f2b6c-7a04-7000-8000-999999999977';
+    const toys = harness.runtimeDatabase.toys as unknown as {
+      readAssistantContext: ReturnType<typeof vi.fn>;
+    };
+    toys.readAssistantContext.mockResolvedValueOnce(
+      Object.freeze({
+        selector: 'recent' as const,
+        resources: Object.freeze([
+          Object.freeze({
+            toyId,
+            version: 1,
+            name: '木质火车',
+            toyType: '轨道玩具',
+            updatedAt: '2026-10-13T08:00:00.000Z',
+          }),
+        ]),
+        events: Object.freeze([
+          Object.freeze({
+            eventId,
+            toyId,
+            version: 1,
+            occurredOn: '2026-10-13',
+            challengeId: null,
+            playMode: 'guided' as const,
+            observationStage: 'completed_with_support' as const,
+            notes: '在提醒下完成轨道拼接。',
+            updatedAt: '2026-10-13T09:00:00.000Z',
+          }),
+        ]),
+        potentialAbilityLinks: Object.freeze([]),
+        challenges: Object.freeze([]),
+      }),
+    );
+
+    const idempotencyKey = Buffer.alloc(32, 58).toString('base64url');
+    const request = '小蛮最近玩具玩的怎样';
+    const mutation = {
+      method: 'POST' as const,
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': idempotencyKey,
+      },
+      payload: { text: request },
+    };
+    const created = await harness.app.inject(mutation);
+
+    expect(created.statusCode).toBe(201);
+    const publicTurn = created.json<{
+      conversationId: string;
+      request: string;
+      reply: string;
+      replySource: string;
+      providerFailureCode?: string;
+      childResourceContext: Record<string, unknown> | null;
+      replayed: boolean;
+    }>();
+    expect(publicTurn).toMatchObject({
+      request,
+      replySource: 'provider_fallback',
+      providerFailureCode: 'provider_response_invalid',
+      replayed: false,
+      childResourceContext: {
+        intent: 'toy_progress',
+        status: 'retrieved',
+        disclosure: 'provider_context',
+        sources: [
+          {
+            kind: 'toy',
+            resourceId: toyId,
+            version: 1,
+            label: '木质火车',
+            events: [{ eventId, version: 1, occurredOn: '2026-10-13' }],
+          },
+        ],
+      },
+    });
+    expect(publicTurn.reply).toMatch(/^家庭记录显示：/u);
+    expect(publicTurn.reply).toContain('2026-10-13');
+    expect(publicTurn.reply).toContain('木质火车');
+    expect(publicTurn.reply).toContain('协助下完成');
+    expect(publicTurn.reply).not.toContain('模型返回的内容不符合当前结构要求');
+    expect(publicTurn.reply).not.toContain('private invalid structured output');
+    expect(toys.readAssistantContext).toHaveBeenCalledWith(
+      expect.objectContaining({ selector: 'recent', terms: [] }),
+      expect.any(AbortSignal),
+    );
+    expect(providerCalls).toHaveLength(1);
+    expect(providerCalls[0]?.userInput).toBe(request);
+
+    const replayed = await harness.app.inject(mutation);
+    expect(replayed.statusCode).toBe(200);
+    expect(replayed.json()).toMatchObject({
+      ...publicTurn,
+      replayed: true,
+    });
+    expect(toys.readAssistantContext).toHaveBeenCalledTimes(1);
+    expect(providerCalls).toHaveLength(1);
+
+    const detail = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/private-conversations/${publicTurn.conversationId}`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json<{ turns: unknown[] }>().turns).toEqual([
+      expect.objectContaining({
+        request,
+        reply: publicTurn.reply,
+        replySource: 'provider_fallback',
+        providerFailureCode: 'provider_response_invalid',
+        childResourceContext: publicTurn.childResourceContext,
+        replayed: false,
+      }),
+    ]);
+  });
+
+  it('answers saved toy and book inventory locally with bounded provenance and no generation call', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const provider = approvedAlphaProvider();
+    const bound = Object.freeze({
+      binding: Object.freeze({
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-999999999997',
+        model: 'alpha-test-model',
+      }),
+      generationProvider: provider.provider,
+    });
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider').mockResolvedValue(
+      bound,
+    );
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindGenerationProvider').mockResolvedValue(bound);
+
+    const toyId = '018f2b6c-7a04-7000-8000-999999999993';
+    const bookId = '018f2b6c-7a04-7000-8000-999999999994';
+    const toys = harness.runtimeDatabase.toys as unknown as {
+      readAssistantContext: ReturnType<typeof vi.fn>;
+    };
+    const books = harness.runtimeDatabase.books as unknown as {
+      readAssistantContext: ReturnType<typeof vi.fn>;
+    };
+    toys.readAssistantContext.mockResolvedValueOnce(
+      Object.freeze({
+        selector: 'inventory' as const,
+        resources: Object.freeze([
+          Object.freeze({
+            toyId,
+            version: 4,
+            name: '彩虹积木',
+            toyType: '积木',
+            updatedAt: '2026-09-20T08:00:00.000Z',
+          }),
+        ]),
+        events: Object.freeze([]),
+        potentialAbilityLinks: Object.freeze([]),
+        challenges: Object.freeze([]),
+      }),
+    );
+    books.readAssistantContext.mockResolvedValueOnce(
+      Object.freeze({
+        selector: 'inventory' as const,
+        resources: Object.freeze([
+          Object.freeze({
+            bookId,
+            version: 2,
+            title: '猜猜我有多爱你',
+            authors: Object.freeze(['山姆·麦克布雷尼']),
+            updatedAt: '2026-09-19T08:00:00.000Z',
+          }),
+        ]),
+        events: Object.freeze([]),
+        goals: Object.freeze([]),
+      }),
+    );
+
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': Buffer.alloc(32, 57).toString('base64url'),
+      },
+      payload: { text: '小蛮有哪些书和玩具？' },
+    });
+
+    expect(created.statusCode).toBe(201);
+    const turn = created.json<{
+      conversationId: string;
+      reply: string;
+      replySource: string;
+      childResourceContext: Record<string, unknown> | null;
+    }>();
+    expect(turn.replySource).toBe('local_policy');
+    expect(turn.reply).toContain('已保存玩具：彩虹积木');
+    expect(turn.reply).toContain('已保存图书：猜猜我有多爱你');
+    expect(turn.childResourceContext).toEqual({
+      intent: 'mixed_inventory',
+      status: 'retrieved',
+      disclosure: 'not_disclosed',
+      sources: [
+        {
+          kind: 'toy',
+          resourceId: toyId,
+          version: 4,
+          label: '彩虹积木',
+          events: [],
+        },
+        {
+          kind: 'book',
+          resourceId: bookId,
+          version: 2,
+          label: '猜猜我有多爱你',
+          events: [],
+        },
+      ],
+    });
+    expect(toys.readAssistantContext).toHaveBeenCalledWith(
+      expect.objectContaining({ selector: 'inventory', terms: [] }),
+      expect.any(AbortSignal),
+    );
+    expect(books.readAssistantContext).toHaveBeenCalledWith(
+      expect.objectContaining({ selector: 'inventory', terms: [] }),
+      expect.any(AbortSignal),
+    );
+    expect(provider.calls).toEqual([]);
+
+    const principal = alphaPrincipal('wife');
+    const storedTurn = (
+      await harness.repository.listConversationTurns({
+        principal,
+        conversationId: turn.conversationId,
+        limit: 50,
+      })
+    )[0];
+    expect(storedTurn?.childResourceContext).not.toBeNull();
+    const storedContext = storedTurn?.childResourceContext;
+    if (storedTurn === undefined || storedContext === null || storedContext === undefined) {
+      throw new Error('expected stored inventory context');
+    }
+    const listTurns = vi.spyOn(harness.repository, 'listConversationTurns');
+    listTurns.mockResolvedValueOnce([
+      Object.freeze({
+        ...storedTurn,
+        childResourceContext: Object.freeze({
+          ...storedContext,
+          usedForGeneration: true,
+        }),
+      }),
+    ]);
+    const invalidDisclosure = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/private-conversations/${turn.conversationId}`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(invalidDisclosure.statusCode).toBe(503);
+    expect(invalidDisclosure.json()).toEqual({
+      code: 'pilot_unavailable',
+      message: 'Pilot is unavailable',
+    });
+
+    listTurns.mockResolvedValueOnce([
+      Object.freeze({
+        ...storedTurn,
+        childResourceContext: Object.freeze({
+          ...storedContext,
+          sources: Object.freeze(
+            storedContext.sources.map((source, index) =>
+              index === 0
+                ? Object.freeze({
+                    ...source,
+                    events: Object.freeze([
+                      Object.freeze({
+                        eventId: '018f2b6c-7a04-7000-8000-999999999995',
+                        version: 1,
+                        occurredOn: '2026-09-20',
+                      }),
+                    ]),
+                  })
+                : source,
+            ),
+          ),
+        }),
+      }),
+    ]);
+    const invalidEvents = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/private-conversations/${turn.conversationId}`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(invalidEvents.statusCode).toBe(503);
+    expect(invalidEvents.json()).toEqual({
+      code: 'pilot_unavailable',
+      message: 'Pilot is unavailable',
+    });
+  });
+
+  it('passes one exact per-turn resource target and rejects replay with a changed target', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const provider = approvedAlphaProvider();
+    const bound = Object.freeze({
+      binding: Object.freeze({
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-999999999998',
+        model: 'alpha-test-model',
+      }),
+      generationProvider: provider.provider,
+    });
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider').mockResolvedValue(
+      bound,
+    );
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindGenerationProvider').mockResolvedValue(bound);
+    const toyId = '018f2b6c-7a04-7000-8000-999999999981';
+    const eventId = '018f2b6c-7a04-7000-8000-999999999982';
+    const toys = harness.runtimeDatabase.toys as unknown as {
+      readAssistantContext: ReturnType<typeof vi.fn>;
+    };
+    const toyContext = Object.freeze({
+      selector: 'specific' as const,
+      resources: Object.freeze([
+        Object.freeze({
+          toyId,
+          version: 4,
+          name: '12 片动物拼图',
+          toyType: '拼图',
+          updatedAt: '2026-09-20T08:00:00.000Z',
+        }),
+      ]),
+      events: Object.freeze([
+        Object.freeze({
+          eventId,
+          toyId,
+          version: 2,
+          occurredOn: '2026-09-19',
+          challengeId: null,
+          playMode: 'guided' as const,
+          observationStage: 'completed_with_support' as const,
+          notes: '在提醒下完成。',
+          updatedAt: '2026-09-19T09:00:00.000Z',
+        }),
+      ]),
+      potentialAbilityLinks: Object.freeze([]),
+      challenges: Object.freeze([]),
+    });
+    toys.readAssistantContext.mockResolvedValueOnce(toyContext);
+    const idempotencyKey = Buffer.alloc(32, 54).toString('base64url');
+    const payload = {
+      text: '分析这个玩具最近有什么变化？',
+      childResourceTarget: { kind: 'toy', resourceId: toyId, version: 4 },
+    } as const;
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': idempotencyKey,
+      },
+      payload,
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({
+      childResourceTargetDisposition: 'applied',
+      childResourceContext: {
+        status: 'retrieved',
+        sources: [{ kind: 'toy', resourceId: toyId, version: 4 }],
+      },
+    });
+    expect(toys.readAssistantContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selector: 'specific',
+        terms: [],
+        target: { resourceId: toyId, version: 4 },
+      }),
+      expect.any(AbortSignal),
+    );
+
+    const replayed = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': idempotencyKey,
+      },
+      payload,
+    });
+    expect(replayed.statusCode).toBe(200);
+    expect(replayed.json()).toMatchObject({ replayed: true });
+    expect(toys.readAssistantContext).toHaveBeenCalledTimes(1);
+    expect(provider.calls).toHaveLength(1);
+
+    const conflicted = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': idempotencyKey,
+      },
+      payload: {
+        ...payload,
+        childResourceTarget: { ...payload.childResourceTarget, version: 5 },
+      },
+    });
+    expect(conflicted.statusCode).toBe(409);
+    expect(conflicted.json()).toEqual({ code: 'conflict', message: 'Request conflicts' });
+    expect(toys.readAssistantContext).toHaveBeenCalledTimes(1);
+    expect(provider.calls).toHaveLength(1);
+
+    const omittedFirstTarget = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': idempotencyKey,
+      },
+      payload: { text: payload.text },
+    });
+    expect(omittedFirstTarget.statusCode).toBe(409);
+    expect(omittedFirstTarget.json()).toEqual({
+      code: 'conflict',
+      message: 'Request conflicts',
+    });
+    expect(toys.readAssistantContext).toHaveBeenCalledTimes(1);
+    expect(provider.calls).toHaveLength(1);
+
+    toys.readAssistantContext.mockResolvedValueOnce(toyContext);
+    const continuationKey = Buffer.alloc(32, 56).toString('base64url');
+    const continuationUrl = `/pilot/v1/private-conversations/${created.json<{ conversationId: string }>().conversationId}/turns`;
+    const continued = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': continuationKey,
+      },
+      payload,
+    });
+    expect(continued.statusCode).toBe(201);
+    expect(continued.json()).toMatchObject({
+      childResourceTargetDisposition: 'applied',
+      childResourceContext: {
+        status: 'retrieved',
+        sources: [{ kind: 'toy', resourceId: toyId, version: 4 }],
+      },
+    });
+    expect(toys.readAssistantContext).toHaveBeenCalledTimes(2);
+    expect(provider.calls).toHaveLength(2);
+
+    const replayedContinuation = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': continuationKey,
+      },
+      payload,
+    });
+    expect(replayedContinuation.statusCode).toBe(200);
+    expect(replayedContinuation.json()).toMatchObject({ replayed: true });
+    expect(toys.readAssistantContext).toHaveBeenCalledTimes(2);
+    expect(provider.calls).toHaveLength(2);
+
+    const conflictedContinuation = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': continuationKey,
+      },
+      payload: {
+        ...payload,
+        childResourceTarget: { ...payload.childResourceTarget, version: 5 },
+      },
+    });
+    expect(conflictedContinuation.statusCode).toBe(409);
+    expect(conflictedContinuation.json()).toEqual({
+      code: 'conflict',
+      message: 'Request conflicts',
+    });
+    expect(toys.readAssistantContext).toHaveBeenCalledTimes(2);
+    expect(provider.calls).toHaveLength(2);
+
+    const omittedContinuationTarget = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': continuationKey,
+      },
+      payload: { text: payload.text },
+    });
+    expect(omittedContinuationTarget.statusCode).toBe(409);
+    expect(omittedContinuationTarget.json()).toEqual({
+      code: 'conflict',
+      message: 'Request conflicts',
+    });
+    expect(toys.readAssistantContext).toHaveBeenCalledTimes(2);
+    expect(provider.calls).toHaveLength(2);
+  });
+
+  it('inherits no-target follow-ups but keeps an explicit resource target as replay identity', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const provider = approvedAlphaProvider();
+    const bound = Object.freeze({
+      binding: Object.freeze({
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-999999999997',
+        model: 'alpha-test-model',
+      }),
+      generationProvider: provider.provider,
+    });
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider').mockResolvedValue(
+      bound,
+    );
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindGenerationProvider').mockResolvedValue(bound);
+
+    const firstToyId = '018f2b6c-7a04-7000-8000-999999999971';
+    const secondToyId = '018f2b6c-7a04-7000-8000-999999999972';
+    const firstTarget = { kind: 'toy', resourceId: firstToyId, version: 4 } as const;
+    const secondTarget = { kind: 'toy', resourceId: secondToyId, version: 2 } as const;
+    const toys = harness.runtimeDatabase.toys as unknown as {
+      readAssistantContext: ReturnType<typeof vi.fn>;
+    };
+    const toyContext = (toyId: string, version: number, name: string) =>
+      Object.freeze({
+        selector: 'specific' as const,
+        resources: Object.freeze([
+          Object.freeze({
+            toyId,
+            version,
+            name,
+            toyType: '拼图',
+            updatedAt: '2026-09-20T08:00:00.000Z',
+          }),
+        ]),
+        events: Object.freeze([]),
+        potentialAbilityLinks: Object.freeze([]),
+        challenges: Object.freeze([]),
+      });
+    toys.readAssistantContext
+      .mockResolvedValueOnce(toyContext(firstToyId, 4, '动物拼图'))
+      .mockResolvedValueOnce(toyContext(firstToyId, 4, '动物拼图'))
+      .mockResolvedValueOnce(toyContext(secondToyId, 2, '彩虹串珠'))
+      .mockResolvedValueOnce(toyContext(secondToyId, 2, '彩虹串珠'));
+    const mutationHeaders = providerMutationHeaders(credentials);
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...mutationHeaders,
+        'idempotency-key': Buffer.alloc(32, 65).toString('base64url'),
+      },
+      payload: { text: '分析这个玩具最近有什么变化？', childResourceTarget: firstTarget },
+    });
+    expect(created.statusCode).toBe(201);
+    const continuationUrl = `/pilot/v1/private-conversations/${created.json<{ conversationId: string }>().conversationId}/turns`;
+
+    const elaborationKey = Buffer.alloc(32, 66).toString('base64url');
+    const elaborationPayload = { text: '详细解释一下' } as const;
+    const elaborated = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: { ...mutationHeaders, 'idempotency-key': elaborationKey },
+      payload: elaborationPayload,
+    });
+    expect(elaborated.statusCode).toBe(201);
+    expect(elaborated.json()).toMatchObject({
+      replayed: false,
+      childResourceContext: {
+        status: 'retrieved',
+        sources: [{ kind: 'toy', resourceId: firstToyId, version: 4 }],
+      },
+    });
+
+    const elaborationReplay = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: { ...mutationHeaders, 'idempotency-key': elaborationKey },
+      payload: elaborationPayload,
+    });
+    expect(elaborationReplay.statusCode).toBe(200);
+    expect(elaborationReplay.json()).toMatchObject({ replayed: true });
+
+    const explicitTargetKey = Buffer.alloc(32, 67).toString('base64url');
+    const explicitTargetPayload = {
+      text: '请展开讲讲',
+      childResourceTarget: secondTarget,
+    } as const;
+    const explicitTargetFollowUp = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: { ...mutationHeaders, 'idempotency-key': explicitTargetKey },
+      payload: explicitTargetPayload,
+    });
+    expect(explicitTargetFollowUp.statusCode).toBe(201);
+    expect(explicitTargetFollowUp.json()).toMatchObject({
+      replayed: false,
+      childResourceTargetDisposition: 'applied',
+      childResourceContext: {
+        sources: [{ kind: 'toy', resourceId: secondToyId, version: 2 }],
+      },
+    });
+    expect(provider.calls[2]?.context).not.toHaveProperty('elaborationTopic');
+    expect(provider.calls[2]?.context).toMatchObject({
+      childResourceContext: {
+        selection: 'explicit_target',
+        resources: [{ kind: 'toy', name: '彩虹串珠' }],
+      },
+    });
+
+    const explicitTargetReplay = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: { ...mutationHeaders, 'idempotency-key': explicitTargetKey },
+      payload: explicitTargetPayload,
+    });
+    expect(explicitTargetReplay.statusCode).toBe(200);
+    expect(explicitTargetReplay.json()).toMatchObject({ replayed: true });
+
+    const omittedExplicitTargetReplay = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: { ...mutationHeaders, 'idempotency-key': explicitTargetKey },
+      payload: { text: explicitTargetPayload.text },
+    });
+    expect(omittedExplicitTargetReplay.statusCode).toBe(409);
+    expect(omittedExplicitTargetReplay.json()).toEqual({
+      code: 'conflict',
+      message: 'Request conflicts',
+    });
+
+    const changedExplicitTarget = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: { ...mutationHeaders, 'idempotency-key': explicitTargetKey },
+      payload: { ...explicitTargetPayload, childResourceTarget: firstTarget },
+    });
+    expect(changedExplicitTarget.statusCode).toBe(409);
+    expect(changedExplicitTarget.json()).toEqual({
+      code: 'conflict',
+      message: 'Request conflicts',
+    });
+
+    const whyKey = Buffer.alloc(32, 68).toString('base64url');
+    const whyPayload = { text: '那为什么呢？' } as const;
+    const why = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: { ...mutationHeaders, 'idempotency-key': whyKey },
+      payload: whyPayload,
+    });
+    expect(why.statusCode).toBe(201);
+    expect(why.json()).toMatchObject({
+      childResourceTargetDisposition: 'none',
+      childResourceContext: {
+        sources: [{ kind: 'toy', resourceId: secondToyId, version: 2 }],
+      },
+    });
+    expect(provider.calls[3]?.context['elaborationTopic']).toEqual({
+      request: explicitTargetPayload.text,
+    });
+
+    const whyReplay = await harness.app.inject({
+      method: 'POST',
+      url: continuationUrl,
+      headers: { ...mutationHeaders, 'idempotency-key': whyKey },
+      payload: whyPayload,
+    });
+    expect(whyReplay.statusCode).toBe(200);
+    expect(whyReplay.json()).toMatchObject({ replayed: true });
+    expect(provider.calls).toHaveLength(4);
+    expect(toys.readAssistantContext).toHaveBeenCalledTimes(4);
+  });
+
+  it('maps an unavailable exact resource target to one stable conflict on both turn routes', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const provider = approvedAlphaProvider();
+    const bound = Object.freeze({
+      binding: Object.freeze({
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-999999999997',
+        model: 'alpha-test-model',
+      }),
+      generationProvider: provider.provider,
+    });
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider').mockResolvedValue(
+      bound,
+    );
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindGenerationProvider').mockResolvedValue(bound);
+    const target = { kind: 'toy', resourceId: D1_TOY_ID, version: 99 } as const;
+    const mutationHeaders = providerMutationHeaders(credentials);
+
+    const unavailableFirst = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...mutationHeaders,
+        'idempotency-key': Buffer.alloc(32, 57).toString('base64url'),
+      },
+      payload: { text: '分析这个玩具最近有什么变化？', childResourceTarget: target },
+    });
+    expect(unavailableFirst.statusCode).toBe(409);
+    expect(unavailableFirst.json()).toEqual({
+      code: 'child_resource_target_unavailable',
+      message: 'Selected toy or book is unavailable; reopen the current resource',
+    });
+
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...mutationHeaders,
+        'idempotency-key': Buffer.alloc(32, 58).toString('base64url'),
+      },
+      payload: { text: '孩子不愿意收拾，怎么沟通？' },
+    });
+    expect(created.statusCode).toBe(201);
+
+    const unavailableContinuation = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/private-conversations/${created.json<{ conversationId: string }>().conversationId}/turns`,
+      headers: {
+        ...mutationHeaders,
+        'idempotency-key': Buffer.alloc(32, 59).toString('base64url'),
+      },
+      payload: { text: '分析这个玩具最近有什么变化？', childResourceTarget: target },
+    });
+    expect(unavailableContinuation.statusCode).toBe(409);
+    expect(unavailableContinuation.json()).toEqual({
+      code: 'child_resource_target_unavailable',
+      message: 'Selected toy or book is unavailable; reopen the current resource',
+    });
+  });
+
+  it('does not read or persist an exact resource when the required provider binding is unavailable', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const provider = approvedAlphaProvider();
+    const bound = Object.freeze({
+      binding: Object.freeze({
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-999999999995',
+        model: 'alpha-test-model',
+      }),
+      generationProvider: provider.provider,
+    });
+    const selectedBinding = vi
+      .spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider')
+      .mockRejectedValueOnce(new Error('unavailable'));
+    const toys = harness.runtimeDatabase.toys as unknown as {
+      readAssistantContext: ReturnType<typeof vi.fn>;
+    };
+    const target = { kind: 'toy', resourceId: D1_TOY_ID, version: 1 } as const;
+    const mutationHeaders = providerMutationHeaders(credentials);
+
+    const unavailableFirst = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...mutationHeaders,
+        'idempotency-key': Buffer.alloc(32, 62).toString('base64url'),
+      },
+      payload: {
+        text: '分析这个玩具最近有什么变化？',
+        childResourceTarget: target,
+      },
+    });
+    expect(unavailableFirst.statusCode).toBe(503);
+    expect(unavailableFirst.json()).toEqual({
+      code: 'generation_provider_not_selected',
+      message: 'Generation provider is not selected',
+    });
+    expect(toys.readAssistantContext).not.toHaveBeenCalled();
+
+    selectedBinding.mockResolvedValue(bound);
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...mutationHeaders,
+        'idempotency-key': Buffer.alloc(32, 63).toString('base64url'),
+      },
+      payload: { text: '孩子不愿意收拾，怎么沟通？' },
+    });
+    expect(created.statusCode).toBe(201);
+    const conversationId = created.json<{ conversationId: string }>().conversationId;
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindGenerationProvider').mockRejectedValueOnce(
+      new Error('unavailable'),
+    );
+    const unavailableContinuation = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/private-conversations/${conversationId}/turns`,
+      headers: {
+        ...mutationHeaders,
+        'idempotency-key': Buffer.alloc(32, 64).toString('base64url'),
+      },
+      payload: {
+        text: '分析这个玩具最近有什么变化？',
+        childResourceTarget: target,
+      },
+    });
+    expect(unavailableContinuation.statusCode).toBe(409);
+    expect(unavailableContinuation.json()).toEqual({
+      code: 'conversation_provider_unavailable',
+      message: 'Conversation provider configuration is unavailable',
+    });
+    expect(toys.readAssistantContext).not.toHaveBeenCalled();
+
+    const detail = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/private-conversations/${conversationId}`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json<{ turns: unknown[] }>().turns).toHaveLength(1);
+    expect(provider.calls).toHaveLength(1);
+  });
+
+  it('ignores a stale selected resource for health and unrelated consultation requests', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const provider = approvedAlphaProvider();
+    const bound = Object.freeze({
+      binding: Object.freeze({
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-999999999994',
+        model: 'alpha-test-model',
+      }),
+      generationProvider: provider.provider,
+    });
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider').mockResolvedValue(
+      bound,
+    );
+    const toys = harness.runtimeDatabase.toys as unknown as {
+      readAssistantContext: ReturnType<typeof vi.fn>;
+    };
+    const target = { kind: 'toy', resourceId: D1_TOY_ID, version: 1 } as const;
+    const mutationHeaders = providerMutationHeaders(credentials);
+
+    for (const [index, text] of [
+      '宝宝今天咳嗽怎么办？',
+      '今天聊聊亲子陪伴。',
+      '帮我记录一下今天的午睡情况。',
+      '分析这个玩具时宝宝呼吸困难怎么办？',
+      '分析这个玩具时宝宝抽搐怎么办？',
+      '分析这个玩具时宝宝误食清洁剂中毒怎么办？',
+    ].entries()) {
+      const response = await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/private-conversations',
+        headers: {
+          ...mutationHeaders,
+          'idempotency-key': Buffer.alloc(32, 69 + index).toString('base64url'),
+        },
+        payload: { text, childResourceTarget: target },
+      });
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toMatchObject({
+        childResourceContext: null,
+        childResourceTargetDisposition: 'ignored',
+      });
+    }
+
+    expect(toys.readAssistantContext).not.toHaveBeenCalled();
+  });
+
+  it('does not alias an untargeted resource read with a kind-conflicting ignored target on replay', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const provider = approvedAlphaProvider();
+    const bound = Object.freeze({
+      binding: Object.freeze({
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-999999999996',
+        model: 'alpha-test-model',
+      }),
+      generationProvider: provider.provider,
+    });
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider').mockResolvedValue(
+      bound,
+    );
+    const books = harness.runtimeDatabase.books as unknown as {
+      readAssistantContext: ReturnType<typeof vi.fn>;
+    };
+    books.readAssistantContext.mockResolvedValueOnce(
+      Object.freeze({
+        selector: 'comprehension' as const,
+        resources: Object.freeze([
+          Object.freeze({
+            bookId: D1_BOOK_ID,
+            version: 3,
+            title: '测试绘本',
+            authors: Object.freeze(['测试作者']),
+            updatedAt: '2026-09-20T08:00:00.000Z',
+          }),
+        ]),
+        events: Object.freeze([]),
+      }),
+    );
+    const text = '这本书理解得怎么样？';
+    const ignoredToyTarget = { kind: 'toy', resourceId: D1_TOY_ID, version: 1 } as const;
+    const mutationHeaders = providerMutationHeaders(credentials);
+
+    const untargetedKey = Buffer.alloc(32, 60).toString('base64url');
+    const untargeted = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: { ...mutationHeaders, 'idempotency-key': untargetedKey },
+      payload: { text },
+    });
+    expect(untargeted.statusCode).toBe(201);
+    expect(untargeted.json()).toMatchObject({
+      childResourceContext: { status: 'retrieved', sources: [{ kind: 'book' }] },
+    });
+    const untargetedAsIgnored = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: { ...mutationHeaders, 'idempotency-key': untargetedKey },
+      payload: { text, childResourceTarget: ignoredToyTarget },
+    });
+    expect(untargetedAsIgnored.statusCode).toBe(409);
+    expect(untargetedAsIgnored.json()).toEqual({
+      code: 'conflict',
+      message: 'Request conflicts',
+    });
+
+    const ignoredKey = Buffer.alloc(32, 61).toString('base64url');
+    const ignored = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: { ...mutationHeaders, 'idempotency-key': ignoredKey },
+      payload: { text, childResourceTarget: ignoredToyTarget },
+    });
+    expect(ignored.statusCode).toBe(201);
+    expect(ignored.json()).toMatchObject({ childResourceContext: null });
+    const ignoredChangedCoordinate = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: { ...mutationHeaders, 'idempotency-key': ignoredKey },
+      payload: {
+        text,
+        childResourceTarget: { ...ignoredToyTarget, version: 2 },
+      },
+    });
+    expect(ignoredChangedCoordinate.statusCode).toBe(200);
+    expect(ignoredChangedCoordinate.json()).toMatchObject({ replayed: true });
+
+    const ignoredAsUntargeted = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: { ...mutationHeaders, 'idempotency-key': ignoredKey },
+      payload: { text },
+    });
+    expect(ignoredAsUntargeted.statusCode).toBe(409);
+    expect(ignoredAsUntargeted.json()).toEqual({
+      code: 'conflict',
+      message: 'Request conflicts',
+    });
+    expect(books.readAssistantContext).toHaveBeenCalledTimes(1);
+    expect(provider.calls).toHaveLength(2);
+  });
+
+  it('rejects malformed per-turn resource targets before repository access', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const toys = harness.runtimeDatabase.toys as unknown as {
+      readAssistantContext: ReturnType<typeof vi.fn>;
+    };
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/private-conversations',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': Buffer.alloc(32, 55).toString('base64url'),
+      },
+      payload: {
+        text: '分析这个玩具。',
+        childResourceTarget: {
+          kind: 'toy',
+          resourceId: D1_TOY_ID,
+          version: 1,
+          householdId: 'must-not-be-accepted',
+        },
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+    expect(toys.readAssistantContext).not.toHaveBeenCalled();
+  });
+
   it('rejects free-text feedback and does not enumerate another member conversation', async () => {
     const husband = await createProviderAdminHarness(alphaPrincipal('husband'));
     const husbandCredentials = credentialsFrom(await login(husband.app));
@@ -1867,6 +6566,58 @@ describe('local Alpha child profile', () => {
     observedAt: '2026-08-20',
     interests: Object.freeze(['积木', '绘本']),
     routineNotes: '午睡通常在 13:00 左右。',
+  });
+
+  it('persists and confirms the first identity without requiring a legacy observation', async () => {
+    const profiles = new MemoryChildProfiles();
+    const husband = await createChildProfileHarness(alphaPrincipal('husband'), profiles);
+    const wife = await createChildProfileHarness(alphaPrincipal('wife'), profiles);
+    const husbandCredentials = credentialsFrom(await login(husband.app));
+    const wifeCredentials = credentialsFrom(await login(wife.app));
+    const identity = Object.freeze({ nickname: '小树', birthDate: '2025-11-03' });
+
+    const saved = await husband.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/identity-draft',
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 0, identity },
+    });
+    expect(saved.statusCode).toBe(200);
+    const savedBody = saved.json<{
+      draft: { profile: Readonly<{ nickname: string; birthDate: string }> };
+    }>();
+    expect(savedBody).toMatchObject({
+      version: 1,
+      draft: { version: 1, status: 'draft', profile: identity },
+      confirmed: null,
+    });
+    expect(savedBody.draft.profile).not.toHaveProperty('observedAt');
+
+    const rejectedObservation = await husband.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/observation-draft',
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: {
+        expectedVersion: 1,
+        observation: { observedAt: '2026-08-20', interests: ['积木'], routineNotes: '' },
+      },
+    });
+    expect(rejectedObservation.statusCode).toBe(409);
+
+    const confirmed = await wife.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-profile/confirm',
+      headers: providerMutationHeaders(wifeCredentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(confirmed.statusCode).toBe(200);
+    expect(confirmed.json()).toMatchObject({
+      draft: null,
+      confirmed: { version: 1, status: 'confirmed', profile: identity },
+    });
+
+    await husband.app.close();
+    await wife.app.close();
   });
 
   it('supports shared draft lifecycle, wife-only activation controls, CAS, and bounded history', async () => {
@@ -2036,6 +6787,42 @@ describe('local Alpha child profile', () => {
         },
       ],
     });
+    const staleIdentityRebuild = await husband.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/identity-draft',
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: {
+        expectedVersion: 1,
+        identity: { nickname: '不得复用旧版本', birthDate: profile.birthDate },
+      },
+    });
+    expect(staleIdentityRebuild.statusCode).toBe(409);
+
+    const rebuiltIdentity = await husband.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/identity-draft',
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: {
+        expectedVersion: 2,
+        identity: { nickname: '重建基础资料', birthDate: profile.birthDate },
+      },
+    });
+    expect(rebuiltIdentity.statusCode).toBe(200);
+    const rebuiltIdentityBody = rebuiltIdentity.json<{
+      draft: { profile: Readonly<{ nickname: string; birthDate: string }> };
+    }>();
+    expect(rebuiltIdentityBody).toMatchObject({
+      version: 3,
+      draft: {
+        version: 3,
+        profile: { nickname: '重建基础资料', birthDate: profile.birthDate },
+      },
+      confirmed: null,
+    });
+    expect(rebuiltIdentityBody.draft.profile).toEqual({
+      nickname: '重建基础资料',
+      birthDate: profile.birthDate,
+    });
     expect(confirmed.body).not.toContain(alphaPrincipal('husband').memberId);
     expect(confirmed.body).not.toContain(alphaPrincipal('wife').memberId);
     expect(deactivated.body).not.toContain(alphaPrincipal('husband').memberId);
@@ -2045,6 +6832,97 @@ describe('local Alpha child profile', () => {
 
     await husband.app.close();
     await wife.app.close();
+  });
+
+  it('recreates a complete profile only from an empty active state at the history high-water mark', async () => {
+    const profiles = new MemoryChildProfiles();
+    const harness = await createChildProfileHarness(alphaPrincipal('wife'), profiles);
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+
+    const initial = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers,
+      payload: { expectedVersion: 0, profile },
+    });
+    expect(initial.statusCode).toBe(200);
+
+    const activeBypass = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers,
+      payload: { expectedVersion: 1, profile: { ...profile, nickname: '不得整体覆盖' } },
+    });
+    expect(activeBypass.statusCode).toBe(400);
+
+    const discarded = await harness.app.inject({
+      method: 'DELETE',
+      url: '/pilot/v1/child-profile/draft',
+      headers,
+      payload: { expectedVersion: 1 },
+    });
+    expect(discarded.statusCode).toBe(200);
+    expect(discarded.json()).toMatchObject({ version: 1, draft: null, confirmed: null });
+
+    const staleAfterDiscard = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers,
+      payload: { expectedVersion: 0, profile },
+    });
+    expect(staleAfterDiscard.statusCode).toBe(409);
+
+    const recreatedAfterDiscard = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers,
+      payload: { expectedVersion: 1, profile: { ...profile, nickname: '重建一' } },
+    });
+    expect(recreatedAfterDiscard.statusCode).toBe(200);
+    expect(recreatedAfterDiscard.json()).toMatchObject({
+      version: 2,
+      draft: { version: 2, profile: { nickname: '重建一' } },
+      confirmed: null,
+    });
+
+    const confirmed = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-profile/confirm',
+      headers,
+      payload: { expectedVersion: 2 },
+    });
+    expect(confirmed.statusCode).toBe(200);
+    const confirmedBypass = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers,
+      payload: { expectedVersion: 2, profile: { ...profile, nickname: '也不得整体覆盖' } },
+    });
+    expect(confirmedBypass.statusCode).toBe(400);
+    const deactivated = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-profile/deactivate',
+      headers,
+      payload: { expectedVersion: 2 },
+    });
+    expect(deactivated.statusCode).toBe(200);
+    expect(deactivated.json()).toMatchObject({ version: 2, draft: null, confirmed: null });
+
+    const recreatedAfterDeactivate = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/child-profile/draft',
+      headers,
+      payload: { expectedVersion: 2, profile: { ...profile, nickname: '重建二' } },
+    });
+    expect(recreatedAfterDeactivate.statusCode).toBe(200);
+    expect(recreatedAfterDeactivate.json()).toMatchObject({
+      version: 3,
+      draft: { version: 3, profile: { nickname: '重建二' } },
+      confirmed: null,
+    });
+
+    await harness.app.close();
   });
 
   it('keeps stable identity and dated observations on separate mutation contracts', async () => {
@@ -2092,10 +6970,14 @@ describe('local Alpha child profile', () => {
       payload: { expectedVersion: 2, identity },
     });
     expect(identitySave.statusCode).toBe(200);
-    expect(identitySave.json()).toMatchObject({
+    const identitySaveBody = identitySave.json<{
+      draft: { profile: Readonly<{ nickname: string; birthDate: string }> };
+    }>();
+    expect(identitySaveBody).toMatchObject({
       version: 3,
-      draft: { profile: { ...identity, ...observation } },
+      draft: { profile: identity },
     });
+    expect(identitySaveBody.draft.profile).toEqual(identity);
 
     const crossFieldObservation = await harness.app.inject({
       method: 'PUT',
@@ -2127,7 +7009,7 @@ describe('local Alpha child profile', () => {
     expect(crossFieldObservation.statusCode).toBe(400);
     expect(crossFieldIdentity.statusCode).toBe(400);
     expect(combinedUpdate.statusCode).toBe(400);
-    expect(profiles.state.draft?.profile).toMatchObject({ ...identity, ...observation });
+    expect(profiles.state.draft?.profile).toEqual(identity);
     expect(harness.providerCalls).toHaveLength(0);
     await harness.app.close();
   });
@@ -2388,6 +7270,292 @@ describe('local Alpha child profile', () => {
   });
 });
 
+describe('local Alpha child growth journals', () => {
+  const journal = Object.freeze({
+    observedAt: '2026-08-20',
+    interests: Object.freeze(['积木', '绘本']),
+    routineNotes: '午睡通常在 13:00 左右。',
+  }) satisfies LocalPilotChildGrowthJournalData;
+
+  it('supports independent CRUD, filters, archive/restore, and permanent deletion for both spouses', async () => {
+    const journals = new MemoryChildGrowthJournals();
+    const husband = await createChildGrowthJournalHarness(alphaPrincipal('husband'), journals);
+    const wife = await createChildGrowthJournalHarness(alphaPrincipal('wife'), journals);
+    const husbandCredentials = credentialsFrom(await login(husband.app));
+    const wifeCredentials = credentialsFrom(await login(wife.app));
+    const createKey = Buffer.alloc(32, 68).toString('base64url');
+
+    const created = await husband.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-growth-journals',
+      headers: {
+        ...providerMutationHeaders(husbandCredentials),
+        'idempotency-key': createKey,
+      },
+      payload: { idempotencyKey: createKey, journal },
+    });
+    expect(created.statusCode).toBe(201);
+    const createdRecord = created.json<{ journal: LocalPilotChildGrowthJournal }>().journal;
+    expect(createdRecord).toMatchObject({ version: 1, status: 'active', journal });
+    expect(createdRecord.journalId).toMatch(UUID_V7_TEST_PATTERN);
+    expect(created.body).not.toContain(PRINCIPAL.memberId);
+
+    const listed = await wife.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/child-growth-journals?status=all&from=2026-08-01&to=2026-08-31&limit=10',
+      headers: { ...transportHeaders(false), cookie: wifeCredentials.cookie },
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toEqual({ items: [createdRecord], nextCursor: null });
+    expect(journals.listCalls.at(-1)).toEqual({
+      principal: alphaPrincipal('wife'),
+      from: '2026-08-01',
+      to: '2026-08-31',
+      limit: 10,
+    });
+
+    const detail = await husband.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/child-growth-journals/${createdRecord.journalId}`,
+      headers: { ...transportHeaders(false), cookie: husbandCredentials.cookie },
+    });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json()).toEqual({ journal: createdRecord });
+
+    const revisedJournal = Object.freeze({
+      observedAt: '2026-08-21',
+      interests: Object.freeze(['音乐']),
+      routineNotes: '晚上 20:30 入睡。',
+    }) satisfies LocalPilotChildGrowthJournalData;
+    const updated = await wife.app.inject({
+      method: 'PATCH',
+      url: `/pilot/v1/child-growth-journals/${createdRecord.journalId}`,
+      headers: providerMutationHeaders(wifeCredentials),
+      payload: { expectedVersion: 1, journal: revisedJournal },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject({
+      journal: { version: 2, status: 'active', journal: revisedJournal },
+    });
+
+    const archived = await husband.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/child-growth-journals/${createdRecord.journalId}/archive`,
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 2 },
+    });
+    expect(archived.statusCode).toBe(200);
+    expect(archived.json()).toMatchObject({ journal: { version: 3, status: 'archived' } });
+
+    const restored = await wife.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/child-growth-journals/${createdRecord.journalId}/restore`,
+      headers: providerMutationHeaders(wifeCredentials),
+      payload: { expectedVersion: 3 },
+    });
+    expect(restored.statusCode).toBe(200);
+    expect(restored.json()).toMatchObject({ journal: { version: 4, status: 'active' } });
+    expect(restored.json<{ journal: Record<string, unknown> }>().journal).not.toHaveProperty(
+      'archivedAt',
+    );
+
+    const deleted = await husband.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/child-growth-journals/${createdRecord.journalId}`,
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 4, confirmPermanentDeletion: true },
+    });
+    expect(deleted.statusCode).toBe(200);
+    expect(deleted.json()).toEqual({ deleted: true });
+
+    const absent = await wife.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/child-growth-journals/${createdRecord.journalId}`,
+      headers: { ...transportHeaders(false), cookie: wifeCredentials.cookie },
+    });
+    expect(absent.statusCode).toBe(404);
+    expect(absent.json()).toEqual({ code: 'not_found', message: 'Resource not found' });
+    expect(journals.signals.length).toBeGreaterThanOrEqual(7);
+    expect(journals.signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+
+    await husband.app.close();
+    await wife.app.close();
+  });
+
+  it('requires session, CSRF, exact bodies, matching idempotency keys, and current versions', async () => {
+    const journals = new MemoryChildGrowthJournals();
+    const harness = await createChildGrowthJournalHarness(alphaPrincipal('wife'), journals);
+    const credentials = credentialsFrom(await login(harness.app));
+    const createKey = Buffer.alloc(32, 69).toString('base64url');
+    const otherKey = Buffer.alloc(32, 70).toString('base64url');
+
+    const noSession = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/child-growth-journals',
+      headers: transportHeaders(false),
+    });
+    const noCsrf = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-growth-journals',
+      headers: {
+        ...transportHeaders(true),
+        cookie: credentials.cookie,
+        'idempotency-key': createKey,
+      },
+      payload: { idempotencyKey: createKey, journal },
+    });
+    const mismatchedKey = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-growth-journals',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': createKey,
+      },
+      payload: { idempotencyKey: otherKey, journal },
+    });
+    const extraField = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-growth-journals',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': createKey,
+      },
+      payload: { idempotencyKey: createKey, journal: { ...journal, nickname: '不得接收' } },
+    });
+    const invalidQuery = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/child-growth-journals?from=2026-08-31&to=2026-08-01',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+
+    expect(noSession.statusCode).toBe(401);
+    expect(noCsrf.statusCode).toBe(403);
+    expect(mismatchedKey.statusCode).toBe(400);
+    expect(extraField.statusCode).toBe(400);
+    expect(invalidQuery.statusCode).toBe(400);
+
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-growth-journals',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': createKey,
+      },
+      payload: { idempotencyKey: createKey, journal },
+    });
+    expect(created.statusCode).toBe(201);
+    const createdRecord = created.json<{ journal: LocalPilotChildGrowthJournal }>().journal;
+
+    const replay = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/child-growth-journals',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': createKey,
+      },
+      payload: { idempotencyKey: createKey, journal },
+    });
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json()).toEqual(created.json());
+
+    const stale = await harness.app.inject({
+      method: 'PATCH',
+      url: `/pilot/v1/child-growth-journals/${createdRecord.journalId}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 2, journal },
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toEqual({
+      code: 'child_growth_journal_version_conflict',
+      message: 'Growth journal changed; reload before saving',
+    });
+
+    const unconfirmedDelete = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/child-growth-journals/${createdRecord.journalId}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1, confirmPermanentDeletion: false },
+    });
+    expect(unconfirmedDelete.statusCode).toBe(400);
+
+    const invalidId = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/child-growth-journals/not-a-journal-id',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    expect(invalidId.statusCode).toBe(400);
+    await harness.app.close();
+  });
+
+  it('maps repository failures to journal-specific public errors', async () => {
+    const journals = new MemoryChildGrowthJournals();
+    const harness = await createChildGrowthJournalHarness(alphaPrincipal('husband'), journals);
+    const credentials = credentialsFrom(await login(harness.app));
+    const headersFor = (byte: number) => {
+      const idempotencyKey = Buffer.alloc(32, byte).toString('base64url');
+      return {
+        idempotencyKey,
+        headers: {
+          ...providerMutationHeaders(credentials),
+          'idempotency-key': idempotencyKey,
+        },
+      };
+    };
+
+    const cases = [
+      {
+        error: new LocalPilotChildGrowthJournalValidationError(),
+        status: 400,
+        payload: { code: 'invalid_request', message: 'Request rejected' },
+      },
+      {
+        error: new LocalPilotChildGrowthJournalCapacityError(),
+        status: 409,
+        payload: {
+          code: 'child_growth_journal_capacity_reached',
+          message: 'Growth journal capacity reached',
+        },
+      },
+      {
+        error: new LocalPilotChildGrowthJournalProfileRequiredError(),
+        status: 409,
+        payload: {
+          code: 'child_profile_required',
+          message: 'Confirm the child profile before recording growth journals',
+        },
+      },
+      {
+        error: new LocalPilotChildGrowthJournalAuthorityError(),
+        status: 403,
+        payload: { code: 'forbidden', message: 'Request forbidden' },
+      },
+      {
+        error: new LocalPilotChildGrowthJournalPersistenceError(),
+        status: 503,
+        payload: {
+          code: 'child_growth_journal_unavailable',
+          message: 'Growth journal store is unavailable',
+        },
+      },
+    ] as const;
+
+    for (const [index, expected] of cases.entries()) {
+      const request = headersFor(71 + index);
+      journals.failure = expected.error;
+      const response = await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/child-growth-journals',
+        headers: request.headers,
+        payload: { idempotencyKey: request.idempotencyKey, journal },
+      });
+      expect(response.statusCode).toBe(expected.status);
+      expect(response.json()).toEqual(expected.payload);
+    }
+
+    await harness.app.close();
+  });
+});
+
 describe('local Alpha ASQ-3 reports', () => {
   const report = Object.freeze({
     questionnaireIntervalMonths: 12,
@@ -2436,6 +7604,7 @@ describe('local Alpha ASQ-3 reports', () => {
       canEdit: true,
       canConfirm: false,
       canDeactivate: false,
+      canDelete: false,
       reports: [],
     });
 
@@ -2460,6 +7629,7 @@ describe('local Alpha ASQ-3 reports', () => {
       canEdit: true,
       canConfirm: false,
       canDeactivate: false,
+      canDelete: false,
       reports: [
         {
           id: reportId,
@@ -2526,6 +7696,7 @@ describe('local Alpha ASQ-3 reports', () => {
     expect(confirmed.json()).toMatchObject({
       canConfirm: true,
       canDeactivate: true,
+      canDelete: true,
       reports: [{ id: reportId, version: 2, status: 'confirmed' }],
     });
 
@@ -2547,6 +7718,30 @@ describe('local Alpha ASQ-3 reports', () => {
     expect(deactivated.json()).toMatchObject({
       reports: [{ id: reportId, version: 3, status: 'superseded' }],
     });
+
+    const husbandDelete = await husband.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/asq3-reports/${reportId}`,
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 3, confirmPermanentDeletion: true },
+    });
+    expect(husbandDelete.statusCode).toBe(403);
+
+    const permanentlyDeleted = await wife.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/asq3-reports/${reportId}`,
+      headers: providerMutationHeaders(wifeCredentials),
+      payload: { expectedVersion: 3, confirmPermanentDeletion: true },
+    });
+    expect(permanentlyDeleted.statusCode).toBe(200);
+    expect(permanentlyDeleted.json()).toMatchObject({ canDelete: true, reports: [] });
+
+    const deletedSource = await wife.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/asq3-reports/${reportId}/source`,
+      headers: { ...transportHeaders(false), cookie: wifeCredentials.cookie },
+    });
+    expect(deletedSource.statusCode).toBe(404);
 
     const secondKey = Buffer.alloc(32, 41).toString('base64url');
     const second = await husband.app.inject({
@@ -2585,6 +7780,373 @@ describe('local Alpha ASQ-3 reports', () => {
 
     await husband.app.close();
     await wife.app.close();
+  });
+
+  it('creates a reviewed correction draft and atomically switches the current revision', async () => {
+    const reports = new MemoryAsq3Reports();
+    const harness = await createAsq3Harness(alphaPrincipal('wife'), reports);
+    const credentials = credentialsFrom(await login(harness.app));
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/asq3-reports',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': IDEMPOTENCY_KEY,
+      },
+      payload: uploadPayload(),
+    });
+    const rootId = created.json<{ reports: Array<{ id: string }> }>().reports[0]?.id ?? '';
+    const confirmed = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${rootId}/confirm`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(confirmed.statusCode).toBe(200);
+
+    const correctedReport = Object.freeze({
+      ...report,
+      domains: Object.freeze({
+        ...report.domains,
+        communication: Object.freeze({ score: 50, result: 'on_schedule' as const }),
+      }),
+      notes: '复核原件后修正沟通分数。',
+    });
+    const correction = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${rootId}/corrections`,
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': Buffer.alloc(32, 73).toString('base64url'),
+      },
+      payload: {
+        expectedVersion: 2,
+        report: correctedReport,
+        reviewedAgainstSource: true,
+      },
+    });
+    expect(correction.statusCode).toBe(201);
+    const correctionBody = correction.json<{
+      reports: Array<{
+        id: string;
+        version: number;
+        status: string;
+        isCurrent: boolean;
+        revisionNumber: number;
+        correctedFromId: string | null;
+        correctionDiff: { changedFields: string[]; sourceChanged: boolean } | null;
+        canPermanentlyDelete: boolean;
+      }>;
+    }>();
+    const draft = correctionBody.reports.find(({ correctedFromId }) => correctedFromId === rootId);
+    expect(draft).toMatchObject({
+      version: 1,
+      status: 'draft',
+      isCurrent: false,
+      revisionNumber: 2,
+      correctedFromId: rootId,
+      correctionDiff: {
+        changedFields: ['domains.communication.score', 'notes'],
+        sourceChanged: false,
+      },
+      canPermanentlyDelete: false,
+    });
+    expect(correctionBody.reports.find(({ id }) => id === rootId)).toMatchObject({
+      isCurrent: true,
+      canPermanentlyDelete: false,
+    });
+
+    const missingReview = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${draft?.id ?? ''}/confirm`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(missingReview.statusCode).toBe(400);
+
+    const switched = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${draft?.id ?? ''}/confirm`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1, reviewedCorrectionDiff: true },
+    });
+    expect(switched.statusCode).toBe(200);
+    const switchedReports = switched.json<{
+      reports: Array<{
+        id: string;
+        version: number;
+        status: string;
+        isCurrent: boolean;
+        canPermanentlyDelete: boolean;
+      }>;
+    }>().reports;
+    expect(switchedReports.find(({ id }) => id === rootId)).toMatchObject({
+      version: 2,
+      status: 'confirmed',
+      isCurrent: false,
+      canPermanentlyDelete: false,
+    });
+    expect(switchedReports.find(({ id }) => id === draft?.id)).toMatchObject({
+      version: 2,
+      status: 'confirmed',
+      isCurrent: true,
+      canPermanentlyDelete: false,
+    });
+
+    const protectedDelete = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/asq3-reports/${rootId}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 2, confirmPermanentDeletion: true },
+    });
+    expect(protectedDelete.statusCode).toBe(409);
+    expect(protectedDelete.json()).toEqual({
+      code: 'report_lineage_conflict',
+      message: 'Report correction lineage changed; reload before continuing',
+    });
+
+    await harness.app.close();
+  });
+
+  it('only replays an identical correction request and protects an active correction draft from direct deletion', async () => {
+    const reports = new MemoryAsq3Reports();
+    const harness = await createAsq3Harness(alphaPrincipal('wife'), reports);
+    const credentials = credentialsFrom(await login(harness.app));
+    const createRoot = async (idempotencyByte: number, rootReport: LocalPilotAsq3ReportData) => {
+      const created = await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/asq3-reports',
+        headers: {
+          ...providerMutationHeaders(credentials),
+          'idempotency-key': Buffer.alloc(32, idempotencyByte).toString('base64url'),
+        },
+        payload: uploadPayload({ report: rootReport }),
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      const rootId = created
+        .json<{ reports: Array<{ id: string; status: string }> }>()
+        .reports.find(({ status }) => status === 'draft')?.id;
+      if (rootId === undefined) throw new Error('expected ASQ-3 root draft');
+      const confirmed = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/asq3-reports/${rootId}/confirm`,
+        headers: providerMutationHeaders(credentials),
+        payload: { expectedVersion: 1 },
+      });
+      expect(confirmed.statusCode, confirmed.body).toBe(200);
+      return rootId;
+    };
+
+    const firstRootId = await createRoot(85, report);
+    const correctionKey = Buffer.alloc(32, 86).toString('base64url');
+    const correctedReport = Object.freeze({
+      ...report,
+      notes: '幂等修正版。',
+    });
+    const correctionPayload = {
+      expectedVersion: 2,
+      report: correctedReport,
+      reviewedAgainstSource: true,
+    } as const;
+    const correctionHeaders = {
+      ...providerMutationHeaders(credentials),
+      'idempotency-key': correctionKey,
+    };
+    const createdCorrection = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${firstRootId}/corrections`,
+      headers: correctionHeaders,
+      payload: correctionPayload,
+    });
+    expect(createdCorrection.statusCode, createdCorrection.body).toBe(201);
+    const correctionId = createdCorrection
+      .json<{ reports: Array<{ id: string; correctedFromId: string | null }> }>()
+      .reports.find(({ correctedFromId }) => correctedFromId === firstRootId)?.id;
+    if (correctionId === undefined) throw new Error('expected ASQ-3 correction draft');
+
+    const exactReplay = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${firstRootId}/corrections`,
+      headers: correctionHeaders,
+      payload: correctionPayload,
+    });
+    expect(exactReplay.statusCode, exactReplay.body).toBe(201);
+    expect(
+      exactReplay
+        .json<{ reports: Array<{ id: string; correctedFromId: string | null }> }>()
+        .reports.filter(({ correctedFromId }) => correctedFromId === firstRootId),
+    ).toEqual([expect.objectContaining({ id: correctionId })]);
+
+    const changedBodyReplay = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${firstRootId}/corrections`,
+      headers: correctionHeaders,
+      payload: {
+        ...correctionPayload,
+        report: { ...correctedReport, notes: '同一键但不同内容。' },
+      },
+    });
+    expect(changedBodyReplay.statusCode).toBe(409);
+    expect(changedBodyReplay.json()).toMatchObject({ code: 'asq3_report_version_conflict' });
+
+    const replacementSourceBytes = Buffer.from(sourceBytes);
+    replacementSourceBytes.fill(0xff, replacementSourceBytes.length - 1);
+    const changedSourceReplay = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${firstRootId}/corrections`,
+      headers: correctionHeaders,
+      payload: {
+        ...correctionPayload,
+        source: {
+          fileName: '替换原件.png',
+          mimeType: 'image/png',
+          dataBase64: replacementSourceBytes.toString('base64'),
+        },
+      },
+    });
+    expect(changedSourceReplay.statusCode).toBe(409);
+    expect(changedSourceReplay.json()).toMatchObject({ code: 'asq3_report_version_conflict' });
+
+    const activeDraftDelete = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/asq3-reports/${correctionId}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1, confirmPermanentDeletion: true },
+    });
+    expect(activeDraftDelete.statusCode).toBe(409);
+    expect(activeDraftDelete.json()).toMatchObject({ code: 'report_lineage_conflict' });
+
+    const secondRootReport = Object.freeze({
+      ...report,
+      assessmentDate: '2026-08-21',
+      notes: '另一份独立报告。',
+    });
+    const secondRootId = await createRoot(87, secondRootReport);
+    const changedParentReplay = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${secondRootId}/corrections`,
+      headers: correctionHeaders,
+      payload: {
+        ...correctionPayload,
+        report: { ...secondRootReport, notes: '另一份报告的修正版。' },
+      },
+    });
+    expect(changedParentReplay.statusCode).toBe(409);
+    expect(changedParentReplay.json()).toMatchObject({ code: 'asq3_report_version_conflict' });
+
+    await harness.app.close();
+  });
+
+  it('admits a higher revision after a discarded correction and only projects the discarded leaf as deletable', async () => {
+    const reports = new MemoryAsq3Reports();
+    const harness = await createAsq3Harness(alphaPrincipal('wife'), reports);
+    const credentials = credentialsFrom(await login(harness.app));
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/asq3-reports',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': IDEMPOTENCY_KEY,
+      },
+      payload: uploadPayload(),
+    });
+    const rootId = created.json<{ reports: Array<{ id: string }> }>().reports[0]?.id ?? '';
+    const confirmed = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${rootId}/confirm`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
+
+    const firstCorrection = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${rootId}/corrections`,
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': Buffer.alloc(32, 81).toString('base64url'),
+      },
+      payload: {
+        expectedVersion: 2,
+        report: { ...report, notes: '第一次修正尝试。' },
+        reviewedAgainstSource: true,
+      },
+    });
+    expect(firstCorrection.statusCode, firstCorrection.body).toBe(201);
+    const firstDraft = firstCorrection
+      .json<{
+        reports: Array<{
+          id: string;
+          status: string;
+          correctedFromId: string | null;
+          canPermanentlyDelete: boolean;
+        }>;
+      }>()
+      .reports.find(
+        ({ status, correctedFromId }) => status === 'draft' && correctedFromId === rootId,
+      );
+    expect(firstDraft).toMatchObject({ canPermanentlyDelete: false });
+
+    const discarded = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/asq3-reports/${firstDraft?.id ?? ''}/draft`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(discarded.statusCode, discarded.body).toBe(200);
+    expect(
+      discarded
+        .json<{
+          reports: Array<{
+            id: string;
+            status: string;
+            revisionNumber: number;
+            canPermanentlyDelete: boolean;
+          }>;
+        }>()
+        .reports.find(({ id }) => id === firstDraft?.id),
+    ).toMatchObject({ status: 'superseded', revisionNumber: 2, canPermanentlyDelete: true });
+
+    const secondCorrection = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/asq3-reports/${rootId}/corrections`,
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': Buffer.alloc(32, 82).toString('base64url'),
+      },
+      payload: {
+        expectedVersion: 2,
+        report: { ...report, notes: '第二次修正尝试。' },
+        reviewedAgainstSource: true,
+      },
+    });
+    expect(secondCorrection.statusCode, secondCorrection.body).toBe(201);
+    const retryReports = secondCorrection.json<{
+      reports: Array<{
+        id: string;
+        status: string;
+        correctedFromId: string | null;
+        revisionNumber: number;
+        canPermanentlyDelete: boolean;
+      }>;
+    }>().reports;
+    expect(retryReports).toHaveLength(3);
+    expect(
+      retryReports.find(
+        ({ status, correctedFromId }) => status === 'draft' && correctedFromId === rootId,
+      ),
+    ).toMatchObject({ revisionNumber: 3, canPermanentlyDelete: false });
+    expect(retryReports.find(({ id }) => id === firstDraft?.id)).toMatchObject({
+      status: 'superseded',
+      revisionNumber: 2,
+      canPermanentlyDelete: true,
+    });
+    expect(retryReports.find(({ id }) => id === rootId)).toMatchObject({
+      revisionNumber: 1,
+      canPermanentlyDelete: false,
+    });
+
+    await harness.app.close();
   });
 
   it('edits structured draft fields without replacing the retained source', async () => {
@@ -2751,6 +8313,14 @@ describe('local Alpha ASQ-3 reports', () => {
       message: 'ASQ-3 report changed; reload before saving',
     });
 
+    const unconfirmedDelete = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/asq3-reports/${createdReport?.id ?? ''}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1, confirmPermanentDeletion: false },
+    });
+    expect(unconfirmedDelete.statusCode).toBe(400);
+
     const malformedId = await harness.app.inject({
       method: 'GET',
       url: '/pilot/v1/asq3-reports/not-a-uuid/source',
@@ -2800,6 +8370,11 @@ describe('local Alpha ASQ-3 reports', () => {
     reports.listOverride = Object.freeze([
       Object.freeze({
         reportId: '018f2b6c-7a00-7000-8000-999999999998',
+        lineageRootId: '018f2b6c-7a00-7000-8000-999999999998',
+        revisionNumber: 1,
+        isCurrent: false,
+        changedFields: Object.freeze([]),
+        sourceChanged: false,
         version: 1,
         status: 'draft' as const,
         report: Object.freeze({ ...report, notes: 'poisoned\tvalue' }),
@@ -2875,6 +8450,7 @@ describe('local Alpha child health exam records', () => {
       canEdit: true,
       canConfirm: false,
       canDeactivate: false,
+      canDelete: false,
       reports: [],
     });
 
@@ -2961,6 +8537,7 @@ describe('local Alpha child health exam records', () => {
     expect(confirmed.json()).toMatchObject({
       canConfirm: true,
       canDeactivate: true,
+      canDelete: true,
       reports: [{ id: createdExam.id, version: 3, status: 'confirmed' }],
     });
 
@@ -2974,11 +8551,354 @@ describe('local Alpha child health exam records', () => {
     expect(deactivated.json()).toMatchObject({
       reports: [{ id: createdExam.id, version: 4, status: 'superseded' }],
     });
+
+    const husbandDelete = await husband.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${createdExam.id}`,
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 4, confirmPermanentDeletion: true },
+    });
+    expect(husbandDelete.statusCode).toBe(403);
+
+    const permanentlyDeleted = await wife.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${createdExam.id}`,
+      headers: providerMutationHeaders(wifeCredentials),
+      payload: { expectedVersion: 4, confirmPermanentDeletion: true },
+    });
+    expect(permanentlyDeleted.statusCode, permanentlyDeleted.body).toBe(200);
+    expect(permanentlyDeleted.json()).toMatchObject({ canDelete: true, reports: [] });
+
+    const deletedSource = await wife.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/health-exams/${createdExam.id}/source`,
+      headers: { ...transportHeaders(false), cookie: wifeCredentials.cookie },
+    });
+    expect(deletedSource.statusCode).toBe(404);
     expect(husband.providerCalls).toHaveLength(0);
     expect(wife.providerCalls).toHaveLength(0);
 
     await husband.app.close();
     await wife.app.close();
+  });
+
+  it('keeps health-exam history while a reviewed correction becomes current', async () => {
+    const exams = new MemoryHealthExams();
+    const harness = await createHealthExamHarness(alphaPrincipal('wife'), exams);
+    const credentials = credentialsFrom(await login(harness.app));
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/health-exams',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': IDEMPOTENCY_KEY,
+      },
+      payload: uploadPayload(),
+    });
+    const rootId = created.json<{ reports: Array<{ id: string }> }>().reports[0]?.id ?? '';
+    const confirmed = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${rootId}/confirm`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(confirmed.statusCode).toBe(200);
+
+    const correctedExam = Object.freeze({
+      ...exam,
+      measurements: Object.freeze({ ...exam.measurements, weightKg: 12.6 }),
+      assessment: '复核后修正体重和检查结论。',
+    });
+    const correction = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${rootId}/corrections`,
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': Buffer.alloc(32, 74).toString('base64url'),
+      },
+      payload: { expectedVersion: 2, exam: correctedExam, reviewedAgainstSource: true },
+    });
+    expect(correction.statusCode, correction.body).toBe(201);
+    const draft = correction
+      .json<{
+        reports: Array<{
+          id: string;
+          correctedFromId: string | null;
+          correctionDiff: { changedFields: string[]; sourceChanged: boolean } | null;
+        }>;
+      }>()
+      .reports.find(({ correctedFromId }) => correctedFromId === rootId);
+    expect(draft).toMatchObject({
+      correctedFromId: rootId,
+      correctionDiff: {
+        changedFields: ['measurements.weightKg', 'assessment'],
+        sourceChanged: false,
+      },
+    });
+
+    const switched = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${draft?.id ?? ''}/confirm`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1, reviewedCorrectionDiff: true },
+    });
+    expect(switched.statusCode, switched.body).toBe(200);
+    const switchedReports = switched.json<{
+      reports: Array<{ id: string; status: string; isCurrent: boolean; revisionNumber: number }>;
+    }>().reports;
+    expect(switchedReports.find(({ id }) => id === rootId)).toMatchObject({
+      status: 'confirmed',
+      isCurrent: false,
+      revisionNumber: 1,
+    });
+    expect(switchedReports.find(({ id }) => id === draft?.id)).toMatchObject({
+      status: 'confirmed',
+      isCurrent: true,
+      revisionNumber: 2,
+    });
+
+    await harness.app.close();
+  });
+
+  it('only replays an identical health correction and protects an active correction draft from direct deletion', async () => {
+    const exams = new MemoryHealthExams();
+    const harness = await createHealthExamHarness(alphaPrincipal('wife'), exams);
+    const credentials = credentialsFrom(await login(harness.app));
+    const createRoot = async (idempotencyByte: number, rootExam: LocalPilotHealthExamData) => {
+      const created = await harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/health-exams',
+        headers: {
+          ...providerMutationHeaders(credentials),
+          'idempotency-key': Buffer.alloc(32, idempotencyByte).toString('base64url'),
+        },
+        payload: uploadPayload({ exam: rootExam }),
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      const rootId = created
+        .json<{ reports: Array<{ id: string; status: string }> }>()
+        .reports.find(({ status }) => status === 'draft')?.id;
+      if (rootId === undefined) throw new Error('expected health-exam root draft');
+      const confirmed = await harness.app.inject({
+        method: 'POST',
+        url: `/pilot/v1/health-exams/${rootId}/confirm`,
+        headers: providerMutationHeaders(credentials),
+        payload: { expectedVersion: 1 },
+      });
+      expect(confirmed.statusCode, confirmed.body).toBe(200);
+      return rootId;
+    };
+
+    const firstRootId = await createRoot(88, exam);
+    const correctionKey = Buffer.alloc(32, 89).toString('base64url');
+    const correctedExam = Object.freeze({
+      ...exam,
+      assessment: '幂等修正版。',
+    });
+    const correctionPayload = {
+      expectedVersion: 2,
+      exam: correctedExam,
+      reviewedAgainstSource: true,
+    } as const;
+    const correctionHeaders = {
+      ...providerMutationHeaders(credentials),
+      'idempotency-key': correctionKey,
+    };
+    const createdCorrection = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${firstRootId}/corrections`,
+      headers: correctionHeaders,
+      payload: correctionPayload,
+    });
+    expect(createdCorrection.statusCode, createdCorrection.body).toBe(201);
+    const correctionId = createdCorrection
+      .json<{ reports: Array<{ id: string; correctedFromId: string | null }> }>()
+      .reports.find(({ correctedFromId }) => correctedFromId === firstRootId)?.id;
+    if (correctionId === undefined) throw new Error('expected health-exam correction draft');
+
+    const exactReplay = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${firstRootId}/corrections`,
+      headers: correctionHeaders,
+      payload: correctionPayload,
+    });
+    expect(exactReplay.statusCode, exactReplay.body).toBe(201);
+    expect(
+      exactReplay
+        .json<{ reports: Array<{ id: string; correctedFromId: string | null }> }>()
+        .reports.filter(({ correctedFromId }) => correctedFromId === firstRootId),
+    ).toEqual([expect.objectContaining({ id: correctionId })]);
+
+    const changedBodyReplay = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${firstRootId}/corrections`,
+      headers: correctionHeaders,
+      payload: {
+        ...correctionPayload,
+        exam: { ...correctedExam, assessment: '同一键但不同内容。' },
+      },
+    });
+    expect(changedBodyReplay.statusCode).toBe(409);
+    expect(changedBodyReplay.json()).toMatchObject({ code: 'health_exam_version_conflict' });
+
+    const replacementSourceBytes = Buffer.from(sourceBytes);
+    replacementSourceBytes.fill(0xff, replacementSourceBytes.length - 1);
+    const changedSourceReplay = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${firstRootId}/corrections`,
+      headers: correctionHeaders,
+      payload: {
+        ...correctionPayload,
+        source: {
+          fileName: '替换体检原件.png',
+          mimeType: 'image/png',
+          dataBase64: replacementSourceBytes.toString('base64'),
+        },
+      },
+    });
+    expect(changedSourceReplay.statusCode).toBe(409);
+    expect(changedSourceReplay.json()).toMatchObject({ code: 'health_exam_version_conflict' });
+
+    const activeDraftDelete = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${correctionId}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1, confirmPermanentDeletion: true },
+    });
+    expect(activeDraftDelete.statusCode).toBe(409);
+    expect(activeDraftDelete.json()).toMatchObject({ code: 'report_lineage_conflict' });
+
+    const secondRootExam = Object.freeze({
+      ...exam,
+      examDate: '2026-08-27',
+      assessment: '另一份独立体检。',
+    });
+    const secondRootId = await createRoot(90, secondRootExam);
+    const changedParentReplay = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${secondRootId}/corrections`,
+      headers: correctionHeaders,
+      payload: {
+        ...correctionPayload,
+        exam: { ...secondRootExam, assessment: '另一份体检的修正版。' },
+      },
+    });
+    expect(changedParentReplay.statusCode).toBe(409);
+    expect(changedParentReplay.json()).toMatchObject({ code: 'health_exam_version_conflict' });
+
+    await harness.app.close();
+  });
+
+  it('admits a higher health revision after a discarded correction and only projects the discarded leaf as deletable', async () => {
+    const exams = new MemoryHealthExams();
+    const harness = await createHealthExamHarness(alphaPrincipal('wife'), exams);
+    const credentials = credentialsFrom(await login(harness.app));
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/health-exams',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': IDEMPOTENCY_KEY,
+      },
+      payload: uploadPayload(),
+    });
+    const rootId = created.json<{ reports: Array<{ id: string }> }>().reports[0]?.id ?? '';
+    const confirmed = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${rootId}/confirm`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
+
+    const firstCorrection = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${rootId}/corrections`,
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': Buffer.alloc(32, 83).toString('base64url'),
+      },
+      payload: {
+        expectedVersion: 2,
+        exam: { ...exam, assessment: '第一次体检修正尝试。' },
+        reviewedAgainstSource: true,
+      },
+    });
+    expect(firstCorrection.statusCode, firstCorrection.body).toBe(201);
+    const firstDraft = firstCorrection
+      .json<{
+        reports: Array<{
+          id: string;
+          status: string;
+          correctedFromId: string | null;
+          canPermanentlyDelete: boolean;
+        }>;
+      }>()
+      .reports.find(
+        ({ status, correctedFromId }) => status === 'draft' && correctedFromId === rootId,
+      );
+    expect(firstDraft).toMatchObject({ canPermanentlyDelete: false });
+
+    const discarded = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${firstDraft?.id ?? ''}/draft`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(discarded.statusCode, discarded.body).toBe(200);
+    expect(
+      discarded
+        .json<{
+          reports: Array<{
+            id: string;
+            status: string;
+            revisionNumber: number;
+            canPermanentlyDelete: boolean;
+          }>;
+        }>()
+        .reports.find(({ id }) => id === firstDraft?.id),
+    ).toMatchObject({ status: 'superseded', revisionNumber: 2, canPermanentlyDelete: true });
+
+    const secondCorrection = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/health-exams/${rootId}/corrections`,
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': Buffer.alloc(32, 84).toString('base64url'),
+      },
+      payload: {
+        expectedVersion: 2,
+        exam: { ...exam, assessment: '第二次体检修正尝试。' },
+        reviewedAgainstSource: true,
+      },
+    });
+    expect(secondCorrection.statusCode, secondCorrection.body).toBe(201);
+    const retryReports = secondCorrection.json<{
+      reports: Array<{
+        id: string;
+        status: string;
+        correctedFromId: string | null;
+        revisionNumber: number;
+        canPermanentlyDelete: boolean;
+      }>;
+    }>().reports;
+    expect(retryReports).toHaveLength(3);
+    expect(
+      retryReports.find(
+        ({ status, correctedFromId }) => status === 'draft' && correctedFromId === rootId,
+      ),
+    ).toMatchObject({ revisionNumber: 3, canPermanentlyDelete: false });
+    expect(retryReports.find(({ id }) => id === firstDraft?.id)).toMatchObject({
+      status: 'superseded',
+      revisionNumber: 2,
+      canPermanentlyDelete: true,
+    });
+    expect(retryReports.find(({ id }) => id === rootId)).toMatchObject({
+      revisionNumber: 1,
+      canPermanentlyDelete: false,
+    });
+
+    await harness.app.close();
   });
 
   it('requires an exact reviewed record, a source on create, and the current version', async () => {
@@ -3046,6 +8966,96 @@ describe('local Alpha child health exam records', () => {
     expect(discarded.json()).toMatchObject({
       reports: [{ id: examId, version: 2, status: 'superseded' }],
     });
+
+    const unconfirmedDelete = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${examId}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 2, confirmPermanentDeletion: false },
+    });
+    expect(unconfirmedDelete.statusCode).toBe(400);
+    await harness.app.close();
+  });
+
+  it('rejects unauthenticated, non-CSRF, malformed, stale, and absent permanent deletes', async () => {
+    const exams = new MemoryHealthExams();
+    const harness = await createHealthExamHarness(alphaPrincipal('wife'), exams);
+    const credentials = credentialsFrom(await login(harness.app));
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/health-exams',
+      headers: {
+        ...providerMutationHeaders(credentials),
+        'idempotency-key': IDEMPOTENCY_KEY,
+      },
+      payload: uploadPayload(),
+    });
+    const examId = created.json<{ reports: Array<{ id: string }> }>().reports[0]?.id ?? '';
+    expect(created.statusCode).toBe(201);
+
+    const noSession = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${examId}`,
+      headers: transportHeaders(true),
+      payload: { expectedVersion: 1, confirmPermanentDeletion: true },
+    });
+    const noCsrf = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${examId}`,
+      headers: { ...transportHeaders(true), cookie: credentials.cookie },
+      payload: { expectedVersion: 1, confirmPermanentDeletion: true },
+    });
+    const missingAcknowledgement = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${examId}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1 },
+    });
+    const missingVersion = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${examId}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { confirmPermanentDeletion: true },
+    });
+    const extraField = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${examId}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1, confirmPermanentDeletion: true, reason: 'duplicate' },
+    });
+    const stale = await harness.app.inject({
+      method: 'DELETE',
+      url: `/pilot/v1/health-exams/${examId}`,
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 2, confirmPermanentDeletion: true },
+    });
+    const absent = await harness.app.inject({
+      method: 'DELETE',
+      url: '/pilot/v1/health-exams/018f2b6c-7a00-7000-8000-999999999999',
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1, confirmPermanentDeletion: true },
+    });
+    const malformedId = await harness.app.inject({
+      method: 'DELETE',
+      url: '/pilot/v1/health-exams/not-a-uuid',
+      headers: providerMutationHeaders(credentials),
+      payload: { expectedVersion: 1, confirmPermanentDeletion: true },
+    });
+
+    expect(noSession.statusCode).toBe(401);
+    expect(noCsrf.statusCode).toBe(403);
+    expect(missingAcknowledgement.statusCode).toBe(400);
+    expect(missingVersion.statusCode).toBe(400);
+    expect(extraField.statusCode).toBe(400);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toEqual({
+      code: 'health_exam_version_conflict',
+      message: 'Health exam changed; reload before saving',
+    });
+    expect(absent.statusCode).toBe(404);
+    expect(malformedId.statusCode).toBe(404);
+    expect(await exams.list({ principal: alphaPrincipal('wife') })).toHaveLength(1);
+    expect(harness.providerCalls).toHaveLength(0);
     await harness.app.close();
   });
 });
@@ -4288,6 +10298,282 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
   });
 });
 
+function observeReviewInboxExternalEffects() {
+  return Object.freeze({
+    generationSelection: vi.spyOn(
+      LocalAlphaProviderAdmin.prototype,
+      'bindSelectedGenerationProvider',
+    ),
+    generationConnectionTest: vi.spyOn(LocalAlphaProviderAdmin.prototype, 'test'),
+    documentParserSelection: vi.spyOn(
+      LocalAlphaProviderAdmin.prototype,
+      'bindSelectedDocumentParser',
+    ),
+    toyCatalogLookup: vi.spyOn(LocalAlphaProviderAdmin.prototype, 'lookupToyCatalog'),
+    bookCatalogLookup: vi.spyOn(LocalAlphaProviderAdmin.prototype, 'lookupBookCatalog'),
+    resourcePhotoUnderstanding: vi.spyOn(
+      LocalAlphaProviderAdmin.prototype,
+      'understandResourcePhotos',
+    ),
+    knowledgeConnectionTest: vi.spyOn(LocalAlphaProviderAdmin.prototype, 'testKnowledgeEngine'),
+    knowledgePreview: vi.spyOn(LocalAlphaProviderAdmin.prototype, 'previewKnowledge'),
+    knowledgeRetrieval: vi.spyOn(LocalAlphaProviderAdmin.prototype, 'retrieve'),
+    knowledgePublication: vi.spyOn(LocalAlphaProviderAdmin.prototype, 'publishKnowledgeSource'),
+    knowledgeWithdrawal: vi.spyOn(LocalAlphaProviderAdmin.prototype, 'withdrawKnowledgeSource'),
+    knowledgeCleanupRetry: vi.spyOn(
+      LocalAlphaProviderAdmin.prototype,
+      'retryKnowledgeSourceCleanup',
+    ),
+    knowledgeSyncCheck: vi.spyOn(LocalAlphaProviderAdmin.prototype, 'checkKnowledgeSourceSync'),
+    knowledgeIndexRebuild: vi.spyOn(LocalAlphaProviderAdmin.prototype, 'rebuildKnowledgeSource'),
+  });
+}
+
+function expectNoReviewInboxExternalEffects(
+  effects: ReturnType<typeof observeReviewInboxExternalEffects>,
+  ocrProvider: TestOcrProvider,
+  rawDocumentProvider: TestRawDocumentProvider,
+): void {
+  for (const effect of Object.values(effects)) expect(effect).not.toHaveBeenCalled();
+  expect(ocrProvider.calls).toHaveLength(0);
+  expect(rawDocumentProvider.calls).toHaveLength(0);
+}
+
+describe('local Alpha review inbox', () => {
+  it('reconciles all available authoritative sources and returns a strict open-item page', async () => {
+    const principal = alphaPrincipal('wife');
+    const ocrProvider = new TestOcrProvider({
+      execution: 'cloud',
+      supportedMimeTypes: ['image/jpeg', 'image/png'],
+    });
+    const rawDocumentProvider = new TestRawDocumentProvider();
+    const harness = await createProviderAdminHarness(
+      principal,
+      new MemoryChildProfiles(),
+      ocrProvider,
+      rawDocumentProvider,
+    );
+    const externalEffects = observeReviewInboxExternalEffects();
+    const credentials = credentialsFrom(await login(harness.app));
+    const reviewWorkItems = vi.mocked(harness.runtimeDatabase.reviewWorkItems);
+    const getProfileState = vi.spyOn(harness.runtimeDatabase.childProfiles, 'getState');
+    const listAsq3 = vi.spyOn(harness.runtimeDatabase.asq3Reports, 'list');
+    const listHealthExams = vi.spyOn(harness.runtimeDatabase.healthExams, 'list');
+    const itemId = '0199f106-96c0-7000-8000-000000000001';
+    reviewWorkItems.list.mockResolvedValueOnce(
+      Object.freeze({
+        items: Object.freeze([
+          Object.freeze({
+            itemId,
+            subjectKind: 'child_profile' as const,
+            subjectId: principal.householdId,
+            subjectVersion: 2,
+            action: 'confirm_child_profile' as const,
+            requiredRole: 'family_steward' as const,
+            status: 'open' as const,
+            isRead: false,
+            createdAt: '2026-10-19T01:00:00.000Z',
+            updatedAt: '2026-10-19T01:00:00.000Z',
+          }),
+        ]),
+      }),
+    );
+
+    const response = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/review-inbox?limit=50',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      items: [
+        {
+          itemId,
+          subjectKind: 'child_profile',
+          subjectId: principal.householdId,
+          subjectVersion: 2,
+          action: 'confirm_child_profile',
+          requiredRole: 'family_steward',
+          status: 'open',
+          read: false,
+          canAct: true,
+          createdAt: '2026-10-19T01:00:00.000Z',
+          updatedAt: '2026-10-19T01:00:00.000Z',
+        },
+      ],
+      incompleteSources: [],
+    });
+    expect(reviewWorkItems.claimSnapshot.mock.calls).toContainEqual([
+      { principal },
+      expect.any(AbortSignal),
+    ]);
+    expect(reviewWorkItems.claimSnapshot.mock.invocationCallOrder[0]).toBeLessThan(
+      getProfileState.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
+    expect(reviewWorkItems.claimSnapshot.mock.invocationCallOrder[0]).toBeLessThan(
+      listAsq3.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
+    expect(reviewWorkItems.claimSnapshot.mock.invocationCallOrder[0]).toBeLessThan(
+      listHealthExams.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
+    expect(reviewWorkItems.reconcile.mock.calls).toContainEqual([
+      {
+        principal,
+        leaseId: 1,
+        candidates: [],
+        completeSubjectKinds: ['child_profile', 'asq3_report', 'health_exam', 'knowledge_source'],
+      },
+      expect.any(AbortSignal),
+    ]);
+    expect(reviewWorkItems.list.mock.calls).toContainEqual([
+      { principal, status: 'open', limit: 50 },
+      expect.any(AbortSignal),
+    ]);
+    expectNoReviewInboxExternalEffects(externalEffects, ocrProvider, rawDocumentProvider);
+    await harness.app.close();
+  });
+
+  it('persists one member read state without resolving the source action', async () => {
+    const principal = alphaPrincipal('wife');
+    const ocrProvider = new TestOcrProvider({
+      execution: 'cloud',
+      supportedMimeTypes: ['image/jpeg', 'image/png'],
+    });
+    const rawDocumentProvider = new TestRawDocumentProvider();
+    const harness = await createProviderAdminHarness(
+      principal,
+      new MemoryChildProfiles(),
+      ocrProvider,
+      rawDocumentProvider,
+    );
+    const externalEffects = observeReviewInboxExternalEffects();
+    const credentials = credentialsFrom(await login(harness.app));
+    const reviewWorkItems = vi.mocked(harness.runtimeDatabase.reviewWorkItems);
+    const itemId = '0199f106-96c0-7000-8000-000000000002';
+
+    const rejected = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/review-inbox/${itemId}/read`,
+      headers: { ...transportHeaders(true), cookie: credentials.cookie },
+      payload: {},
+    });
+    expect(rejected.statusCode).toBe(403);
+    expect(reviewWorkItems.markRead.mock.calls).toHaveLength(0);
+
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: `/pilot/v1/review-inbox/${itemId}/read`,
+      headers: providerMutationHeaders(credentials),
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ status: 'ok' });
+    expect(reviewWorkItems.markRead.mock.calls).toContainEqual([
+      { principal, itemId },
+      expect.any(AbortSignal),
+    ]);
+    expectNoReviewInboxExternalEffects(externalEffects, ocrProvider, rawDocumentProvider);
+    await harness.app.close();
+  });
+
+  it('keeps successful sources visible when one authoritative source cannot be reconciled', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const credentials = credentialsFrom(await login(harness.app));
+    vi.spyOn(harness.runtimeDatabase.healthExams, 'list').mockRejectedValueOnce(
+      new Error('private diagnostic'),
+    );
+    const reviewWorkItems = vi.mocked(harness.runtimeDatabase.reviewWorkItems);
+
+    const response = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/review-inbox',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ items: [], incompleteSources: ['health_exam'] });
+    expect(reviewWorkItems.reconcile.mock.calls).toContainEqual([
+      {
+        principal,
+        leaseId: 1,
+        candidates: [],
+        completeSubjectKinds: ['child_profile', 'asq3_report', 'knowledge_source'],
+      },
+      expect.any(AbortSignal),
+    ]);
+    expect(response.body).not.toContain('private diagnostic');
+    await harness.app.close();
+  });
+
+  it('never presents a superseded reconciliation snapshot as authoritative', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const credentials = credentialsFrom(await login(harness.app));
+    vi.mocked(harness.runtimeDatabase.reviewWorkItems).reconcile.mockResolvedValueOnce(
+      Object.freeze({
+        applied: false,
+        changedCount: 0,
+        closedCount: 0,
+        openCount: 0,
+      }),
+    );
+
+    const response = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/review-inbox',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      items: [],
+      incompleteSources: ['child_profile', 'asq3_report', 'health_exam', 'knowledge_source'],
+    });
+    await harness.app.close();
+  });
+
+  it('fails closed when a repository item contradicts the open routing contract', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const credentials = credentialsFrom(await login(harness.app));
+    vi.mocked(harness.runtimeDatabase.reviewWorkItems).list.mockResolvedValueOnce(
+      Object.freeze({
+        items: Object.freeze([
+          Object.freeze({
+            itemId: '0199f106-96c0-7000-8000-000000000003',
+            subjectKind: 'knowledge_source' as const,
+            subjectId: '0199f106-96c0-4000-8000-000000000004',
+            subjectVersion: 1,
+            action: 'publish_knowledge_source' as const,
+            requiredRole: 'system_admin' as const,
+            status: 'closed' as const,
+            isRead: false,
+            createdAt: '2026-10-19T01:00:00.000Z',
+            updatedAt: '2026-10-19T01:01:00.000Z',
+            closedAt: '2026-10-19T01:01:00.000Z',
+          }),
+        ]),
+      }),
+    );
+
+    const response = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/review-inbox',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toEqual({
+      code: 'review_inbox_unavailable',
+      message: 'Review inbox unavailable',
+    });
+    await harness.app.close();
+  });
+});
+
 describe('local pilot household deletion stop-use', () => {
   it('commits one husband-only receipt before 201 and blocks both old-session reads and writes', async () => {
     const harness = await createHarness();
@@ -4517,6 +10803,7 @@ async function createHarness(
   APP_PROOFS.set(app, proof.proof);
   return {
     app,
+    runtimeDatabase: proof.runtimeDatabase,
     proof: proof.proof,
     proofConsumer: proof.consumer,
     consume: proofDbMocks.consume,
@@ -4548,6 +10835,9 @@ async function createAlphaHarness(
     childProfiles: proof.runtimeDatabase.childProfiles,
     asq3Reports: proof.runtimeDatabase.asq3Reports,
     healthExams: proof.runtimeDatabase.healthExams,
+    growthJournals: proof.runtimeDatabase.childGrowthJournals,
+    toys: proof.runtimeDatabase.toys,
+    books: proof.runtimeDatabase.books,
     generationProvider,
   });
   const app = await buildLocalPilotRealTextAlphaApp(
@@ -4588,6 +10878,9 @@ async function createChildProfileHarness(
     childProfiles: profiles,
     asq3Reports: proof.runtimeDatabase.asq3Reports,
     healthExams: proof.runtimeDatabase.healthExams,
+    growthJournals: proof.runtimeDatabase.childGrowthJournals,
+    toys: proof.runtimeDatabase.toys,
+    books: proof.runtimeDatabase.books,
     generationProvider: provider.provider,
     now: () => new Date('2026-08-28T00:00:00.000Z'),
   });
@@ -4603,6 +10896,42 @@ async function createChildProfileHarness(
   );
   APP_PROOFS.set(app, proof.proof);
   return { app, profiles, providerCalls: provider.calls };
+}
+
+async function createChildGrowthJournalHarness(
+  principal: LocalPilotPrincipal,
+  childGrowthJournals: MemoryChildGrowthJournals,
+) {
+  const repository = new MemoryTurns();
+  const profiles = new MemoryChildProfiles();
+  const asq3Reports = new MemoryAsq3Reports();
+  const healthExams = new MemoryHealthExams();
+  const proof = await registeredProofConsumer(
+    principal,
+    repository,
+    profiles,
+    asq3Reports,
+    healthExams,
+    childGrowthJournals,
+  );
+  const sessionCodec = new HmacLocalPilotSessionCodec({
+    signingKey: new Uint8Array(32).fill(7),
+    audience: AUDIENCE,
+    now: () => new Date('2026-08-28T00:00:00.000Z'),
+    entropy: (bytes) => new Uint8Array(bytes).fill(principal.memberId.endsWith('62') ? 66 : 67),
+  });
+  const app = await buildLocalPilotRealTextAlphaKernel(
+    {
+      audience: AUDIENCE,
+      proofConsumer: proof.consumer,
+      sessionCodec,
+      requestIdDeriver: requestIdDeriver(),
+      runtimeDatabase: proof.runtimeDatabase,
+    },
+    repository,
+  );
+  APP_PROOFS.set(app, proof.proof);
+  return { app, childGrowthJournals };
 }
 
 async function createAsq3Harness(principal: LocalPilotPrincipal, asq3Reports: MemoryAsq3Reports) {
@@ -4621,6 +10950,9 @@ async function createAsq3Harness(principal: LocalPilotPrincipal, asq3Reports: Me
     childProfiles: profiles,
     asq3Reports,
     healthExams: proof.runtimeDatabase.healthExams,
+    growthJournals: proof.runtimeDatabase.childGrowthJournals,
+    toys: proof.runtimeDatabase.toys,
+    books: proof.runtimeDatabase.books,
     generationProvider: provider.provider,
     now: () => new Date('2026-08-28T00:00:00.000Z'),
   });
@@ -4664,6 +10996,9 @@ async function createHealthExamHarness(
     childProfiles: profiles,
     asq3Reports,
     healthExams,
+    growthJournals: proof.runtimeDatabase.childGrowthJournals,
+    toys: proof.runtimeDatabase.toys,
+    books: proof.runtimeDatabase.books,
     generationProvider: provider.provider,
     now: () => new Date('2026-08-28T00:00:00.000Z'),
   });
@@ -4699,6 +11034,7 @@ async function createOcrHarness(ocrProvider: OcrProvider) {
     childProfiles: profiles,
     asq3Reports,
     healthExams: proof.runtimeDatabase.healthExams,
+    growthJournals: proof.runtimeDatabase.childGrowthJournals,
     generationProvider: generation.provider,
     now: () => new Date('2026-08-28T00:00:00.000Z'),
   });
@@ -4737,12 +11073,18 @@ async function createProviderAdminHarness(
       entropy: (bytes) => new Uint8Array(bytes).fill(24),
     });
     const vault = await openLocalAlphaProviderVault({ root: join(temporaryRoot, 'vault') });
-    providerAdmin = new LocalAlphaProviderAdmin(vault);
+    const knowledgeCatalog = await openLocalAlphaKnowledgeSourceCatalog({
+      root: join(temporaryRoot, 'knowledge-catalog'),
+    });
+    providerAdmin = new LocalAlphaProviderAdmin(vault, knowledgeCatalog);
     const conversation = new LocalRealTextAlphaConversation({
       turns: repository,
       childProfiles: proof.runtimeDatabase.childProfiles,
       asq3Reports: proof.runtimeDatabase.asq3Reports,
       healthExams: proof.runtimeDatabase.healthExams,
+      growthJournals: proof.runtimeDatabase.childGrowthJournals,
+      toys: proof.runtimeDatabase.toys,
+      books: proof.runtimeDatabase.books,
       generationProvider: providerAdmin,
       knowledgeProvider: providerAdmin,
       includeRecentProviderContext: false,
@@ -4764,7 +11106,16 @@ async function createProviderAdminHarness(
     );
     APP_PROOFS.set(app, proof.proof);
     PROVIDER_ADMIN_TEST_RESOURCES.add({ app, temporaryRoot });
-    return { app, providerAdmin, repository, conversation, profiles, asq3Reports };
+    return {
+      app,
+      providerAdmin,
+      knowledgeCatalog,
+      repository,
+      conversation,
+      profiles,
+      asq3Reports,
+      runtimeDatabase: proof.runtimeDatabase,
+    };
   } catch (error) {
     await providerAdmin?.close().catch(() => undefined);
     if (await isProviderAdminTemporaryRoot(temporaryRoot)) {
@@ -4808,6 +11159,11 @@ function providerMutationHeaders(
     cookie: credentials.cookie,
     'x-csrf-token': credentials.csrfToken,
   };
+}
+
+function fetchInputUrl(input: Parameters<typeof fetch>[0]): string {
+  if (typeof input === 'string') return input;
+  return input instanceof URL ? input.href : input.url;
 }
 
 function approvedAlphaProvider() {
@@ -4965,6 +11321,7 @@ class TestRawDocumentProvider implements RawDocumentProvider {
       signal: AbortSignal | undefined;
       sourceKind: 'inline_image' | 'inline_pdf';
       bytes: Uint8Array;
+      processing: RawDocumentRequest['processing'];
     }>
   > = [];
   failure: Error | undefined;
@@ -4983,6 +11340,7 @@ class TestRawDocumentProvider implements RawDocumentProvider {
         signal: request.signal,
         sourceKind: request.source.kind,
         bytes: Uint8Array.from(request.source.bytes),
+        processing: request.processing,
       }),
     );
     if (this.failure !== undefined) throw this.failure;
@@ -5336,6 +11694,51 @@ function syntheticQwenSemanticProvider(output: unknown): Readonly<{
   return Object.freeze({ provider, calls });
 }
 
+function asq3ChangedFields(
+  previous: LocalPilotAsq3ReportData,
+  next: LocalPilotAsq3ReportData,
+): readonly LocalPilotAsq3ReportChangedField[] {
+  const changed: LocalPilotAsq3ReportChangedField[] = [];
+  if (previous.questionnaireIntervalMonths !== next.questionnaireIntervalMonths)
+    changed.push('questionnaireIntervalMonths');
+  if (previous.assessmentDate !== next.assessmentDate) changed.push('assessmentDate');
+  for (const domain of [
+    'communication',
+    'grossMotor',
+    'fineMotor',
+    'problemSolving',
+    'personalSocial',
+  ] as const) {
+    if (previous.domains[domain].score !== next.domains[domain].score)
+      changed.push(`domains.${domain}.score`);
+    if (previous.domains[domain].result !== next.domains[domain].result)
+      changed.push(`domains.${domain}.result`);
+  }
+  if (previous.notes !== next.notes) changed.push('notes');
+  return Object.freeze(changed);
+}
+
+function healthExamChangedFields(
+  previous: LocalPilotHealthExamData,
+  next: LocalPilotHealthExamData,
+): readonly LocalPilotHealthExamChangedField[] {
+  const changed: LocalPilotHealthExamChangedField[] = [];
+  if (previous.examDate !== next.examDate) changed.push('examDate');
+  if (previous.ageMonths !== next.ageMonths) changed.push('ageMonths');
+  for (const measurement of [
+    'heightCm',
+    'weightKg',
+    'headCircumferenceCm',
+    'teethCount',
+  ] as const) {
+    if (previous.measurements[measurement] !== next.measurements[measurement])
+      changed.push(`measurements.${measurement}`);
+  }
+  if (previous.assessment !== next.assessment) changed.push('assessment');
+  if (previous.followUpDate !== next.followUpDate) changed.push('followUpDate');
+  return Object.freeze(changed);
+}
+
 class MemoryAsq3Reports {
   readonly createCalls: CreateLocalPilotAsq3ReportDraftInput[] = [];
   readonly updateCalls: Array<
@@ -5377,6 +11780,17 @@ class MemoryAsq3Reports {
     );
   }
 
+  async listCurrentConfirmed(
+    input: ListLocalPilotAsq3ReportsInput,
+    signal?: AbortSignal,
+  ): Promise<readonly LocalPilotAsq3Report[]> {
+    return Object.freeze(
+      (await this.list(input, signal)).filter(
+        (entry) => entry.status === 'confirmed' && entry.isCurrent,
+      ),
+    );
+  }
+
   async getConfirmedExact(
     input: Readonly<{ principal: LocalPilotPrincipal; reportId: string; version: number }>,
     signal?: AbortSignal,
@@ -5413,6 +11827,11 @@ class MemoryAsq3Reports {
     const createdAt = this.#timestamp();
     const report = Object.freeze({
       reportId: input.reportId,
+      lineageRootId: input.reportId,
+      revisionNumber: 1,
+      isCurrent: false,
+      changedFields: Object.freeze([]),
+      sourceChanged: false,
       version: 1,
       status: 'draft' as const,
       report: input.report,
@@ -5430,6 +11849,115 @@ class MemoryAsq3Reports {
         householdId: input.principal.householdId,
         report,
         bytes: new Uint8Array(input.source.bytes),
+      }),
+    );
+    return report;
+  }
+
+  async createCorrectionDraft(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      reportId: string;
+      correctsReportId: string;
+      expectedVersion: number;
+      report: LocalPilotAsq3ReportData;
+      source?: Readonly<{
+        filename: string;
+        mediaType: 'application/pdf' | 'image/jpeg' | 'image/png';
+        bytes: Uint8Array;
+      }>;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotAsq3Report> {
+    signal?.throwIfAborted();
+    const parent = this.#requiredEntry({
+      principal: input.principal,
+      reportId: input.correctsReportId,
+      expectedVersion: input.expectedVersion,
+    });
+    if (parent.report.status !== 'confirmed' || !parent.report.isCurrent) {
+      throw new LocalPilotAsq3ReportLineageError();
+    }
+    const effectiveSource =
+      input.source ??
+      Object.freeze({
+        filename: parent.report.source.filename,
+        mediaType: parent.report.source.mediaType,
+        bytes: parent.bytes,
+      });
+    const replay = this.#entries.get(input.reportId);
+    if (replay !== undefined) {
+      const exactReplay =
+        replay.householdId === input.principal.householdId &&
+        replay.report.status === 'draft' &&
+        replay.report.lineageRootId === parent.report.lineageRootId &&
+        replay.report.correctsId === parent.report.reportId &&
+        replay.report.revisionNumber > parent.report.revisionNumber &&
+        !replay.report.isCurrent &&
+        JSON.stringify(replay.report.report) === JSON.stringify(input.report) &&
+        replay.report.source.filename === effectiveSource.filename &&
+        replay.report.source.mediaType === effectiveSource.mediaType &&
+        replay.report.source.byteSize === effectiveSource.bytes.byteLength &&
+        replay.bytes.byteLength === effectiveSource.bytes.byteLength &&
+        replay.bytes.every((byte, index) => byte === effectiveSource.bytes[index]);
+      if (!exactReplay) throw new LocalPilotAsq3ReportVersionConflictError();
+      return replay.report;
+    }
+    if (
+      [...this.#entries.values()].some(
+        ({ report }) =>
+          report.correctsId === parent.report.reportId &&
+          !(
+            report.status === 'superseded' &&
+            report.confirmedAt === undefined &&
+            report.retirementReason === 'discarded_draft'
+          ),
+      )
+    ) {
+      throw new LocalPilotAsq3ReportLineageError();
+    }
+    const changedFields = asq3ChangedFields(parent.report.report, input.report);
+    const sourceChanged =
+      parent.bytes.byteLength !== effectiveSource.bytes.byteLength ||
+      parent.bytes.some((byte, index) => byte !== effectiveSource.bytes[index]);
+    if (changedFields.length === 0 && !sourceChanged) {
+      throw new LocalPilotAsq3ReportLineageError();
+    }
+    const createdAt = this.#timestamp();
+    const report = Object.freeze({
+      reportId: input.reportId,
+      lineageRootId: parent.report.lineageRootId,
+      correctsId: parent.report.reportId,
+      revisionNumber:
+        Math.max(
+          ...[...this.#entries.values()]
+            .map(({ report }) => report)
+            .filter(({ lineageRootId }) => lineageRootId === parent.report.lineageRootId)
+            .map(({ revisionNumber }) => revisionNumber),
+        ) + 1,
+      isCurrent: false,
+      changedFields,
+      sourceChanged,
+      version: 1,
+      status: 'draft' as const,
+      report: input.report,
+      source:
+        input.source === undefined
+          ? parent.report.source
+          : Object.freeze({
+              filename: effectiveSource.filename,
+              mediaType: effectiveSource.mediaType,
+              byteSize: effectiveSource.bytes.byteLength,
+            }),
+      createdAt,
+      updatedAt: createdAt,
+    }) satisfies LocalPilotAsq3Report;
+    this.#entries.set(
+      report.reportId,
+      Object.freeze({
+        householdId: input.principal.householdId,
+        report,
+        bytes: new Uint8Array(effectiveSource.bytes),
       }),
     );
     return report;
@@ -5457,10 +11985,29 @@ class MemoryAsq3Reports {
       expectedVersion: input.expectedVersion,
     });
     if (entry.report.status !== 'draft') throw new LocalPilotAsq3ReportVersionConflictError();
+    const parent =
+      entry.report.correctsId === undefined
+        ? undefined
+        : this.#entries.get(entry.report.correctsId);
+    const changedFields =
+      parent === undefined
+        ? entry.report.changedFields
+        : asq3ChangedFields(parent.report.report, input.report);
+    const sourceChanged =
+      parent === undefined
+        ? entry.report.sourceChanged
+        : input.source === undefined
+          ? entry.report.sourceChanged
+          : true;
+    if (parent !== undefined && changedFields.length === 0 && !sourceChanged) {
+      throw new LocalPilotAsq3ReportLineageError();
+    }
     const updatedAt = this.#timestamp();
     const report = Object.freeze({
       ...entry.report,
       version: entry.report.version + 1,
+      changedFields,
+      sourceChanged,
       report: input.report,
       source:
         input.source === undefined
@@ -5493,11 +12040,24 @@ class MemoryAsq3Reports {
     }
     const entry = this.#requiredEntry(input);
     if (entry.report.status !== 'draft') throw new LocalPilotAsq3ReportVersionConflictError();
+    if (entry.report.correctsId !== undefined) {
+      const parent = this.#entries.get(entry.report.correctsId);
+      if (
+        parent === undefined ||
+        parent.householdId !== input.principal.householdId ||
+        parent.report.status !== 'confirmed' ||
+        !parent.report.isCurrent
+      ) {
+        throw new LocalPilotAsq3ReportLineageError();
+      }
+      this.#replace(parent, Object.freeze({ ...parent.report, isCurrent: false }));
+    }
     const confirmedAt = this.#timestamp();
     const report = Object.freeze({
       ...entry.report,
       version: entry.report.version + 1,
       status: 'confirmed' as const,
+      isCurrent: true,
       updatedAt: confirmedAt,
       confirmedAt,
     }) satisfies LocalPilotAsq3Report;
@@ -5517,6 +12077,7 @@ class MemoryAsq3Reports {
       ...entry.report,
       version: entry.report.version + 1,
       status: 'superseded' as const,
+      isCurrent: false,
       updatedAt: retiredAt,
       retiredAt,
       retirementReason: 'discarded_draft' as const,
@@ -5542,12 +12103,36 @@ class MemoryAsq3Reports {
       ...entry.report,
       version: entry.report.version + 1,
       status: 'superseded' as const,
+      isCurrent: false,
       updatedAt: retiredAt,
       retiredAt,
       retirementReason: 'deactivated_confirmed' as const,
     }) satisfies LocalPilotAsq3Report;
     this.#replace(entry, report);
     return report;
+  }
+
+  async deleteReport(
+    input: LocalPilotAsq3ReportLifecycleInput,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    if (input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {
+      throw new LocalPilotAsq3ReportAuthorityError();
+    }
+    const entry = this.#requiredEntry(input);
+    const discardedCorrection =
+      entry.report.correctsId !== undefined &&
+      entry.report.status === 'superseded' &&
+      entry.report.confirmedAt === undefined &&
+      entry.report.retirementReason === 'discarded_draft';
+    if (
+      [...this.#entries.values()].some(({ report }) => report.correctsId === input.reportId) ||
+      (entry.report.correctsId !== undefined && !discardedCorrection)
+    ) {
+      throw new LocalPilotAsq3ReportLineageError();
+    }
+    this.#entries.delete(input.reportId);
   }
 
   async getSource(
@@ -5630,13 +12215,38 @@ class MemoryHealthExams {
     );
   }
 
+  async listCurrentConfirmed(
+    input: ListLocalPilotHealthExamsInput,
+    signal?: AbortSignal,
+  ): Promise<readonly LocalPilotHealthExam[]> {
+    return Object.freeze(
+      (await this.list(input, signal)).filter(
+        (entry) => entry.status === 'confirmed' && entry.isCurrent,
+      ),
+    );
+  }
+
+  async getConfirmedExact(
+    input: Readonly<{ principal: LocalPilotPrincipal; examId: string; version: number }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotHealthExam | undefined> {
+    signal?.throwIfAborted();
+    const entry = this.#entries.get(input.examId);
+    return entry !== undefined &&
+      entry.householdId === input.principal.householdId &&
+      entry.exam.status === 'confirmed' &&
+      entry.exam.version === input.version
+      ? entry.exam
+      : undefined;
+  }
+
   async getLatestConfirmed(
     principal: LocalPilotPrincipal,
     signal?: AbortSignal,
   ): Promise<LocalPilotHealthExam | undefined> {
     signal?.throwIfAborted();
     return (await this.list({ principal }, signal))
-      .filter((entry) => entry.status === 'confirmed')
+      .filter((entry) => entry.status === 'confirmed' && entry.isCurrent)
       .sort((left, right) => right.exam.examDate.localeCompare(left.exam.examDate))[0];
   }
 
@@ -5651,6 +12261,11 @@ class MemoryHealthExams {
     const createdAt = this.#timestamp();
     const exam = Object.freeze({
       examId: input.examId,
+      lineageRootId: input.examId,
+      revisionNumber: 1,
+      isCurrent: false,
+      changedFields: Object.freeze([]),
+      sourceChanged: false,
       schemaId: 'child-health-exam/v1' as const,
       version: 1,
       status: 'draft' as const,
@@ -5674,6 +12289,116 @@ class MemoryHealthExams {
     return exam;
   }
 
+  async createCorrectionDraft(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      examId: string;
+      correctsExamId: string;
+      expectedVersion: number;
+      exam: LocalPilotHealthExamData;
+      source?: Readonly<{
+        filename: string;
+        mediaType: 'application/pdf' | 'image/jpeg' | 'image/png';
+        bytes: Uint8Array;
+      }>;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotHealthExam> {
+    signal?.throwIfAborted();
+    const parent = this.#requiredEntry({
+      principal: input.principal,
+      examId: input.correctsExamId,
+      expectedVersion: input.expectedVersion,
+    });
+    if (parent.exam.status !== 'confirmed' || !parent.exam.isCurrent) {
+      throw new LocalPilotHealthExamLineageError();
+    }
+    const effectiveSource =
+      input.source ??
+      Object.freeze({
+        filename: parent.exam.source.filename,
+        mediaType: parent.exam.source.mediaType,
+        bytes: parent.bytes,
+      });
+    const replay = this.#entries.get(input.examId);
+    if (replay !== undefined) {
+      const exactReplay =
+        replay.householdId === input.principal.householdId &&
+        replay.exam.status === 'draft' &&
+        replay.exam.lineageRootId === parent.exam.lineageRootId &&
+        replay.exam.correctsId === parent.exam.examId &&
+        replay.exam.revisionNumber > parent.exam.revisionNumber &&
+        !replay.exam.isCurrent &&
+        JSON.stringify(replay.exam.exam) === JSON.stringify(input.exam) &&
+        replay.exam.source.filename === effectiveSource.filename &&
+        replay.exam.source.mediaType === effectiveSource.mediaType &&
+        replay.exam.source.byteSize === effectiveSource.bytes.byteLength &&
+        replay.bytes.byteLength === effectiveSource.bytes.byteLength &&
+        replay.bytes.every((byte, index) => byte === effectiveSource.bytes[index]);
+      if (!exactReplay) throw new LocalPilotHealthExamVersionConflictError();
+      return replay.exam;
+    }
+    if (
+      [...this.#entries.values()].some(
+        ({ exam }) =>
+          exam.correctsId === parent.exam.examId &&
+          !(
+            exam.status === 'superseded' &&
+            exam.confirmedAt === undefined &&
+            exam.retirementReason === 'discarded_draft'
+          ),
+      )
+    ) {
+      throw new LocalPilotHealthExamLineageError();
+    }
+    const changedFields = healthExamChangedFields(parent.exam.exam, input.exam);
+    const sourceChanged =
+      parent.bytes.byteLength !== effectiveSource.bytes.byteLength ||
+      parent.bytes.some((byte, index) => byte !== effectiveSource.bytes[index]);
+    if (changedFields.length === 0 && !sourceChanged) {
+      throw new LocalPilotHealthExamLineageError();
+    }
+    const createdAt = this.#timestamp();
+    const exam = Object.freeze({
+      examId: input.examId,
+      lineageRootId: parent.exam.lineageRootId,
+      correctsId: parent.exam.examId,
+      revisionNumber:
+        Math.max(
+          ...[...this.#entries.values()]
+            .map(({ exam }) => exam)
+            .filter(({ lineageRootId }) => lineageRootId === parent.exam.lineageRootId)
+            .map(({ revisionNumber }) => revisionNumber),
+        ) + 1,
+      isCurrent: false,
+      changedFields,
+      sourceChanged,
+      schemaId: 'child-health-exam/v1' as const,
+      version: 1,
+      status: 'draft' as const,
+      exam: input.exam,
+      source:
+        input.source === undefined
+          ? parent.exam.source
+          : Object.freeze({
+              filename: effectiveSource.filename,
+              mediaType: effectiveSource.mediaType,
+              byteSize: effectiveSource.bytes.byteLength,
+            }),
+      createdAt,
+      updatedAt: createdAt,
+    }) satisfies LocalPilotHealthExam;
+    this.#entries.set(
+      exam.examId,
+      Object.freeze({
+        householdId: input.principal.householdId,
+        exam,
+        bytes: new Uint8Array(effectiveSource.bytes),
+      }),
+    );
+    return exam;
+  }
+
   async updateDraft(
     input: Readonly<{
       principal: LocalPilotPrincipal;
@@ -5692,9 +12417,26 @@ class MemoryHealthExams {
     this.updateCalls.push(input);
     const entry = this.#requiredEntry(input);
     if (entry.exam.status !== 'draft') throw new LocalPilotHealthExamVersionConflictError();
+    const parent =
+      entry.exam.correctsId === undefined ? undefined : this.#entries.get(entry.exam.correctsId);
+    const changedFields =
+      parent === undefined
+        ? entry.exam.changedFields
+        : healthExamChangedFields(parent.exam.exam, input.exam);
+    const sourceChanged =
+      parent === undefined
+        ? entry.exam.sourceChanged
+        : input.source === undefined
+          ? entry.exam.sourceChanged
+          : true;
+    if (parent !== undefined && changedFields.length === 0 && !sourceChanged) {
+      throw new LocalPilotHealthExamLineageError();
+    }
     const updated = Object.freeze({
       ...entry.exam,
       version: entry.exam.version + 1,
+      changedFields,
+      sourceChanged,
       exam: input.exam,
       source:
         input.source === undefined
@@ -5724,11 +12466,24 @@ class MemoryHealthExams {
     }
     const entry = this.#requiredEntry(input);
     if (entry.exam.status !== 'draft') throw new LocalPilotHealthExamVersionConflictError();
+    if (entry.exam.correctsId !== undefined) {
+      const parent = this.#entries.get(entry.exam.correctsId);
+      if (
+        parent === undefined ||
+        parent.householdId !== input.principal.householdId ||
+        parent.exam.status !== 'confirmed' ||
+        !parent.exam.isCurrent
+      ) {
+        throw new LocalPilotHealthExamLineageError();
+      }
+      this.#replace(parent, Object.freeze({ ...parent.exam, isCurrent: false }), parent.bytes);
+    }
     const confirmedAt = this.#timestamp();
     const confirmed = Object.freeze({
       ...entry.exam,
       version: entry.exam.version + 1,
       status: 'confirmed' as const,
+      isCurrent: true,
       updatedAt: confirmedAt,
       confirmedAt,
     }) satisfies LocalPilotHealthExam;
@@ -5748,6 +12503,7 @@ class MemoryHealthExams {
       ...entry.exam,
       version: entry.exam.version + 1,
       status: 'superseded' as const,
+      isCurrent: false,
       updatedAt: retiredAt,
       retiredAt,
       retirementReason: 'discarded_draft' as const,
@@ -5771,12 +12527,33 @@ class MemoryHealthExams {
       ...entry.exam,
       version: entry.exam.version + 1,
       status: 'superseded' as const,
+      isCurrent: false,
       updatedAt: retiredAt,
       retiredAt,
       retirementReason: 'deactivated_confirmed' as const,
     }) satisfies LocalPilotHealthExam;
     this.#replace(entry, deactivated, entry.bytes);
     return deactivated;
+  }
+
+  async deleteExam(input: LocalPilotHealthExamLifecycleInput, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {
+      throw new LocalPilotHealthExamAuthorityError();
+    }
+    const entry = this.#requiredEntry(input);
+    const discardedCorrection =
+      entry.exam.correctsId !== undefined &&
+      entry.exam.status === 'superseded' &&
+      entry.exam.confirmedAt === undefined &&
+      entry.exam.retirementReason === 'discarded_draft';
+    if (
+      [...this.#entries.values()].some(({ exam }) => exam.correctsId === input.examId) ||
+      (entry.exam.correctsId !== undefined && !discardedCorrection)
+    ) {
+      throw new LocalPilotHealthExamLineageError();
+    }
+    this.#entries.delete(input.examId);
   }
 
   async getSource(
@@ -5820,6 +12597,316 @@ class MemoryHealthExams {
   #timestamp(): string {
     this.#clock += 1;
     return new Date(Date.UTC(2026, 7, 28, 0, 2, this.#clock)).toISOString();
+  }
+}
+
+class MemoryChildGrowthJournals {
+  failure: Error | undefined;
+  readonly listCalls: Array<Readonly<Record<string, unknown>>> = [];
+  readonly signals: Array<AbortSignal | undefined> = [];
+  #clock = 0;
+  readonly #entries = new Map<
+    string,
+    Readonly<{
+      householdId: string;
+      idempotencyKey: string;
+      record: LocalPilotChildGrowthJournal;
+    }>
+  >();
+
+  async list(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      status?: 'active' | 'archived';
+      from?: string;
+      to?: string;
+      cursor?: string;
+      limit?: number;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<Readonly<{ items: readonly LocalPilotChildGrowthJournal[]; nextCursor?: string }>> {
+    this.#before(input, signal);
+    this.listCalls.push(Object.freeze({ ...input }));
+    const records = [...this.#entries.values()]
+      .filter(
+        (entry) =>
+          entry.householdId === input.principal.householdId &&
+          (input.status === undefined || entry.record.status === input.status) &&
+          (input.from === undefined || entry.record.journal.observedAt >= input.from) &&
+          (input.to === undefined || entry.record.journal.observedAt <= input.to),
+      )
+      .map((entry) => entry.record)
+      .sort(
+        (left, right) =>
+          right.journal.observedAt.localeCompare(left.journal.observedAt) ||
+          right.createdAt.localeCompare(left.createdAt) ||
+          right.journalId.localeCompare(left.journalId),
+      );
+    const offset = input.cursor === undefined ? 0 : Number(input.cursor);
+    const start = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+    const limit = input.limit ?? 20;
+    const items = Object.freeze(records.slice(start, start + limit));
+    return Object.freeze({
+      items,
+      ...(start + items.length < records.length
+        ? { nextCursor: String(start + items.length) }
+        : {}),
+    });
+  }
+
+  async get(
+    input: Readonly<{ principal: LocalPilotPrincipal; journalId: string }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildGrowthJournal | undefined> {
+    this.#before(input, signal);
+    const entry = this.#entries.get(input.journalId);
+    return entry?.householdId === input.principal.householdId ? entry.record : undefined;
+  }
+
+  async getLatestActive(
+    principal: LocalPilotPrincipal,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildGrowthJournal | undefined> {
+    const page = await this.list({ principal, status: 'active', limit: 1 }, signal);
+    return page.items[0];
+  }
+
+  async readAssistantContext(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      filter: 'all' | 'interest' | 'routine';
+      limit: number;
+    }>,
+    signal?: AbortSignal,
+  ) {
+    const page = await this.list(
+      { principal: input.principal, status: 'active', limit: input.limit },
+      signal,
+    );
+    return Object.freeze({
+      filter: input.filter,
+      journals: Object.freeze(
+        page.items
+          .filter(
+            (record) =>
+              input.filter === 'all' ||
+              (input.filter === 'interest'
+                ? record.journal.interests.length > 0
+                : record.journal.routineNotes.length > 0),
+          )
+          .slice(0, input.limit)
+          .map((record) =>
+            Object.freeze({
+              journalId: record.journalId,
+              version: record.version,
+              observedOn: record.journal.observedAt,
+              interestsCount: record.journal.interests.length,
+              hasRoutineNotes: record.journal.routineNotes.length > 0,
+            }),
+          ),
+      ),
+    });
+  }
+
+  async getActiveExact(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      journalId: string;
+      version: number;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildGrowthJournal | undefined> {
+    const record = await this.get(input, signal);
+    return record?.status === 'active' && record.version === input.version ? record : undefined;
+  }
+
+  async create(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      journalId: string;
+      idempotencyKey: string;
+      journal: LocalPilotChildGrowthJournalData;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildGrowthJournal> {
+    this.#before(input, signal);
+    const existing = this.#entries.get(input.journalId);
+    if (existing !== undefined) {
+      if (
+        existing.householdId !== input.principal.householdId ||
+        existing.idempotencyKey !== input.idempotencyKey ||
+        JSON.stringify(existing.record.journal) !== JSON.stringify(input.journal)
+      ) {
+        throw new LocalPilotChildGrowthJournalVersionConflictError();
+      }
+      return existing.record;
+    }
+    const timestamp = this.#timestamp();
+    const record = Object.freeze({
+      journalId: input.journalId,
+      version: 1,
+      status: 'active' as const,
+      journal: this.#journal(input.journal),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    }) satisfies LocalPilotChildGrowthJournal;
+    this.#entries.set(
+      input.journalId,
+      Object.freeze({
+        householdId: input.principal.householdId,
+        idempotencyKey: input.idempotencyKey,
+        record,
+      }),
+    );
+    return record;
+  }
+
+  async update(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      journalId: string;
+      expectedVersion: number;
+      journal: LocalPilotChildGrowthJournalData;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildGrowthJournal> {
+    this.#before(input, signal);
+    const entry = this.#required(input);
+    if (entry.record.status !== 'active') {
+      throw new LocalPilotChildGrowthJournalVersionConflictError();
+    }
+    const updated = Object.freeze({
+      ...entry.record,
+      version: entry.record.version + 1,
+      journal: this.#journal(input.journal),
+      updatedAt: this.#timestamp(),
+    }) satisfies LocalPilotChildGrowthJournal;
+    this.#replace(entry, updated);
+    return updated;
+  }
+
+  async archive(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      journalId: string;
+      expectedVersion: number;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildGrowthJournal> {
+    this.#before(input, signal);
+    const entry = this.#required(input);
+    if (entry.record.status !== 'active') {
+      throw new LocalPilotChildGrowthJournalVersionConflictError();
+    }
+    const timestamp = this.#timestamp();
+    const archived = Object.freeze({
+      ...entry.record,
+      version: entry.record.version + 1,
+      status: 'archived' as const,
+      updatedAt: timestamp,
+      archivedAt: timestamp,
+    }) satisfies LocalPilotChildGrowthJournal;
+    this.#replace(entry, archived);
+    return archived;
+  }
+
+  async restore(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      journalId: string;
+      expectedVersion: number;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildGrowthJournal> {
+    this.#before(input, signal);
+    const entry = this.#required(input);
+    if (entry.record.status !== 'archived') {
+      throw new LocalPilotChildGrowthJournalVersionConflictError();
+    }
+    const restored = Object.freeze({
+      journalId: entry.record.journalId,
+      version: entry.record.version + 1,
+      status: 'active' as const,
+      journal: entry.record.journal,
+      createdAt: entry.record.createdAt,
+      updatedAt: this.#timestamp(),
+    }) satisfies LocalPilotChildGrowthJournal;
+    this.#replace(entry, restored);
+    return restored;
+  }
+
+  async deleteJournal(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      journalId: string;
+      expectedVersion: number;
+      confirmPermanentDeletion: true;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    this.#before(input, signal);
+    this.#required(input);
+    if (input.confirmPermanentDeletion !== true) {
+      throw new LocalPilotChildGrowthJournalValidationError();
+    }
+    this.#entries.delete(input.journalId);
+  }
+
+  #before(input: Readonly<{ principal: LocalPilotPrincipal }>, signal?: AbortSignal): void {
+    this.signals.push(signal);
+    signal?.throwIfAborted();
+    if (this.failure !== undefined) throw this.failure;
+    if (typeof input.principal !== 'object' || input.principal === null) {
+      throw new LocalPilotChildGrowthJournalAuthorityError();
+    }
+  }
+
+  #required(
+    input: Readonly<{
+      principal: LocalPilotPrincipal;
+      journalId: string;
+      expectedVersion: number;
+    }>,
+  ) {
+    const entry = this.#entries.get(input.journalId);
+    if (entry === undefined || entry.householdId !== input.principal.householdId) {
+      throw new LocalPilotChildGrowthJournalNotFoundError();
+    }
+    if (entry.record.version !== input.expectedVersion) {
+      throw new LocalPilotChildGrowthJournalVersionConflictError();
+    }
+    return entry;
+  }
+
+  #replace(
+    entry: Readonly<{
+      householdId: string;
+      idempotencyKey: string;
+      record: LocalPilotChildGrowthJournal;
+    }>,
+    record: LocalPilotChildGrowthJournal,
+  ): void {
+    this.#entries.set(
+      record.journalId,
+      Object.freeze({
+        householdId: entry.householdId,
+        idempotencyKey: entry.idempotencyKey,
+        record,
+      }),
+    );
+  }
+
+  #journal(journal: LocalPilotChildGrowthJournalData): LocalPilotChildGrowthJournalData {
+    return Object.freeze({
+      observedAt: journal.observedAt,
+      interests: Object.freeze([...journal.interests]),
+      routineNotes: journal.routineNotes,
+    });
+  }
+
+  #timestamp(): string {
+    this.#clock += 1;
+    return new Date(Date.UTC(2026, 7, 28, 0, 4, this.#clock)).toISOString();
   }
 }
 
@@ -5874,13 +12961,20 @@ class MemoryChildProfiles {
     const draft = Object.freeze({
       version,
       status: 'draft' as const,
-      profile: Object.freeze({
-        nickname: input.profile.nickname,
-        birthDate: input.profile.birthDate,
-        observedAt: input.profile.observedAt,
-        interests: Object.freeze([...input.profile.interests]),
-        routineNotes: input.profile.routineNotes,
-      }),
+      profile: Object.freeze(
+        'observedAt' in input.profile
+          ? {
+              nickname: input.profile.nickname,
+              birthDate: input.profile.birthDate,
+              observedAt: input.profile.observedAt,
+              interests: Object.freeze([...input.profile.interests]),
+              routineNotes: input.profile.routineNotes,
+            }
+          : {
+              nickname: input.profile.nickname,
+              birthDate: input.profile.birthDate,
+            },
+      ),
       updatedAt: this.#timestamp(),
     });
     this.#setState(version, [draft, ...history]);
@@ -6068,6 +13162,7 @@ class MemoryTurns implements LocalPilotTurnRepositoryPort {
       childProfileVersionUsed: null,
       asq3ReportContext: null,
       healthExamContext: null,
+      growthJournalContext: null,
       feedback: null,
       feedbackReason: null,
       feedbackAt: null,
@@ -6273,6 +13368,8 @@ class MemoryTurns implements LocalPilotTurnRepositoryPort {
       childProfileVersionUsed: input.childProfileVersionUsed ?? null,
       asq3ReportContext: input.asq3ReportContext ?? null,
       healthExamContext: input.healthExamContext ?? null,
+      growthJournalContext: input.growthJournalContext ?? null,
+      childResourceContext: input.childResourceContext ?? null,
       ...('providerMetadata' in input && input.providerMetadata !== undefined
         ? { providerMetadata: input.providerMetadata }
         : {}),
@@ -6386,6 +13483,54 @@ class MemoryTurns implements LocalPilotTurnRepositoryPort {
   }
 }
 
+function resourcePhotoPngFixture(
+  ancillary: readonly Readonly<{ type: string; data: Uint8Array }>[] = [],
+  imageDataBytes = 1,
+): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1, 0);
+  ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const chunks = [
+    resourcePhotoPngChunk('IHDR', ihdr),
+    ...ancillary.map(({ type, data }) => resourcePhotoPngChunk(type, data)),
+    resourcePhotoPngChunk('IDAT', Buffer.alloc(imageDataBytes)),
+    resourcePhotoPngChunk('IEND', Buffer.alloc(0)),
+  ];
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), ...chunks]);
+}
+
+function resourcePhotoPngChunk(type: string, data: Uint8Array): Buffer {
+  const result = Buffer.alloc(12 + data.byteLength);
+  result.writeUInt32BE(data.byteLength, 0);
+  result.write(type, 4, 4, 'ascii');
+  result.set(data, 8);
+  // The sanitizer does not alter retained chunks, so production CRCs remain
+  // valid. Test fixtures use a zero CRC because no image decoder is invoked.
+  return result;
+}
+
+function resourcePhotoJpegFixture(
+  segments: readonly Readonly<{ marker: number; data: Uint8Array }>[] = [],
+): Buffer {
+  const segment = (marker: number, data: Uint8Array): Buffer => {
+    const result = Buffer.alloc(4 + data.byteLength);
+    result[0] = 0xff;
+    result[1] = marker;
+    result.writeUInt16BE(data.byteLength + 2, 2);
+    result.set(data, 4);
+    return result;
+  };
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    segment(0xe0, Buffer.from('JFIF\0', 'latin1')),
+    ...segments.map(({ marker, data }) => segment(marker, data)),
+    segment(0xda, Buffer.alloc(0)),
+    Buffer.from([0x01, 0x02, 0xff, 0x00, 0x03, 0xff, 0xd9]),
+  ]);
+}
+
 function requestIdDeriver(): HmacLocalPilotRequestIdDeriver {
   return new HmacLocalPilotRequestIdDeriver({ derivationKey: new Uint8Array(32).fill(8) });
 }
@@ -6417,6 +13562,7 @@ async function registeredProofConsumer(
   childProfiles = new MemoryChildProfiles(),
   asq3Reports = new MemoryAsq3Reports(),
   healthExams = new MemoryHealthExams(),
+  childGrowthJournals = new MemoryChildGrowthJournals(),
 ): Promise<
   Readonly<{
     consumer: DbBackedLocalPilotProofConsumer;
@@ -6442,7 +13588,13 @@ async function registeredProofConsumer(
     codec.dispose();
     throw new Error('Expected a registered test proof');
   }
-  const runtimeDatabase = testRuntimeDatabase(turns, childProfiles, asq3Reports, healthExams);
+  const runtimeDatabase = testRuntimeDatabase(
+    turns,
+    childProfiles,
+    asq3Reports,
+    healthExams,
+    childGrowthJournals,
+  );
   return Object.freeze({
     consumer: new DbBackedLocalPilotProofConsumer({
       codec,
@@ -6458,6 +13610,7 @@ function testRuntimeDatabase(
   childProfiles = new MemoryChildProfiles(),
   asq3Reports = new MemoryAsq3Reports(),
   healthExams = new MemoryHealthExams(),
+  childGrowthJournals = new MemoryChildGrowthJournals(),
 ): LocalPilotRuntimeDatabaseBundle {
   return new (
     LocalPilotRuntimeDatabaseBundle as unknown as new (
@@ -6465,8 +13618,9 @@ function testRuntimeDatabase(
       childProfiles: MemoryChildProfiles,
       asq3Reports: MemoryAsq3Reports,
       healthExams: MemoryHealthExams,
+      childGrowthJournals: MemoryChildGrowthJournals,
     ) => LocalPilotRuntimeDatabaseBundle
-  )(turns, childProfiles, asq3Reports, healthExams);
+  )(turns, childProfiles, asq3Reports, healthExams, childGrowthJournals);
 }
 
 function sessionCookie(value: string | string[] | undefined): string {

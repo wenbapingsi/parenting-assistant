@@ -33,6 +33,169 @@ cloud semantic analysis may therefore involve two separate provider boundaries. 
 falls back to another provider automatically. This Alpha behavior does not resolve the production
 `Parsed/OCR derivatives` row below.
 
+The supervised Alpha lets the authenticated wife/family steward permanently delete one selected,
+unlinked ASQ-3 or health-exam report at its exact current version. The two type-specific operations
+remove the selected row's structured envelope, protected source container, source metadata/fingerprint,
+and lifecycle provenance together from the active PostgreSQL table. The deleted report also becomes
+unavailable to its history/measurement view, source download, and future ASQ binding or
+latest-health-context lookup. A parent with an active correction draft, or any predecessor/successor in
+a confirmed correction lineage, cannot be deleted through this single-report operation. This phase has
+no whole-lineage delete, and deleting a current correction must never resurrect a corrected predecessor.
+These actions are distinct from discard/deactivate, which retain history. They do not erase PostgreSQL
+WAL, filesystem snapshots, backups, prior downloads/exports, or old encrypted conversation provenance,
+and they are not evidence for the production `physical_purge` or `backup_restore` gates. Neither ASQ nor
+health records are indexed into AnythingLLM/RAGFlow, so these operations do not issue an external
+knowledge-engine delete.
+
+C3.1/C3.1B knowledge sources have a separate public-content retention boundary. An admitted PDF, Markdown or
+text original and its source/version metadata are stored in a private local catalog next to, but not
+inside, the Alpha provider vault. These files are intentionally not encrypted because the feature accepts
+only public or explicitly authorized non-family material; directories remain owner-only (`0700`) and files
+owner-readable/writable (`0600`). The catalog upgrades atomically from v1 to v2 and records a permanent
+`governanceEnabled` flag, exact record revisions, business lifecycle, synchronization/cleanup state and the
+existing precise engine binding. After local revision and read-only Workspace preflight, the first managed
+publication persists a `publish_pending` fence before any remote mutation; governance then never turns off.
+An existing v1 catalog with a published/superseded engine mapping upgrades directly with governance
+enabled. No current published version means new retrieval returns zero managed candidates
+rather than falling back to manual or unknown AnythingLLM documents. Existing encrypted turns retain their
+recorded source note and are not rewritten.
+
+An admin may permanently delete only an ordinary draft that has never crossed the publication fence at its
+exact revision. A `publish_pending` draft is retained for identity-stable reconciliation and cannot be
+deleted or silently retargeted. The ordinary catalog entry is removed
+first; its content-addressed original is unlinked only when no remaining version references the same object.
+Startup orphan collection is limited to ordinary, single-link files inside the owned object directory and
+does not follow symbolic links. Draft deletion never calls AnythingLLM, and the same `sourceKey +
+versionLabel` may then be created again. A published or superseded version instead enters `withdrawn` and
+stops participating in new retrieval before any provider mutation. The product then checks the saved exact
+binding, detaches that one document from its original Workspace, permanently removes it from AnythingLLM,
+and verifies both terminal conditions. Only after verified cleanup may the local original be reclaimed when
+its reference count reaches zero.
+
+Timeout, authentication failure, invalid or ambiguous inventory, or an unverifiable terminal state leaves
+the record withdrawn in `cleanup_pending` or `cleanup_failed`. An admin may retry using only the persisted
+exact mapping; a strictly verified already-absent document is idempotent success. The product never deletes
+multiple matches, same-name mismatches, unrelated/manual documents, or historical orphans it cannot map
+uniquely. A unique managed-title/filename-prefix candidate may be adopted only by rebuild recovery, never by
+destructive cleanup. Current published versions may also be checked and rebuilt from a size/SHA-256-verified local
+original; rebuild reuses a unique managed document or uploads a replacement and does not create a product
+version. Wife access is read/download-only; all lifecycle mutations require the active admin, CSRF, exact
+revision and explicit confirmation.
+
+Publishing creates a separate engine-managed copy/index inside AnythingLLM local storage. Household
+deletion, ASQ report deletion and normal stack shutdown do not invoke this knowledge-source lifecycle and
+do not remove either copy. Managed withdrawal is therefore not proof that WAL, filesystem snapshots,
+backups, prior downloads/exports, or unknown engine documents have been erased. The feature remains limited
+to public or explicitly authorized material and does not turn the catalog into a backup-cleanup mechanism.
+If AnythingLLM accepted a managed upload before the product committed its mapping, a later publish retry may
+find that exact version by managed title and filename prefix and attach the existing document to the validated
+Workspace. This recovery avoids another retained copy; it does not delete ambiguous or unrelated documents.
+The product catalog is not a backup of the engine index, and the engine index is not a backup guarantee for
+the catalog. RAGFlow lifecycle management, citation locators, and an automatic/background reconciliation
+queue remain out of scope. The fixed ARM64 AnythingLLM publish→retrieve→check→rebuild→withdraw→retry
+attended canary has not yet been completed, so implementation and automated contracts are not an end-to-end
+deletion attestation.
+
+The C3.1 metadata-preview action is transient. PDF bytes go only to the fixed loopback Docling sidecar;
+the metadata pass converts only pages 1–4 with table-structure extraction disabled, while the later draft
+and publication paths retain the complete original. Markdown/text bytes are decoded in the Alpha process. Extracted lines, inferred metadata and model output
+are not written to the catalog, PostgreSQL, browser storage or logs. If the admin separately opts into model
+assistance, at most 160 extracted lines and 30,000 characters—not the original file—are sent to the currently
+selected reviewed generation provider. Provider-side handling follows that provider's existing reviewed
+terms. The browser fills only empty fields; persistence still requires a separate draft-save action.
+
+The D1 toy-and-book module persists toys, toy ability links, challenges, play events, books, reading
+goals and reading events in seven separate `0012_local_pilot_child_toys_and_books` relations. Their
+sensitive payloads use PAF2, FORCE RLS, household stop-use/purge and the same offline
+archive/quarantine/restore evidence boundary as the other supervised Alpha records. Archive retains the
+selected item and its history and makes the parent plus its nested records read-only until explicit restore.
+Play and reading event payloads remain encrypted, while the validated calendar-only `occurred_on` routing
+column is stored in plaintext so household-scoped indexes and opaque cursors can order a timeline by when an
+event happened rather than when it was entered. The column does not contain a timestamp, child name or note;
+it remains covered by the same household RLS, purge, archive and attestation boundary. Explicit event deletion or confirmed item cascade deletion removes the
+active database rows in one domain transaction, but does not claim erasure from PostgreSQL WAL,
+snapshots, backups or prior exports.
+
+D1.2 adds a separate `catalog_lookup` disclosure boundary. Toy lookup may send only name, brand, model,
+barcode and locale to the explicitly selected provider; book lookup may send only ISBN, title, author,
+publisher and locale. It must not send child identity, dates, observations, member identity or household
+notes. Qwen catalog lookup reuses the locally stored approved Qwen key/workspace/retention selection but
+uses fixed model `qwen-plus`, independently from chat model selection. The adapter keeps only
+catalog fields backed by valid returned provenance: an unprovenanced optional field is discarded rather
+than retained or assigned a fabricated source, while a candidate without a sourced identity field is
+discarded. Open Library requires no key;
+Google Books uses an administrator-configured catalog-only key. Unconfirmed candidates, complete search
+pages, form-prefill snapshots and raw model responses remain transient. Candidate cancellation, failed
+re-query, logout or account switch discards the candidate and restores or clears its unconfirmed prefill;
+it does not create a retained record. A confirmed record may retain normalized fields,
+provider/external IDs, timestamps, field provenance, evidence level, necessary source URLs and bounded
+source summaries. Query URLs are protected as family payload because their parameters may reveal input.
+No lookup result is written to AnythingLLM, and a failed provider is never silently replaced. Provider-
+side handling remains subject to that upstream account's terms; implementation and mocked tests do not
+constitute real-upstream quality acceptance or production approval.
+
+D1.3A resource-photo intake is a separate, transient disclosure boundary. After a fresh per-request
+acknowledgement, one to three admitted JPEG/PNG images may be sent to the fixed Qwen visual model bound to
+the already configured and family-data-approved Qwen credential. Each image is limited to 7 MiB and the
+request to 12 MiB total. The API request excludes local filenames, child identity, dates, resource events,
+family observations, notes and the rest of the toy/book library. Browser previews, `File` objects, object
+URLs and base64 request material remain local to the page/API request. Before disclosure, the server removes
+JPEG/PNG EXIF/GPS, XMP, IPTC, comment and text/application metadata; an image that cannot be safely sanitized
+is rejected rather than sent unchanged. Decoded source bytes, sanitized provider bytes, full recognized text, typed candidates, evidence and
+raw provider responses remain request/page-local and must not enter PostgreSQL, the knowledge engine,
+offline archives, cache APIs, logs, metrics or telemetry. Cancellation, logout, account/session change and
+relevant workspace reset revoke object URLs and discard the photos, consent and candidates; a late response
+from an older identity generation is ignored.
+
+The photo stage retains only transient identity clues and does not attempt to fill catalog details. Its
+primary next action sends a bounded, validated identity seed—not an image—to the explicitly selected catalog
+provider. A toy seed requires a name or valid barcode and may include brand/model as auxiliary fields; a book
+seed uses a valid ISBN or title and may include author/publisher as auxiliary fields. A clue-only fallback and
+any selected catalog candidate fill empty editor fields only and create no durable row; final toy/book save
+remains a separate explicit action. Catalog candidates must carry
+resolvable provenance for every populated adoptable field. If the family saves a clue-only value without
+catalog provenance, it is stored as a user-confirmed field, not as retained model/photo evidence. Provider-side
+image processing and retention still follow the exact Qwen account, region and reviewed `none`/
+`contractual` terms; local transience and `store` behavior do not prove upstream zero retention. D1.3A does
+not provide a local photo library. Encrypted primary photos, thumbnails, retained-media re-encoding/
+metadata policy, cascade deletion, household purge and export require the separate D1.3B media lifecycle
+before any image may be retained.
+
+D2.1 adds encrypted child-resource provenance to member-private conversation turns only after an
+explicit toy-progress, book-reading, book-comprehension, or mixed-progress intent. The active-only
+selector reads resource identity plus dated play/reading events; it does not read ability links,
+challenges, or goals. One turn retains at most five resource snapshots and five selected event
+coordinates in total: kind, internal ID, version, bounded label, plus event ID/version/occurrence date
+and the generation-boundary use flag. These fields follow the conversation's unresolved retention
+period and PAF2 protection. Older turns decode the field as null and are never enriched from the current
+library. The public Web projection derives a disclosure label and does not render IDs; the generation
+projection omits IDs, catalog URLs, and unselected records. It may send the selected labels, bounded
+resource metadata, dated event stages/signals, and bounded family observation text only to the already
+reviewed generation provider. It never sends family resource data to AnythingLLM/RAGFlow. No-match and
+repository-unavailable results are retained as non-disclosed status provenance in fixed local-policy
+turns and call neither knowledge retrieval nor generation.
+
+D2.2 allows the browser to submit one exact toy/book kind, internal ID, and version for a single turn.
+That pending selection exists only in page memory and is cleared after success, logout/identity or
+conversation switch, successful archive/delete, or a stale-target response; an unknown-outcome retry
+keeps the frozen coordinate. The server resolves it under the current principal and exact active version.
+The encrypted turn provenance stores the effective target and its one matching source coordinate so an
+exact replay cannot return another resource's answer. The wider generation projection may transiently
+include bounded toy ability links/challenges or book reading/comprehension goals plus at most five selected
+events and a code-computed window summary. Those wider records are not copied wholesale into turn
+provenance, and IDs, catalog URLs and unselected records do not enter the generation provider. The model's
+suggestions are answer text only and never create or update a challenge, goal, ability link, or event.
+
+Archiving or renaming a resource does not rewrite an already stored turn snapshot. Archived resources
+are excluded from new D2.1 selection and cannot satisfy a D2.2 exact target. Permanent toy/book deletion removes the active resource and
+cascaded domain rows but deliberately does not delete independent conversation text or its encrypted
+provenance; deleting that copy requires deleting the member-private conversation or applying household
+purge. The deleted resource is excluded from all later repository selection, and any prior turn with
+child-resource provenance is excluded from later provider conversation history so the old snapshot
+cannot bypass current lifecycle rules. Opening an old source always reauthorizes the current detail; a
+deleted or inaccessible record is reported unavailable rather than replaced by a same-name item. None of these operations proves WAL, snapshot, backup,
+provider-side processing, or prior export erasure.
+
 The optional `qwen-document-ocr` path creates a third, capability-scoped boundary: after a fresh
 per-request acknowledgement it sends one admitted JPEG/PNG image or PDF—not merely recognized text—to
 Qwen3.5-OCR. It reuses the existing owner-only Qwen credential, retention choice, and
@@ -79,7 +242,7 @@ context. If semantic classification/matching is available, bounded recognized ev
 currently selected approved cloud generation provider only after a separate per-request
 acknowledgement; the Docling source itself is not included. Docling failure invokes only one local OCR
 fallback and never escalates the source to a cloud parser. A generation request may read the latest
-active confirmed health record only when the local Alpha experiment switch enables health answers and
+current confirmed health record only when the local Alpha experiment switch enables health answers and
 the current text is classified as a health intent. `alpha:web` now defaults this local-only switch to
 enabled; the operator may explicitly disable it at startup. Ordinary requests still do not read the
 health repository. A permitted health request exposes only exam date, age, height, weight,
@@ -106,18 +269,106 @@ source binary and is not uploaded or automatically retained by the application. 
 is an operator-controlled local export containing family-derived text and must be protected or
 deleted under the same unresolved household decision.
 
-Basic-profile interests and routine notes are now retained as dated profile revisions under the same
-`Confirmed child facts/versions` category. New protected envelope v2 payloads add `observedAt`; legacy
-four-field envelopes are not rewritten and receive an in-memory observation date from their original
-confirmation/update timestamp. The Web exposes only the newest ten revisions, while older encrypted
-revisions remain retained until the existing household purge. A provider request receives only the
-latest active confirmed observation's date, derived observation age, interests, and routine—not the
-older timeline, birth date, draft, or lifecycle metadata.
+E1.4 identity-only profiles remain in the existing `Confirmed child facts/versions` category and the
+existing encrypted profile-revision table. A canonical v3 protected envelope contains exactly nickname
+and birth date; it uses the same PAF2 ciphertext, household scope, version/lifecycle metadata, history,
+confirmation, retirement and purge boundary as earlier profile revisions. There is no SQL migration,
+plaintext identity copy, new retention category, or automatic rewrite of existing ciphertext. Saving or
+confirming the first v3 identity does not create, stage, or retain a growth-journal entry.
 
-Stable identity and dated observations have separate post-creation mutation contracts but retain one
-combined encrypted immutable revision for exact version provenance. The identity contract preserves
-the current observation; the observation contract preserves nickname and birth date. This separation
-does not create a new retention category or an additional plaintext copy.
+Legacy basic-profile interests and routine notes remain retained inside dated v1/v2 profile revisions
+under that same category. Protected envelope v2 payloads include `observedAt`; older four-field v1
+envelopes receive an in-memory observation date from their original confirmation/update timestamp.
+Readers retain v1/v2 compatibility, but neither version is automatically rewritten as v3 or copied into
+the native journal table. The Web exposes legacy observations only in a bounded, separately labelled
+read-only compatibility view while all older encrypted revisions remain retained until household purge.
+
+E1.1B1 adds a separate `Child growth-journal entries` category for newly saved observations. Each row
+stores plaintext household/UUID coordinates, lifecycle/version timestamps and `observed_on` for bounded
+date filtering; interests and routine notes remain inside a dedicated PAF2 ciphertext. Either active
+spouse may create, edit, archive, restore, or explicitly delete one native entry. A native mutation does
+not create a profile revision, and profile mutation does not rewrite native journal rows. SQL migration
+does not decrypt or copy legacy observations into the new category.
+
+E1.3 permits a bounded native-journal disclosure only after an explicit read-only interest, routine or
+journal-history intent. A latest request selects at most one active row and a recent/change request at
+most five. The provider receives only selected observation dates, interests and optional routine notes;
+it does not receive journal IDs, versions, lifecycle state, birth date or unselected rows. Legacy-profile
+interests/routine are omitted whenever native context is present. No-match and repository-unavailable
+paths call neither generation nor knowledge retrieval, and native journals are never ingested into
+AnythingLLM/RAGFlow, OCR or catalog services.
+
+Each applicable member-private turn retains encrypted status, generation-boundary use and at most five
+exact journal ID/version/date coordinates plus interest-count/routine-presence display summaries. It does
+not duplicate the journal body. This provenance follows the conversation retention period and remains
+unchanged if a journal is edited, archived or deleted; an old conversation therefore can retain its
+answer-time source summary until that conversation or the household is purged. Journal-backed turns do
+not re-enter ordinary provider history. A topic-free follow-up must reauthorize every exact active
+ID/version and stops locally after version drift, archive, deletion or access loss. Deleting one journal
+removes its active row and prevents future selection, but does not prove erasure from WAL, snapshots,
+backups, prior exports, provider-side processing from an earlier turn or independent conversation
+provenance.
+
+E1.4 list/create view state for ASQ-3, health exams, and knowledge materials is browser-memory
+presentation state and does not create another retained record. The dashboard pending summary is likewise
+a bounded snapshot derived from the current member's already authorized profile and collection responses;
+it is not a task queue or aggregate read model. It retains no task ID, assignment, read/completion state,
+report/source ID, filename, record body, credential, or stable family/member coordinate, and it is cleared
+on logout, session loss, or account switch. E1.7A supersedes only this dashboard-summary implementation;
+the historical E1.4 presentation state itself created no retained rows.
+
+E1.7A adds `0018_local_pilot_review_work_items`, a deliberately narrow persistent review-inbox projection
+for `child_profile`, `asq3_report`, `health_exam`, and `knowledge_source`. Its item retains an opaque
+household-scoped subject reference, exact source version, closed action/required-role values,
+`open | closed` lifecycle and only the minimal timestamps needed to maintain those states. A separate
+`(household, item, member, readAt)` marker provides per-member read presentation. It does not retain a nickname, title,
+report field, correction diff, note, original, filename, OCR/RawDocument evidence, provider content or
+credential, or an AnythingLLM/RAGFlow workspace/document coordinate. The authoritative source repository/
+catalog remains responsible for content, versions, confirmation, deletion, publication, and external
+cleanup.
+
+Each inbox GET claims a household-scoped database generation lease before any source read. Only the
+current generation may apply projection changes in the reconciliation transaction; a superseded request
+cannot overwrite newer state and must report all four sources incomplete, never authoritative zero.
+The lease retains only a household generation coordinate, no source content, and follows the same
+household stop-use/purge and relational-data retention boundaries as the inbox rows.
+
+Marking an inbox item read does not close it and does not shorten or extend the source object's retention.
+An item update or reopen makes an older marker unread again when `readAt < item.updatedAt`.
+Only source-domain reconciliation can close an item after the represented action is no longer pending; a
+new source version/action is not hidden by an earlier version's read state. Ordinary inbox reads return
+only open items, while closed minimal rows may remain as lifecycle evidence under the same unresolved local
+Alpha relational-data retention decision. Household stop-use/purge covers these household-scoped rows. A
+single-report or knowledge-source deletion may cause its task projection to close, but the inbox cannot
+restore deleted content and is not another content backup. This still makes no claim about erasure from
+PostgreSQL WAL, snapshots, backups, or prior exports.
+
+Inbox GET/reconciliation, per-item read, dashboard display, and navigation invoke no generation provider,
+OCR, Docling, catalog lookup, AnythingLLM, or RAGFlow. A partial source failure preserves uncertainty and
+must not be retained or displayed as an authoritative zero. E1.7A does not add imported files, background
+document jobs, assignments, deadlines, notifications, bulk confirmation, or a general workflow engine.
+
+E1.5 adds correction-lineage metadata to the same retained structured-report category through
+`0017_local_pilot_structured_document_lineage`: `lineage_root_id`, `corrects_id`, `revision_number`, and
+`is_current`. Migration does not decrypt report bodies or infer relationships; every pre-existing row
+becomes its own revision-1 root. A correction is retained only after at least one business field or the
+effective source differs; create/PATCH rejects an empty correction without storing another row or source.
+Creating a non-empty correction decrypts and validates the exact current confirmed parent only in bounded
+server memory, then re-protects the structured payload and retained source under the new child coordinates.
+A replacement source is optional through the existing draft update contract. Confirmation changes only
+the parent's current flag; its confirmed status, version, payload/source, confirmation provenance, and
+timestamps remain retained unchanged. A confirmed correction therefore intentionally adds another
+retained report/source version rather than overwriting or shortening the original retention period.
+
+The server-computed typed diff and the wife's transient review acknowledgement are not stored as a
+separate document or browser record; lineage, lifecycle, actor, and confirmation timestamps remain the
+durable audit evidence. Existing conversation provenance continues to retain only the exact report
+ID/version and bounded display metadata used for that turn, not another source copy. Trends, latest-health
+selection, and new conversation binding read current confirmed versions only, while an old exact turn
+remains readable without being rewritten to its successor. Confirmed lineage nodes are therefore denied
+single-row deletion; no whole-lineage deletion or predecessor resurrection is introduced. Existing
+household-wide purge semantics still cover all report rows, but continue to provide no WAL, snapshot, or
+backup erasure proof.
 
 The system supports category-specific retention and immediate stop-use semantics, but no production duration is approved yet. The following values must be agreed and dated:
 
@@ -128,6 +379,9 @@ The system supports category-specific retention and immediate stop-use semantics
 | Immutable source documents     | TBD              | TBD             | TBD             | with authorization  |
 | Parsed/OCR derivatives         | TBD              | TBD             | TBD             | with source         |
 | Confirmed child facts/versions | TBD              | TBD             | TBD             | yes                 |
+| Child growth-journal entries   | TBD              | TBD             | TBD             | yes                 |
+| Toys/books and dated events    | TBD              | TBD             | TBD             | yes                 |
+| Review inbox refs/read markers | TBD              | TBD             | TBD             | with source index   |
 | Private member memory          | TBD              | TBD             | TBD             | owner only          |
 | Knowledge and review history   | TBD              | TBD             | TBD             | yes                 |
 | Safety/audit events            | TBD              | TBD             | TBD             | redacted            |

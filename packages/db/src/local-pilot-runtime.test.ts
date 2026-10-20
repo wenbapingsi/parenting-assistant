@@ -120,9 +120,11 @@ import {
   LocalPilotRuntimeAttestationError,
   NodeAes256GcmKeyringFieldProtector,
   PgLocalPilotAsq3ReportRepository,
+  PgLocalPilotChildGrowthJournalRepository,
   PgLocalPilotChildProfileRepository,
   PgLocalPilotHealthExamRepository,
   PgLocalPilotHouseholdDeletionRepository,
+  PgLocalPilotReviewWorkItemRepository,
   PgLocalPilotTurnRepository,
 } from './index.js';
 
@@ -198,8 +200,10 @@ describe('exact local-pilot runtime database bundle', () => {
     expect(LocalPilotRuntimeDatabaseBundle.isRuntimeInstance(bundle)).toBe(true);
     expect(bundle.turns).toBeInstanceOf(PgLocalPilotTurnRepository);
     expect(bundle.childProfiles).toBeInstanceOf(PgLocalPilotChildProfileRepository);
+    expect(bundle.childGrowthJournals).toBeInstanceOf(PgLocalPilotChildGrowthJournalRepository);
     expect(bundle.asq3Reports).toBeInstanceOf(PgLocalPilotAsq3ReportRepository);
     expect(bundle.healthExams).toBeInstanceOf(PgLocalPilotHealthExamRepository);
+    expect(bundle.reviewWorkItems).toBeInstanceOf(PgLocalPilotReviewWorkItemRepository);
     expect('deletions' in bundle).toBe(false);
     expect('pool' in bundle).toBe(false);
     expect('connect' in bundle).toBe(false);
@@ -346,6 +350,7 @@ describe('exact local-pilot runtime database bundle', () => {
     const protector = keyringProtector();
     const bundle = await createLocalPilotRuntimeDatabaseBundle(options(protector));
     const retainedTurns = bundle.turns;
+    const retainedReviews = bundle.reviewWorkItems;
     pgHarness.deferNextEnd = true;
 
     const first = bundle.dispose();
@@ -354,6 +359,10 @@ describe('exact local-pilot runtime database bundle', () => {
     expect(LocalPilotRuntimeDatabaseBundle.isRuntimeInstance(bundle)).toBe(false);
     expect(NodeAes256GcmKeyringFieldProtector.isRuntimeInstance(protector)).toBe(false);
     expect(() => bundle.turns).toThrow(new LocalPilotRuntimeDatabaseError());
+    expect(() => bundle.reviewWorkItems).toThrow(new LocalPilotRuntimeDatabaseError());
+    await expect(retainedReviews.claimSnapshot({ principal: PRINCIPAL })).rejects.toEqual(
+      new LocalPilotRuntimeAttestationError(),
+    );
     await expect(bundle.consumeLoginProof(PROOF_RECORD)).rejects.toEqual(
       new LocalPilotRuntimeDatabaseError(),
     );

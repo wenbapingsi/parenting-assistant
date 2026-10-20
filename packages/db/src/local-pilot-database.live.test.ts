@@ -35,6 +35,14 @@ const TURN_OWN_INSERT = '00000000-0000-7000-8000-000000000103';
 const TURN_CROSS_INSERT = '00000000-0000-7000-8000-000000000104';
 const ASQ_REPORT_A = '00000000-0000-7000-8000-000000000105';
 const ASQ_REPORT_A_RETEST = '00000000-0000-7000-8000-000000000106';
+const BOOK_A = '00000000-0000-7000-8000-000000000107';
+const READING_EVENT_A = '00000000-0000-7000-8000-000000000108';
+const PRESENTATION_LIMIT_TURN = '00000000-0000-7000-8000-000000000109';
+const ASQ_CORRECTION_ROOT = '00000000-0000-7000-8000-000000000110';
+const ASQ_CORRECTION_ABANDONED = '00000000-0000-7000-8000-000000000111';
+const ASQ_CORRECTION_RETRY = '00000000-0000-7000-8000-000000000112';
+const PRESENTATION_LIMIT_CONVERSATION = '00000000-0000-7000-8000-000000000209';
+const PRESENTATION_LIMIT_PROVIDER_CONFIGURATION = '00000000-0000-8000-8000-000000000309';
 
 describe.skipIf(liveDatabaseUrl === undefined)(
   'standalone local-pilot credentialed database primitives on PostgreSQL 17',
@@ -317,6 +325,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0008_local_pilot_asq3_reports.up.sql',
             '0009_local_pilot_asq3_guided_workflow.up.sql',
             '0010_local_pilot_structured_document_kinds.up.sql',
+            '0011_local_pilot_asq3_report_deletion.up.sql',
+            '0012_local_pilot_child_toys_and_books.up.sql',
+            '0013_local_pilot_child_resource_owner_privileges.up.sql',
+            '0014_local_pilot_health_exam_deletion.up.sql',
+            '0015_local_pilot_presentation_failure_code.up.sql',
+            '0016_local_pilot_child_growth_journals.up.sql',
+            '0017_local_pilot_structured_document_lineage.up.sql',
+            '0018_local_pilot_review_work_items.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -372,7 +388,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: '4535f67b711a80d83d81dfbb070cdc2d3b1605ec1151cbab24c0cddb1e1b4a47',
+            normalized_sha256: '08540d639bba355492bfd32a19461a8d79037d72ba78e5b1bf2b1e6df8fe6248',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -560,6 +576,114 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               }),
             ).resolves.toMatchObject({ version: 2, status: 'superseded' });
 
+            const correctionRootDraft = await runtimeBundle.asq3Reports.createDraft({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              reportId: ASQ_CORRECTION_ROOT,
+              report: {
+                ...asqReport,
+                assessmentDate: '2025-06-01',
+                notes: '修订链真实数据库根记录',
+              },
+              source: {
+                filename: 'asq3-correction-root.png',
+                mediaType: 'image/png',
+                bytes: new Uint8Array(asqSource),
+              },
+            });
+            const correctionRoot = await runtimeBundle.asq3Reports.confirmDraft({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+              reportId: ASQ_CORRECTION_ROOT,
+              expectedVersion: correctionRootDraft.version,
+            });
+            const abandonedCorrection = await runtimeBundle.asq3Reports.createCorrectionDraft({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              reportId: ASQ_CORRECTION_ABANDONED,
+              correctsReportId: ASQ_CORRECTION_ROOT,
+              expectedVersion: correctionRoot.version,
+              report: {
+                ...correctionRoot.report,
+                notes: '丈夫创建后放弃的第一次修正',
+              },
+            });
+            await expect(
+              runtimeBundle.asq3Reports.discardDraft({
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+                reportId: ASQ_CORRECTION_ABANDONED,
+                expectedVersion: abandonedCorrection.version,
+              }),
+            ).resolves.toMatchObject({
+              revisionNumber: 2,
+              status: 'superseded',
+              retirementReason: 'discarded_draft',
+              isCurrent: false,
+            });
+            const retryCorrection = await runtimeBundle.asq3Reports.createCorrectionDraft({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+              reportId: ASQ_CORRECTION_RETRY,
+              correctsReportId: ASQ_CORRECTION_ROOT,
+              expectedVersion: correctionRoot.version,
+              report: {
+                ...correctionRoot.report,
+                notes: '妻子创建并确认的第二次修正',
+              },
+            });
+            expect(retryCorrection).toMatchObject({
+              lineageRootId: ASQ_CORRECTION_ROOT,
+              correctsId: ASQ_CORRECTION_ROOT,
+              revisionNumber: 3,
+              status: 'draft',
+              isCurrent: false,
+            });
+            await expect(
+              runtimeBundle.asq3Reports.confirmDraft({
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+                reportId: ASQ_CORRECTION_RETRY,
+                expectedVersion: retryCorrection.version,
+              }),
+            ).resolves.toMatchObject({
+              lineageRootId: ASQ_CORRECTION_ROOT,
+              correctsId: ASQ_CORRECTION_ROOT,
+              revisionNumber: 3,
+              status: 'confirmed',
+              isCurrent: true,
+            });
+            const lineageGuardPool = new Pool({
+              connectionString: credentialDatabaseUrl(
+                liveDatabaseUrl,
+                databaseName,
+                runtimeRole,
+                runtimePassword,
+                schemaName,
+              ),
+              max: 1,
+            });
+            try {
+              const lineageTransactions = new LocalPilotPrincipalTransactionPort(
+                new PgIsolatedPrincipalTransactionPort(lineageGuardPool),
+                coordinates,
+              );
+              const historicalDeactivationFailure = await captureFailure(
+                lineageTransactions.withPrincipalTransaction(
+                  { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+                  async (transaction) =>
+                    await transaction.query(
+                      `UPDATE local_pilot_asq3_reports
+                       SET status = 'superseded', version = version + 1,
+                           is_current = false,
+                           retirement_reason = 'deactivated_confirmed',
+                           retired_at = statement_timestamp(),
+                           retired_by_member_id = $3,
+                           updated_at = statement_timestamp()
+                       WHERE household_id = $1 AND id = $2 AND status = 'confirmed'`,
+                      [HOUSEHOLD_A, ASQ_CORRECTION_ROOT, MEMBER_A_OTHER],
+                    ),
+                ),
+              );
+              expect(historicalDeactivationFailure).toMatchObject({ code: '23514' });
+            } finally {
+              await lineageGuardPool.end();
+            }
+
             const profileDraft = await runtimeBundle.childProfiles.saveDraft({
               principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
               expectedVersion: 0,
@@ -716,11 +840,278 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
               expectedVersion: 3,
             });
+
+            const sharedBook = await runtimeBundle.books.create({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+              bookId: BOOK_A,
+              idempotencyKey: 'live-book-create-01',
+              book: {
+                title: '共享阅读回归绘本',
+                subtitle: null,
+                authors: ['Live Test Author'],
+                translators: [],
+                illustrators: [],
+                publisher: null,
+                publishedOn: null,
+                edition: null,
+                binding: null,
+                pageCount: null,
+                language: 'zh-CN',
+                isbn10: null,
+                isbn13: null,
+                series: null,
+                volumeNumber: null,
+                subjects: [],
+                bookType: '绘本',
+                recommendedAge: { minimumMonths: 12, maximumMonths: 48 },
+                description: null,
+                coverUrl: null,
+                acquiredOn: null,
+                acquisitionMethod: null,
+                tags: [],
+                notes: null,
+                catalogSource: null,
+                fieldSources: [],
+              },
+            });
+            expect(sharedBook).toMatchObject({
+              bookId: BOOK_A,
+              version: 1,
+              status: 'active',
+              book: { title: '共享阅读回归绘本' },
+            });
+
+            const readingEventData = Object.freeze({
+              occurredOn: '2025-05-21',
+              goalId: null,
+              readingMode: 'co_reading' as const,
+              observationStage: 'exploring' as const,
+              comprehensionSignals: Object.freeze(['recognition'] as const),
+              notes: '丈夫记录，妻子可读取',
+            });
+            const sharedReadingEvent = await runtimeBundle.books.createReadingEvent({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              bookId: BOOK_A,
+              eventId: READING_EVENT_A,
+              idempotencyKey: 'live-reading-event-01',
+              data: readingEventData,
+            });
+            expect(sharedReadingEvent).toMatchObject({
+              eventId: READING_EVENT_A,
+              bookId: BOOK_A,
+              version: 1,
+              event: readingEventData,
+            });
+            expect(sharedReadingEvent.event.occurredOn).toBe('2025-05-21');
+
+            const spouseReadingEvents = await runtimeBundle.books.listReadingEvents({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+              bookId: BOOK_A,
+            });
+            expect(spouseReadingEvents.items).toHaveLength(1);
+            expect(spouseReadingEvents.items[0]).toMatchObject({
+              eventId: READING_EVENT_A,
+              bookId: BOOK_A,
+              event: readingEventData,
+            });
+            expect(spouseReadingEvents.items[0]?.event.occurredOn).toBe('2025-05-21');
+
+            await expect(
+              runtimeBundle.books.deleteBook({
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+                bookId: BOOK_A,
+                expectedVersion: 1,
+                confirmCascade: true,
+              }),
+            ).resolves.toBeUndefined();
             await fixtureAdmin.query(
               `DELETE FROM local_pilot_child_profile_revisions
                WHERE household_id = $1 AND status = 'superseded'`,
               [HOUSEHOLD_A],
             );
+
+            const reviewCandidates = [ASQ_REPORT_A, ASQ_REPORT_A_RETEST, ASQ_CORRECTION_ROOT].map(
+              (subjectId) => ({
+                subjectKind: 'health_exam' as const,
+                subjectId,
+                subjectVersion: 1,
+                action: 'review_health_exam' as const,
+                requiredRole: 'family_steward' as const,
+              }),
+            );
+            const reviewPrincipal = { householdId: HOUSEHOLD_A, memberId: MEMBER_A };
+            const staleReviewLease = await runtimeBundle.reviewWorkItems.claimSnapshot({
+              principal: reviewPrincipal,
+            });
+            const reviewLease = await runtimeBundle.reviewWorkItems.claimSnapshot({
+              principal: reviewPrincipal,
+            });
+            expect(reviewLease.leaseId).toBe(staleReviewLease.leaseId + 1);
+            await expect(
+              runtimeBundle.reviewWorkItems.reconcile({
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+                leaseId: reviewLease.leaseId,
+                candidates: reviewCandidates,
+                completeSubjectKinds: ['health_exam'],
+              }),
+            ).resolves.toMatchObject({
+              applied: true,
+              changedCount: 3,
+              closedCount: 0,
+              openCount: 3,
+            });
+            await expect(
+              runtimeBundle.reviewWorkItems.reconcile({
+                principal: reviewPrincipal,
+                leaseId: staleReviewLease.leaseId,
+                candidates: [],
+                completeSubjectKinds: ['health_exam'],
+              }),
+            ).resolves.toEqual({ applied: false, changedCount: 0, closedCount: 0, openCount: 3 });
+            const firstReviewPage = await runtimeBundle.reviewWorkItems.list({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              status: 'open',
+              limit: 1,
+            });
+            expect(firstReviewPage.items).toHaveLength(1);
+            if (firstReviewPage.nextCursor === undefined) {
+              throw new Error('expected first review page cursor');
+            }
+            const secondReviewPage = await runtimeBundle.reviewWorkItems.list({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              status: 'open',
+              limit: 1,
+              cursor: firstReviewPage.nextCursor,
+            });
+            expect(secondReviewPage.items).toHaveLength(1);
+            if (secondReviewPage.nextCursor === undefined) {
+              throw new Error('expected second review page cursor');
+            }
+            const thirdReviewPage = await runtimeBundle.reviewWorkItems.list({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              status: 'open',
+              limit: 1,
+              cursor: secondReviewPage.nextCursor,
+            });
+            expect(thirdReviewPage.items).toHaveLength(1);
+            expect(thirdReviewPage.nextCursor).toBeUndefined();
+            expect(
+              new Set(
+                [firstReviewPage, secondReviewPage, thirdReviewPage].flatMap(({ items }) =>
+                  items.map(({ itemId }) => itemId),
+                ),
+              ).size,
+            ).toBe(3);
+
+            const firstReviewItemId = firstReviewPage.items[0]!.itemId;
+            await runtimeBundle.reviewWorkItems.markRead({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              itemId: firstReviewItemId,
+            });
+            await runtimeBundle.reviewWorkItems.markRead({
+              principal: reviewPrincipal,
+              itemId: firstReviewItemId,
+            });
+            const husbandReviews = await runtimeBundle.reviewWorkItems.list({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              status: 'open',
+            });
+            const wifeReviews = await runtimeBundle.reviewWorkItems.list({
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+              status: 'open',
+            });
+            expect(
+              husbandReviews.items.find(({ itemId }) => itemId === firstReviewItemId)?.isRead,
+            ).toBe(true);
+            expect(
+              wifeReviews.items.find(({ itemId }) => itemId === firstReviewItemId)?.isRead,
+            ).toBe(false);
+            const directReviewPool = new Pool({
+              connectionString: credentialDatabaseUrl(
+                liveDatabaseUrl,
+                databaseName,
+                runtimeRole,
+                runtimePassword,
+                schemaName,
+              ),
+              max: 1,
+            });
+            try {
+              const directReviews = new LocalPilotPrincipalTransactionPort(
+                new PgIsolatedPrincipalTransactionPort(directReviewPool),
+                coordinates,
+              );
+              for (const [householdId, itemId, memberId] of [
+                [HOUSEHOLD_A, TURN_CROSS_INSERT, MEMBER_A],
+                [HOUSEHOLD_A, firstReviewItemId, MEMBER_A_OTHER],
+                [HOUSEHOLD_B, firstReviewItemId, MEMBER_A],
+              ]) {
+                await expect(
+                  directReviews.withPrincipalTransaction(
+                    reviewPrincipal,
+                    async (transaction) =>
+                      await transaction.query(
+                        `INSERT INTO local_pilot_review_work_item_reads
+                       (household_id, item_id, member_id) VALUES ($1, $2, $3)`,
+                        [householdId, itemId, memberId],
+                      ),
+                  ),
+                ).rejects.toMatchObject({ code: '42501' });
+              }
+              await expect(
+                directReviews.withPrincipalTransaction(
+                  reviewPrincipal,
+                  async (transaction) =>
+                    await transaction.query(
+                      `UPDATE local_pilot_review_work_items SET subject_version = 2
+                   WHERE household_id = $1 AND item_id = $2`,
+                      [HOUSEHOLD_A, firstReviewItemId],
+                    ),
+                ),
+              ).rejects.toMatchObject({ code: '42501' });
+              await expect(
+                directReviews.withPrincipalTransaction(
+                  reviewPrincipal,
+                  async (transaction) =>
+                    await transaction.query(
+                      `DELETE FROM local_pilot_review_reconcile_leases WHERE household_id = $1`,
+                      [HOUSEHOLD_A],
+                    ),
+                ),
+              ).rejects.toMatchObject({ code: '42501' });
+            } finally {
+              await directReviewPool.end();
+            }
+            const latestReviewLease = await runtimeBundle.reviewWorkItems.claimSnapshot({
+              principal: reviewPrincipal,
+            });
+            await expect(
+              runtimeBundle.reviewWorkItems.reconcile({
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+                leaseId: latestReviewLease.leaseId,
+                candidates: [],
+                completeSubjectKinds: ['health_exam'],
+              }),
+            ).resolves.toMatchObject({
+              applied: true,
+              changedCount: 0,
+              closedCount: 3,
+              openCount: 0,
+            });
+            await expect(
+              runtimeBundle.reviewWorkItems.reconcile({
+                principal: reviewPrincipal,
+                leaseId: reviewLease.leaseId,
+                candidates: reviewCandidates,
+                completeSubjectKinds: ['health_exam'],
+              }),
+            ).resolves.toEqual({ applied: false, changedCount: 0, closedCount: 0, openCount: 0 });
+            await expect(
+              runtimeBundle.reviewWorkItems.markRead({
+                principal: reviewPrincipal,
+                itemId: firstReviewItemId,
+              }),
+            ).rejects.toMatchObject({ code: 'LOCAL_PILOT_REVIEW_WORK_ITEM_NOT_FOUND' });
 
             const now = Date.now();
             await expect(
@@ -736,6 +1127,27 @@ describe.skipIf(liveDatabaseUrl === undefined)(
                 expiresAt: new Date(now + 60_000).toISOString(),
               }),
             ).resolves.toBeUndefined();
+
+            await expect(
+              runtimeBundle.turns.storeResolved({
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+                requestId: PRESENTATION_LIMIT_TURN,
+                request: '展示上限回退持久化测试',
+                reply: '固定本地回退回答',
+                newConversation: {
+                  conversationId: PRESENTATION_LIMIT_CONVERSATION,
+                  providerId: 'qwen',
+                  providerConfigurationId: PRESENTATION_LIMIT_PROVIDER_CONFIGURATION,
+                  model: 'qwen-plus',
+                },
+                replySource: 'provider_fallback',
+                providerFailureCode: 'presentation_limit_exceeded',
+              }),
+            ).resolves.toMatchObject({
+              requestId: PRESENTATION_LIMIT_TURN,
+              replySource: 'provider_fallback',
+              providerFailureCode: 'presentation_limit_exceeded',
+            });
           } finally {
             await runtimeBundle.dispose();
           }
@@ -753,6 +1165,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
 
         await fixtureAdmin.query(`DELETE FROM local_pilot_asq3_reports`);
         const [
+          reviewWorkItemsDownSql,
+          structuredDocumentLineageDownSql,
+          childGrowthJournalsDownSql,
+          presentationFailureCodeDownSql,
+          healthExamDeletionDownSql,
+          childResourceOwnerPrivilegesDownSql,
+          childResourcesDownSql,
+          asq3DeletionDownSql,
           structuredDocumentDownSql,
           guidedWorkflowDownSql,
           asq3DownSql,
@@ -761,6 +1181,62 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           conversationDownSql,
           profileDownSql,
         ] = await Promise.all([
+          readFile(
+            new URL(
+              '../pilot-migrations/0018_local_pilot_review_work_items.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0017_local_pilot_structured_document_lineage.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0016_local_pilot_child_growth_journals.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0015_local_pilot_presentation_failure_code.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0014_local_pilot_health_exam_deletion.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0013_local_pilot_child_resource_owner_privileges.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0012_local_pilot_child_toys_and_books.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
+          readFile(
+            new URL(
+              '../pilot-migrations/0011_local_pilot_asq3_report_deletion.down.sql',
+              import.meta.url,
+            ),
+            'utf8',
+          ),
           readFile(
             new URL(
               '../pilot-migrations/0010_local_pilot_structured_document_kinds.down.sql',
@@ -812,6 +1288,95 @@ describe.skipIf(liveDatabaseUrl === undefined)(
              pg_catalog.set_config('app.local_pilot_issuer_role', $3, false),
              pg_catalog.set_config('app.local_pilot_maintenance_role', $4, false)`,
           [schemaName, runtimeRole, issuerRole, maintenanceRole],
+        );
+        await migrator.query(reviewWorkItemsDownSql);
+        await migrator.query(
+          `DELETE FROM schema_migrations
+           WHERE name = '0018_local_pilot_review_work_items.up.sql'`,
+        );
+        const upgradeFrom17Pool = new Pool({
+          connectionString: credentialDatabaseUrl(
+            liveDatabaseUrl,
+            databaseName,
+            migratorRole,
+            migratorPassword,
+            schemaName,
+          ),
+          max: 1,
+        });
+        try {
+          await expect(
+            applyLocalPilotSqlMigrations(upgradeFrom17Pool, coordinates),
+          ).resolves.toEqual(['0018_local_pilot_review_work_items.up.sql']);
+        } finally {
+          await upgradeFrom17Pool.end();
+        }
+        await migrator.query(reviewWorkItemsDownSql);
+        await migrator.query(
+          `DELETE FROM schema_migrations
+           WHERE name = '0018_local_pilot_review_work_items.up.sql'`,
+        );
+        await migrator.query(structuredDocumentLineageDownSql);
+        await migrator.query(
+          `DELETE FROM schema_migrations
+           WHERE name = '0017_local_pilot_structured_document_lineage.up.sql'`,
+        );
+        await migrator.query(childGrowthJournalsDownSql);
+        await migrator.query(
+          `DELETE FROM schema_migrations
+           WHERE name = '0016_local_pilot_child_growth_journals.up.sql'`,
+        );
+        const presentationDowngradeFailure = await captureFailure(
+          migrator.query(presentationFailureCodeDownSql),
+        );
+        expect(presentationDowngradeFailure).toBeInstanceOf(Error);
+        if (!(presentationDowngradeFailure instanceof Error)) {
+          throw new Error('expected presentation downgrade failure');
+        }
+        expect(presentationDowngradeFailure.message).toContain(
+          'local pilot presentation failure-code downgrade refuses existing evidence',
+        );
+        await migrator.query('ROLLBACK');
+        await expect(
+          migrator.query<{ count: string }>(
+            `SELECT count(*)::text AS count
+             FROM schema_migrations
+             WHERE name = '0015_local_pilot_presentation_failure_code.up.sql'`,
+          ),
+        ).resolves.toMatchObject({ rows: [{ count: '1' }] });
+        await fixtureAdmin.query(
+          `DELETE FROM local_pilot_turns
+           WHERE provider_failure_code = 'presentation_limit_exceeded'`,
+        );
+        await fixtureAdmin.query(
+          `DELETE FROM local_pilot_conversations
+           WHERE id = $1`,
+          [PRESENTATION_LIMIT_CONVERSATION],
+        );
+        await migrator.query(presentationFailureCodeDownSql);
+        await migrator.query(
+          `DELETE FROM schema_migrations
+           WHERE name = '0015_local_pilot_presentation_failure_code.up.sql'`,
+        );
+        await migrator.query(healthExamDeletionDownSql);
+        await migrator.query(
+          `DELETE FROM schema_migrations
+           WHERE name = '0014_local_pilot_health_exam_deletion.up.sql'`,
+        );
+        await migrator.query(childResourceOwnerPrivilegesDownSql);
+        await migrator.query(
+          `DELETE FROM schema_migrations
+           WHERE name = '0013_local_pilot_child_resource_owner_privileges.up.sql'`,
+        );
+        await migrator.query(childResourcesDownSql);
+        await migrator.query(
+          `DELETE FROM schema_migrations
+           WHERE name = '0012_local_pilot_child_toys_and_books.up.sql'`,
+        );
+        await migrator.query(asq3DeletionDownSql);
+        await migrator.query(
+          `DELETE FROM schema_migrations
+           WHERE name = '0011_local_pilot_asq3_report_deletion.up.sql'`,
         );
         await migrator.query(structuredDocumentDownSql);
         await migrator.query(
@@ -886,6 +1451,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0008_local_pilot_asq3_reports.up.sql',
             '0009_local_pilot_asq3_guided_workflow.up.sql',
             '0010_local_pilot_structured_document_kinds.up.sql',
+            '0011_local_pilot_asq3_report_deletion.up.sql',
+            '0012_local_pilot_child_toys_and_books.up.sql',
+            '0013_local_pilot_child_resource_owner_privileges.up.sql',
+            '0014_local_pilot_health_exam_deletion.up.sql',
+            '0015_local_pilot_presentation_failure_code.up.sql',
+            '0016_local_pilot_child_growth_journals.up.sql',
+            '0017_local_pilot_structured_document_lineage.up.sql',
+            '0018_local_pilot_review_work_items.up.sql',
           ]);
         } finally {
           await restoreCurrentPool.end();

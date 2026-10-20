@@ -34,6 +34,15 @@ const SOURCE_FINGERPRINT_PURPOSE = 'local-pilot-health-exam-source-fingerprint:v
 export type LocalPilotHealthExamStatus = 'draft' | 'confirmed' | 'superseded';
 export type LocalPilotHealthExamRetirementReason = 'discarded_draft' | 'deactivated_confirmed';
 export type LocalPilotHealthExamSourceMediaType = 'application/pdf' | 'image/jpeg' | 'image/png';
+export type LocalPilotHealthExamChangedField =
+  | 'examDate'
+  | 'ageMonths'
+  | 'measurements.heightCm'
+  | 'measurements.weightKg'
+  | 'measurements.headCircumferenceCm'
+  | 'measurements.teethCount'
+  | 'assessment'
+  | 'followUpDate';
 
 export type LocalPilotHealthExamMeasurements = Readonly<{
   heightCm: number;
@@ -64,11 +73,17 @@ export type LocalPilotHealthExamSourceMetadata = Readonly<{
 
 export type LocalPilotHealthExam = Readonly<{
   examId: string;
+  lineageRootId: string;
+  correctsId?: string;
+  revisionNumber: number;
+  isCurrent: boolean;
   schemaId: typeof LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID;
   version: number;
   status: LocalPilotHealthExamStatus;
   exam: LocalPilotHealthExamData;
   source: LocalPilotHealthExamSourceMetadata;
+  changedFields: readonly LocalPilotHealthExamChangedField[];
+  sourceChanged: boolean;
   createdAt: string;
   updatedAt: string;
   confirmedAt?: string;
@@ -96,6 +111,15 @@ export type CreateLocalPilotHealthExamDraftInput = Readonly<{
   source: LocalPilotHealthExamSourceInput;
 }>;
 
+export type CreateLocalPilotHealthExamCorrectionDraftInput = Readonly<{
+  principal: PrincipalTransactionScope;
+  examId: string;
+  correctsExamId: string;
+  expectedVersion: number;
+  exam: LocalPilotHealthExamData;
+  source?: LocalPilotHealthExamSourceInput;
+}>;
+
 export type UpdateLocalPilotHealthExamDraftInput = Readonly<{
   principal: PrincipalTransactionScope;
   examId: string;
@@ -109,10 +133,20 @@ export type LocalPilotHealthExamLifecycleInput = Readonly<{
   examId: string;
   expectedVersion: number;
 }>;
+export type ConfirmLocalPilotHealthExamDraftInput = LocalPilotHealthExamLifecycleInput;
+export type DiscardLocalPilotHealthExamDraftInput = LocalPilotHealthExamLifecycleInput;
+export type DeactivateLocalPilotHealthExamConfirmedInput = LocalPilotHealthExamLifecycleInput;
+export type DeleteLocalPilotHealthExamInput = LocalPilotHealthExamLifecycleInput;
 
 export type GetLocalPilotHealthExamSourceInput = Readonly<{
   principal: PrincipalTransactionScope;
   examId: string;
+}>;
+
+export type GetConfirmedExactLocalPilotHealthExamInput = Readonly<{
+  principal: PrincipalTransactionScope;
+  examId: string;
+  version: number;
 }>;
 
 export type PgLocalPilotHealthExamRepositoryOptions = Readonly<{
@@ -174,9 +208,22 @@ export class LocalPilotHealthExamPersistenceError extends Error {
   }
 }
 
+export class LocalPilotHealthExamLineageError extends Error {
+  readonly code = 'LOCAL_PILOT_HEALTH_EXAM_LINEAGE_INVALID';
+
+  constructor() {
+    super('Local pilot health exam correction lineage is invalid');
+    this.name = 'LocalPilotHealthExamLineageError';
+  }
+}
+
 type HealthExamRow = Readonly<{
   household_id: unknown;
   id: unknown;
+  lineage_root_id: unknown;
+  corrects_id: unknown;
+  revision_number: unknown;
+  is_current: unknown;
   version: unknown;
   status: unknown;
   report_ciphertext: unknown;
@@ -196,6 +243,10 @@ type HealthExamRow = Readonly<{
 type ValidHealthExamRow = Readonly<{
   household_id: string;
   id: string;
+  lineage_root_id: string;
+  corrects_id?: string;
+  revision_number: number;
+  is_current: boolean;
   version: number;
   status: LocalPilotHealthExamStatus;
   report_ciphertext: Uint8Array;
@@ -240,7 +291,29 @@ export class PgLocalPilotHealthExamRepository {
       async (transaction) => {
         await requireActiveAuthority(transaction, principal, false);
         const rows = await selectRows(transaction, principal);
-        const reports = await Promise.all(rows.map((row) => this.#revealExam(row, signal)));
+        const reports = await Promise.all(
+          rows.map((row) => this.#revealExam(transaction, row, signal)),
+        );
+        signal?.throwIfAborted();
+        return Object.freeze(reports);
+      },
+      signal === undefined ? {} : { signal },
+    );
+  }
+
+  async listCurrentConfirmed(
+    input: ListLocalPilotHealthExamsInput,
+    signal?: AbortSignal,
+  ): Promise<readonly LocalPilotHealthExam[]> {
+    const principal = normalizeListInput(input);
+    return this.#transactions.withPrincipalTransaction(
+      principal,
+      async (transaction) => {
+        await requireActiveAuthority(transaction, principal, false);
+        const rows = await selectRows(transaction, principal, true);
+        const reports = await Promise.all(
+          rows.map((row) => this.#revealExam(transaction, row, signal)),
+        );
         signal?.throwIfAborted();
         return Object.freeze(reports);
       },
@@ -257,15 +330,34 @@ export class PgLocalPilotHealthExamRepository {
       principal,
       async (transaction) => {
         await requireActiveAuthority(transaction, principal, false);
-        const rows = (await selectRows(transaction, principal)).filter(
-          ({ status }) => status === 'confirmed',
+        const rows = await selectRows(transaction, principal, true);
+        const reports = await Promise.all(
+          rows.map((row) => this.#revealExam(transaction, row, signal)),
         );
-        const reports = await Promise.all(rows.map((row) => this.#revealExam(row, signal)));
         signal?.throwIfAborted();
         return reports.toSorted((left, right) => {
           const dateOrder = right.exam.examDate.localeCompare(left.exam.examDate);
           return dateOrder === 0 ? right.updatedAt.localeCompare(left.updatedAt) : dateOrder;
         })[0];
+      },
+      signal === undefined ? {} : { signal },
+    );
+  }
+
+  async getConfirmedExact(
+    input: GetConfirmedExactLocalPilotHealthExamInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotHealthExam | undefined> {
+    const normalized = normalizeGetConfirmedExactInput(input);
+    return this.#transactions.withPrincipalTransaction(
+      normalized.principal,
+      async (transaction) => {
+        await requireActiveAuthority(transaction, normalized.principal, false);
+        const row = await selectById(transaction, normalized.principal, normalized.examId);
+        if (row === undefined || row.status !== 'confirmed' || row.version !== normalized.version) {
+          return undefined;
+        }
+        return await this.#revealExam(transaction, row, signal);
       },
       signal === undefined ? {} : { signal },
     );
@@ -309,11 +401,13 @@ export class PgLocalPilotHealthExamRepository {
           try {
             result = await transaction.query<HealthExamRow>(
               `INSERT INTO local_pilot_asq3_reports
-                 (household_id, id, version, status, report_ciphertext,
+                 (household_id, id, lineage_root_id, corrects_id, revision_number, is_current,
+                  version, status, report_ciphertext,
                   source_media_type, source_byte_size, source_fingerprint,
                   source_ciphertext, created_by_member_id, document_type, schema_id)
-               VALUES ($1, $2, 1, 'draft', $3, $4, $5, $6, $7, $8, $9, $10)
-               RETURNING household_id, id, version, status, report_ciphertext,
+               VALUES ($1, $2, $2, NULL, 1, false, 1, 'draft', $3, $4, $5, $6, $7, $8, $9, $10)
+               RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                         is_current, version, status, report_ciphertext,
                          source_media_type, source_byte_size, source_fingerprint,
                          created_at, updated_at, confirmed_by_member_id, confirmed_at,
                          retirement_reason, retired_at, retired_by_member_id`,
@@ -338,6 +432,7 @@ export class PgLocalPilotHealthExamRepository {
             throw new LocalPilotHealthExamPersistenceError();
           }
           return await this.#revealExam(
+            transaction,
             validRow(result.rows[0], normalized.principal.householdId),
             signal,
           );
@@ -346,6 +441,161 @@ export class PgLocalPilotHealthExamRepository {
       );
     } finally {
       normalized.source.bytes.fill(0);
+    }
+  }
+
+  async createCorrectionDraft(
+    input: CreateLocalPilotHealthExamCorrectionDraftInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotHealthExam> {
+    const normalized = normalizeCreateCorrectionInput(input);
+    let inheritedSourceBytes: Uint8Array | undefined;
+    try {
+      return await this.#transactions.withPrincipalTransaction(
+        normalized.principal,
+        async (transaction) => {
+          await requireActiveAuthority(transaction, normalized.principal, true);
+          const parent = await selectById(
+            transaction,
+            normalized.principal,
+            normalized.correctsExamId,
+            true,
+            true,
+          );
+          if (parent === undefined) throw new LocalPilotHealthExamNotFoundError();
+          if (parent.version !== normalized.expectedVersion) {
+            throw new LocalPilotHealthExamVersionConflictError();
+          }
+          if (parent.status !== 'confirmed' || !parent.is_current) {
+            throw new LocalPilotHealthExamLineageError();
+          }
+          const parentEnvelope = await this.#revealEnvelope(parent, signal);
+          const effectiveFilename = normalized.source?.filename ?? parentEnvelope.filename;
+          const effectiveMediaType = normalized.source?.mediaType ?? parent.source_media_type;
+          const effectiveByteSize = normalized.source?.bytes.byteLength ?? parent.source_byte_size;
+          const sourceFingerprint =
+            normalized.source === undefined
+              ? parent.source_fingerprint
+              : await this.#fingerprint(normalized.source.bytes);
+          const canonicalPayload = canonicalEnvelope({
+            filename: effectiveFilename,
+            exam: normalized.exam,
+          });
+          if (
+            changedExamFields(parentEnvelope.exam, normalized.exam).length === 0 &&
+            sourceFingerprint === parent.source_fingerprint
+          ) {
+            throw new LocalPilotHealthExamLineageError();
+          }
+          const existing = await selectById(transaction, normalized.principal, normalized.examId);
+          if (existing !== undefined) {
+            const existingEnvelope = await this.#revealEnvelope(existing, signal);
+            if (
+              existing.status !== 'draft' ||
+              existing.lineage_root_id !== parent.lineage_root_id ||
+              existing.corrects_id !== parent.id ||
+              existing.revision_number <= parent.revision_number ||
+              existing.is_current ||
+              canonicalEnvelope(existingEnvelope) !== canonicalPayload ||
+              existing.source_media_type !== effectiveMediaType ||
+              existing.source_byte_size !== effectiveByteSize ||
+              existing.source_fingerprint !== sourceFingerprint
+            ) {
+              throw new LocalPilotHealthExamVersionConflictError();
+            }
+            return await this.#revealExam(transaction, existing, signal);
+          }
+          if (
+            (await countRetained(transaction, normalized.principal)) >=
+            LOCAL_PILOT_HEALTH_EXAM_MAX_RETAINED_REPORTS
+          ) {
+            throw new LocalPilotHealthExamCapacityError();
+          }
+          const revisionNumber = await nextLineageRevision(
+            transaction,
+            normalized.principal,
+            parent.lineage_root_id,
+          );
+          if (normalized.source === undefined) {
+            inheritedSourceBytes = await this.#revealSource(parent, signal);
+          }
+          const inheritedBytes = inheritedSourceBytes;
+          if (normalized.source === undefined && inheritedBytes === undefined) {
+            throw new LocalPilotHealthExamPersistenceError();
+          }
+          const effectiveSource =
+            normalized.source ??
+            Object.freeze({
+              filename: parentEnvelope.filename,
+              mediaType: parent.source_media_type,
+              bytes: inheritedBytes as Uint8Array,
+            });
+          const payloadCiphertext = await this.#protectPayload(
+            canonicalPayload,
+            normalized.principal.householdId,
+            normalized.examId,
+          );
+          const sourceCiphertext = await this.#protectSource(
+            effectiveSource.bytes,
+            normalized.principal.householdId,
+            normalized.examId,
+            signal,
+          );
+          let result;
+          try {
+            result = await transaction.query<HealthExamRow>(
+              `INSERT INTO local_pilot_asq3_reports
+                 (household_id, id, lineage_root_id, corrects_id, revision_number, is_current,
+                  version, status, report_ciphertext,
+                  source_media_type, source_byte_size, source_fingerprint,
+                  source_ciphertext, created_by_member_id, document_type, schema_id)
+               VALUES ($1, $2, $3, $4, $5, false, 1, 'draft', $6, $7, $8, $9, $10, $11,
+                       $12, $13)
+               RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                         is_current, version, status, report_ciphertext,
+                         source_media_type, source_byte_size, source_fingerprint,
+                         created_at, updated_at, confirmed_by_member_id, confirmed_at,
+                         retirement_reason, retired_at, retired_by_member_id`,
+              [
+                normalized.principal.householdId,
+                normalized.examId,
+                parent.lineage_root_id,
+                parent.id,
+                revisionNumber,
+                Buffer.from(payloadCiphertext),
+                effectiveSource.mediaType,
+                effectiveSource.bytes.byteLength,
+                sourceFingerprint,
+                Buffer.from(sourceCiphertext),
+                normalized.principal.memberId,
+                DOCUMENT_TYPE,
+                LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID,
+              ],
+            );
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (isPostgresLineageViolation(error)) throw new LocalPilotHealthExamLineageError();
+            throw new LocalPilotHealthExamPersistenceError();
+          }
+          if (result.rowCount !== 1 || result.rows.length !== 1) {
+            throw new LocalPilotHealthExamPersistenceError();
+          }
+          const created = validRow(result.rows[0], normalized.principal.householdId);
+          if (
+            created.lineage_root_id !== parent.lineage_root_id ||
+            created.corrects_id !== parent.id ||
+            created.revision_number !== revisionNumber ||
+            created.is_current
+          ) {
+            throw new LocalPilotHealthExamPersistenceError();
+          }
+          return await this.#revealExam(transaction, created, signal);
+        },
+        signal === undefined ? {} : { signal },
+      );
+    } finally {
+      normalized.source?.bytes.fill(0);
+      inheritedSourceBytes?.fill(0);
     }
   }
 
@@ -365,6 +615,29 @@ export class PgLocalPilotHealthExamRepository {
           }
           const existingEnvelope = await this.#revealEnvelope(current, signal);
           const filename = normalized.source?.filename ?? existingEnvelope.filename;
+          const sourceFingerprint =
+            normalized.source === undefined
+              ? current.source_fingerprint
+              : await this.#fingerprint(normalized.source.bytes);
+          if (current.corrects_id !== undefined) {
+            const parent = await selectById(transaction, normalized.principal, current.corrects_id);
+            if (
+              parent === undefined ||
+              parent.status !== 'confirmed' ||
+              !parent.is_current ||
+              parent.lineage_root_id !== current.lineage_root_id ||
+              parent.revision_number >= current.revision_number
+            ) {
+              throw new LocalPilotHealthExamLineageError();
+            }
+            const parentEnvelope = await this.#revealEnvelope(parent, signal);
+            if (
+              changedExamFields(parentEnvelope.exam, normalized.exam).length === 0 &&
+              sourceFingerprint === parent.source_fingerprint
+            ) {
+              throw new LocalPilotHealthExamLineageError();
+            }
+          }
           const payloadCiphertext = await this.#protectPayload(
             canonicalEnvelope({ filename, exam: normalized.exam }),
             normalized.principal.householdId,
@@ -375,7 +648,8 @@ export class PgLocalPilotHealthExamRepository {
                          updated_at = statement_timestamp()
                      WHERE household_id = $1 AND id = $2 AND version = $3 AND status = 'draft'
                        AND document_type = $5 AND schema_id = $6
-                     RETURNING household_id, id, version, status, report_ciphertext,
+                     RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                               is_current, version, status, report_ciphertext,
                                source_media_type, source_byte_size, source_fingerprint,
                                created_at, updated_at, confirmed_by_member_id, confirmed_at,
                                retirement_reason, retired_at, retired_by_member_id`;
@@ -388,7 +662,6 @@ export class PgLocalPilotHealthExamRepository {
             LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID,
           ];
           if (normalized.source !== undefined) {
-            const sourceFingerprint = await this.#fingerprint(normalized.source.bytes);
             const sourceCiphertext = await this.#protectSource(
               normalized.source.bytes,
               normalized.principal.householdId,
@@ -402,7 +675,8 @@ export class PgLocalPilotHealthExamRepository {
                        updated_at = statement_timestamp()
                    WHERE household_id = $1 AND id = $2 AND version = $3 AND status = 'draft'
                      AND document_type = $9 AND schema_id = $10
-                   RETURNING household_id, id, version, status, report_ciphertext,
+                   RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                             is_current, version, status, report_ciphertext,
                              source_media_type, source_byte_size, source_fingerprint,
                              created_at, updated_at, confirmed_by_member_id, confirmed_at,
                              retirement_reason, retired_at, retired_by_member_id`;
@@ -426,7 +700,7 @@ export class PgLocalPilotHealthExamRepository {
             normalized.principal.householdId,
             signal,
           );
-          return await this.#revealExam(updated, signal);
+          return await this.#revealExam(transaction, updated, signal);
         },
         signal === undefined ? {} : { signal },
       );
@@ -456,6 +730,71 @@ export class PgLocalPilotHealthExamRepository {
     return await this.#lifecycle(input, 'deactivate', signal);
   }
 
+  async deleteExam(input: DeleteLocalPilotHealthExamInput, signal?: AbortSignal): Promise<void> {
+    const normalized = normalizeLifecycleInput(input);
+    return this.#transactions.withPrincipalTransaction(
+      normalized.principal,
+      async (transaction) => {
+        const authority = await requireActiveAuthority(transaction, normalized.principal, true);
+        if (authority.relationship !== 'wife') throw new LocalPilotHealthExamAuthorityError();
+        signal?.throwIfAborted();
+        const current = await requireById(transaction, normalized);
+        if (current.version !== normalized.expectedVersion) {
+          throw new LocalPilotHealthExamVersionConflictError();
+        }
+        const hasChild = await hasLineageChild(
+          transaction,
+          normalized.principal,
+          normalized.examId,
+        );
+        const abandonedCorrection =
+          current.corrects_id !== undefined &&
+          current.status === 'superseded' &&
+          current.retirement_reason === 'discarded_draft' &&
+          current.confirmed_at === undefined;
+        if (hasChild || (current.corrects_id !== undefined && !abandonedCorrection)) {
+          throw new LocalPilotHealthExamLineageError();
+        }
+        try {
+          const deleted = await transaction.query<{ id: unknown; version: unknown }>(
+            `DELETE FROM local_pilot_asq3_reports
+             WHERE household_id = $1 AND id = $2 AND version = $3
+               AND document_type = $4 AND schema_id = $5
+             RETURNING id, version`,
+            [
+              normalized.principal.householdId,
+              normalized.examId,
+              normalized.expectedVersion,
+              DOCUMENT_TYPE,
+              LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID,
+            ],
+          );
+          signal?.throwIfAborted();
+          const deletedRow = deleted.rows[0];
+          if (
+            deleted.rowCount !== 1 ||
+            deleted.rows.length !== 1 ||
+            deletedRow?.id !== normalized.examId ||
+            deletedRow.version !== normalized.expectedVersion
+          ) {
+            throw new LocalPilotHealthExamVersionConflictError();
+          }
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (
+            error instanceof LocalPilotHealthExamVersionConflictError ||
+            error instanceof LocalPilotHealthExamLineageError
+          ) {
+            throw error;
+          }
+          if (isPostgresLineageViolation(error)) throw new LocalPilotHealthExamLineageError();
+          throw new LocalPilotHealthExamPersistenceError();
+        }
+      },
+      signal === undefined ? {} : { signal },
+    );
+  }
+
   async #lifecycle(
     input: LocalPilotHealthExamLifecycleInput,
     action: 'confirm' | 'discard' | 'deactivate',
@@ -472,7 +811,23 @@ export class PgLocalPilotHealthExamRepository {
         ) {
           throw new LocalPilotHealthExamAuthorityError();
         }
-        const current = await requireById(transaction, normalized);
+        const observed = await selectById(transaction, normalized.principal, normalized.examId);
+        if (observed === undefined) throw new LocalPilotHealthExamNotFoundError();
+        let parent: ValidHealthExamRow | undefined;
+        if (action === 'confirm' && observed.corrects_id !== undefined) {
+          parent = await selectById(
+            transaction,
+            normalized.principal,
+            observed.corrects_id,
+            false,
+            true,
+          );
+        }
+        const current =
+          action === 'confirm'
+            ? await selectById(transaction, normalized.principal, normalized.examId, false, true)
+            : observed;
+        if (current === undefined) throw new LocalPilotHealthExamNotFoundError();
         const expectedStatus = action === 'deactivate' ? 'confirmed' : 'draft';
         const targetReason =
           action === 'discard'
@@ -486,23 +841,73 @@ export class PgLocalPilotHealthExamRepository {
           current.version === normalized.expectedVersion + 1 &&
           current.retirement_reason === targetReason
         ) {
-          return await this.#revealExam(current, signal);
+          return await this.#revealExam(transaction, current, signal);
         }
         if (
           current.status !== expectedStatus ||
           current.version !== normalized.expectedVersion ||
-          current.version >= MAX_VERSION
+          current.version >= MAX_VERSION ||
+          (action === 'deactivate' && !current.is_current)
         ) {
           throw new LocalPilotHealthExamVersionConflictError();
+        }
+        if (action === 'confirm' && current.corrects_id !== undefined) {
+          if (
+            parent === undefined ||
+            parent.id !== current.corrects_id ||
+            parent.status !== 'confirmed' ||
+            !parent.is_current ||
+            parent.lineage_root_id !== current.lineage_root_id ||
+            parent.revision_number >= current.revision_number
+          ) {
+            throw new LocalPilotHealthExamLineageError();
+          }
+          const [parentEnvelope, correctionEnvelope] = await Promise.all([
+            this.#revealEnvelope(parent, signal),
+            this.#revealEnvelope(current, signal),
+          ]);
+          if (
+            changedExamFields(parentEnvelope.exam, correctionEnvelope.exam).length === 0 &&
+            parent.source_fingerprint === current.source_fingerprint
+          ) {
+            throw new LocalPilotHealthExamLineageError();
+          }
+          let retiredParent;
+          try {
+            retiredParent = await transaction.query<{ id: unknown }>(
+              `UPDATE local_pilot_asq3_reports
+               SET is_current = false
+               WHERE household_id = $1 AND id = $2 AND status = 'confirmed'
+                 AND is_current = true AND document_type = $3 AND schema_id = $4
+               RETURNING id`,
+              [
+                normalized.principal.householdId,
+                parent.id,
+                DOCUMENT_TYPE,
+                LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID,
+              ],
+            );
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (isPostgresLineageViolation(error)) throw new LocalPilotHealthExamLineageError();
+            throw new LocalPilotHealthExamPersistenceError();
+          }
+          if (
+            retiredParent.rowCount !== 1 ||
+            retiredParent.rows.length !== 1 ||
+            retiredParent.rows[0]?.id !== parent.id
+          ) {
+            throw new LocalPilotHealthExamLineageError();
+          }
         }
         const update =
           action === 'confirm'
             ? `SET version = version + 1, status = 'confirmed',
                    confirmed_by_member_id = $4, confirmed_at = statement_timestamp(),
-                   updated_at = statement_timestamp()`
+                   updated_at = statement_timestamp(), is_current = true`
             : `SET version = version + 1, status = 'superseded', retirement_reason = $5,
                    retired_by_member_id = $4, retired_at = statement_timestamp(),
-                   updated_at = statement_timestamp()`;
+                   updated_at = statement_timestamp(), is_current = false`;
         const values =
           action === 'confirm'
             ? [
@@ -528,8 +933,10 @@ export class PgLocalPilotHealthExamRepository {
           `UPDATE local_pilot_asq3_reports
            ${update}
            WHERE household_id = $1 AND id = $2 AND version = $3 AND status = '${expectedStatus}'
+             ${action === 'deactivate' ? 'AND is_current = true' : ''}
              AND document_type = $${discriminatorStart} AND schema_id = $${discriminatorStart + 1}
-           RETURNING household_id, id, version, status, report_ciphertext,
+           RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                     is_current, version, status, report_ciphertext,
                      source_media_type, source_byte_size, source_fingerprint,
                      created_at, updated_at, confirmed_by_member_id, confirmed_at,
                      retirement_reason, retired_at, retired_by_member_id`,
@@ -537,7 +944,7 @@ export class PgLocalPilotHealthExamRepository {
           normalized.principal.householdId,
           signal,
         );
-        return await this.#revealExam(updated, signal);
+        return await this.#revealExam(transaction, updated, signal);
       },
       signal === undefined ? {} : { signal },
     );
@@ -627,8 +1034,30 @@ export class PgLocalPilotHealthExamRepository {
     }
   }
 
-  async #revealExam(row: ValidHealthExamRow, signal?: AbortSignal) {
-    return examResult(row, await this.#revealEnvelope(row, signal));
+  async #revealExam(transaction: Queryable, row: ValidHealthExamRow, signal?: AbortSignal) {
+    const envelope = await this.#revealEnvelope(row, signal);
+    if (row.corrects_id === undefined) {
+      return examResult(row, envelope, Object.freeze([]), false);
+    }
+    const parent = await selectById(
+      transaction,
+      { householdId: row.household_id, memberId: row.household_id },
+      row.corrects_id,
+    );
+    if (
+      parent === undefined ||
+      parent.lineage_root_id !== row.lineage_root_id ||
+      parent.revision_number >= row.revision_number
+    ) {
+      throw new LocalPilotHealthExamPersistenceError();
+    }
+    const parentEnvelope = await this.#revealEnvelope(parent, signal);
+    return examResult(
+      row,
+      envelope,
+      changedExamFields(parentEnvelope.exam, envelope.exam),
+      parent.source_fingerprint !== row.source_fingerprint,
+    );
   }
 
   async #revealEnvelope(row: ValidHealthExamRow, signal?: AbortSignal) {
@@ -737,7 +1166,8 @@ async function requireActiveAuthority(
   }
 }
 
-const rowProjection = `household_id, id, version, status, report_ciphertext,
+const rowProjection = `household_id, id, lineage_root_id, corrects_id, revision_number,
+                        is_current, version, status, report_ciphertext,
                         source_media_type, source_byte_size, source_fingerprint,
                         created_at, updated_at, confirmed_by_member_id, confirmed_at,
                         retirement_reason, retired_at, retired_by_member_id`;
@@ -745,12 +1175,14 @@ const rowProjection = `household_id, id, version, status, report_ciphertext,
 async function selectRows(
   transaction: Queryable,
   principal: PrincipalTransactionScope,
+  currentConfirmedOnly = false,
 ): Promise<readonly ValidHealthExamRow[]> {
   try {
     const result = await transaction.query<HealthExamRow>(
       `SELECT ${rowProjection}
        FROM local_pilot_asq3_reports
        WHERE household_id = $1 AND document_type = $2 AND schema_id = $3
+         ${currentConfirmedOnly ? "AND status = 'confirmed' AND is_current = true" : ''}
        ORDER BY created_at DESC, id DESC`,
       [principal.householdId, DOCUMENT_TYPE, LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID],
     );
@@ -767,16 +1199,19 @@ async function selectById(
   principal: PrincipalTransactionScope,
   examId: string,
   includeSource = false,
+  forUpdate = false,
 ): Promise<ValidHealthExamRow | undefined> {
   try {
     const result = await transaction.query<HealthExamRow>(
-      `SELECT household_id, id, version, status, report_ciphertext,
+      `SELECT household_id, id, lineage_root_id, corrects_id, revision_number,
+              is_current, version, status, report_ciphertext,
               source_media_type, source_byte_size, source_fingerprint,
               ${includeSource ? 'source_ciphertext,' : ''}
               created_at, updated_at, confirmed_by_member_id, confirmed_at,
               retirement_reason, retired_at, retired_by_member_id
        FROM local_pilot_asq3_reports
-       WHERE household_id = $1 AND id = $2 AND document_type = $3 AND schema_id = $4`,
+       WHERE household_id = $1 AND id = $2 AND document_type = $3 AND schema_id = $4
+       ${forUpdate ? 'FOR UPDATE' : ''}`,
       [principal.householdId, examId, DOCUMENT_TYPE, LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID],
     );
     if (result.rowCount === 0 && result.rows.length === 0) return undefined;
@@ -828,6 +1263,62 @@ async function countRetained(transaction: Queryable, principal: PrincipalTransac
   }
 }
 
+async function nextLineageRevision(
+  transaction: Queryable,
+  principal: PrincipalTransactionScope,
+  lineageRootId: string,
+) {
+  try {
+    const result = await transaction.query<{ max_revision: unknown }>(
+      `SELECT max(revision_number)::integer AS max_revision
+       FROM local_pilot_asq3_reports
+       WHERE household_id = $1 AND lineage_root_id = $2
+         AND document_type = $3 AND schema_id = $4`,
+      [principal.householdId, lineageRootId, DOCUMENT_TYPE, LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID],
+    );
+    const maximum = result.rows[0]?.max_revision;
+    if (
+      result.rowCount !== 1 ||
+      result.rows.length !== 1 ||
+      typeof maximum !== 'number' ||
+      !Number.isSafeInteger(maximum) ||
+      maximum < 1 ||
+      maximum >= MAX_VERSION
+    ) {
+      throw new LocalPilotHealthExamLineageError();
+    }
+    return maximum + 1;
+  } catch (error) {
+    if (error instanceof LocalPilotHealthExamLineageError) throw error;
+    throw new LocalPilotHealthExamPersistenceError();
+  }
+}
+
+async function hasLineageChild(
+  transaction: Queryable,
+  principal: PrincipalTransactionScope,
+  examId: string,
+) {
+  try {
+    const result = await transaction.query<{ has_child: unknown }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM local_pilot_asq3_reports
+         WHERE household_id = $1 AND corrects_id = $2
+           AND document_type = $3 AND schema_id = $4
+       ) AS has_child`,
+      [principal.householdId, examId, DOCUMENT_TYPE, LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID],
+    );
+    const hasChild = result.rows[0]?.has_child;
+    if (result.rowCount !== 1 || result.rows.length !== 1 || typeof hasChild !== 'boolean') {
+      throw new LocalPilotHealthExamPersistenceError();
+    }
+    return hasChild;
+  } catch (error) {
+    if (error instanceof LocalPilotHealthExamPersistenceError) throw error;
+    throw new LocalPilotHealthExamPersistenceError();
+  }
+}
+
 async function mutate(
   transaction: Queryable,
   sql: string,
@@ -846,10 +1337,12 @@ async function mutate(
     signal?.throwIfAborted();
     if (
       error instanceof LocalPilotHealthExamVersionConflictError ||
-      error instanceof LocalPilotHealthExamPersistenceError
+      error instanceof LocalPilotHealthExamPersistenceError ||
+      error instanceof LocalPilotHealthExamLineageError
     ) {
       throw error;
     }
+    if (isPostgresLineageViolation(error)) throw new LocalPilotHealthExamLineageError();
     throw new LocalPilotHealthExamPersistenceError();
   }
 }
@@ -861,15 +1354,23 @@ function validRow(
 ): ValidHealthExamRow {
   const id = candidate?.id;
   const status = candidate?.status;
+  const lineageRootId = candidate?.lineage_root_id;
+  const correctsId = candidate?.corrects_id;
   if (
     candidate === undefined ||
     candidate.household_id !== householdId ||
     typeof id !== 'string' ||
     !OPAQUE_ID_PATTERN.test(id) ||
+    typeof lineageRootId !== 'string' ||
+    !OPAQUE_ID_PATTERN.test(lineageRootId) ||
+    (correctsId !== null &&
+      (typeof correctsId !== 'string' || !OPAQUE_ID_PATTERN.test(correctsId))) ||
     (status !== 'draft' && status !== 'confirmed' && status !== 'superseded')
   ) {
     throw new LocalPilotHealthExamPersistenceError();
   }
+  const revisionNumber = positiveInteger(candidate.revision_number, MAX_VERSION);
+  const isCurrent = candidate.is_current;
   const version = positiveInteger(candidate.version, MAX_VERSION);
   const mediaType = validStoredMediaType(candidate.source_media_type);
   const byteSize = positiveInteger(
@@ -899,6 +1400,10 @@ function validRow(
     createdAt > updatedAt ||
     (confirmedAt !== undefined && (confirmedAt < createdAt || confirmedAt > updatedAt)) ||
     (retiredAt !== undefined && (retiredAt < createdAt || retiredAt > updatedAt)) ||
+    typeof isCurrent !== 'boolean' ||
+    (isCurrent && status !== 'confirmed') ||
+    (correctsId === null && (lineageRootId !== id || revisionNumber !== 1)) ||
+    (correctsId !== null && (correctsId === id || lineageRootId === id || revisionNumber < 2)) ||
     (requireSource && sourceCiphertext === undefined)
   ) {
     throw new LocalPilotHealthExamPersistenceError();
@@ -906,6 +1411,10 @@ function validRow(
   return Object.freeze({
     household_id: householdId,
     id,
+    lineage_root_id: lineageRootId,
+    ...(correctsId === null ? {} : { corrects_id: correctsId }),
+    revision_number: revisionNumber,
+    is_current: isCurrent,
     version,
     status,
     report_ciphertext: validPaf2(candidate.report_ciphertext, PAYLOAD_CIPHERTEXT_MAX_BYTES),
@@ -923,9 +1432,18 @@ function validRow(
   });
 }
 
-function examResult(row: ValidHealthExamRow, envelope: NormalizedEnvelope): LocalPilotHealthExam {
+function examResult(
+  row: ValidHealthExamRow,
+  envelope: NormalizedEnvelope,
+  changedFields: readonly LocalPilotHealthExamChangedField[],
+  sourceChanged: boolean,
+): LocalPilotHealthExam {
   return Object.freeze({
     examId: row.id,
+    lineageRootId: row.lineage_root_id,
+    ...(row.corrects_id === undefined ? {} : { correctsId: row.corrects_id }),
+    revisionNumber: row.revision_number,
+    isCurrent: row.is_current,
     schemaId: LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID,
     version: row.version,
     status: row.status,
@@ -935,12 +1453,38 @@ function examResult(row: ValidHealthExamRow, envelope: NormalizedEnvelope): Loca
       mediaType: row.source_media_type,
       byteSize: row.source_byte_size,
     }),
+    changedFields,
+    sourceChanged,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...(row.confirmed_at === undefined ? {} : { confirmedAt: row.confirmed_at }),
     ...(row.retirement_reason === undefined ? {} : { retirementReason: row.retirement_reason }),
     ...(row.retired_at === undefined ? {} : { retiredAt: row.retired_at }),
   });
+}
+
+function changedExamFields(
+  parent: LocalPilotHealthExamData,
+  correction: LocalPilotHealthExamData,
+): readonly LocalPilotHealthExamChangedField[] {
+  const changed: LocalPilotHealthExamChangedField[] = [];
+  if (parent.examDate !== correction.examDate) changed.push('examDate');
+  if (parent.ageMonths !== correction.ageMonths) changed.push('ageMonths');
+  if (parent.measurements.heightCm !== correction.measurements.heightCm) {
+    changed.push('measurements.heightCm');
+  }
+  if (parent.measurements.weightKg !== correction.measurements.weightKg) {
+    changed.push('measurements.weightKg');
+  }
+  if (parent.measurements.headCircumferenceCm !== correction.measurements.headCircumferenceCm) {
+    changed.push('measurements.headCircumferenceCm');
+  }
+  if (parent.measurements.teethCount !== correction.measurements.teethCount) {
+    changed.push('measurements.teethCount');
+  }
+  if (parent.assessment !== correction.assessment) changed.push('assessment');
+  if (parent.followUpDate !== correction.followUpDate) changed.push('followUpDate');
+  return Object.freeze(changed);
 }
 
 function normalizeListInput(input: ListLocalPilotHealthExamsInput) {
@@ -954,6 +1498,28 @@ function normalizeCreateInput(input: CreateLocalPilotHealthExamDraftInput) {
     examId: validOpaqueId(candidate['examId']),
     exam: normalizeExam(candidate['exam']),
     source: normalizeSource(candidate['source']),
+  });
+}
+
+function normalizeCreateCorrectionInput(input: CreateLocalPilotHealthExamCorrectionDraftInput) {
+  const hasSource = typeof input === 'object' && input !== null && Object.hasOwn(input, 'source');
+  const candidate = exactRecord(
+    input,
+    hasSource
+      ? ['correctsExamId', 'exam', 'examId', 'expectedVersion', 'principal', 'source']
+      : ['correctsExamId', 'exam', 'examId', 'expectedVersion', 'principal'],
+  );
+  const examId = validOpaqueId(candidate['examId']);
+  const correctsExamId = validOpaqueId(candidate['correctsExamId']);
+  if (examId === correctsExamId) throw new LocalPilotHealthExamValidationError();
+  const source = hasSource ? normalizeSource(candidate['source']) : undefined;
+  return Object.freeze({
+    principal: validPrincipal(candidate['principal']),
+    examId,
+    correctsExamId,
+    expectedVersion: validExpectedVersion(candidate['expectedVersion']),
+    exam: normalizeExam(candidate['exam']),
+    ...(source === undefined ? {} : { source }),
   });
 }
 
@@ -989,6 +1555,15 @@ function normalizeSourceInput(input: GetLocalPilotHealthExamSourceInput) {
   return Object.freeze({
     principal: validPrincipal(candidate['principal']),
     examId: validOpaqueId(candidate['examId']),
+  });
+}
+
+function normalizeGetConfirmedExactInput(input: GetConfirmedExactLocalPilotHealthExamInput) {
+  const candidate = exactRecord(input, ['examId', 'principal', 'version']);
+  return Object.freeze({
+    principal: validPrincipal(candidate['principal']),
+    examId: validOpaqueId(candidate['examId']),
+    version: validExpectedVersion(candidate['version']),
   });
 }
 
@@ -1442,4 +2017,10 @@ function strictOptions(options: unknown): PgLocalPilotHealthExamRepositoryOption
 function hasOwnDataProperty(value: object, key: PropertyKey) {
   const property = Object.getOwnPropertyDescriptor(value, key);
   return property !== undefined && Object.hasOwn(property, 'value');
+}
+
+function isPostgresLineageViolation(error: unknown) {
+  if (typeof error !== 'object' || error === null || !Object.hasOwn(error, 'code')) return false;
+  const code: unknown = (error as Record<string, unknown>)['code'];
+  return code === '23503' || code === '23505' || code === '23514' || code === 'P0001';
 }

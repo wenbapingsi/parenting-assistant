@@ -5,6 +5,7 @@ import { connect } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  LOCAL_PILOT_MAX_OPERATION_TIMEOUT_MS,
   LOCAL_PILOT_OPERATION_TIMEOUT_MS,
   LocalPilotOperationCancelledError,
   beginLocalPilotOperation,
@@ -29,6 +30,34 @@ describe('local pilot operation cancellation', () => {
 
     scope.dispose();
     scope.dispose();
+    expect(request.listenerCount('aborted')).toBe(0);
+    expect(response.listenerCount('close')).toBe(0);
+  });
+
+  it('allows a bounded host-owned deadline for an explicitly long document operation', () => {
+    vi.useFakeTimers();
+    const request = new EventEmitter();
+    const response = new EventEmitter();
+    const documentTimeoutMs = 125_000;
+    const scope = beginLocalPilotOperation(request, response, documentTimeoutMs);
+
+    vi.advanceTimersByTime(LOCAL_PILOT_OPERATION_TIMEOUT_MS);
+    expect(scope.signal.aborted).toBe(false);
+    vi.advanceTimersByTime(documentTimeoutMs - LOCAL_PILOT_OPERATION_TIMEOUT_MS);
+    expect(scope.signal.aborted).toBe(true);
+    expect(scope.signal.reason).toEqual(new LocalPilotOperationCancelledError());
+
+    scope.dispose();
+  });
+
+  it('rejects operation deadlines outside the fixed service bound', () => {
+    const request = new EventEmitter();
+    const response = new EventEmitter();
+
+    expect(() => beginLocalPilotOperation(request, response, 0)).toThrow(RangeError);
+    expect(() =>
+      beginLocalPilotOperation(request, response, LOCAL_PILOT_MAX_OPERATION_TIMEOUT_MS + 1),
+    ).toThrow(RangeError);
     expect(request.listenerCount('aborted')).toBe(0);
     expect(response.listenerCount('close')).toBe(0);
   });
