@@ -1,0 +1,320 @@
+import { z } from 'zod';
+
+import {
+  CATALOG_LOOKUP_CAPABILITY_ID,
+  bookCatalogCandidateSchema,
+  bookCatalogLookupRequestSchema,
+  normalizeIsbn,
+  truncateUtf8Text,
+  validateBookCatalogCandidateReferences,
+  type BookCatalogCandidate,
+  type BookCatalogLookupProvider,
+  type BookCatalogLookupRequest,
+  type BookCatalogLookupResult,
+  type BookCatalogProvenanceField,
+  type CatalogFieldProvenance,
+  type CatalogLookupProviderDescriptor,
+  type CatalogLookupSource,
+} from './catalog-lookup.js';
+import {
+  defaultCatalogLookupFetch,
+  fetchBoundedCatalogJson,
+  invalidCatalogOutput,
+  type CatalogLookupFetch,
+} from './catalog-lookup-http.js';
+import { ProviderOperationError, parseProviderInput } from './provider-errors.js';
+
+export const GOOGLE_BOOKS_CATALOG_PROVIDER_ID = 'google_books_book_lookup' as const;
+export const GOOGLE_BOOKS_ENDPOINT = 'https://www.googleapis.com/books/v1/volumes' as const;
+export const MAX_GOOGLE_BOOKS_RESPONSE_BYTES = 2 * 1_024 * 1_024;
+
+const boundedString = (maximum: number): z.ZodString => z.string().trim().min(1).max(maximum);
+const industryIdentifierSchema = z
+  .object({
+    type: boundedString(40),
+    identifier: boundedString(40),
+  })
+  .passthrough();
+const volumeInfoSchema = z
+  .object({
+    title: boundedString(300),
+    subtitle: boundedString(300).optional(),
+    authors: z.array(boundedString(160)).max(64).optional(),
+    publisher: boundedString(200).optional(),
+    publishedDate: boundedString(40).optional(),
+    description: boundedString(100_000).optional(),
+    industryIdentifiers: z.array(industryIdentifierSchema).max(64).optional(),
+    pageCount: z.number().int().min(1).max(100_000).optional(),
+    printType: boundedString(80).optional(),
+    categories: z.array(boundedString(100)).max(128).optional(),
+    language: boundedString(35).optional(),
+    imageLinks: z
+      .object({
+        smallThumbnail: z.string().max(4_096).optional(),
+        thumbnail: z.string().max(4_096).optional(),
+        small: z.string().max(4_096).optional(),
+        medium: z.string().max(4_096).optional(),
+        large: z.string().max(4_096).optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+const volumeSchema = z
+  .object({
+    id: z
+      .string()
+      .min(1)
+      .max(160)
+      .regex(/^[A-Za-z0-9._-]+$/u),
+    volumeInfo: volumeInfoSchema,
+  })
+  .passthrough();
+const responseSchema = z
+  .object({
+    totalItems: z.number().int().nonnegative(),
+    items: z.array(volumeSchema).max(40).optional(),
+  })
+  .passthrough();
+
+export type GoogleBooksBookCatalogProviderOptions = Readonly<{
+  apiKey?: string;
+  /** Test seam only. Runtime composition should use platform fetch. */
+  testOnlyFetch?: CatalogLookupFetch;
+  /** Test seam only. Runtime composition should use the platform clock. */
+  testOnlyNow?: () => number;
+}>;
+
+const GOOGLE_BOOKS_DESCRIPTOR: CatalogLookupProviderDescriptor = Object.freeze({
+  capability: CATALOG_LOOKUP_CAPABILITY_ID,
+  catalog: 'book',
+  provider: GOOGLE_BOOKS_CATALOG_PROVIDER_ID,
+  model: null,
+  region: 'public-global',
+  retention: 'provider_default',
+});
+
+export class GoogleBooksBookCatalogLookupProvider implements BookCatalogLookupProvider {
+  readonly provider = GOOGLE_BOOKS_CATALOG_PROVIDER_ID;
+  readonly descriptor = GOOGLE_BOOKS_DESCRIPTOR;
+  readonly #apiKey: string | undefined;
+  readonly #fetch: CatalogLookupFetch;
+  readonly #now: () => number;
+
+  constructor(options: GoogleBooksBookCatalogProviderOptions = {}) {
+    if (
+      (options.apiKey !== undefined && !validApiKey(options.apiKey)) ||
+      (options.testOnlyFetch !== undefined && typeof options.testOnlyFetch !== 'function') ||
+      (options.testOnlyNow !== undefined && typeof options.testOnlyNow !== 'function')
+    ) {
+      throw configurationError();
+    }
+    this.#apiKey = options.apiKey;
+    this.#fetch = options.testOnlyFetch ?? defaultCatalogLookupFetch;
+    this.#now = options.testOnlyNow ?? Date.now;
+    Object.freeze(this);
+  }
+
+  async lookup(request: BookCatalogLookupRequest): Promise<BookCatalogLookupResult> {
+    const parsed = parseProviderInput(bookCatalogLookupRequestSchema, request);
+    const url = lookupUrl(parsed.query, parsed.limit, this.#apiKey);
+    const startedAt = this.#now();
+    const decoded = await fetchBoundedCatalogJson({
+      fetcher: this.#fetch,
+      url,
+      init: {
+        method: 'GET',
+        headers: Object.freeze({ accept: 'application/json' }),
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+      },
+      timeoutMs: parsed.timeoutMs,
+      ...(parsed.signal === undefined ? {} : { signal: parsed.signal }),
+      maximumResponseBytes: MAX_GOOGLE_BOOKS_RESPONSE_BYTES,
+      providerName: 'Google Books',
+    });
+    const envelope = responseSchema.safeParse(decoded);
+    if (!envelope.success || (envelope.data.items?.length ?? 0) > parsed.limit) {
+      throw invalidCatalogOutput('Google Books');
+    }
+    const candidates = Object.freeze(
+      (envelope.data.items ?? []).map((volume) => candidateFromVolume(volume)),
+    );
+    if (new Set(candidates.map((candidate) => candidate.externalId)).size !== candidates.length) {
+      throw invalidCatalogOutput('Google Books');
+    }
+    return Object.freeze({
+      provider: this.provider,
+      descriptor: this.descriptor,
+      candidates,
+      latencyMs: Math.max(0, this.#now() - startedAt),
+      correlationId: parsed.correlationId,
+    });
+  }
+}
+
+function lookupUrl(
+  query: Readonly<{
+    isbn?: string | undefined;
+    title?: string | undefined;
+    author?: string | undefined;
+    publisher?: string | undefined;
+    locale: string;
+  }>,
+  limit: number,
+  apiKey: string | undefined,
+): string {
+  const terms: string[] = [];
+  if (query.isbn !== undefined) {
+    const isbn = normalizeIsbn(query.isbn);
+    if (isbn === null) throw inputError();
+    terms.push(`isbn:${isbn}`);
+  } else if (query.title !== undefined) {
+    terms.push(`intitle:${query.title}`);
+    if (query.author !== undefined) terms.push(`inauthor:${query.author}`);
+    if (query.publisher !== undefined) terms.push(`inpublisher:${query.publisher}`);
+  }
+  if (terms.length === 0) throw inputError();
+
+  const url = new URL(GOOGLE_BOOKS_ENDPOINT);
+  url.searchParams.set('q', terms.join(' '));
+  url.searchParams.set('maxResults', String(limit));
+  url.searchParams.set('projection', 'full');
+  // A valid ISBN already identifies an edition. Extra author/publisher terms
+  // or a UI-locale restriction can turn that exact lookup into a false miss.
+  if (query.isbn === undefined) {
+    const language = query.locale.split('-', 1)[0];
+    if (language !== undefined) url.searchParams.set('langRestrict', language);
+  }
+  if (apiKey !== undefined) url.searchParams.set('key', apiKey);
+  return url.toString();
+}
+
+function candidateFromVolume(volume: z.infer<typeof volumeSchema>): BookCatalogCandidate {
+  const info = volume.volumeInfo;
+  const source = sourceFor(volume.id, info.title);
+  const isbn10 = identifierOfType(info.industryIdentifiers, 'ISBN_10', 10);
+  const isbn13 = identifierOfType(info.industryIdentifiers, 'ISBN_13', 13);
+  const coverUrl = secureGoogleImage(
+    info.imageLinks?.medium ??
+      info.imageLinks?.thumbnail ??
+      info.imageLinks?.small ??
+      info.imageLinks?.smallThumbnail,
+  );
+  const fields: BookCatalogProvenanceField[] = [
+    'title',
+    ...(info.subtitle === undefined ? [] : ['subtitle' as const]),
+    ...(info.authors === undefined || info.authors.length === 0 ? [] : ['authors' as const]),
+    ...(info.publisher === undefined ? [] : ['publishers' as const]),
+    ...(info.publishedDate === undefined ? [] : ['publishedDate' as const]),
+    ...(info.pageCount === undefined ? [] : ['pageCount' as const]),
+    ...(info.language === undefined ? [] : ['languages' as const]),
+    ...(isbn10 === null ? [] : ['isbn10' as const]),
+    ...(isbn13 === null ? [] : ['isbn13' as const]),
+    ...(info.categories === undefined || info.categories.length === 0 ? [] : ['subjects' as const]),
+    ...(info.description === undefined ? [] : ['summary' as const]),
+    ...(coverUrl === null ? [] : ['coverUrl' as const]),
+  ];
+  const rawCandidate = {
+    externalId: `google-books:${volume.id}`,
+    workId: null,
+    editionId: `google-books:${volume.id}`,
+    title: info.title,
+    subtitle: info.subtitle ?? null,
+    authors: Object.freeze((info.authors ?? []).slice(0, 24)),
+    translators: Object.freeze([]),
+    illustrators: Object.freeze([]),
+    publishers: Object.freeze(info.publisher === undefined ? [] : [info.publisher]),
+    publishedDate: info.publishedDate ?? null,
+    editionStatement: null,
+    binding: null,
+    pageCount: info.pageCount ?? null,
+    languages: Object.freeze(info.language === undefined ? [] : [info.language]),
+    isbn10,
+    isbn13,
+    series: null,
+    volume: null,
+    subjects: Object.freeze((info.categories ?? []).slice(0, 20)),
+    audienceAge: null,
+    summary: info.description === undefined ? null : truncateUtf8Text(info.description, 4_000),
+    coverUrl,
+    sources: Object.freeze([source]),
+    fieldProvenance: provenanceFor(source.sourceId, fields),
+  };
+  const candidate = bookCatalogCandidateSchema.safeParse(rawCandidate);
+  if (!candidate.success || !validateBookCatalogCandidateReferences(candidate.data)) {
+    throw invalidCatalogOutput('Google Books');
+  }
+  return Object.freeze(candidate.data);
+}
+
+function identifierOfType(
+  values: readonly z.infer<typeof industryIdentifierSchema>[] | undefined,
+  type: 'ISBN_10' | 'ISBN_13',
+  length: 10 | 13,
+): string | null {
+  for (const value of values ?? []) {
+    if (value.type.toUpperCase() !== type) continue;
+    const normalized = normalizeIsbn(value.identifier);
+    if (normalized?.length === length) return normalized;
+  }
+  return null;
+}
+
+function secureGoogleImage(value: string | undefined): string | null {
+  if (value === undefined) return null;
+  try {
+    const url = new URL(value);
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      !/(?:^|\.)google(?:usercontent)?\.com$/u.test(url.hostname) ||
+      url.username !== '' ||
+      url.password !== ''
+    ) {
+      return null;
+    }
+    url.protocol = 'https:';
+    const normalized = url.toString();
+    return new TextEncoder().encode(normalized).byteLength <= 2_048 ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
+function sourceFor(volumeId: string, title: string): CatalogLookupSource {
+  return Object.freeze({
+    sourceId: 'google-books:record',
+    sourceType: 'bibliographic_database',
+    title: truncateUtf8Text(`Google Books: ${title}`, 300),
+    url: `https://books.google.com/books?id=${encodeURIComponent(volumeId)}`,
+    summary: null,
+  });
+}
+
+function provenanceFor(
+  sourceId: string,
+  fields: readonly BookCatalogProvenanceField[],
+): readonly CatalogFieldProvenance[] {
+  return Object.freeze(fields.map((field) => Object.freeze({ field, sourceIds: [sourceId] })));
+}
+
+function validApiKey(value: string): boolean {
+  return value.length >= 1 && value.length <= 4_096 && /^[\x21-\x7e]+$/u.test(value);
+}
+
+function configurationError(): ProviderOperationError {
+  return new ProviderOperationError(
+    'PROVIDER_CONFIGURATION_INVALID',
+    'Google Books catalog configuration is invalid',
+    false,
+  );
+}
+
+function inputError(): ProviderOperationError {
+  return new ProviderOperationError(
+    'PROVIDER_INPUT_INVALID',
+    'Provider request failed input validation',
+    false,
+  );
+}

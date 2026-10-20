@@ -878,7 +878,7 @@ async function validateBundle(root, expectedImageId, initializationNonce) {
     secret.fill(0);
   }
 
-  const receiptBytes = await readStablePrivateFile(resolve(root, 'receipt.json'), uid, gid, 2_048);
+  const receiptBytes = await readStablePrivateFile(resolve(root, 'receipt.json'), uid, gid, 4_096);
   const completeBytes = await readStablePrivateFile(resolve(root, 'COMPLETE'), uid, gid, 512);
   let husbandProof;
   let husbandUnusedProof;
@@ -1428,7 +1428,7 @@ async function assertKnownPartialBundle(root, uid, gid) {
         }
       }
     } else {
-      const maxBytes = entry === 'COMPLETE' ? 512 : 2_048;
+      const maxBytes = entry === 'COMPLETE' ? 512 : 4_096;
       const ownerAllowed =
         (stats.uid === BigInt(uid) && stats.gid === BigInt(gid)) ||
         (entry === 'COMPLETE' && stats.uid === 0n && stats.gid === 0n);

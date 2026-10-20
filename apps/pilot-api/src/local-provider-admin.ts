@@ -3,7 +3,18 @@ import { TextDecoder, TextEncoder } from 'node:util';
 import { z } from 'zod';
 
 import {
+  AnythingLlmKnowledgeDocumentManager,
+  AnythingLlmManagedDocumentAmbiguousError,
   AnythingLlmKnowledgeProvider,
+  DEFAULT_QWEN_WEB_CATALOG_MODEL,
+  GOOGLE_BOOKS_CATALOG_PROVIDER_ID,
+  GoogleBooksBookCatalogLookupProvider,
+  OPEN_LIBRARY_BOOK_CATALOG_PROVIDER_ID,
+  OpenLibraryBookCatalogLookupProvider,
+  QWEN_WEB_BOOK_ENRICHMENT_PROVIDER_ID,
+  QWEN_WEB_TOY_CATALOG_PROVIDER_ID,
+  QwenWebBookEnrichmentProvider,
+  QwenWebToyCatalogLookupProvider,
   DEFAULT_ANYTHINGLLM_ENDPOINT,
   DOCLING_RAW_DOCUMENT_MODEL,
   KIMI_CHAT_COMPLETIONS_ENDPOINT,
@@ -15,11 +26,23 @@ import {
   OPENAI_SYNTHETIC_APPROVED_MODEL,
   OpenAIResponsesGenerationProvider,
   ProviderOperationError,
+  LOCAL_ALPHA_QWEN_RESOURCE_PHOTO_ADMIN_APPROVAL_ID,
+  MAX_RESOURCE_PHOTO_BYTES,
+  MAX_RESOURCE_PHOTO_TOTAL_BYTES,
+  MAX_RESOURCE_PHOTOS,
+  QWEN_RESOURCE_PHOTO_UNDERSTANDING_MODEL,
+  QWEN_RESOURCE_PHOTO_UNDERSTANDING_PROVIDER_ID,
+  QWEN_RESOURCE_PHOTO_UNDERSTANDING_REGION,
+  RESOURCE_PHOTO_MIME_TYPES,
+  QwenResourcePhotoUnderstandingProvider,
   DEFAULT_RAGFLOW_ENDPOINT,
   RagflowKnowledgeProvider,
   LOCAL_ALPHA_QWEN_DOCUMENT_ADMIN_APPROVAL_ID,
   QwenDocumentParsingProvider,
   type DocumentParsingProvider,
+  type BookCatalogLookupRequest,
+  type BookCatalogLookupResult,
+  type AnythingLlmManagedDocumentInspection,
   type GenerationProvider,
   type GenerationProviderDescriptor,
   type GenerationRequest,
@@ -27,7 +50,20 @@ import {
   type KnowledgeRetrievalRequest,
   type KnowledgeRetrievalResult,
   type KnowledgeRetrievalProvider,
+  type ResourcePhotoUnderstandingRequest,
+  type ResourcePhotoUnderstandingResult,
+  type ToyCatalogLookupRequest,
+  type ToyCatalogLookupResult,
 } from '@parenting-assistant/providers';
+
+import {
+  type CreateLocalAlphaKnowledgeSourceDraftInput,
+  type LocalAlphaKnowledgeSourceCatalog,
+  LocalAlphaKnowledgeSourceCatalogError,
+  type LocalAlphaKnowledgeSourceMaterial,
+  type LocalAlphaKnowledgeSourcePublicVersion,
+  type LocalAlphaKnowledgeWithdrawalMaterial,
+} from './local-knowledge-source-catalog.js';
 
 import {
   LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER,
@@ -39,6 +75,8 @@ import {
   type LocalAlphaGenerationProvider,
   type LocalAlphaKnowledgeEngine,
   type LocalAlphaKnowledgeEngineCredential,
+  type LocalAlphaGoogleBooksCredential,
+  type LocalAlphaGoogleBooksReplacementEntry,
   type LocalAlphaKnowledgeEngineReplacementEntry,
   type LocalAlphaProviderCredential,
   type LocalAlphaProviderReplacementEntry,
@@ -57,6 +95,11 @@ export const LOCAL_ALPHA_DOCLING_MODEL = DOCLING_RAW_DOCUMENT_MODEL;
 export const LOCAL_ALPHA_ANYTHINGLLM_ENDPOINT = DEFAULT_ANYTHINGLLM_ENDPOINT;
 export const LOCAL_ALPHA_RAGFLOW_ENDPOINT = DEFAULT_RAGFLOW_ENDPOINT;
 export const LOCAL_ALPHA_KNOWLEDGE_REQUEST_TIMEOUT_MS = 15_000 as const;
+export const LOCAL_ALPHA_KNOWLEDGE_PUBLISH_TIMEOUT_MS = 120_000 as const;
+export const LOCAL_ALPHA_KNOWLEDGE_LIFECYCLE_TIMEOUT_MS = 120_000 as const;
+export const LOCAL_ALPHA_CATALOG_LOOKUP_TIMEOUT_MS = 30_000 as const;
+export const LOCAL_ALPHA_RESOURCE_PHOTO_UNDERSTANDING_TIMEOUT_MS = 90_000 as const;
+export const LOCAL_ALPHA_RESOURCE_PHOTO_UNDERSTANDING_OPERATION_TIMEOUT_MS = 95_000 as const;
 
 type ProviderCatalogEntry = Readonly<{
   id: LocalAlphaGenerationProvider;
@@ -105,6 +148,61 @@ export type LocalAlphaProviderPublicState = Readonly<{
   persistence: 'local_private_file';
   providers: readonly LocalAlphaProviderPublicEntry[];
   documentParsers: readonly LocalAlphaDocumentParserPublicEntry[];
+}>;
+
+export type LocalAlphaToyCatalogLookupProvider = typeof QWEN_WEB_TOY_CATALOG_PROVIDER_ID;
+export type LocalAlphaBookCatalogLookupProvider =
+  | typeof OPEN_LIBRARY_BOOK_CATALOG_PROVIDER_ID
+  | typeof GOOGLE_BOOKS_CATALOG_PROVIDER_ID
+  | typeof QWEN_WEB_BOOK_ENRICHMENT_PROVIDER_ID;
+
+export type LocalAlphaCatalogLookupPublicState = Readonly<{
+  canManage: boolean;
+  persistence: 'local_private_file';
+  toyProviders: readonly Readonly<{
+    id: LocalAlphaToyCatalogLookupProvider;
+    label: string;
+    available: boolean;
+    configured: boolean;
+    model: string | null;
+    region: string;
+    retention: string | null;
+    sendsProductTermsToProvider: true;
+  }>[];
+  bookProviders: readonly Readonly<{
+    id: LocalAlphaBookCatalogLookupProvider;
+    label: string;
+    available: boolean;
+    configured: boolean;
+    model: string | null;
+    region: string;
+    retention: string | null;
+    sendsProductTermsToProvider: true;
+  }>[];
+}>;
+
+export type LocalAlphaResourcePhotoUnderstandingPublicState = Readonly<{
+  capability: 'resource_photo_understanding';
+  available: boolean;
+  configured: boolean;
+  providerId: typeof QWEN_RESOURCE_PHOTO_UNDERSTANDING_PROVIDER_ID;
+  label: string;
+  model: typeof QWEN_RESOURCE_PHOTO_UNDERSTANDING_MODEL;
+  region: typeof QWEN_RESOURCE_PHOTO_UNDERSTANDING_REGION;
+  retention: LocalAlphaProviderRetention | null;
+  execution: 'cloud';
+  sourceLeavesDevice: true;
+  supportedMimeTypes: typeof RESOURCE_PHOTO_MIME_TYPES;
+  maxImages: typeof MAX_RESOURCE_PHOTOS;
+  maxImageBytes: typeof MAX_RESOURCE_PHOTO_BYTES;
+  maxTotalBytes: typeof MAX_RESOURCE_PHOTO_TOTAL_BYTES;
+  requiresExplicitConsent: true;
+  usage: 'preview_only';
+}>;
+
+export type ConfigureLocalAlphaGoogleBooksInput = Readonly<{
+  apiKey: string;
+  approvedForCatalogLookup: true;
 }>;
 
 type KnowledgeEngineCatalogEntry = Readonly<{
@@ -188,6 +286,12 @@ export type ConfigureLocalAlphaKnowledgeEngineInput = Readonly<{
   approvedForLocalKnowledge: true;
 }>;
 
+export type RetargetLocalAlphaKnowledgeEngineInput = Readonly<{
+  engineId: LocalAlphaKnowledgeEngine;
+  targetId: string;
+  approvedForLocalKnowledge: true;
+}>;
+
 const TEST_RESULT_SCHEMA = z
   .object({
     schemaVersion: z.literal('1'),
@@ -211,6 +315,36 @@ const PROVIDER_ADMIN_STATES = new WeakSet<LocalAlphaProviderAdmin>();
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
 const UTF8_ENCODER = new TextEncoder();
 
+export const LOCAL_ALPHA_KNOWLEDGE_SOURCE_EXTERNAL_INCOMPLETE =
+  'LOCAL_ALPHA_KNOWLEDGE_SOURCE_EXTERNAL_INCOMPLETE' as const;
+
+export class LocalAlphaKnowledgeSourceExternalIncompleteError extends Error {
+  readonly code = LOCAL_ALPHA_KNOWLEDGE_SOURCE_EXTERNAL_INCOMPLETE;
+
+  constructor() {
+    super(LOCAL_ALPHA_KNOWLEDGE_SOURCE_EXTERNAL_INCOMPLETE);
+    this.name = 'LocalAlphaKnowledgeSourceExternalIncompleteError';
+  }
+}
+
+export class LocalAlphaKnowledgeSourceRemoteAmbiguousError extends Error {
+  readonly code = 'LOCAL_ALPHA_KNOWLEDGE_SOURCE_REMOTE_AMBIGUOUS' as const;
+
+  constructor() {
+    super('LOCAL_ALPHA_KNOWLEDGE_SOURCE_REMOTE_AMBIGUOUS');
+    this.name = 'LocalAlphaKnowledgeSourceRemoteAmbiguousError';
+  }
+}
+
+export class LocalAlphaKnowledgeTargetInUseError extends Error {
+  readonly code = 'LOCAL_ALPHA_KNOWLEDGE_TARGET_IN_USE' as const;
+
+  constructor() {
+    super('LOCAL_ALPHA_KNOWLEDGE_TARGET_IN_USE');
+    this.name = 'LocalAlphaKnowledgeTargetInUseError';
+  }
+}
+
 /**
  * Runtime-selectable provider and mutation service for the loopback Alpha.
  * The router snapshots one credential before each outbound call; it never
@@ -228,13 +362,18 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     approvalPolicyId: LOCAL_ALPHA_MAINLAND_PROVIDER_ADMIN_APPROVAL_ID,
   });
   readonly #vault: LocalAlphaProviderVault;
+  readonly #knowledgeCatalog: LocalAlphaKnowledgeSourceCatalog | undefined;
   #snapshot: LocalAlphaProviderVaultSnapshot;
   #mutation: Promise<void> = Promise.resolve();
   #disposed = false;
 
-  constructor(vault: LocalAlphaProviderVault) {
+  constructor(vault: LocalAlphaProviderVault, knowledgeCatalog?: LocalAlphaKnowledgeSourceCatalog) {
     if (!isVault(vault)) throw new TypeError('Local provider administration is invalid');
+    if (knowledgeCatalog !== undefined && !isKnowledgeCatalog(knowledgeCatalog)) {
+      throw new TypeError('Local knowledge source catalog is invalid');
+    }
     this.#vault = vault;
+    this.#knowledgeCatalog = knowledgeCatalog;
     this.#snapshot = vault.snapshot();
     PROVIDER_ADMIN_STATES.add(this);
     Object.freeze(this);
@@ -309,6 +448,90 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     });
   }
 
+  publicCatalogLookupState(canManage: boolean): LocalAlphaCatalogLookupPublicState {
+    this.#assertActive();
+    if (typeof canManage !== 'boolean') throw new TypeError('Management state is invalid');
+    const qwenAvailable = this.#snapshot.providers.qwen?.approvedForFamilyData === true;
+    const googleConfigured = this.#snapshot.googleBooks?.apiKeyConfigured === true;
+    return Object.freeze({
+      canManage,
+      persistence: 'local_private_file' as const,
+      toyProviders: Object.freeze([
+        Object.freeze({
+          id: QWEN_WEB_TOY_CATALOG_PROVIDER_ID,
+          label: 'Qwen 联网玩具资料',
+          available: qwenAvailable,
+          configured: qwenAvailable,
+          model: DEFAULT_QWEN_WEB_CATALOG_MODEL,
+          region: 'cn-beijing',
+          retention: this.#snapshot.providers.qwen?.retention ?? null,
+          sendsProductTermsToProvider: true as const,
+        }),
+      ]),
+      bookProviders: Object.freeze([
+        Object.freeze({
+          id: OPEN_LIBRARY_BOOK_CATALOG_PROVIDER_ID,
+          label: 'Open Library 书目',
+          available: true,
+          configured: true,
+          model: null,
+          region: 'public-global',
+          retention: 'provider_default',
+          sendsProductTermsToProvider: true as const,
+        }),
+        Object.freeze({
+          id: GOOGLE_BOOKS_CATALOG_PROVIDER_ID,
+          label: 'Google Books 书目',
+          available: googleConfigured,
+          configured: googleConfigured,
+          model: null,
+          region: 'public-global',
+          retention: 'provider_default',
+          sendsProductTermsToProvider: true as const,
+        }),
+        Object.freeze({
+          id: QWEN_WEB_BOOK_ENRICHMENT_PROVIDER_ID,
+          label: 'Qwen 联网图书补全',
+          available: qwenAvailable,
+          configured: qwenAvailable,
+          model: DEFAULT_QWEN_WEB_CATALOG_MODEL,
+          region: 'cn-beijing',
+          retention: this.#snapshot.providers.qwen?.retention ?? null,
+          sendsProductTermsToProvider: true as const,
+        }),
+      ]),
+    });
+  }
+
+  /**
+   * Reports the independently usable photo-understanding capability. It is
+   * backed by the approved Qwen credential but does not follow the currently
+   * selected conversation model or document parser.
+   */
+  publicResourcePhotoUnderstandingState(): LocalAlphaResourcePhotoUnderstandingPublicState {
+    this.#assertActive();
+    const qwen = this.#snapshot.providers.qwen;
+    const available = qwen?.approvedForFamilyData === true;
+    return Object.freeze({
+      capability: 'resource_photo_understanding' as const,
+      available,
+      configured: qwen !== undefined,
+      providerId: QWEN_RESOURCE_PHOTO_UNDERSTANDING_PROVIDER_ID,
+      label: 'Qwen 玩具/图书关键线索识别',
+      model: QWEN_RESOURCE_PHOTO_UNDERSTANDING_MODEL,
+      region: QWEN_RESOURCE_PHOTO_UNDERSTANDING_REGION,
+      retention: qwen?.retention ?? null,
+      execution: 'cloud' as const,
+      sourceLeavesDevice: true as const,
+      supportedMimeTypes: RESOURCE_PHOTO_MIME_TYPES,
+      maxImages: MAX_RESOURCE_PHOTOS,
+      maxImageBytes: MAX_RESOURCE_PHOTO_BYTES,
+      maxTotalBytes: MAX_RESOURCE_PHOTO_TOTAL_BYTES,
+      requiresExplicitConsent: true as const,
+      usage: 'preview_only' as const,
+    });
+  }
+
   publicKnowledgeState(canManage: boolean): LocalAlphaKnowledgeEnginePublicState {
     this.#assertActive();
     if (typeof canManage !== 'boolean') throw new TypeError('Management state is invalid');
@@ -330,6 +553,281 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     });
   }
 
+  publicKnowledgeSources(): readonly LocalAlphaKnowledgeSourcePublicVersion[] {
+    this.#assertActive();
+    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    return this.#knowledgeCatalog.list();
+  }
+
+  managedKnowledgeRetrievalEnforced(): boolean {
+    this.#assertActive();
+    if (this.#knowledgeCatalog === undefined) return false;
+    return this.#knowledgeCatalog.governanceEnabled();
+  }
+
+  async createKnowledgeSourceDraft(
+    input: CreateLocalAlphaKnowledgeSourceDraftInput,
+  ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
+    this.#assertActive();
+    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    return await this.#knowledgeCatalog.createDraft(input);
+  }
+
+  async publishKnowledgeSource(
+    versionId: string,
+    expectedRevision: number,
+    signal?: AbortSignal,
+  ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
+    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    return await this.#serializeMutation(async () => {
+      const preflight = await this.#knowledgeCatalog!.publicationPreflight({
+        versionId,
+        expectedRevision,
+      });
+      let credential: LocalAlphaKnowledgeEngineCredential;
+      try {
+        credential = this.#vault.loadKnowledgeEngine();
+      } catch {
+        return invalidConfiguration();
+      }
+      let material:
+        Awaited<ReturnType<LocalAlphaKnowledgeSourceCatalog['beginPublication']>> | undefined;
+      let keyBytes: Uint8Array | undefined;
+      try {
+        if (credential.id !== 'anythingllm') return invalidConfiguration();
+        keyBytes = credential.copyApiKey();
+        const workspaceSlug = preflight.workspaceSlug ?? credential.targetId;
+        const manager = new AnythingLlmKnowledgeDocumentManager({
+          apiKey: UTF8.decode(keyBytes),
+          endpoint: credential.endpoint,
+          workspaceSlug,
+        });
+        await manager.verifyWorkspace({
+          timeoutMs: LOCAL_ALPHA_KNOWLEDGE_PUBLISH_TIMEOUT_MS,
+          ...(signal === undefined ? {} : { signal }),
+        });
+        material = await this.#knowledgeCatalog!.beginPublication({
+          versionId,
+          expectedRevision,
+          workspaceSlug,
+        });
+        let uploaded: Awaited<ReturnType<AnythingLlmKnowledgeDocumentManager['uploadAndEmbed']>>;
+        try {
+          uploaded = await manager.uploadAndEmbed({
+            bytes: material.bytes,
+            fileName: material.managedFileName,
+            mimeType: material.version.mimeType,
+            title: material.managedTitle,
+            author: material.version.publisher,
+            description: material.description,
+            source: material.source,
+            timeoutMs: LOCAL_ALPHA_KNOWLEDGE_PUBLISH_TIMEOUT_MS,
+            ...(signal === undefined ? {} : { signal }),
+          });
+        } catch (error) {
+          if (error instanceof AnythingLlmManagedDocumentAmbiguousError) {
+            throw new LocalAlphaKnowledgeSourceRemoteAmbiguousError();
+          }
+          throw error;
+        }
+        return await this.#knowledgeCatalog!.completePublication({
+          versionId: material.version.versionId,
+          expectedRevision: material.version.recordRevision,
+          workspaceSlug: material.workspaceSlug,
+          documentLocation: uploaded.location,
+          documentName: uploaded.name,
+          managedTitle: material.managedTitle,
+        });
+      } finally {
+        material?.bytes.fill(0);
+        keyBytes?.fill(0);
+        credential.dispose();
+      }
+    });
+  }
+
+  async deleteKnowledgeSourceDraft(versionId: string, expectedRevision: number): Promise<void> {
+    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    await this.#serializeMutation(async () => {
+      await this.#knowledgeCatalog!.deleteDraft({ versionId, expectedRevision });
+    });
+  }
+
+  async knowledgeSourceMaterial(
+    versionId: string,
+    signal?: AbortSignal,
+  ): Promise<LocalAlphaKnowledgeSourceMaterial> {
+    await waitForMutationBarrier(this.#mutation, signal);
+    this.#assertActive();
+    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    return await this.#knowledgeCatalog.sourceMaterial(versionId);
+  }
+
+  async withdrawKnowledgeSource(
+    versionId: string,
+    expectedRevision: number,
+    signal?: AbortSignal,
+  ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
+    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    return await this.#serializeMutation(async () => {
+      const material = await this.#knowledgeCatalog!.beginWithdrawal({
+        versionId,
+        expectedRevision,
+      });
+      return await this.#completeKnowledgeSourceCleanup(material, signal);
+    });
+  }
+
+  async retryKnowledgeSourceCleanup(
+    versionId: string,
+    expectedRevision: number,
+    signal?: AbortSignal,
+  ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
+    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    return await this.#serializeMutation(async () => {
+      const material = await this.#knowledgeCatalog!.withdrawalMaterial({
+        versionId,
+        expectedRevision,
+      });
+      if (
+        material.version.syncState !== 'cleanup_pending' &&
+        material.version.syncState !== 'cleanup_failed'
+      ) {
+        throw new LocalAlphaKnowledgeSourceCatalogError('not_allowed');
+      }
+      return await this.#completeKnowledgeSourceCleanup(material, signal);
+    });
+  }
+
+  async checkKnowledgeSourceSync(
+    versionId: string,
+    expectedRevision: number,
+    signal?: AbortSignal,
+  ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
+    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    return await this.#serializeMutation(async () => {
+      const material = await this.#knowledgeCatalog!.syncCheckMaterial({
+        versionId,
+        expectedRevision,
+      });
+      let inspection: AnythingLlmManagedDocumentInspection;
+      try {
+        inspection = await this.#inspectKnowledgeSource(material, signal);
+      } catch {
+        try {
+          await this.#recordKnowledgeSourceUnavailable(versionId, expectedRevision);
+        } catch {
+          // A concurrent local mutation remains visible through a fresh list.
+        }
+        throw new LocalAlphaKnowledgeSourceExternalIncompleteError();
+      }
+      const syncState =
+        inspection.status === 'present'
+          ? inspection.attached
+            ? ('indexed' as const)
+            : ('remote_missing' as const)
+          : inspection.status === 'missing' || inspection.status === 'recoverable'
+            ? ('remote_missing' as const)
+            : ('ambiguous' as const);
+      return await this.#knowledgeCatalog!.recordSyncCheck({
+        versionId,
+        expectedRevision,
+        syncState,
+      });
+    });
+  }
+
+  async rebuildKnowledgeSource(
+    versionId: string,
+    expectedRevision: number,
+    signal?: AbortSignal,
+  ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
+    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    return await this.#serializeMutation(async () => {
+      const material = await this.#knowledgeCatalog!.rebuildMaterial({
+        versionId,
+        expectedRevision,
+      });
+      try {
+        let inspection: AnythingLlmManagedDocumentInspection;
+        try {
+          inspection = await this.#inspectKnowledgeSource(material, signal);
+        } catch (error) {
+          if (error instanceof AnythingLlmManagedDocumentAmbiguousError) {
+            await this.#knowledgeCatalog!.recordSyncCheck({
+              versionId,
+              expectedRevision,
+              syncState: 'ambiguous',
+            });
+            throw new LocalAlphaKnowledgeSourceRemoteAmbiguousError();
+          }
+          try {
+            await this.#recordKnowledgeSourceUnavailable(versionId, expectedRevision);
+          } catch {
+            // A fresh list remains authoritative if the local revision changed.
+          }
+          throw new LocalAlphaKnowledgeSourceExternalIncompleteError();
+        }
+        if (inspection.status === 'ambiguous' || inspection.status === 'mismatch') {
+          await this.#knowledgeCatalog!.recordSyncCheck({
+            versionId,
+            expectedRevision,
+            syncState: 'ambiguous',
+          });
+          throw new LocalAlphaKnowledgeSourceRemoteAmbiguousError();
+        }
+        let uploaded: Awaited<ReturnType<AnythingLlmKnowledgeDocumentManager['uploadAndEmbed']>>;
+        try {
+          uploaded = await this.#withAnythingLlmDocumentManager(
+            material.engine.workspaceSlug,
+            async (manager) =>
+              await manager.uploadAndEmbed({
+                bytes: material.bytes,
+                fileName: material.managedFileName,
+                mimeType: material.version.mimeType,
+                title: material.managedTitle,
+                author: material.version.publisher,
+                description: material.description,
+                source: material.source,
+                timeoutMs: LOCAL_ALPHA_KNOWLEDGE_LIFECYCLE_TIMEOUT_MS,
+                ...(signal === undefined ? {} : { signal }),
+              }),
+          );
+        } catch (error) {
+          if (error instanceof AnythingLlmManagedDocumentAmbiguousError) {
+            await this.#knowledgeCatalog!.recordSyncCheck({
+              versionId,
+              expectedRevision,
+              syncState: 'ambiguous',
+            });
+            throw new LocalAlphaKnowledgeSourceRemoteAmbiguousError();
+          }
+          try {
+            await this.#recordKnowledgeSourceUnavailable(versionId, expectedRevision);
+          } catch {
+            // A fresh list remains authoritative if the local revision changed.
+          }
+          throw new LocalAlphaKnowledgeSourceExternalIncompleteError();
+        }
+        try {
+          return await this.#knowledgeCatalog!.completeRebuild({
+            versionId,
+            expectedRevision,
+            workspaceSlug: material.engine.workspaceSlug,
+            documentLocation: uploaded.location,
+            documentName: uploaded.name,
+            managedTitle: material.managedTitle,
+          });
+        } catch {
+          // The remote upload or reattachment may already have committed.
+          throw new LocalAlphaKnowledgeSourceExternalIncompleteError();
+        }
+      } finally {
+        material.bytes.fill(0);
+      }
+    });
+  }
+
   async readyForGeneration(): Promise<boolean> {
     await this.#mutation;
     this.#assertActive();
@@ -345,8 +843,10 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
    * one credential snapshot. Later admin selection changes cannot redirect an
    * in-flight conversation turn to another vendor.
    */
-  async bindSelectedGenerationProvider(): Promise<BoundLocalAlphaGenerationProvider> {
-    await this.#mutation;
+  async bindSelectedGenerationProvider(
+    signal?: AbortSignal,
+  ): Promise<BoundLocalAlphaGenerationProvider> {
+    await waitForMutationBarrier(this.#mutation, signal);
     this.#assertActive();
     let credential: LocalAlphaProviderCredential;
     try {
@@ -391,9 +891,128 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     });
   }
 
+  async configureGoogleBooks(input: ConfigureLocalAlphaGoogleBooksInput): Promise<void> {
+    const normalized = normalizeGoogleBooksConfiguration(input);
+    await this.#serializeMutation(async () => {
+      await this.#replaceState({
+        selectedProvider: this.#snapshot.selectedProvider,
+        selectedDocumentParser: this.#snapshot.selectedDocumentParser,
+        googleBooksReplacement: normalized,
+      });
+    });
+  }
+
+  async lookupToyCatalog(request: ToyCatalogLookupRequest): Promise<ToyCatalogLookupResult> {
+    await waitForMutationBarrier(this.#mutation, request.signal);
+    this.#assertActive();
+    let credential: LocalAlphaProviderCredential;
+    try {
+      credential = this.#vault.load('qwen');
+    } catch {
+      return invalidConfiguration();
+    }
+    let keyBytes: Uint8Array | undefined;
+    try {
+      if (!credential.approvedForFamilyData) return invalidConfiguration();
+      keyBytes = credential.copyApiKey();
+      const provider = new QwenWebToyCatalogLookupProvider({
+        apiKey: UTF8.decode(keyBytes),
+        ...(credential.workspaceId === undefined ? {} : { workspaceId: credential.workspaceId }),
+        retention: credential.retention,
+      });
+      return await provider.lookup(request);
+    } finally {
+      keyBytes?.fill(0);
+      credential.dispose();
+    }
+  }
+
+  async lookupBookCatalog(
+    providerIdInput: LocalAlphaBookCatalogLookupProvider,
+    request: BookCatalogLookupRequest,
+  ): Promise<BookCatalogLookupResult> {
+    const providerId = validBookCatalogProvider(providerIdInput);
+    await waitForMutationBarrier(this.#mutation, request.signal);
+    this.#assertActive();
+    if (providerId === OPEN_LIBRARY_BOOK_CATALOG_PROVIDER_ID) {
+      return await new OpenLibraryBookCatalogLookupProvider().lookup(request);
+    }
+    if (providerId === GOOGLE_BOOKS_CATALOG_PROVIDER_ID) {
+      let credential: LocalAlphaGoogleBooksCredential;
+      try {
+        credential = this.#vault.loadGoogleBooks();
+      } catch {
+        return invalidConfiguration();
+      }
+      let keyBytes: Uint8Array | undefined;
+      try {
+        keyBytes = credential.copyApiKey();
+        return await new GoogleBooksBookCatalogLookupProvider({
+          apiKey: UTF8.decode(keyBytes),
+        }).lookup(request);
+      } finally {
+        keyBytes?.fill(0);
+        credential.dispose();
+      }
+    }
+
+    let credential: LocalAlphaProviderCredential;
+    try {
+      credential = this.#vault.load('qwen');
+    } catch {
+      return invalidConfiguration();
+    }
+    let keyBytes: Uint8Array | undefined;
+    try {
+      if (!credential.approvedForFamilyData) return invalidConfiguration();
+      keyBytes = credential.copyApiKey();
+      return await new QwenWebBookEnrichmentProvider({
+        apiKey: UTF8.decode(keyBytes),
+        ...(credential.workspaceId === undefined ? {} : { workspaceId: credential.workspaceId }),
+        retention: credential.retention,
+      }).lookup(request);
+    } finally {
+      keyBytes?.fill(0);
+      credential.dispose();
+    }
+  }
+
+  async understandResourcePhotos(
+    request: ResourcePhotoUnderstandingRequest,
+  ): Promise<ResourcePhotoUnderstandingResult> {
+    await waitForMutationBarrier(this.#mutation, request.signal);
+    this.#assertActive();
+    let credential: LocalAlphaProviderCredential;
+    try {
+      credential = this.#vault.load('qwen');
+    } catch {
+      return invalidConfiguration();
+    }
+    let keyBytes: Uint8Array | undefined;
+    try {
+      if (!credential.approvedForFamilyData) return invalidConfiguration();
+      keyBytes = credential.copyApiKey();
+      const provider = new QwenResourcePhotoUnderstandingProvider({
+        apiKey: UTF8.decode(keyBytes),
+        ...(credential.workspaceId === undefined ? {} : { workspaceId: credential.workspaceId }),
+        dataHandling: {
+          mode: 'family_sensitive_alpha',
+          reviewedApprovalId: LOCAL_ALPHA_QWEN_RESOURCE_PHOTO_ADMIN_APPROVAL_ID,
+          region: QWEN_RESOURCE_PHOTO_UNDERSTANDING_REGION,
+          retention: credential.retention,
+        },
+      });
+      return await provider.understand(request);
+    } finally {
+      keyBytes?.fill(0);
+      credential.dispose();
+    }
+  }
+
   async configureKnowledgeEngine(input: ConfigureLocalAlphaKnowledgeEngineInput): Promise<void> {
     const normalized = normalizeKnowledgeConfiguration(input);
     await this.#serializeMutation(async () => {
+      this.#assertKnowledgeTargetCompatible(normalized.engineId, normalized.targetId);
       await this.#replaceState({
         selectedProvider: this.#snapshot.selectedProvider,
         selectedDocumentParser: this.#snapshot.selectedDocumentParser,
@@ -402,8 +1021,20 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     });
   }
 
+  async retargetKnowledgeEngine(input: RetargetLocalAlphaKnowledgeEngineInput): Promise<void> {
+    const normalized = normalizeKnowledgeRetarget(input);
+    await this.#serializeMutation(async () => {
+      this.#assertKnowledgeTargetCompatible(normalized.engineId, normalized.targetId);
+      await this.#replaceState({
+        selectedProvider: this.#snapshot.selectedProvider,
+        selectedDocumentParser: this.#snapshot.selectedDocumentParser,
+        knowledgeTargetReplacement: normalized,
+      });
+    });
+  }
+
   async testKnowledgeEngine(signal?: AbortSignal): Promise<void> {
-    const provider = await this.#knowledgeProvider();
+    const provider = await this.#knowledgeProvider(signal);
     await provider.retrieve({
       query: 'parenting-assistant synthetic knowledge connection test',
       limit: 1,
@@ -423,21 +1054,30 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     ) {
       invalidConfiguration();
     }
-    const provider = await this.#knowledgeProvider();
-    return await provider.retrieve({
+    const provider = await this.#knowledgeProvider(signal);
+    const requestedLimit = 6;
+    const result = await provider.retrieve({
       query,
-      limit: 6,
+      limit: this.#knowledgeCatalog?.governanceEnabled() === true ? 12 : requestedLimit,
       classification: 'family_sensitive',
       correlationId: `local-alpha-knowledge-preview-${Date.now()}`,
       timeoutMs: LOCAL_ALPHA_KNOWLEDGE_REQUEST_TIMEOUT_MS,
       ...(signal === undefined ? {} : { signal }),
     });
+    return this.#governKnowledgeResult(result, requestedLimit);
   }
 
   /** Conversation retrieval uses the exact same independently selected local knowledge engine. */
   async retrieve(request: KnowledgeRetrievalRequest): Promise<KnowledgeRetrievalResult> {
-    const provider = await this.#knowledgeProvider();
-    return await provider.retrieve(request);
+    const provider = await this.#knowledgeProvider(request.signal);
+    const result = await provider.retrieve({
+      ...request,
+      limit:
+        this.#knowledgeCatalog?.governanceEnabled() === true
+          ? Math.max(request.limit, 12)
+          : request.limit,
+    });
+    return this.#governKnowledgeResult(result, request.limit);
   }
 
   async select(providerIdInput: LocalAlphaGenerationProvider): Promise<void> {
@@ -484,9 +1124,12 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
 
   async test(providerIdInput: LocalAlphaGenerationProvider, signal?: AbortSignal): Promise<void> {
     const providerId = validProviderId(providerIdInput);
-    await this.#mutation;
+    await waitForMutationBarrier(this.#mutation, signal);
     this.#assertActive();
-    const provider = providerFromCredential(this.#vault.load(providerId));
+    const provider = providerWithLocalRequestPolicy(
+      providerId,
+      providerFromCredential(this.#vault.load(providerId)),
+    );
     await provider.generateStructured({
       schema: TEST_RESULT_SCHEMA,
       systemInstructions: [
@@ -509,7 +1152,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   }
 
   async generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>> {
-    const bound = await this.bindSelectedGenerationProvider();
+    const bound = await this.bindSelectedGenerationProvider(request.signal);
     return await bound.generationProvider.generateStructured(request);
   }
 
@@ -518,6 +1161,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     await this.#mutation.catch(() => undefined);
     if (this.#disposed) return;
     this.#vault.dispose();
+    this.#knowledgeCatalog?.dispose();
     this.#disposed = true;
   }
 
@@ -531,14 +1175,144 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     );
   }
 
-  async #serializeMutation(operation: () => Promise<void>): Promise<void> {
+  async #serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
     this.#assertActive();
     const result = this.#mutation.then(async () => {
       this.#assertActive();
-      await operation();
+      return await operation();
     });
-    this.#mutation = result.catch(() => undefined);
+    this.#mutation = result.then(
+      () => undefined,
+      () => undefined,
+    );
     return await result;
+  }
+
+  async #completeKnowledgeSourceCleanup(
+    material: LocalAlphaKnowledgeWithdrawalMaterial,
+    signal?: AbortSignal,
+  ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
+    try {
+      const inspection = await this.#inspectKnowledgeSource(material, signal);
+      if (inspection.status !== 'present' && inspection.status !== 'missing') {
+        throw new TypeError('Managed knowledge document identity is not exact');
+      }
+      if (inspection.status === 'present') {
+        await this.#withAnythingLlmDocumentManager(
+          material.engine.workspaceSlug,
+          async (manager) => {
+            const input = {
+              location: material.engine.documentLocation,
+              name: material.engine.documentName,
+              title: material.engine.managedTitle,
+              fileName: managedKnowledgeSourceFileName(material.version),
+              timeoutMs: LOCAL_ALPHA_KNOWLEDGE_LIFECYCLE_TIMEOUT_MS,
+              ...(signal === undefined ? {} : { signal }),
+            };
+            await manager.detachManagedDocument(input);
+            await manager.permanentlyDeleteManagedDocument(input);
+          },
+        );
+      }
+      return await this.#knowledgeCatalog!.completeWithdrawal({
+        versionId: material.version.versionId,
+        expectedRevision: material.version.recordRevision,
+      });
+    } catch {
+      try {
+        await this.#knowledgeCatalog!.failWithdrawal({
+          versionId: material.version.versionId,
+          expectedRevision: material.version.recordRevision,
+        });
+      } catch {
+        // A fresh catalog read reveals whether completion committed before an
+        // error; never replace the stable partial-failure result here.
+      }
+      throw new LocalAlphaKnowledgeSourceExternalIncompleteError();
+    }
+  }
+
+  async #inspectKnowledgeSource(
+    material: LocalAlphaKnowledgeWithdrawalMaterial,
+    signal?: AbortSignal,
+  ): Promise<AnythingLlmManagedDocumentInspection> {
+    return await this.#withAnythingLlmDocumentManager(
+      material.engine.workspaceSlug,
+      async (manager) =>
+        await manager.inspectManagedDocument({
+          location: material.engine.documentLocation,
+          name: material.engine.documentName,
+          title: material.engine.managedTitle,
+          fileName: managedKnowledgeSourceFileName(material.version),
+          timeoutMs: LOCAL_ALPHA_KNOWLEDGE_LIFECYCLE_TIMEOUT_MS,
+          ...(signal === undefined ? {} : { signal }),
+        }),
+    );
+  }
+
+  async #recordKnowledgeSourceUnavailable(
+    versionId: string,
+    expectedRevision: number,
+  ): Promise<void> {
+    await this.#knowledgeCatalog!.recordSyncCheck({
+      versionId,
+      expectedRevision,
+      syncState: 'unavailable',
+    });
+  }
+
+  async #withAnythingLlmDocumentManager<T>(
+    workspaceSlug: string,
+    operation: (manager: AnythingLlmKnowledgeDocumentManager) => Promise<T>,
+  ): Promise<T> {
+    let credential: LocalAlphaKnowledgeEngineCredential;
+    try {
+      credential = this.#vault.loadKnowledgeEngine();
+    } catch {
+      return invalidConfiguration();
+    }
+    let keyBytes: Uint8Array | undefined;
+    try {
+      if (credential.id !== 'anythingllm') return invalidConfiguration();
+      keyBytes = credential.copyApiKey();
+      const manager = new AnythingLlmKnowledgeDocumentManager({
+        apiKey: UTF8.decode(keyBytes),
+        endpoint: credential.endpoint,
+        workspaceSlug,
+      });
+      return await operation(manager);
+    } finally {
+      keyBytes?.fill(0);
+      credential.dispose();
+    }
+  }
+
+  #assertKnowledgeTargetCompatible(engineId: string, targetId: string): void {
+    if (this.#knowledgeCatalog?.allowsKnowledgeEngineTarget(engineId, targetId) === false) {
+      throw new LocalAlphaKnowledgeTargetInUseError();
+    }
+  }
+
+  #governKnowledgeResult(
+    result: KnowledgeRetrievalResult,
+    limit: number,
+  ): KnowledgeRetrievalResult {
+    const catalog = this.#knowledgeCatalog;
+    if (catalog === undefined || !catalog.governanceEnabled()) return result;
+    const chunks = result.chunks
+      .flatMap((chunk) => {
+        const source = catalog.resolvePublishedDocument(chunk.documentName, result.scopeId);
+        if (source === undefined) return [];
+        return [
+          Object.freeze({
+            ...chunk,
+            documentId: source.versionId,
+            documentName: `${source.title}（${source.versionLabel}）`,
+          }),
+        ];
+      })
+      .slice(0, limit);
+    return Object.freeze({ ...result, total: chunks.length, chunks: Object.freeze(chunks) });
   }
 
   async #replaceState(
@@ -547,10 +1321,13 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
       selectedDocumentParser: LocalAlphaDocumentParser;
       replacement?: NormalizedProviderConfiguration;
       knowledgeReplacement?: NormalizedKnowledgeConfiguration;
+      knowledgeTargetReplacement?: NormalizedKnowledgeTarget;
+      googleBooksReplacement?: NormalizedGoogleBooksConfiguration;
     }>,
   ): Promise<void> {
     const credentials: LocalAlphaProviderCredential[] = [];
     let knowledgeCredential: LocalAlphaKnowledgeEngineCredential | undefined;
+    let googleBooksCredential: LocalAlphaGoogleBooksCredential | undefined;
     const keyCopies: Uint8Array[] = [];
     try {
       const snapshot = this.#snapshot;
@@ -596,6 +1373,19 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
             LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG[input.knowledgeReplacement.engineId].endpoint,
           targetId: input.knowledgeReplacement.targetId,
         });
+      } else if (input.knowledgeTargetReplacement !== undefined) {
+        knowledgeCredential = this.#vault.loadKnowledgeEngine();
+        if (knowledgeCredential.id !== input.knowledgeTargetReplacement.engineId) {
+          return invalidConfiguration();
+        }
+        const apiKey = knowledgeCredential.copyApiKey();
+        keyCopies.push(apiKey);
+        knowledgeEngine = Object.freeze({
+          id: knowledgeCredential.id,
+          apiKey,
+          endpoint: knowledgeCredential.endpoint,
+          targetId: input.knowledgeTargetReplacement.targetId,
+        });
       } else if (snapshot.knowledgeEngine !== undefined) {
         knowledgeCredential = this.#vault.loadKnowledgeEngine();
         const apiKey = knowledgeCredential.copyApiKey();
@@ -607,6 +1397,17 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           targetId: knowledgeCredential.targetId,
         });
       }
+      let googleBooks: LocalAlphaGoogleBooksReplacementEntry | undefined;
+      if (input.googleBooksReplacement !== undefined) {
+        const apiKey = UTF8_ENCODER.encode(input.googleBooksReplacement.apiKey);
+        keyCopies.push(apiKey);
+        googleBooks = Object.freeze({ apiKey });
+      } else if (snapshot.googleBooks !== undefined) {
+        googleBooksCredential = this.#vault.loadGoogleBooks();
+        const apiKey = googleBooksCredential.copyApiKey();
+        keyCopies.push(apiKey);
+        googleBooks = Object.freeze({ apiKey });
+      }
       this.#snapshot = await this.#vault.replace(
         Object.freeze({
           version: 1 as const,
@@ -614,17 +1415,19 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           selectedDocumentParser: input.selectedDocumentParser,
           providers,
           ...(knowledgeEngine === undefined ? {} : { knowledgeEngine }),
+          ...(googleBooks === undefined ? {} : { googleBooks }),
         }),
       );
     } finally {
       for (const key of keyCopies) key.fill(0);
       for (const credential of credentials) credential.dispose();
       knowledgeCredential?.dispose();
+      googleBooksCredential?.dispose();
     }
   }
 
-  async #knowledgeProvider(): Promise<KnowledgeRetrievalProvider> {
-    await this.#mutation;
+  async #knowledgeProvider(signal?: AbortSignal): Promise<KnowledgeRetrievalProvider> {
+    await waitForMutationBarrier(this.#mutation, signal);
     this.#assertActive();
     let credential: LocalAlphaKnowledgeEngineCredential;
     try {
@@ -673,6 +1476,69 @@ type NormalizedKnowledgeConfiguration = Readonly<{
   apiKey: string;
   targetId: string;
 }>;
+
+type NormalizedKnowledgeTarget = Readonly<{
+  engineId: LocalAlphaKnowledgeEngine;
+  targetId: string;
+}>;
+
+type NormalizedGoogleBooksConfiguration = Readonly<{
+  apiKey: string;
+}>;
+
+function normalizeGoogleBooksConfiguration(
+  input: ConfigureLocalAlphaGoogleBooksInput,
+): NormalizedGoogleBooksConfiguration {
+  if (
+    typeof input !== 'object' ||
+    input === null ||
+    Array.isArray(input) ||
+    Reflect.ownKeys(input).length !== 2 ||
+    !Object.hasOwn(input, 'apiKey') ||
+    !Object.hasOwn(input, 'approvedForCatalogLookup') ||
+    typeof input.apiKey !== 'string' ||
+    input.apiKey.length < 1 ||
+    Buffer.byteLength(input.apiKey, 'utf8') > 4_096 ||
+    !API_KEY_PATTERN.test(input.apiKey) ||
+    input.approvedForCatalogLookup !== true
+  ) {
+    invalidConfiguration();
+  }
+  return Object.freeze({ apiKey: input.apiKey });
+}
+
+function validBookCatalogProvider(input: unknown): LocalAlphaBookCatalogLookupProvider {
+  if (
+    input !== OPEN_LIBRARY_BOOK_CATALOG_PROVIDER_ID &&
+    input !== GOOGLE_BOOKS_CATALOG_PROVIDER_ID &&
+    input !== QWEN_WEB_BOOK_ENRICHMENT_PROVIDER_ID
+  ) {
+    invalidConfiguration();
+  }
+  return input;
+}
+
+function normalizeKnowledgeRetarget(
+  input: RetargetLocalAlphaKnowledgeEngineInput,
+): NormalizedKnowledgeTarget {
+  if (
+    typeof input !== 'object' ||
+    input === null ||
+    Array.isArray(input) ||
+    Reflect.ownKeys(input).length !== 3 ||
+    !Object.hasOwn(input, 'engineId') ||
+    !Object.hasOwn(input, 'targetId') ||
+    !Object.hasOwn(input, 'approvedForLocalKnowledge') ||
+    typeof input.engineId !== 'string' ||
+    !LOCAL_ALPHA_KNOWLEDGE_ENGINES.includes(input.engineId) ||
+    typeof input.targetId !== 'string' ||
+    !validKnowledgeTarget(input.engineId, input.targetId) ||
+    input.approvedForLocalKnowledge !== true
+  ) {
+    invalidConfiguration();
+  }
+  return Object.freeze({ engineId: input.engineId, targetId: input.targetId });
+}
 
 function normalizeKnowledgeConfiguration(
   input: ConfigureLocalAlphaKnowledgeEngineInput,
@@ -884,6 +1750,12 @@ function providerWithLocalRequestPolicy(
   providerId: LocalAlphaGenerationProvider,
   provider: GenerationProvider,
 ): GenerationProvider {
+  const minimumOutputTokens =
+    providerId === 'minimax'
+      ? LOCAL_ALPHA_MINIMAX_MAX_OUTPUT_TOKENS
+      : providerId === 'kimi'
+        ? LOCAL_ALPHA_KIMI_MAX_OUTPUT_TOKENS
+        : undefined;
   return Object.freeze({
     provider: provider.provider,
     approvedForSensitiveData: provider.approvedForSensitiveData,
@@ -892,16 +1764,29 @@ function providerWithLocalRequestPolicy(
       return await provider.generateStructured({
         ...request,
         timeoutMs: LOCAL_ALPHA_PROVIDER_REQUEST_TIMEOUT_MS,
-        ...(request.maxOutputTokens === undefined
-          ? providerId === 'minimax'
-            ? { maxOutputTokens: LOCAL_ALPHA_MINIMAX_MAX_OUTPUT_TOKENS }
-            : providerId === 'kimi'
-              ? { maxOutputTokens: LOCAL_ALPHA_KIMI_MAX_OUTPUT_TOKENS }
-              : {}
-          : {}),
+        // MiniMax and Kimi account for model-side reasoning/protocol overhead in
+        // the completion allowance. A smaller answer-presentation budget is a
+        // visible-content policy, not permission to truncate the JSON envelope.
+        // Preserve larger caller budgets while enforcing the known-safe floor.
+        ...(minimumOutputTokens === undefined
+          ? {}
+          : {
+              maxOutputTokens: providerTransportOutputTokens(
+                request.maxOutputTokens,
+                minimumOutputTokens,
+              ),
+            }),
       });
     },
   });
+}
+
+function providerTransportOutputTokens(requested: number | undefined, minimum: number): number {
+  if (requested === undefined) return minimum;
+  // Leave malformed values untouched so the provider adapter's shared input
+  // validation rejects them instead of accidentally laundering them via a floor.
+  if (!Number.isInteger(requested) || requested < 1 || requested > 16_384) return requested;
+  return Math.max(requested, minimum);
 }
 
 function catalogEntry(
@@ -947,6 +1832,76 @@ function isVault(value: unknown): value is LocalAlphaProviderVault {
     typeof (value as LocalAlphaProviderVault).replace === 'function' &&
     typeof (value as LocalAlphaProviderVault).dispose === 'function'
   );
+}
+
+function isKnowledgeCatalog(value: unknown): value is LocalAlphaKnowledgeSourceCatalog {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).list === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).catalogRevision === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).governanceEnabled === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).createDraft === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).deleteDraft === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).sourceMaterial === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).publicationPreflight === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).beginPublication === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).completePublication === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).beginWithdrawal === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).withdrawalMaterial === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).failWithdrawal === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).completeWithdrawal === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).syncCheckMaterial === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).rebuildMaterial === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).completeRebuild === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).recordSyncCheck === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).resolvePublishedDocument === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).hasPublishedSources === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).allowsKnowledgeEngineTarget === 'function' &&
+    typeof (value as LocalAlphaKnowledgeSourceCatalog).dispose === 'function'
+  );
+}
+
+function managedKnowledgeSourceFileName(
+  source: Pick<LocalAlphaKnowledgeSourcePublicVersion, 'versionId' | 'mimeType'>,
+): string {
+  const extension =
+    source.mimeType === 'application/pdf'
+      ? 'pdf'
+      : source.mimeType === 'text/markdown'
+        ? 'md'
+        : 'txt';
+  return `pakb-${source.versionId}.${extension}`;
+}
+
+async function waitForMutationBarrier(
+  mutation: Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal === undefined) {
+    await mutation;
+    return;
+  }
+  if (signal.aborted) throw providerOperationAborted();
+
+  let rejectForAbort: (error: ProviderOperationError) => void = () => undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectForAbort = reject;
+  });
+  const abort = (): void => {
+    rejectForAbort(providerOperationAborted());
+  };
+  signal.addEventListener('abort', abort, { once: true });
+  if (signal.aborted) abort();
+  try {
+    await Promise.race([aborted, mutation]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+function providerOperationAborted(): ProviderOperationError {
+  return new ProviderOperationError('PROVIDER_ABORTED', 'Provider operation was aborted', false);
 }
 
 function invalidConfiguration(): never {

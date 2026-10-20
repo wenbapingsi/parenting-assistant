@@ -80,6 +80,16 @@ test('web assets expose the server-restored private conversation workspace', asy
     'child-profile-deactivate-button',
     'child-profile-test-button',
     'child-profile-history-list',
+    'child-profile-tab-journal',
+    'child-profile-panel-journal',
+    'child-basic-query-tab',
+    'child-basic-edit-tab',
+    'child-basic-query-view',
+    'child-basic-edit-view',
+    'child-journal-query-tab',
+    'child-journal-create-tab',
+    'child-journal-query-view',
+    'child-journal-create-view',
     'child-profile-observed-at',
     'child-profile-new-stage-button',
     'child-profile-edit-identity-button',
@@ -147,13 +157,25 @@ test('web assets expose the server-restored private conversation workspace', asy
   assert.match(script, /根据宝宝现在的年龄和兴趣，推荐一个十分钟亲子活动。/u);
   assert.match(script, /childProfileDifferenceSummary/u);
   assert.match(script, /function childAgeMonthsAt\(birthDate, observedAt\)/u);
-  assert.match(script, /function startNewChildProfileStage\(\)/u);
+  assert.match(script, /function startNewChildProfileStage\(focusTab = false\)/u);
   assert.match(script, /\/pilot\/v1\/child-profile\/identity-draft/u);
-  assert.match(script, /\/pilot\/v1\/child-profile\/observation-draft/u);
-  assert.match(script, /function beginChildProfileIdentityEdit\(\)/u);
+  assert.doesNotMatch(script, /\/pilot\/v1\/child-profile\/observation-draft/u);
+  assert.match(script, /\/pilot\/v1\/child-growth-journals/u);
+  assert.match(script, /function beginChildProfileIdentityEdit\(focusTab = false\)/u);
   assert.match(script, /right\.profile\.observedAt\.localeCompare\(left\.profile\.observedAt\)/u);
-  assert.match(html, /兴趣与作息时间线/u);
+  assert.match(html, /原生成长日志/u);
+  assert.match(html, /旧版阶段记录（只读）/u);
+  assert.match(script, /path: 'child\/journal'/u);
+  assert.match(script, /selectChildProfileWorkspaceView\('basic', 'query'\)/u);
+  assert.match(script, /selectChildProfileWorkspaceView\('journal', 'query'\)/u);
   assert.match(script, /clientState\.childProfileRequestGeneration/u);
+  assert.match(script, /function validGrowthJournalContext\(value\)/u);
+  assert.match(script, /function createGrowthJournalContextPanel\(context, replySource\)/u);
+  assert.match(script, /找到成长日志 · 本轮未使用/u);
+  assert.match(script, /回答时采用第 \$\{source\.version\} 版/u);
+  assert.match(script, /系统不会用其他记录替代/u);
+  assert.match(script, /旧会话中的回答和来源说明不会自动删除/u);
+  assert.match(styles, /\.growth-journal-usage-badge\.is-not-used/u);
   assert.doesNotMatch(html, /id="clear-view-button"/u);
   assert.doesNotMatch(script, /localStorage/u);
 
@@ -344,7 +366,7 @@ test('doctor validates secret custody, configuration, database and port without 
   assert.equal(result, 0);
   assert.equal(disposed, true);
   assert.equal(started, false);
-  assert.deepEqual(calls, ['versions', 'load-secrets', 'configuration', 'database', 'port']);
+  assert.deepEqual(calls, ['versions', 'load-secrets', 'tls', 'configuration', 'database', 'port']);
   assert.match(output.value(), /productionReady=false/u);
   assert.match(output.value(), /OCR 使用本机 macOS Vision/u);
   assert.match(output.value(), /实验性普通健康回答已开启/u);
@@ -411,6 +433,7 @@ test('managed up runs the full preflight and starts one detached service', async
     'managed-status',
     'versions',
     'load-secrets',
+    'tls',
     'configuration',
     'database',
     'port',
@@ -490,6 +513,7 @@ test('managed restart stops the exact managed process before preflight and start
     'managed-stop',
     'versions',
     'load-secrets',
+    'tls',
     'configuration',
     'database',
     'port',
@@ -551,6 +575,29 @@ test('preflight disposes loaded secrets and returns a fixed error after a databa
       !error.message.includes(DATABASE_URL),
   );
   assert.equal(disposed, true);
+});
+
+test('preflight rejects an expired TLS certificate before opening the database', async () => {
+  let databaseTouched = false;
+  await assert.rejects(
+    prepareLocalRealTextAlphaRuntime(
+      operatorEnvironment(),
+      fakeDependencies({
+        checkTls: async () => {
+          throw new Error('expired certificate detail');
+        },
+        checkDatabase: async () => {
+          databaseTouched = true;
+        },
+      }),
+    ),
+    (error) =>
+      error instanceof LocalRealTextAlphaRunnerError &&
+      error.code === 'ALPHA_TLS_CERTIFICATE_INVALID' &&
+      /alpha:tls:renew/u.test(error.message) &&
+      !error.message.includes('expired certificate detail'),
+  );
+  assert.equal(databaseTouched, false);
 });
 
 test('preflight preserves the actionable current-database contract error', async () => {
@@ -640,6 +687,11 @@ function fakeDependencies(override = {}) {
       assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA, 'true');
       assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN, 'true');
     },
+    checkTls:
+      override.checkTls ??
+      (async () => {
+        calls.push('tls');
+      }),
     checkDatabase:
       override.checkDatabase ??
       (async (databaseUrl) => {

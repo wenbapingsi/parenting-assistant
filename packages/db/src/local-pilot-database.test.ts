@@ -51,6 +51,14 @@ describe('standalone local-pilot database primitives', () => {
       '0008_local_pilot_asq3_reports.up.sql',
       '0009_local_pilot_asq3_guided_workflow.up.sql',
       '0010_local_pilot_structured_document_kinds.up.sql',
+      '0011_local_pilot_asq3_report_deletion.up.sql',
+      '0012_local_pilot_child_toys_and_books.up.sql',
+      '0013_local_pilot_child_resource_owner_privileges.up.sql',
+      '0014_local_pilot_health_exam_deletion.up.sql',
+      '0015_local_pilot_presentation_failure_code.up.sql',
+      '0016_local_pilot_child_growth_journals.up.sql',
+      '0017_local_pilot_structured_document_lineage.up.sql',
+      '0018_local_pilot_review_work_items.up.sql',
     ]);
 
     expect(connect).toHaveBeenCalledOnce();
@@ -198,6 +206,21 @@ describe('standalone local-pilot database primitives', () => {
         expect.stringContaining("status = 'draft'::text"),
         expect.stringContaining('confirmed_by_member_id IS NULL'),
         true,
+        true,
+        expect.stringContaining("document_type = 'asq3_report'::text"),
+        true,
+        expect.stringContaining('local_pilot_child_growth_journals_runtime_insert'),
+        true,
+        true,
+        expect.stringContaining("document_type = 'child_health_exam'::text"),
+        true,
+        expect.stringContaining('invalid child growth-journal transition'),
+        true,
+        expect.stringContaining('structured document lineage metadata is immutable'),
+        expect.stringContaining('structured document correction handoff is incomplete'),
+        expect.stringContaining("retirement_reason = 'discarded_draft'::text"),
+        true,
+        expect.stringContaining('local_pilot_review_work_items_runtime_insert'),
       ],
     );
     const attestationCall = passing.query.mock.calls[0] as unknown as readonly [
@@ -235,6 +258,24 @@ describe('standalone local-pilot database primitives', () => {
     expect(attestationSql).toContain('local_pilot_asq3_reports_draft_edit');
     expect(attestationSql).toContain('$48::boolean');
     expect(attestationSql).toContain('$51::boolean');
+    expect(attestationSql).toContain('$52::boolean');
+    expect(attestationSql).toContain('local_pilot_asq3_reports_wife_delete');
+    expect(attestationSql).toContain('$55::jsonb');
+    expect(attestationSql).toContain('$56::boolean');
+    expect(attestationSql).toContain('$57::boolean');
+    expect(attestationSql).toContain('$58');
+    expect(attestationSql).toContain('$59::boolean');
+    expect(attestationSql).toContain('$60');
+    expect(attestationSql).toContain('local_pilot_health_exams_wife_delete');
+    expect(attestationSql).toContain("schema.nspowner, relation.oid, 'SELECT'");
+    expect(attestationSql).toContain("schema.nspowner, relation.oid, 'DELETE'");
+    expect(attestationSql).toContain("schema.nspowner, relation.oid, 'INSERT'");
+    expect(attestationSql).toContain("schema.nspowner, relation.oid, 'UPDATE'");
+    expect(attestationSql).toContain("schema.nspowner, relation.oid, 'id', 'UPDATE'");
+    expect(attestationSql).toContain("ARRAY['DELETE', 'SELECT']::text[]");
+    expect(attestationSql).toContain("ARRAY['UPDATE']::text[]");
+    expect(attestationSql).toContain('privilege.is_grantable');
+    expect(attestationSql).toContain("attribute.attname <> 'id'");
     expect(attestationSql).toContain('pg_get_expr(policy.polwithcheck');
     expect(String(attestationCall[1][14])).toContain(
       "p_issued_at < issuance_time_value - interval '30 seconds'",
@@ -361,6 +402,14 @@ describe('standalone local-pilot database primitives', () => {
       '0008_local_pilot_asq3_reports.up.sql',
       '0009_local_pilot_asq3_guided_workflow.up.sql',
       '0010_local_pilot_structured_document_kinds.up.sql',
+      '0011_local_pilot_asq3_report_deletion.up.sql',
+      '0012_local_pilot_child_toys_and_books.up.sql',
+      '0013_local_pilot_child_resource_owner_privileges.up.sql',
+      '0014_local_pilot_health_exam_deletion.up.sql',
+      '0015_local_pilot_presentation_failure_code.up.sql',
+      '0016_local_pilot_child_growth_journals.up.sql',
+      '0017_local_pilot_structured_document_lineage.up.sql',
+      '0018_local_pilot_review_work_items.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('pg_advisory_lock');
   });
@@ -380,6 +429,14 @@ describe('standalone local-pilot database primitives', () => {
       '0008_local_pilot_asq3_reports.up.sql',
       '0009_local_pilot_asq3_guided_workflow.up.sql',
       '0010_local_pilot_structured_document_kinds.up.sql',
+      '0011_local_pilot_asq3_report_deletion.up.sql',
+      '0012_local_pilot_child_toys_and_books.up.sql',
+      '0013_local_pilot_child_resource_owner_privileges.up.sql',
+      '0014_local_pilot_health_exam_deletion.up.sql',
+      '0015_local_pilot_presentation_failure_code.up.sql',
+      '0016_local_pilot_child_growth_journals.up.sql',
+      '0017_local_pilot_structured_document_lineage.up.sql',
+      '0018_local_pilot_review_work_items.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('AS contract_ok');
     expect(client.commands[3]?.text).toContain('AS ledger_ok');
@@ -398,6 +455,14 @@ describe('standalone local-pilot database primitives', () => {
       false,
       false,
       false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
       true,
     );
 
@@ -406,42 +471,96 @@ describe('standalone local-pilot database primitives', () => {
     ).resolves.toEqual({ state: 'created', ...PROVISIONING });
 
     const catalogCalls = client.commands.filter(({ text }) => text.includes('AS contract_ok'));
-    expect(catalogCalls[0]?.values?.[24]).toBe(true);
-    expect(catalogCalls[0]?.values?.[31]).toBe(true);
-    expect(catalogCalls[0]?.values?.[36]).toBe(true);
-    expect(catalogCalls[0]?.values?.[38]).toBe(true);
-    expect(catalogCalls[0]?.values?.[39]).toBe(true);
-    expect(catalogCalls[0]?.values?.[47]).toBe(true);
-    expect(catalogCalls[1]?.values?.[24]).toBe(true);
-    expect(catalogCalls[1]?.values?.[31]).toBe(true);
-    expect(catalogCalls[1]?.values?.[36]).toBe(true);
-    expect(catalogCalls[1]?.values?.[38]).toBe(true);
-    expect(catalogCalls[1]?.values?.[39]).toBe(true);
-    expect(catalogCalls[1]?.values?.[47]).toBe(true);
-    expect(catalogCalls[2]?.values?.[24]).toBe(true);
-    expect(catalogCalls[2]?.values?.[31]).toBe(true);
-    expect(catalogCalls[2]?.values?.[36]).toBe(true);
-    expect(catalogCalls[2]?.values?.[38]).toBe(true);
-    expect(catalogCalls[2]?.values?.[39]).toBe(true);
-    expect(catalogCalls[2]?.values?.[47]).toBe(false);
-    expect(catalogCalls[3]?.values?.[24]).toBe(true);
-    expect(catalogCalls[3]?.values?.[31]).toBe(true);
-    expect(catalogCalls[3]?.values?.[36]).toBe(true);
-    expect(catalogCalls[3]?.values?.[38]).toBe(true);
-    expect(catalogCalls[3]?.values?.[39]).toBe(false);
-    expect(catalogCalls[4]?.values?.[24]).toBe(true);
-    expect(catalogCalls[4]?.values?.[31]).toBe(true);
-    expect(catalogCalls[4]?.values?.[36]).toBe(true);
-    expect(catalogCalls[4]?.values?.[38]).toBe(false);
-    expect(catalogCalls[5]?.values?.[24]).toBe(true);
-    expect(catalogCalls[5]?.values?.[31]).toBe(true);
-    expect(catalogCalls[5]?.values?.[36]).toBe(false);
-    expect(catalogCalls[6]?.values?.[24]).toBe(true);
-    expect(catalogCalls[6]?.values?.[31]).toBe(false);
-    expect(catalogCalls[7]?.values?.[21]).toBe(true);
-    expect(catalogCalls[7]?.values?.[24]).toBe(false);
-    expect(catalogCalls[8]?.values?.[16]).toBe(true);
-    expect(catalogCalls[8]?.values?.[21]).toBe(false);
+    const catalogFeatureVectors = catalogCalls
+      .slice(0, 17)
+      .map(({ values }) =>
+        [16, 21, 24, 31, 36, 38, 39, 47, 50, 51, 53, 55, 56, 58, 60].map(
+          (index) => values?.[index],
+        ),
+      );
+    expect(catalogFeatureVectors[0]).toEqual(Array.from({ length: 15 }, () => true));
+    expect(catalogFeatureVectors.slice(1).map((features) => features.slice(0, -1))).toEqual([
+      [true, true, true, true, true, true, true, true, true, true, true, true, true, true],
+      [true, true, true, true, true, true, true, true, true, true, true, true, true, true],
+      [true, true, true, true, true, true, true, true, true, true, true, true, true, false],
+      [true, true, true, true, true, true, true, true, true, true, true, true, true, false],
+      [true, true, true, true, true, true, true, true, true, true, true, true, false, false],
+      [true, true, true, true, true, true, true, true, true, true, true, false, false, false],
+      [true, true, true, true, true, true, true, true, true, true, false, false, false, false],
+      [true, true, true, true, true, true, true, true, true, false, false, false, false, false],
+      [true, true, true, true, true, true, true, true, false, false, false, false, false, false],
+      [true, true, true, true, true, true, true, false, false, false, false, false, false, false],
+      [true, true, true, true, true, true, false, false, false, false, false, false, false, false],
+      [true, true, true, true, true, false, false, false, false, false, false, false, false, false],
+      [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+      ],
+      [
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+      ],
+      [
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+      ],
+      [
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+      ],
+    ]);
+    expect(catalogFeatureVectors.slice(1).map((features) => features.at(-1))).toEqual([
+      true,
+      ...Array.from({ length: 15 }, () => false),
+    ]);
     expect(
       client.commands.some(
         ({ text, values }) =>
@@ -495,7 +614,7 @@ describe('standalone local-pilot database primitives', () => {
         ]),
       ].toSorted((left, right) => left - right),
     );
-    expect(statements.filter((text) => text.startsWith('ALTER TABLE'))).toHaveLength(36);
+    expect(statements.filter((text) => text.startsWith('ALTER TABLE'))).toHaveLength(80);
     expect(statements.some((text) => text.startsWith('INSERT INTO local_pilot_turns'))).toBe(false);
     expect(client.releases).toEqual([expect.any(Error)]);
   });

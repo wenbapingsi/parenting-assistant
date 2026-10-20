@@ -12,8 +12,11 @@ import {
 import {
   LocalRealTextAlphaConversation,
   type LocalRealTextAlphaAsq3ReportStore,
+  type LocalRealTextAlphaBookContextStore,
   type LocalRealTextAlphaChildProfileStore,
   type LocalRealTextAlphaHealthExamStore,
+  type LocalRealTextAlphaGrowthJournalStore,
+  type LocalRealTextAlphaToyContextStore,
   type LocalRealTextAlphaTurnStore,
 } from './real-text-alpha-conversation.js';
 
@@ -22,6 +25,9 @@ export type CreateOpenAIAlphaConversationOptions = Readonly<{
   childProfiles: LocalRealTextAlphaChildProfileStore;
   asq3Reports: LocalRealTextAlphaAsq3ReportStore;
   healthExams?: LocalRealTextAlphaHealthExamStore;
+  toys?: LocalRealTextAlphaToyContextStore;
+  books?: LocalRealTextAlphaBookContextStore;
+  growthJournals?: LocalRealTextAlphaGrowthJournalStore;
   healthAnswersEnabled?: boolean;
   apiKey: string;
   model: typeof OPENAI_SYNTHETIC_APPROVED_MODEL;
@@ -39,6 +45,9 @@ export type CreateOpenAIAlphaConversationFromConfigOptions = Readonly<{
   childProfiles: LocalRealTextAlphaChildProfileStore;
   asq3Reports: LocalRealTextAlphaAsq3ReportStore;
   healthExams?: LocalRealTextAlphaHealthExamStore;
+  toys?: LocalRealTextAlphaToyContextStore;
+  books?: LocalRealTextAlphaBookContextStore;
+  growthJournals?: LocalRealTextAlphaGrowthJournalStore;
   config: RuntimeConfig;
   /** Test seam only; runnable Alpha composition must omit it. */
   testOnlyFetch?: OpenAIResponsesFetch;
@@ -71,6 +80,9 @@ export function createOpenAIAlphaConversation(
     childProfiles: options.childProfiles,
     asq3Reports: options.asq3Reports,
     ...(options.healthExams === undefined ? {} : { healthExams: options.healthExams }),
+    ...(options.toys === undefined ? {} : { toys: options.toys }),
+    ...(options.books === undefined ? {} : { books: options.books }),
+    ...(options.growthJournals === undefined ? {} : { growthJournals: options.growthJournals }),
     healthAnswersEnabled: options.healthAnswersEnabled ?? false,
     generationProvider: provider,
   });
@@ -93,6 +105,9 @@ export function createOpenAIAlphaConversationFromConfig(
     childProfiles: options.childProfiles,
     asq3Reports: options.asq3Reports,
     ...(options.healthExams === undefined ? {} : { healthExams: options.healthExams }),
+    ...(options.toys === undefined ? {} : { toys: options.toys }),
+    ...(options.books === undefined ? {} : { books: options.books }),
+    ...(options.growthJournals === undefined ? {} : { growthJournals: options.growthJournals }),
     healthAnswersEnabled: options.config.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED,
     apiKey: options.config.OPENAI_API_KEY,
     model: options.config.OPENAI_MODEL,

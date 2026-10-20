@@ -5,9 +5,12 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { LOCAL_REAL_TEXT_ALPHA_WEB_PATHS } from './browser-shell-boundary.js';
 
 const PUBLIC_ROOT = new URL('../public/real-text-alpha/', import.meta.url);
-const MAX_DOCUMENT_BYTES = 128 * 1_024;
+const MAX_DOCUMENT_BYTES = 192 * 1_024;
 const MAX_STYLESHEET_BYTES = 256 * 1_024;
-const MAX_SCRIPT_BYTES = 512 * 1_024;
+// The reviewed, code-owned management console remains one no-build script.
+// Keep a narrow headroom above the current asset while retaining a startup
+// fail-closed bound against accidental bundling or generated payloads.
+const MAX_SCRIPT_BYTES = 832 * 1_024;
 
 type LoadedAsset = Readonly<{
   content: string;

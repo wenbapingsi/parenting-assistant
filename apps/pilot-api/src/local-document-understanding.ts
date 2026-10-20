@@ -340,10 +340,11 @@ export async function analyzeLocalDocumentEvidence(
       const parsed = LocalDocumentUnderstandingModelOutputSchema.safeParse(generated.value);
       if (!parsed.success)
         throw new ProviderPolicyError('PROVIDER_INVALID_OUTPUT', 'Invalid output');
+      const metadata = publicModelMetadata(generated.metadata);
       modelOutput = parsed.data;
       modelState = Object.freeze({
         status: 'applied' as const,
-        metadata: publicModelMetadata(generated.metadata),
+        metadata,
         failureCode: null,
       });
     } catch (error) {

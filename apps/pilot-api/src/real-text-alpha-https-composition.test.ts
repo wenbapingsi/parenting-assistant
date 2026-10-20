@@ -17,6 +17,7 @@ const compositionMocks = vi.hoisted(() => {
   const hosts: TestHost[] = [];
   const providerAdmins: TestProviderAdmin[] = [];
   const vaults: TestVault[] = [];
+  const catalogs: TestCatalog[] = [];
   const ocrProvider = Object.freeze({
     provider: 'test-local-ocr',
     capabilities: Object.freeze({ execution: 'local' as const }),
@@ -50,6 +51,12 @@ const compositionMocks = vi.hoisted(() => {
     });
     readonly healthExams = Object.freeze({
       getLatestConfirmed: vi.fn(async () => undefined),
+    });
+    readonly toys = Object.freeze({ readAssistantContext: vi.fn() });
+    readonly books = Object.freeze({ readAssistantContext: vi.fn() });
+    readonly childGrowthJournals = Object.freeze({
+      readAssistantContext: vi.fn(),
+      getActiveExact: vi.fn(),
     });
 
     constructor(readonly protector: TestFieldProtector) {
@@ -118,15 +125,27 @@ const compositionMocks = vi.hoisted(() => {
     }
   }
 
+  class TestCatalog {
+    readonly dispose = vi.fn();
+
+    constructor() {
+      catalogs.push(this);
+    }
+  }
+
   class TestProviderAdmin {
     readonly close: ReturnType<typeof vi.fn>;
     #closed = false;
 
-    constructor(readonly vault: TestVault) {
+    constructor(
+      readonly vault: TestVault,
+      readonly catalog: TestCatalog,
+    ) {
       this.close = vi.fn(async () => {
         if (this.#closed) return;
         this.#closed = true;
         this.vault.dispose();
+        this.catalog.dispose();
       });
       providerAdmins.push(this);
     }
@@ -143,6 +162,9 @@ const compositionMocks = vi.hoisted(() => {
         childProfiles: unknown;
         asq3Reports: unknown;
         healthExams: unknown;
+        toys: unknown;
+        books: unknown;
+        growthJournals: unknown;
         generationProvider: TestProviderAdmin;
         healthAnswersEnabled: boolean;
         includeRecentProviderContext: boolean;
@@ -159,6 +181,7 @@ const compositionMocks = vi.hoisted(() => {
   const createHost = vi.fn(() => new TestHost());
   const createLegacyConversation = vi.fn();
   const openVault = vi.fn(async () => Promise.resolve(new TestVault()));
+  const openCatalog = vi.fn(async () => Promise.resolve(new TestCatalog()));
   const buildApp = vi.fn(
     async (
       host: TestHost,
@@ -193,6 +216,7 @@ const compositionMocks = vi.hoisted(() => {
     activeSecrets,
     appCloses,
     buildApp,
+    catalogs,
     conversations,
     createDatabase,
     createHost,
@@ -200,6 +224,7 @@ const compositionMocks = vi.hoisted(() => {
     databases,
     hosts,
     openVault,
+    openCatalog,
     ocrProvider,
     providerAdmins,
     setConversationFailure(error?: Error) {
@@ -246,6 +271,10 @@ vi.mock('./local-provider-vault.js', () => ({
   openLocalAlphaProviderVault: compositionMocks.openVault,
 }));
 
+vi.mock('./local-knowledge-source-catalog.js', () => ({
+  openLocalAlphaKnowledgeSourceCatalog: compositionMocks.openCatalog,
+}));
+
 vi.mock('./local-ocr-provider.js', () => ({
   createLocalRealTextAlphaLocalOcrProvider: vi.fn(() => compositionMocks.ocrProvider),
   createLocalRealTextAlphaOcrProvider: vi.fn(() => compositionMocks.ocrProvider),
@@ -280,12 +309,14 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     compositionMocks.hosts.length = 0;
     compositionMocks.providerAdmins.length = 0;
     compositionMocks.vaults.length = 0;
+    compositionMocks.catalogs.length = 0;
     compositionMocks.setConversationFailure();
     compositionMocks.buildApp.mockClear();
     compositionMocks.createDatabase.mockClear();
     compositionMocks.createHost.mockClear();
     compositionMocks.createLegacyConversation.mockReset();
     compositionMocks.openVault.mockClear();
+    compositionMocks.openCatalog.mockClear();
   });
 
   it('builds the keyless managed conversation from the derived vault and transfers ownership', async () => {
@@ -299,6 +330,9 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     expect(compositionMocks.openVault).toHaveBeenCalledWith({
       root: '/private/tmp/parenting-alpha-secrets-provider-vault',
     });
+    expect(compositionMocks.openCatalog).toHaveBeenCalledWith({
+      root: '/private/tmp/parenting-alpha-secrets-knowledge-catalog',
+    });
     expect(compositionMocks.providerAdmins).toHaveLength(1);
     expect(compositionMocks.conversations).toHaveLength(1);
 
@@ -307,12 +341,16 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     const database = compositionMocks.databases[0];
     const host = compositionMocks.hosts[0];
     const vault = compositionMocks.vaults[0];
+    const catalog = compositionMocks.catalogs[0];
     expect(providerAdmin).toBeDefined();
     expect(conversation?.options).toEqual({
       turns: database?.turns,
       childProfiles: database?.childProfiles,
       asq3Reports: database?.asq3Reports,
       healthExams: database?.healthExams,
+      toys: database?.toys,
+      books: database?.books,
+      growthJournals: database?.childGrowthJournals,
       generationProvider: providerAdmin,
       knowledgeProvider: providerAdmin,
       healthAnswersEnabled: true,
@@ -335,11 +373,13 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     expect(secrets.dispose).toHaveBeenCalledTimes(1);
     expect(providerAdmin?.close).not.toHaveBeenCalled();
     expect(vault?.dispose).not.toHaveBeenCalled();
+    expect(catalog?.dispose).not.toHaveBeenCalled();
 
     await Promise.all([app.close(), app.close()]);
 
     expect(providerAdmin?.close).toHaveBeenCalledTimes(1);
     expect(vault?.dispose).toHaveBeenCalledTimes(1);
+    expect(catalog?.dispose).toHaveBeenCalledTimes(1);
     expect(host?.dispose).toHaveBeenCalledTimes(1);
     expect(database?.dispose).toHaveBeenCalledTimes(1);
   });

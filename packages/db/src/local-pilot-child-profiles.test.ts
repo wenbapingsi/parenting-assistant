@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { QueryResult, QueryResultRow } from 'pg';
 
 import type {
@@ -8,6 +8,7 @@ import type {
 } from './index.js';
 import {
   LocalPilotChildProfileAuthorityError,
+  LocalPilotChildProfilePersistenceError,
   LocalPilotChildProfileValidationError,
   LocalPilotChildProfileVersionConflictError,
   LocalPilotPrincipalTransactionPort,
@@ -39,6 +40,39 @@ const PROFILE = Object.freeze({
 });
 
 describe('PgLocalPilotChildProfileRepository', () => {
+  it('writes and confirms an identity-only v3 envelope without manufacturing an observation', async () => {
+    const harness = repositoryHarness();
+    const saved = await harness.repository.saveDraft({
+      principal: HUSBAND,
+      expectedVersion: 0,
+      profile: { nickname: ' 小满 ', birthDate: '2024-05-20' },
+    });
+
+    expect(saved).toMatchObject({
+      version: 1,
+      draft: {
+        profile: { nickname: '小满', birthDate: '2024-05-20' },
+      },
+    });
+    expect(saved.draft?.profile).not.toHaveProperty('observedAt');
+    const stored = harness.database.rows[0];
+    if (stored === undefined) throw new Error('expected identity-only profile row');
+    await expect(
+      harness.protector.revealString(stored.profile_ciphertext, {
+        purpose: 'local-pilot-child-profile:v1',
+        householdId: HOUSEHOLD_ID,
+        recordId: `${HOUSEHOLD_ID}:1`,
+        fieldName: 'profile',
+      }),
+    ).resolves.toBe(JSON.stringify([3, { birthDate: '2024-05-20', nickname: '小满' }]));
+
+    const confirmed = await harness.repository.confirmDraft({
+      principal: WIFE,
+      expectedVersion: 1,
+    });
+    expect(confirmed.confirmed?.profile).toEqual({ nickname: '小满', birthDate: '2024-05-20' });
+  });
+
   it('saves one encrypted shared draft and reveals normalized data to either active parent', async () => {
     const harness = repositoryHarness();
     const saved = await harness.repository.saveDraft({
@@ -103,6 +137,47 @@ describe('PgLocalPilotChildProfileRepository', () => {
     await expect(harness.repository.getConfirmed(HUSBAND)).resolves.toMatchObject({
       profile: { observedAt: '2026-09-04' },
     });
+  });
+
+  it('fails closed when a protected envelope mixes identity and legacy observation shapes', async () => {
+    for (const envelope of [
+      JSON.stringify([
+        3,
+        {
+          birthDate: '2024-05-20',
+          nickname: '小满',
+          observedAt: '2026-09-01',
+          interests: ['音乐'],
+          routineNotes: '',
+        },
+      ]),
+      JSON.stringify([2, { birthDate: '2024-05-20', nickname: '小满' }]),
+    ]) {
+      const harness = repositoryHarness();
+      const ciphertext = await harness.protector.protectString(envelope, {
+        purpose: 'local-pilot-child-profile:v1',
+        householdId: HOUSEHOLD_ID,
+        recordId: `${HOUSEHOLD_ID}:1`,
+        fieldName: 'profile',
+      });
+      harness.database.rows.push({
+        household_id: HOUSEHOLD_ID,
+        version: 1,
+        status: 'confirmed',
+        profile_ciphertext: Buffer.from(ciphertext),
+        created_by_member_id: HUSBAND.memberId,
+        confirmed_by_member_id: WIFE.memberId,
+        updated_at: new Date(harness.database.now),
+        confirmed_at: new Date(harness.database.now),
+        retirement_reason: null,
+        retired_at: null,
+        retired_by_member_id: null,
+      });
+
+      await expect(harness.repository.getConfirmed(HUSBAND)).rejects.toEqual(
+        new LocalPilotChildProfilePersistenceError(),
+      );
+    }
   });
 
   it('uses expectedVersion as a household-scoped compare-and-swap boundary', async () => {
@@ -205,6 +280,33 @@ describe('PgLocalPilotChildProfileRepository', () => {
     expect(next).toMatchObject({ version: 2, draft: { version: 2 } });
   });
 
+  it('allocates the next version after the only confirmed profile is deactivated', async () => {
+    const harness = repositoryHarness();
+    await harness.repository.saveDraft({
+      principal: HUSBAND,
+      expectedVersion: 0,
+      profile: PROFILE,
+    });
+    await harness.repository.confirmDraft({ principal: WIFE, expectedVersion: 1 });
+    const empty = await harness.repository.deactivateConfirmed({
+      principal: WIFE,
+      expectedVersion: 1,
+    });
+    expect(empty).toMatchObject({ version: 1 });
+    expect(empty).not.toHaveProperty('draft');
+    expect(empty).not.toHaveProperty('confirmed');
+
+    const recreated = await harness.repository.saveDraft({
+      principal: HUSBAND,
+      expectedVersion: 1,
+      profile: { ...PROFILE, nickname: '重新建档' },
+    });
+    expect(recreated).toMatchObject({
+      version: 2,
+      draft: { version: 2, profile: { nickname: '重新建档' } },
+    });
+  });
+
   it('deactivates the exact confirmed revision while preserving a newer draft and retries precisely', async () => {
     const harness = repositoryHarness();
     await harness.repository.saveDraft({
@@ -298,7 +400,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
 
   it('rejects malformed, future-dated, or duplicate-interest profiles before DB access', async () => {
     const harness = repositoryHarness();
-    const futureYear = new Date().getUTCFullYear() + 1;
+    const futureYear = new Date().getFullYear() + 1;
     await expect(
       harness.repository.saveDraft({
         principal: HUSBAND,
@@ -328,6 +430,35 @@ describe('PgLocalPilotChildProfileRepository', () => {
       }),
     ).rejects.toEqual(new LocalPilotChildProfileValidationError());
     expect(harness.port.scopes).toHaveLength(0);
+  });
+
+  it('accepts birth and observation dates on the Node process local day before UTC catches up', async () => {
+    const originalTimezone = process.env['TZ'];
+    try {
+      process.env['TZ'] = 'Asia/Shanghai';
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-09-07T16:30:00.000Z'));
+      const harness = repositoryHarness();
+
+      const saved = await harness.repository.saveDraft({
+        principal: HUSBAND,
+        expectedVersion: 0,
+        profile: {
+          ...PROFILE,
+          birthDate: '2026-09-08',
+          observedAt: '2026-09-08',
+        },
+      });
+
+      expect(saved.draft?.profile).toMatchObject({
+        birthDate: '2026-09-08',
+        observedAt: '2026-09-08',
+      });
+    } finally {
+      vi.useRealTimers();
+      if (originalTimezone === undefined) delete process.env['TZ'];
+      else process.env['TZ'] = originalTimezone;
+    }
   });
 });
 

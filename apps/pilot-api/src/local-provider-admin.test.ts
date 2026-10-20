@@ -6,11 +6,17 @@ import { inspect } from 'node:util';
 import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { ReadOnlyGenerationOutputSchema } from '@parenting-assistant/contracts';
 import {
+  DEFAULT_QWEN_WEB_CATALOG_MODEL,
   KIMI_CHAT_COMPLETIONS_ENDPOINT,
   MINIMAX_CHAT_COMPLETIONS_ENDPOINT,
   OPENAI_SYNTHETIC_APPROVED_MODEL,
   ProviderOperationError,
+  MAX_RESOURCE_PHOTO_BYTES,
+  MAX_RESOURCE_PHOTO_TOTAL_BYTES,
+  MAX_RESOURCE_PHOTOS,
+  QWEN_RESOURCE_PHOTO_UNDERSTANDING_MODEL,
   type DocumentParsingRequest,
   type GenerationRequest,
 } from '@parenting-assistant/providers';
@@ -40,6 +46,7 @@ import {
 const API_KEY = 'fixture-local-provider-credential-do-not-echo';
 const KNOWLEDGE_API_KEY = 'fixture-anythingllm-key-do-not-echo';
 const KNOWLEDGE_WORKSPACE_SLUG = 'parenting-standards';
+const GOOGLE_BOOKS_API_KEY = 'fixture-google-books-key-do-not-echo';
 const roots: string[] = [];
 const admins: LocalAlphaProviderAdmin[] = [];
 const responseSchema = z.object({ answer: z.string().min(1) }).strict();
@@ -66,6 +73,131 @@ afterEach(async () => {
 });
 
 describe('local Alpha provider administration', () => {
+  it('exposes photo understanding as an independent Qwen-backed preview capability', async () => {
+    const { admin } = await createAdmin();
+
+    expect(admin.publicResourcePhotoUnderstandingState()).toEqual({
+      capability: 'resource_photo_understanding',
+      available: false,
+      configured: false,
+      providerId: 'qwen-resource-photo-understanding',
+      label: 'Qwen 玩具/图书关键线索识别',
+      model: QWEN_RESOURCE_PHOTO_UNDERSTANDING_MODEL,
+      region: 'cn-beijing',
+      retention: null,
+      execution: 'cloud',
+      sourceLeavesDevice: true,
+      supportedMimeTypes: ['image/jpeg', 'image/png'],
+      maxImages: MAX_RESOURCE_PHOTOS,
+      maxImageBytes: MAX_RESOURCE_PHOTO_BYTES,
+      maxTotalBytes: MAX_RESOURCE_PHOTO_TOTAL_BYTES,
+      requiresExplicitConsent: true,
+      usage: 'preview_only',
+    });
+
+    await admin.configure(configuration('qwen'));
+    expect(admin.publicResourcePhotoUnderstandingState()).toMatchObject({
+      available: true,
+      configured: true,
+      model: QWEN_RESOURCE_PHOTO_UNDERSTANDING_MODEL,
+      retention: 'none',
+    });
+    expect(admin.publicState(false).selectedProvider).toBeNull();
+  });
+
+  it('distinguishes a stored but unapproved Qwen credential from an available photo capability', async () => {
+    const parent = await realpath(await mkdtemp(join(tmpdir(), 'parenting-provider-admin-')));
+    roots.push(parent);
+    const vault = await openLocalAlphaProviderVault({ root: join(parent, 'vault') });
+    const key = Buffer.from(API_KEY, 'utf8');
+    try {
+      await vault.replace({
+        version: 1,
+        selectedProvider: null,
+        selectedDocumentParser: 'local_pipeline',
+        providers: {
+          qwen: {
+            apiKey: key,
+            model: LOCAL_ALPHA_PROVIDER_CATALOG.qwen.defaultModel,
+            retention: 'none',
+            approvedForFamilyData: false,
+          },
+        },
+      });
+    } finally {
+      key.fill(0);
+    }
+    const admin = new LocalAlphaProviderAdmin(vault);
+    admins.push(admin);
+
+    expect(admin.publicResourcePhotoUnderstandingState()).toMatchObject({
+      configured: true,
+      available: false,
+      retention: 'none',
+    });
+  });
+
+  it('exposes independently described catalog lookup readiness and persists Google Books credentials', async () => {
+    const { admin, vault } = await createAdmin();
+
+    expect(admin.publicCatalogLookupState(false)).toMatchObject({
+      canManage: false,
+      persistence: 'local_private_file',
+      toyProviders: [
+        {
+          id: 'qwen_web_toy_lookup',
+          available: false,
+          configured: false,
+          model: DEFAULT_QWEN_WEB_CATALOG_MODEL,
+          region: 'cn-beijing',
+          retention: null,
+        },
+      ],
+      bookProviders: [
+        {
+          id: 'open_library_book_lookup',
+          available: true,
+          model: null,
+          region: 'public-global',
+          retention: 'provider_default',
+        },
+        { id: 'google_books_book_lookup', available: false, configured: false },
+        { id: 'qwen_web_book_enrichment', available: false, configured: false },
+      ],
+    });
+
+    await admin.configure(configuration('qwen'));
+    await admin.configureGoogleBooks({
+      apiKey: GOOGLE_BOOKS_API_KEY,
+      approvedForCatalogLookup: true,
+    });
+
+    const state = admin.publicCatalogLookupState(true);
+    expect(state.toyProviders[0]).toMatchObject({
+      available: true,
+      configured: true,
+      model: DEFAULT_QWEN_WEB_CATALOG_MODEL,
+      retention: 'none',
+    });
+    expect(state.bookProviders[1]).toMatchObject({ available: true, configured: true });
+    expect(state.bookProviders[2]).toMatchObject({
+      available: true,
+      configured: true,
+      model: DEFAULT_QWEN_WEB_CATALOG_MODEL,
+    });
+    expect(JSON.stringify(state)).not.toContain(API_KEY);
+    expect(JSON.stringify(state)).not.toContain(GOOGLE_BOOKS_API_KEY);
+    expect(vault.snapshot().googleBooks).toEqual({ apiKeyConfigured: true });
+    const credential = vault.loadGoogleBooks();
+    const copied = credential.copyApiKey();
+    try {
+      expect(Buffer.from(copied).toString('utf8')).toBe(GOOGLE_BOOKS_API_KEY);
+    } finally {
+      copied.fill(0);
+      credential.dispose();
+    }
+  });
+
   it('exposes five unconfigured providers without credential material', async () => {
     const { admin } = await createAdmin();
 
@@ -212,6 +344,45 @@ describe('local Alpha provider administration', () => {
     });
   });
 
+  it('retargets the configured knowledge engine without replacing its API key', async () => {
+    const { admin, vault } = await createAdmin();
+    await admin.configureKnowledgeEngine({
+      engineId: 'anythingllm',
+      apiKey: KNOWLEDGE_API_KEY,
+      targetId: KNOWLEDGE_WORKSPACE_SLUG,
+      approvedForLocalKnowledge: true,
+    });
+
+    await admin.retargetKnowledgeEngine({
+      engineId: 'anythingllm',
+      targetId: 'corrected-workspace',
+      approvedForLocalKnowledge: true,
+    });
+
+    expect(admin.publicKnowledgeState(true)).toMatchObject({
+      configured: true,
+      targetId: 'corrected-workspace',
+    });
+    const credential = vault.loadKnowledgeEngine();
+    const key = credential.copyApiKey();
+    try {
+      expect(new TextDecoder().decode(key)).toBe(KNOWLEDGE_API_KEY);
+      expect(credential.targetId).toBe('corrected-workspace');
+    } finally {
+      key.fill(0);
+      credential.dispose();
+    }
+
+    await expect(
+      admin.retargetKnowledgeEngine({
+        engineId: 'ragflow',
+        targetId: 'c7ee74067a2c11efb21d0242ac120006',
+        approvedForLocalKnowledge: true,
+      }),
+    ).rejects.toMatchObject({ code: 'PROVIDER_CONFIGURATION_INVALID' });
+    expect(admin.publicKnowledgeState(true).targetId).toBe('corrected-workspace');
+  });
+
   it('configures and explicitly selects a provider without echoing its API key', async () => {
     const { admin } = await createAdmin();
 
@@ -232,7 +403,7 @@ describe('local Alpha provider administration', () => {
     expect(JSON.stringify(state)).not.toContain(API_KEY);
   });
 
-  it('serves the previous immutable public state while an atomic save is in flight', async () => {
+  it('serves prior state and aborts outbound reads while an atomic save is in flight', async () => {
     let publish: (() => void) | undefined;
     const publication = new Promise<void>((resolve) => {
       publish = resolve;
@@ -265,6 +436,9 @@ describe('local Alpha provider administration', () => {
       loadKnowledgeEngine() {
         throw new Error('No knowledge credentials');
       },
+      loadGoogleBooks() {
+        throw new Error('No Google Books credentials');
+      },
       snapshot: () => ({
         version: 1,
         selectedProvider: null,
@@ -283,6 +457,8 @@ describe('local Alpha provider administration', () => {
     };
     const admin = new LocalAlphaProviderAdmin(vault);
     admins.push(admin);
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetcher);
 
     const saving = admin.configure(configuration('minimax'));
     await vi.waitFor(() => expect(replace).toHaveBeenCalledOnce());
@@ -291,12 +467,82 @@ describe('local Alpha provider administration', () => {
       retention: null,
     });
 
+    const controllers = [new AbortController(), new AbortController(), new AbortController()];
+    const reads = [
+      admin.lookupToyCatalog({
+        query: { name: 'Synthetic toy', locale: 'zh-CN', region: 'CN' },
+        limit: 1,
+        correlationId: 'mutation_barrier_toy',
+        timeoutMs: 1_000,
+        signal: controllers[0]!.signal,
+      }),
+      admin.lookupBookCatalog('open_library_book_lookup', {
+        query: { title: 'Synthetic book', locale: 'zh-CN' },
+        limit: 1,
+        correlationId: 'mutation_barrier_book',
+        timeoutMs: 1_000,
+        signal: controllers[1]!.signal,
+      }),
+      admin.understandResourcePhotos({
+        resourceKind: 'book',
+        photos: [{ bytes: new Uint8Array([0xff]), mimeType: 'image/jpeg' }],
+        locale: 'zh-CN',
+        region: 'CN',
+        classification: 'synthetic',
+        correlationId: 'mutation_barrier_photo',
+        timeoutMs: 1_000,
+        signal: controllers[2]!.signal,
+      }),
+    ];
+    const settled = Promise.allSettled(reads);
+    for (const controller of controllers) controller.abort();
+    const earlyOutcomes = await Promise.race([
+      settled,
+      new Promise<null>((resolve) => setImmediate(() => resolve(null))),
+    ]);
+
     publish?.();
     await saving;
+    const outcomes = await settled;
+    expect(earlyOutcomes).not.toBeNull();
+    for (const outcome of outcomes) {
+      expect(outcome.status).toBe('rejected');
+      if (outcome.status !== 'rejected') continue;
+      expect(outcome.reason).toBeInstanceOf(ProviderOperationError);
+      expect(outcome.reason).toMatchObject({
+        code: 'PROVIDER_ABORTED',
+        message: 'Provider operation was aborted',
+        retryable: false,
+      });
+    }
+    expect(fetcher).not.toHaveBeenCalled();
     expect(admin.publicState(false).providers.find(({ id }) => id === 'minimax')).toMatchObject({
       configured: true,
       retention: 'none',
     });
+  });
+
+  it('rejects a pre-aborted catalog request before an already completed barrier', async () => {
+    const { admin } = await createAdmin();
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetcher);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      admin.lookupBookCatalog('open_library_book_lookup', {
+        query: { title: 'Synthetic pre-aborted book', locale: 'zh-CN' },
+        limit: 1,
+        correlationId: 'resolved_mutation_barrier_pre_aborted_book',
+        timeoutMs: 1_000,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({
+      code: 'PROVIDER_ABORTED',
+      message: 'Provider operation was aborted',
+      retryable: false,
+    });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it('rejects unknown and unconfigured provider selections', async () => {
@@ -579,7 +825,7 @@ describe('local Alpha provider administration', () => {
     });
   });
 
-  it('gives always-thinking Kimi a usable default output budget and bounded deadline', async () => {
+  it('keeps a usable Kimi transport budget when answer presentation requests fewer tokens', async () => {
     const { admin } = await createAdmin();
     await admin.configure(configuration('kimi'));
     await admin.select('kimi');
@@ -611,6 +857,7 @@ describe('local Alpha provider administration', () => {
       schemaVersion: '1',
       promptTemplateVersion: '1',
       timeoutMs: generationRequest.timeoutMs,
+      maxOutputTokens: 512,
     });
 
     expect(fetcher).toHaveBeenCalledOnce();
@@ -624,7 +871,7 @@ describe('local Alpha provider administration', () => {
     expect(LOCAL_ALPHA_PROVIDER_REQUEST_TIMEOUT_MS).toBe(25_000);
   });
 
-  it('gives MiniMax enough output budget for the full Alpha response contract', async () => {
+  it('keeps enough MiniMax transport budget when a brief answer requests 640 tokens', async () => {
     const { admin } = await createAdmin();
     await admin.configure(configuration('minimax'));
     await admin.select('minimax');
@@ -635,7 +882,24 @@ describe('local Alpha provider administration', () => {
         JSON.stringify({
           id: 'minimax_test_response',
           model: LOCAL_ALPHA_PROVIDER_CATALOG.minimax.defaultModel,
-          choices: [{ message: { content: JSON.stringify({ answer: 'ok' }) } }],
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  schemaVersion: '1',
+                  intent: 'consultation',
+                  riskLevel: 'non_health',
+                  answer: {
+                    conclusion: '最近有一条明确的玩耍记录。',
+                    explanation: null,
+                    actions: [],
+                    observe: [],
+                    escalation: null,
+                  },
+                }),
+              },
+            },
+          ],
         }),
         { status: 200 },
       );
@@ -643,7 +907,7 @@ describe('local Alpha provider administration', () => {
     vi.stubGlobal('fetch', fetcher);
 
     await admin.generateStructured({
-      schema: generationRequest.schema,
+      schema: ReadOnlyGenerationOutputSchema,
       systemInstructions: generationRequest.systemInstructions,
       userInput: generationRequest.userInput,
       context: generationRequest.context,
@@ -654,6 +918,7 @@ describe('local Alpha provider administration', () => {
       schemaVersion: '1',
       promptTemplateVersion: '1',
       timeoutMs: generationRequest.timeoutMs,
+      maxOutputTokens: 640,
     });
 
     const requestBody = fetcher.mock.calls[0]?.[1].body;
@@ -661,6 +926,48 @@ describe('local Alpha provider administration', () => {
     const body = JSON.parse(requestBody) as Record<string, unknown>;
     expect(body['max_completion_tokens']).toBe(LOCAL_ALPHA_MINIMAX_MAX_OUTPUT_TOKENS);
     expect(body['thinking']).toEqual({ type: 'disabled' });
+  });
+
+  it('preserves a larger MiniMax budget and leaves malformed budgets for adapter rejection', async () => {
+    const { admin } = await createAdmin();
+    await admin.configure(configuration('minimax'));
+    await admin.select('minimax');
+    const fetcher = vi.fn(async (input: string, init: RequestInit) => {
+      void input;
+      void init;
+      return await Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: 'minimax_large_budget_response',
+            model: LOCAL_ALPHA_PROVIDER_CATALOG.minimax.defaultModel,
+            choices: [{ message: { content: JSON.stringify({ answer: 'ok' }) } }],
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+    vi.stubGlobal('fetch', fetcher);
+
+    await admin.generateStructured({
+      ...generationRequest,
+      requestId: 'local_provider_admin_large_budget',
+      maxOutputTokens: 8_192,
+    });
+
+    const requestBody = fetcher.mock.calls[0]?.[1].body;
+    if (typeof requestBody !== 'string') throw new Error('Expected one JSON request body');
+    expect((JSON.parse(requestBody) as Record<string, unknown>)['max_completion_tokens']).toBe(
+      8_192,
+    );
+
+    await expect(
+      admin.generateStructured({
+        ...generationRequest,
+        requestId: 'local_provider_admin_invalid_budget',
+        maxOutputTokens: -1,
+      }),
+    ).rejects.toMatchObject({ code: 'PROVIDER_INPUT_INVALID' });
+    expect(fetcher).toHaveBeenCalledOnce();
   });
 
   it('tests MiniMax connectivity with the complete Alpha response shape', async () => {
@@ -682,21 +989,27 @@ describe('local Alpha provider administration', () => {
       }),
       '```',
     ].join('\n');
-    const fetcher = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            id: 'minimax_connection_test_response',
-            model: LOCAL_ALPHA_PROVIDER_CATALOG.minimax.defaultModel,
-            choices: [{ finish_reason: 'stop', message: { content } }],
-          }),
-          { status: 200 },
-        ),
-    );
+    const fetcher = vi.fn(async (input: string, init: RequestInit) => {
+      void input;
+      void init;
+      return new Response(
+        JSON.stringify({
+          id: 'minimax_connection_test_response',
+          model: LOCAL_ALPHA_PROVIDER_CATALOG.minimax.defaultModel,
+          choices: [{ finish_reason: 'stop', message: { content } }],
+        }),
+        { status: 200 },
+      );
+    });
     vi.stubGlobal('fetch', fetcher);
 
     await expect(admin.test('minimax')).resolves.toBeUndefined();
     expect(fetcher).toHaveBeenCalledOnce();
+    const requestBody = fetcher.mock.calls[0]?.[1].body;
+    if (typeof requestBody !== 'string') throw new Error('Expected one JSON request body');
+    expect((JSON.parse(requestBody) as Record<string, unknown>)['max_completion_tokens']).toBe(
+      LOCAL_ALPHA_MINIMAX_MAX_OUTPUT_TOKENS,
+    );
   });
 
   it('returns a redacted error when a synthetic connection test fails', async () => {

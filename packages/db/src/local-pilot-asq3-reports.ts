@@ -52,6 +52,20 @@ export type LocalPilotAsq3DomainResult = Readonly<{
 }>;
 export type LocalPilotAsq3ReportDomainResult = LocalPilotAsq3DomainResult;
 export type LocalPilotAsq3ReportResult = LocalPilotAsq3ResultZone;
+export type LocalPilotAsq3ReportChangedField =
+  | 'questionnaireIntervalMonths'
+  | 'assessmentDate'
+  | 'domains.communication.score'
+  | 'domains.communication.result'
+  | 'domains.grossMotor.score'
+  | 'domains.grossMotor.result'
+  | 'domains.fineMotor.score'
+  | 'domains.fineMotor.result'
+  | 'domains.problemSolving.score'
+  | 'domains.problemSolving.result'
+  | 'domains.personalSocial.score'
+  | 'domains.personalSocial.result'
+  | 'notes';
 
 export type LocalPilotAsq3ReportData = Readonly<{
   questionnaireIntervalMonths: LocalPilotAsq3IntervalMonths;
@@ -75,10 +89,16 @@ export type LocalPilotAsq3SourceMetadata = Readonly<{
 
 export type LocalPilotAsq3Report = Readonly<{
   reportId: string;
+  lineageRootId: string;
+  correctsId?: string;
+  revisionNumber: number;
+  isCurrent: boolean;
   version: number;
   status: LocalPilotAsq3ReportStatus;
   report: LocalPilotAsq3ReportData;
   source: LocalPilotAsq3SourceMetadata;
+  changedFields: readonly LocalPilotAsq3ReportChangedField[];
+  sourceChanged: boolean;
   createdAt: string;
   updatedAt: string;
   confirmedAt?: string;
@@ -106,6 +126,15 @@ export type CreateLocalPilotAsq3ReportDraftInput = Readonly<{
   source: LocalPilotAsq3SourceInput;
 }>;
 
+export type CreateLocalPilotAsq3ReportCorrectionDraftInput = Readonly<{
+  principal: PrincipalTransactionScope;
+  reportId: string;
+  correctsReportId: string;
+  expectedVersion: number;
+  report: LocalPilotAsq3ReportData;
+  source?: LocalPilotAsq3SourceInput;
+}>;
+
 export type UpdateLocalPilotAsq3ReportDraftInput = Readonly<{
   principal: PrincipalTransactionScope;
   reportId: string;
@@ -122,6 +151,7 @@ export type LocalPilotAsq3ReportLifecycleInput = Readonly<{
 export type ConfirmLocalPilotAsq3ReportDraftInput = LocalPilotAsq3ReportLifecycleInput;
 export type DiscardLocalPilotAsq3ReportDraftInput = LocalPilotAsq3ReportLifecycleInput;
 export type DeactivateLocalPilotAsq3ReportConfirmedInput = LocalPilotAsq3ReportLifecycleInput;
+export type DeleteLocalPilotAsq3ReportInput = LocalPilotAsq3ReportLifecycleInput;
 
 export type GetLocalPilotAsq3ReportSourceInput = Readonly<{
   principal: PrincipalTransactionScope;
@@ -193,9 +223,22 @@ export class LocalPilotAsq3ReportPersistenceError extends Error {
   }
 }
 
+export class LocalPilotAsq3ReportLineageError extends Error {
+  readonly code = 'LOCAL_PILOT_ASQ3_REPORT_LINEAGE_INVALID';
+
+  constructor() {
+    super('Local pilot ASQ-3 report correction lineage is invalid');
+    this.name = 'LocalPilotAsq3ReportLineageError';
+  }
+}
+
 type LocalPilotAsq3ReportRow = Readonly<{
   household_id: unknown;
   id: unknown;
+  lineage_root_id: unknown;
+  corrects_id: unknown;
+  revision_number: unknown;
+  is_current: unknown;
   version: unknown;
   status: unknown;
   report_ciphertext: unknown;
@@ -215,6 +258,10 @@ type LocalPilotAsq3ReportRow = Readonly<{
 type ValidLocalPilotAsq3ReportRow = Readonly<{
   household_id: string;
   id: string;
+  lineage_root_id: string;
+  corrects_id?: string;
+  revision_number: number;
+  is_current: boolean;
   version: number;
   status: LocalPilotAsq3ReportStatus;
   report_ciphertext: Uint8Array;
@@ -264,7 +311,30 @@ export class PgLocalPilotAsq3ReportRepository {
         await requireActiveAuthority(transaction, principal, false);
         signal?.throwIfAborted();
         const rows = await selectReportRows(transaction, principal);
-        const reports = await Promise.all(rows.map((row) => this.#revealReport(row, signal)));
+        const reports = await Promise.all(
+          rows.map((row) => this.#revealReport(transaction, row, signal)),
+        );
+        signal?.throwIfAborted();
+        return Object.freeze(reports);
+      },
+      signal === undefined ? {} : { signal },
+    );
+  }
+
+  async listCurrentConfirmed(
+    input: ListLocalPilotAsq3ReportsInput,
+    signal?: AbortSignal,
+  ): Promise<readonly LocalPilotAsq3Report[]> {
+    const principal = normalizeListInput(input);
+    return this.#transactions.withPrincipalTransaction(
+      principal,
+      async (transaction) => {
+        await requireActiveAuthority(transaction, principal, false);
+        signal?.throwIfAborted();
+        const rows = await selectReportRows(transaction, principal, true);
+        const reports = await Promise.all(
+          rows.map((row) => this.#revealReport(transaction, row, signal)),
+        );
         signal?.throwIfAborted();
         return Object.freeze(reports);
       },
@@ -287,7 +357,7 @@ export class PgLocalPilotAsq3ReportRepository {
         if (row === undefined || row.status !== 'confirmed' || row.version !== normalized.version) {
           return undefined;
         }
-        return await this.#revealReport(row, signal);
+        return await this.#revealReport(transaction, row, signal);
       },
       signal === undefined ? {} : { signal },
     );
@@ -317,6 +387,7 @@ export class PgLocalPilotAsq3ReportRepository {
           if (existing !== undefined) {
             const sourceFingerprint = await this.#fingerprintSource(normalized.source.bytes);
             return await this.#requireExactPayloadReplay(
+              transaction,
               existing,
               canonicalEnvelope,
               normalized.source,
@@ -346,13 +417,15 @@ export class PgLocalPilotAsq3ReportRepository {
           try {
             inserted = await transaction.query<LocalPilotAsq3ReportRow>(
               `INSERT INTO local_pilot_asq3_reports
-                 (household_id, id, version, status, report_ciphertext,
+                 (household_id, id, lineage_root_id, corrects_id, revision_number, is_current,
+                  version, status, report_ciphertext,
                   source_media_type, source_byte_size, source_fingerprint,
                   source_ciphertext, created_by_member_id, document_type, schema_id)
-               VALUES ($1, $2, 1, 'draft', $3, $4, $5, $6, $7, $8,
+               VALUES ($1, $2, $2, NULL, 1, false, 1, 'draft', $3, $4, $5, $6, $7, $8,
                        'asq3_report', 'asq3-report/v1')
                ON CONFLICT (household_id, id) DO NOTHING
-               RETURNING household_id, id, version, status, report_ciphertext,
+               RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                         is_current, version, status, report_ciphertext,
                          source_media_type, source_byte_size, source_fingerprint,
                          created_at, updated_at, confirmed_by_member_id, confirmed_at,
                          retirement_reason, retired_at, retired_by_member_id`,
@@ -374,6 +447,7 @@ export class PgLocalPilotAsq3ReportRepository {
           signal?.throwIfAborted();
           if (inserted.rowCount === 1 && inserted.rows.length === 1) {
             return await this.#revealReport(
+              transaction,
               validRow(inserted.rows[0], normalized.principal.householdId),
               signal,
             );
@@ -389,6 +463,7 @@ export class PgLocalPilotAsq3ReportRepository {
           );
           if (racedExisting === undefined) throw new LocalPilotAsq3ReportPersistenceError();
           return await this.#requireExactPayloadReplay(
+            transaction,
             racedExisting,
             canonicalEnvelope,
             normalized.source,
@@ -400,6 +475,166 @@ export class PgLocalPilotAsq3ReportRepository {
       );
     } finally {
       normalized.source.bytes.fill(0);
+    }
+  }
+
+  async createCorrectionDraft(
+    input: CreateLocalPilotAsq3ReportCorrectionDraftInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotAsq3Report> {
+    const normalized = normalizeCreateCorrectionInput(input);
+    let inheritedSourceBytes: Uint8Array | undefined;
+    try {
+      return await this.#transactions.withPrincipalTransaction(
+        normalized.principal,
+        async (transaction) => {
+          await requireActiveAuthority(transaction, normalized.principal, true);
+          signal?.throwIfAborted();
+          const parent = await selectReportById(
+            transaction,
+            normalized.principal,
+            normalized.correctsReportId,
+            true,
+            true,
+          );
+          if (parent === undefined) throw new LocalPilotAsq3ReportNotFoundError();
+          if (parent.version !== normalized.expectedVersion) {
+            throw new LocalPilotAsq3ReportVersionConflictError();
+          }
+          if (parent.status !== 'confirmed' || !parent.is_current) {
+            throw new LocalPilotAsq3ReportLineageError();
+          }
+          const parentEnvelope = await this.#revealEnvelope(parent, signal);
+          const effectiveFilename = normalized.source?.filename ?? parentEnvelope.filename;
+          const effectiveMediaType = normalized.source?.mediaType ?? parent.source_media_type;
+          const effectiveByteSize = normalized.source?.bytes.byteLength ?? parent.source_byte_size;
+          const sourceFingerprint =
+            normalized.source === undefined
+              ? parent.source_fingerprint
+              : await this.#fingerprintSource(normalized.source.bytes);
+          const canonicalEnvelope = canonicalReportEnvelope({
+            filename: effectiveFilename,
+            report: normalized.report,
+          });
+          if (
+            changedReportFields(parentEnvelope.report, normalized.report).length === 0 &&
+            sourceFingerprint === parent.source_fingerprint
+          ) {
+            throw new LocalPilotAsq3ReportLineageError();
+          }
+          const existing = await selectReportById(
+            transaction,
+            normalized.principal,
+            normalized.reportId,
+          );
+          if (existing !== undefined) {
+            const existingEnvelope = await this.#revealEnvelope(existing, signal);
+            if (
+              existing.status !== 'draft' ||
+              existing.lineage_root_id !== parent.lineage_root_id ||
+              existing.corrects_id !== parent.id ||
+              existing.revision_number <= parent.revision_number ||
+              existing.is_current ||
+              canonicalReportEnvelope(existingEnvelope) !== canonicalEnvelope ||
+              existing.source_media_type !== effectiveMediaType ||
+              existing.source_byte_size !== effectiveByteSize ||
+              existing.source_fingerprint !== sourceFingerprint
+            ) {
+              throw new LocalPilotAsq3ReportVersionConflictError();
+            }
+            return await this.#revealReport(transaction, existing, signal);
+          }
+          if (
+            (await countRetainedReports(transaction, normalized.principal)) >=
+            LOCAL_PILOT_ASQ3_MAX_RETAINED_REPORTS
+          ) {
+            throw new LocalPilotAsq3ReportCapacityError();
+          }
+          const revisionNumber = await nextLineageRevision(
+            transaction,
+            normalized.principal,
+            parent.lineage_root_id,
+          );
+          if (normalized.source === undefined) {
+            inheritedSourceBytes = await this.#revealSource(parent, signal);
+          }
+          const inheritedBytes = inheritedSourceBytes;
+          if (normalized.source === undefined && inheritedBytes === undefined) {
+            throw new LocalPilotAsq3ReportPersistenceError();
+          }
+          const effectiveSource =
+            normalized.source ??
+            Object.freeze({
+              filename: parentEnvelope.filename,
+              mediaType: parent.source_media_type,
+              bytes: inheritedBytes as Uint8Array,
+            });
+          const reportCiphertext = await this.#protectReport(
+            canonicalEnvelope,
+            normalized.principal.householdId,
+            normalized.reportId,
+          );
+          const sourceCiphertext = await this.#protectSource(
+            effectiveSource.bytes,
+            normalized.principal.householdId,
+            normalized.reportId,
+            signal,
+          );
+          signal?.throwIfAborted();
+
+          let inserted;
+          try {
+            inserted = await transaction.query<LocalPilotAsq3ReportRow>(
+              `INSERT INTO local_pilot_asq3_reports
+                 (household_id, id, lineage_root_id, corrects_id, revision_number, is_current,
+                  version, status, report_ciphertext,
+                  source_media_type, source_byte_size, source_fingerprint,
+                  source_ciphertext, created_by_member_id, document_type, schema_id)
+               VALUES ($1, $2, $3, $4, $5, false, 1, 'draft', $6, $7, $8, $9, $10, $11,
+                       'asq3_report', 'asq3-report/v1')
+               RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                         is_current, version, status, report_ciphertext,
+                         source_media_type, source_byte_size, source_fingerprint,
+                         created_at, updated_at, confirmed_by_member_id, confirmed_at,
+                         retirement_reason, retired_at, retired_by_member_id`,
+              [
+                normalized.principal.householdId,
+                normalized.reportId,
+                parent.lineage_root_id,
+                parent.id,
+                revisionNumber,
+                Buffer.from(reportCiphertext),
+                effectiveSource.mediaType,
+                effectiveSource.bytes.byteLength,
+                sourceFingerprint,
+                Buffer.from(sourceCiphertext),
+                normalized.principal.memberId,
+              ],
+            );
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (isPostgresLineageViolation(error)) throw new LocalPilotAsq3ReportLineageError();
+            throw new LocalPilotAsq3ReportPersistenceError();
+          }
+          if (inserted.rowCount !== 1 || inserted.rows.length !== 1) {
+            throw new LocalPilotAsq3ReportPersistenceError();
+          }
+          const created = validRow(inserted.rows[0], normalized.principal.householdId);
+          if (
+            created.lineage_root_id !== parent.lineage_root_id ||
+            created.corrects_id !== parent.id ||
+            created.revision_number !== revisionNumber ||
+            created.is_current
+          ) {
+            throw new LocalPilotAsq3ReportPersistenceError();
+          }
+          return await this.#revealReport(transaction, created, signal);
+        },
+        signal === undefined ? {} : { signal },
+      );
+    } finally {
+      normalized.source?.bytes.fill(0);
+      inheritedSourceBytes?.fill(0);
     }
   }
 
@@ -419,11 +654,8 @@ export class PgLocalPilotAsq3ReportRepository {
             throw new LocalPilotAsq3ReportVersionConflictError();
           }
 
-          const currentEnvelope =
-            normalized.source === undefined
-              ? await this.#revealEnvelope(current, signal)
-              : undefined;
-          const effectiveFilename = normalized.source?.filename ?? currentEnvelope?.filename;
+          const currentEnvelope = await this.#revealEnvelope(current, signal);
+          const effectiveFilename = normalized.source?.filename ?? currentEnvelope.filename;
           if (effectiveFilename === undefined) {
             throw new LocalPilotAsq3ReportPersistenceError();
           }
@@ -436,11 +668,35 @@ export class PgLocalPilotAsq3ReportRepository {
             normalized.source === undefined
               ? undefined
               : await this.#fingerprintSource(normalized.source.bytes);
+          if (current.corrects_id !== undefined) {
+            const parent = await selectReportById(
+              transaction,
+              normalized.principal,
+              current.corrects_id,
+            );
+            if (
+              parent === undefined ||
+              parent.status !== 'confirmed' ||
+              !parent.is_current ||
+              parent.lineage_root_id !== current.lineage_root_id ||
+              parent.revision_number >= current.revision_number
+            ) {
+              throw new LocalPilotAsq3ReportLineageError();
+            }
+            const parentEnvelope = await this.#revealEnvelope(parent, signal);
+            if (
+              changedReportFields(parentEnvelope.report, normalized.report).length === 0 &&
+              (sourceFingerprint ?? current.source_fingerprint) === parent.source_fingerprint
+            ) {
+              throw new LocalPilotAsq3ReportLineageError();
+            }
+          }
           if (current.version === normalized.expectedVersion + 1) {
             if (normalized.source === undefined) {
               throw new LocalPilotAsq3ReportVersionConflictError();
             }
             return await this.#requireExactPayloadReplay(
+              transaction,
               current,
               canonicalEnvelope,
               normalized.source,
@@ -469,7 +725,8 @@ export class PgLocalPilotAsq3ReportRepository {
                    updated_at = statement_timestamp()
                WHERE household_id = $1 AND id = $2 AND version = $3 AND status = 'draft'
                  AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'
-               RETURNING household_id, id, version, status, report_ciphertext,
+               RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                         is_current, version, status, report_ciphertext,
                          source_media_type, source_byte_size, source_fingerprint,
                          created_at, updated_at, confirmed_by_member_id, confirmed_at,
                          retirement_reason, retired_at, retired_by_member_id`,
@@ -482,7 +739,7 @@ export class PgLocalPilotAsq3ReportRepository {
               normalized.principal.householdId,
               signal,
             );
-            return await this.#revealReport(updated, signal);
+            return await this.#revealReport(transaction, updated, signal);
           }
           const sourceCiphertext = await this.#protectSource(
             normalized.source.bytes,
@@ -500,7 +757,8 @@ export class PgLocalPilotAsq3ReportRepository {
                  updated_at = statement_timestamp()
              WHERE household_id = $1 AND id = $2 AND version = $3 AND status = 'draft'
                AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'
-             RETURNING household_id, id, version, status, report_ciphertext,
+             RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                       is_current, version, status, report_ciphertext,
                        source_media_type, source_byte_size, source_fingerprint,
                        created_at, updated_at, confirmed_by_member_id, confirmed_at,
                        retirement_reason, retired_at, retired_by_member_id`,
@@ -517,7 +775,7 @@ export class PgLocalPilotAsq3ReportRepository {
             normalized.principal.householdId,
             signal,
           );
-          return await this.#revealReport(updated, signal);
+          return await this.#revealReport(transaction, updated, signal);
         },
         signal === undefined ? {} : { signal },
       );
@@ -537,9 +795,32 @@ export class PgLocalPilotAsq3ReportRepository {
         const authority = await requireActiveAuthority(transaction, normalized.principal, true);
         if (authority.relationship !== 'wife') throw new LocalPilotAsq3ReportAuthorityError();
         signal?.throwIfAborted();
-        const current = await requireReportById(transaction, normalized);
+        const observed = await selectReportById(
+          transaction,
+          normalized.principal,
+          normalized.reportId,
+        );
+        if (observed === undefined) throw new LocalPilotAsq3ReportNotFoundError();
+        let parent: ValidLocalPilotAsq3ReportRow | undefined;
+        if (observed.corrects_id !== undefined) {
+          parent = await selectReportById(
+            transaction,
+            normalized.principal,
+            observed.corrects_id,
+            false,
+            true,
+          );
+        }
+        const current = await selectReportById(
+          transaction,
+          normalized.principal,
+          normalized.reportId,
+          false,
+          true,
+        );
+        if (current === undefined) throw new LocalPilotAsq3ReportNotFoundError();
         if (current.status === 'confirmed' && current.version === normalized.expectedVersion + 1) {
-          return await this.#revealReport(current, signal);
+          return await this.#revealReport(transaction, current, signal);
         }
         if (
           current.version !== normalized.expectedVersion ||
@@ -548,14 +829,61 @@ export class PgLocalPilotAsq3ReportRepository {
         ) {
           throw new LocalPilotAsq3ReportVersionConflictError();
         }
+        if (current.corrects_id !== undefined) {
+          if (
+            parent === undefined ||
+            parent.id !== current.corrects_id ||
+            parent.status !== 'confirmed' ||
+            !parent.is_current ||
+            parent.lineage_root_id !== current.lineage_root_id ||
+            parent.revision_number >= current.revision_number
+          ) {
+            throw new LocalPilotAsq3ReportLineageError();
+          }
+          const [parentEnvelope, correctionEnvelope] = await Promise.all([
+            this.#revealEnvelope(parent, signal),
+            this.#revealEnvelope(current, signal),
+          ]);
+          if (
+            changedReportFields(parentEnvelope.report, correctionEnvelope.report).length === 0 &&
+            parent.source_fingerprint === current.source_fingerprint
+          ) {
+            throw new LocalPilotAsq3ReportLineageError();
+          }
+          let retiredParent;
+          try {
+            retiredParent = await transaction.query<{ id: unknown }>(
+              `UPDATE local_pilot_asq3_reports
+               SET is_current = false
+               WHERE household_id = $1 AND id = $2 AND status = 'confirmed'
+                 AND is_current = true
+                 AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'
+               RETURNING id`,
+              [normalized.principal.householdId, parent.id],
+            );
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (isPostgresLineageViolation(error)) throw new LocalPilotAsq3ReportLineageError();
+            throw new LocalPilotAsq3ReportPersistenceError();
+          }
+          if (
+            retiredParent.rowCount !== 1 ||
+            retiredParent.rows.length !== 1 ||
+            retiredParent.rows[0]?.id !== parent.id
+          ) {
+            throw new LocalPilotAsq3ReportLineageError();
+          }
+        }
         const updated = await mutateReport(
           transaction,
           `UPDATE local_pilot_asq3_reports
            SET version = version + 1, status = 'confirmed', confirmed_by_member_id = $4,
-               confirmed_at = statement_timestamp(), updated_at = statement_timestamp()
+               confirmed_at = statement_timestamp(), updated_at = statement_timestamp(),
+               is_current = true
            WHERE household_id = $1 AND id = $2 AND version = $3 AND status = 'draft'
              AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'
-           RETURNING household_id, id, version, status, report_ciphertext,
+           RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                     is_current, version, status, report_ciphertext,
                      source_media_type, source_byte_size, source_fingerprint,
                      created_at, updated_at, confirmed_by_member_id, confirmed_at,
                      retirement_reason, retired_at, retired_by_member_id`,
@@ -568,7 +896,7 @@ export class PgLocalPilotAsq3ReportRepository {
           normalized.principal.householdId,
           signal,
         );
-        return await this.#revealReport(updated, signal);
+        return await this.#revealReport(transaction, updated, signal);
       },
       signal === undefined ? {} : { signal },
     );
@@ -590,7 +918,7 @@ export class PgLocalPilotAsq3ReportRepository {
           current.retirement_reason === 'discarded_draft' &&
           current.version === normalized.expectedVersion + 1
         ) {
-          return await this.#revealReport(current, signal);
+          return await this.#revealReport(transaction, current, signal);
         }
         if (
           current.version !== normalized.expectedVersion ||
@@ -608,7 +936,8 @@ export class PgLocalPilotAsq3ReportRepository {
                updated_at = statement_timestamp()
            WHERE household_id = $1 AND id = $2 AND version = $3 AND status = 'draft'
              AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'
-           RETURNING household_id, id, version, status, report_ciphertext,
+           RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                     is_current, version, status, report_ciphertext,
                      source_media_type, source_byte_size, source_fingerprint,
                      created_at, updated_at, confirmed_by_member_id, confirmed_at,
                      retirement_reason, retired_at, retired_by_member_id`,
@@ -621,7 +950,7 @@ export class PgLocalPilotAsq3ReportRepository {
           normalized.principal.householdId,
           signal,
         );
-        return await this.#revealReport(updated, signal);
+        return await this.#revealReport(transaction, updated, signal);
       },
       signal === undefined ? {} : { signal },
     );
@@ -644,12 +973,13 @@ export class PgLocalPilotAsq3ReportRepository {
           current.retirement_reason === 'deactivated_confirmed' &&
           current.version === normalized.expectedVersion + 1
         ) {
-          return await this.#revealReport(current, signal);
+          return await this.#revealReport(transaction, current, signal);
         }
         if (
           current.version !== normalized.expectedVersion ||
           current.version >= MAX_REPORT_VERSION ||
-          current.status !== 'confirmed'
+          current.status !== 'confirmed' ||
+          !current.is_current
         ) {
           throw new LocalPilotAsq3ReportVersionConflictError();
         }
@@ -659,10 +989,12 @@ export class PgLocalPilotAsq3ReportRepository {
            SET version = version + 1, status = 'superseded',
                retirement_reason = 'deactivated_confirmed',
                retired_at = statement_timestamp(), retired_by_member_id = $4,
-               updated_at = statement_timestamp()
+               updated_at = statement_timestamp(), is_current = false
            WHERE household_id = $1 AND id = $2 AND version = $3 AND status = 'confirmed'
+             AND is_current = true
              AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'
-           RETURNING household_id, id, version, status, report_ciphertext,
+           RETURNING household_id, id, lineage_root_id, corrects_id, revision_number,
+                     is_current, version, status, report_ciphertext,
                      source_media_type, source_byte_size, source_fingerprint,
                      created_at, updated_at, confirmed_by_member_id, confirmed_at,
                      retirement_reason, retired_at, retired_by_member_id`,
@@ -675,7 +1007,69 @@ export class PgLocalPilotAsq3ReportRepository {
           normalized.principal.householdId,
           signal,
         );
-        return await this.#revealReport(updated, signal);
+        return await this.#revealReport(transaction, updated, signal);
+      },
+      signal === undefined ? {} : { signal },
+    );
+  }
+
+  async deleteReport(
+    input: LocalPilotAsq3ReportLifecycleInput,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const normalized = normalizeLifecycleInput(input);
+    return this.#transactions.withPrincipalTransaction(
+      normalized.principal,
+      async (transaction) => {
+        const authority = await requireActiveAuthority(transaction, normalized.principal, true);
+        if (authority.relationship !== 'wife') throw new LocalPilotAsq3ReportAuthorityError();
+        signal?.throwIfAborted();
+        const current = await requireReportById(transaction, normalized);
+        if (current.version !== normalized.expectedVersion) {
+          throw new LocalPilotAsq3ReportVersionConflictError();
+        }
+        const hasChild = await hasLineageChild(
+          transaction,
+          normalized.principal,
+          normalized.reportId,
+        );
+        const abandonedCorrection =
+          current.corrects_id !== undefined &&
+          current.status === 'superseded' &&
+          current.retirement_reason === 'discarded_draft' &&
+          current.confirmed_at === undefined;
+        if (hasChild || (current.corrects_id !== undefined && !abandonedCorrection)) {
+          throw new LocalPilotAsq3ReportLineageError();
+        }
+        try {
+          const deleted = await transaction.query<{ id: unknown; version: unknown }>(
+            `DELETE FROM local_pilot_asq3_reports
+             WHERE household_id = $1 AND id = $2 AND version = $3
+               AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'
+             RETURNING id, version`,
+            [normalized.principal.householdId, normalized.reportId, normalized.expectedVersion],
+          );
+          signal?.throwIfAborted();
+          const deletedRow = deleted.rows[0];
+          if (
+            deleted.rowCount !== 1 ||
+            deleted.rows.length !== 1 ||
+            deletedRow?.id !== normalized.reportId ||
+            deletedRow.version !== normalized.expectedVersion
+          ) {
+            throw new LocalPilotAsq3ReportVersionConflictError();
+          }
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (
+            error instanceof LocalPilotAsq3ReportVersionConflictError ||
+            error instanceof LocalPilotAsq3ReportLineageError
+          ) {
+            throw error;
+          }
+          if (isPostgresLineageViolation(error)) throw new LocalPilotAsq3ReportLineageError();
+          throw new LocalPilotAsq3ReportPersistenceError();
+        }
       },
       signal === undefined ? {} : { signal },
     );
@@ -776,14 +1170,37 @@ export class PgLocalPilotAsq3ReportRepository {
   }
 
   async #revealReport(
+    transaction: Queryable,
     row: ValidLocalPilotAsq3ReportRow,
     signal?: AbortSignal,
   ): Promise<LocalPilotAsq3Report> {
     const envelope = await this.#revealEnvelope(row, signal);
-    return reportResult(row, envelope);
+    if (row.corrects_id === undefined) {
+      return reportResult(row, envelope, Object.freeze([]), false);
+    }
+    const parent = await selectReportById(
+      transaction,
+      { householdId: row.household_id, memberId: row.household_id },
+      row.corrects_id,
+    );
+    if (
+      parent === undefined ||
+      parent.lineage_root_id !== row.lineage_root_id ||
+      parent.revision_number >= row.revision_number
+    ) {
+      throw new LocalPilotAsq3ReportPersistenceError();
+    }
+    const parentEnvelope = await this.#revealEnvelope(parent, signal);
+    return reportResult(
+      row,
+      envelope,
+      changedReportFields(parentEnvelope.report, envelope.report),
+      parent.source_fingerprint !== row.source_fingerprint,
+    );
   }
 
   async #requireExactPayloadReplay(
+    transaction: Queryable,
     existing: ValidLocalPilotAsq3ReportRow,
     canonicalEnvelope: string,
     source: LocalPilotAsq3SourceInput,
@@ -799,7 +1216,7 @@ export class PgLocalPilotAsq3ReportRepository {
     ) {
       throw new LocalPilotAsq3ReportVersionConflictError();
     }
-    return reportResult(existing, existingEnvelope);
+    return await this.#revealReport(transaction, existing, signal);
   }
 
   async #revealEnvelope(
@@ -924,16 +1341,19 @@ async function requireActiveAuthority(
 async function selectReportRows(
   transaction: Queryable,
   principal: PrincipalTransactionScope,
+  currentConfirmedOnly = false,
 ): Promise<readonly ValidLocalPilotAsq3ReportRow[]> {
   try {
     const result = await transaction.query<LocalPilotAsq3ReportRow>(
-      `SELECT household_id, id, version, status, report_ciphertext,
+      `SELECT household_id, id, lineage_root_id, corrects_id, revision_number,
+              is_current, version, status, report_ciphertext,
               source_media_type, source_byte_size, source_fingerprint,
               created_at, updated_at, confirmed_by_member_id, confirmed_at,
               retirement_reason, retired_at, retired_by_member_id
        FROM local_pilot_asq3_reports
        WHERE household_id = $1
          AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'
+         ${currentConfirmedOnly ? "AND status = 'confirmed' AND is_current = true" : ''}
        ORDER BY created_at DESC, id DESC`,
       [principal.householdId],
     );
@@ -980,22 +1400,82 @@ async function countRetainedReports(
   }
 }
 
+async function nextLineageRevision(
+  transaction: Queryable,
+  principal: PrincipalTransactionScope,
+  lineageRootId: string,
+): Promise<number> {
+  try {
+    const result = await transaction.query<{ max_revision: unknown }>(
+      `SELECT max(revision_number)::integer AS max_revision
+       FROM local_pilot_asq3_reports
+       WHERE household_id = $1 AND lineage_root_id = $2
+         AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'`,
+      [principal.householdId, lineageRootId],
+    );
+    const maximum = result.rows[0]?.max_revision;
+    if (
+      result.rowCount !== 1 ||
+      result.rows.length !== 1 ||
+      typeof maximum !== 'number' ||
+      !Number.isSafeInteger(maximum) ||
+      maximum < 1 ||
+      maximum >= MAX_REPORT_VERSION
+    ) {
+      throw new LocalPilotAsq3ReportLineageError();
+    }
+    return maximum + 1;
+  } catch (error) {
+    if (error instanceof LocalPilotAsq3ReportLineageError) throw error;
+    throw new LocalPilotAsq3ReportPersistenceError();
+  }
+}
+
+async function hasLineageChild(
+  transaction: Queryable,
+  principal: PrincipalTransactionScope,
+  reportId: string,
+): Promise<boolean> {
+  try {
+    const result = await transaction.query<{ has_child: unknown }>(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM local_pilot_asq3_reports
+         WHERE household_id = $1 AND corrects_id = $2
+           AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'
+       ) AS has_child`,
+      [principal.householdId, reportId],
+    );
+    const hasChild = result.rows[0]?.has_child;
+    if (result.rowCount !== 1 || result.rows.length !== 1 || typeof hasChild !== 'boolean') {
+      throw new LocalPilotAsq3ReportPersistenceError();
+    }
+    return hasChild;
+  } catch (error) {
+    if (error instanceof LocalPilotAsq3ReportPersistenceError) throw error;
+    throw new LocalPilotAsq3ReportPersistenceError();
+  }
+}
+
 async function selectReportById(
   transaction: Queryable,
   principal: PrincipalTransactionScope,
   reportId: string,
   includeSource = false,
+  forUpdate = false,
 ): Promise<ValidLocalPilotAsq3ReportRow | undefined> {
   try {
     const result = await transaction.query<LocalPilotAsq3ReportRow>(
-      `SELECT household_id, id, version, status, report_ciphertext,
+      `SELECT household_id, id, lineage_root_id, corrects_id, revision_number,
+              is_current, version, status, report_ciphertext,
               source_media_type, source_byte_size, source_fingerprint,
               ${includeSource ? 'source_ciphertext,' : ''}
               created_at, updated_at, confirmed_by_member_id, confirmed_at,
               retirement_reason, retired_at, retired_by_member_id
        FROM local_pilot_asq3_reports
        WHERE household_id = $1 AND id = $2
-         AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'`,
+         AND document_type = 'asq3_report' AND schema_id = 'asq3-report/v1'
+       ${forUpdate ? 'FOR UPDATE' : ''}`,
       [principal.householdId, reportId],
     );
     if (result.rowCount === 0 && result.rows.length === 0) return undefined;
@@ -1040,10 +1520,12 @@ async function mutateReport(
     signal?.throwIfAborted();
     if (
       error instanceof LocalPilotAsq3ReportVersionConflictError ||
-      error instanceof LocalPilotAsq3ReportPersistenceError
+      error instanceof LocalPilotAsq3ReportPersistenceError ||
+      error instanceof LocalPilotAsq3ReportLineageError
     ) {
       throw error;
     }
+    if (isPostgresLineageViolation(error)) throw new LocalPilotAsq3ReportLineageError();
     throw new LocalPilotAsq3ReportPersistenceError();
   }
 }
@@ -1055,15 +1537,23 @@ function validRow(
 ): ValidLocalPilotAsq3ReportRow {
   const id = candidate?.id;
   const status = candidate?.status;
+  const lineageRootId = candidate?.lineage_root_id;
+  const correctsId = candidate?.corrects_id;
   if (
     candidate === undefined ||
     candidate.household_id !== householdId ||
     typeof id !== 'string' ||
     !OPAQUE_ID_PATTERN.test(id) ||
+    typeof lineageRootId !== 'string' ||
+    !OPAQUE_ID_PATTERN.test(lineageRootId) ||
+    (correctsId !== null &&
+      (typeof correctsId !== 'string' || !OPAQUE_ID_PATTERN.test(correctsId))) ||
     (status !== 'draft' && status !== 'confirmed' && status !== 'superseded')
   ) {
     throw new LocalPilotAsq3ReportPersistenceError();
   }
+  const revisionNumber = positiveInteger(candidate.revision_number, MAX_REPORT_VERSION);
+  const isCurrent = candidate.is_current;
   const version = positiveInteger(candidate.version, MAX_REPORT_VERSION);
   const mediaType = validStoredMediaType(candidate.source_media_type);
   const byteSize = positiveInteger(candidate.source_byte_size, LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES);
@@ -1093,6 +1583,10 @@ function validRow(
     (confirmedAt !== undefined && (confirmedAt < createdAt || confirmedAt > updatedAt)) ||
     (retiredAt !== undefined && (retiredAt < createdAt || retiredAt > updatedAt)) ||
     (confirmedAt !== undefined && retiredAt !== undefined && confirmedAt > retiredAt) ||
+    typeof isCurrent !== 'boolean' ||
+    (isCurrent && status !== 'confirmed') ||
+    (correctsId === null && (lineageRootId !== id || revisionNumber !== 1)) ||
+    (correctsId !== null && (correctsId === id || lineageRootId === id || revisionNumber < 2)) ||
     (requireSource && sourceCiphertext === undefined)
   ) {
     throw new LocalPilotAsq3ReportPersistenceError();
@@ -1100,6 +1594,10 @@ function validRow(
   return Object.freeze({
     household_id: householdId,
     id,
+    lineage_root_id: lineageRootId,
+    ...(correctsId === null ? {} : { corrects_id: correctsId }),
+    revision_number: revisionNumber,
+    is_current: isCurrent,
     version,
     status,
     report_ciphertext: validPaf2Ciphertext(
@@ -1123,9 +1621,15 @@ function validRow(
 function reportResult(
   row: ValidLocalPilotAsq3ReportRow,
   envelope: NormalizedReportEnvelope,
+  changedFields: readonly LocalPilotAsq3ReportChangedField[],
+  sourceChanged: boolean,
 ): LocalPilotAsq3Report {
   return Object.freeze({
     reportId: row.id,
+    lineageRootId: row.lineage_root_id,
+    ...(row.corrects_id === undefined ? {} : { correctsId: row.corrects_id }),
+    revisionNumber: row.revision_number,
+    isCurrent: row.is_current,
     version: row.version,
     status: row.status,
     report: envelope.report,
@@ -1134,12 +1638,35 @@ function reportResult(
       mediaType: row.source_media_type,
       byteSize: row.source_byte_size,
     }),
+    changedFields,
+    sourceChanged,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...(row.confirmed_at === undefined ? {} : { confirmedAt: row.confirmed_at }),
     ...(row.retirement_reason === undefined ? {} : { retirementReason: row.retirement_reason }),
     ...(row.retired_at === undefined ? {} : { retiredAt: row.retired_at }),
   });
+}
+
+function changedReportFields(
+  parent: LocalPilotAsq3ReportData,
+  correction: LocalPilotAsq3ReportData,
+): readonly LocalPilotAsq3ReportChangedField[] {
+  const changed: LocalPilotAsq3ReportChangedField[] = [];
+  if (parent.questionnaireIntervalMonths !== correction.questionnaireIntervalMonths) {
+    changed.push('questionnaireIntervalMonths');
+  }
+  if (parent.assessmentDate !== correction.assessmentDate) changed.push('assessmentDate');
+  for (const domain of LOCAL_PILOT_ASQ3_DOMAIN_KEYS) {
+    if (parent.domains[domain].score !== correction.domains[domain].score) {
+      changed.push(`domains.${domain}.score` as LocalPilotAsq3ReportChangedField);
+    }
+    if (parent.domains[domain].result !== correction.domains[domain].result) {
+      changed.push(`domains.${domain}.result` as LocalPilotAsq3ReportChangedField);
+    }
+  }
+  if (parent.notes !== correction.notes) changed.push('notes');
+  return Object.freeze(changed);
 }
 
 function normalizeListInput(input: ListLocalPilotAsq3ReportsInput): PrincipalTransactionScope {
@@ -1159,6 +1686,37 @@ function normalizeCreateInput(input: CreateLocalPilotAsq3ReportDraftInput): Read
     reportId: validOpaqueId(candidate['reportId']),
     report: normalizeReport(candidate['report']),
     source: normalizeSource(candidate['source']),
+  });
+}
+
+function normalizeCreateCorrectionInput(
+  input: CreateLocalPilotAsq3ReportCorrectionDraftInput,
+): Readonly<{
+  principal: PrincipalTransactionScope;
+  reportId: string;
+  correctsReportId: string;
+  expectedVersion: number;
+  report: LocalPilotAsq3ReportData;
+  source?: LocalPilotAsq3SourceInput;
+}> {
+  const hasSource = typeof input === 'object' && input !== null && Object.hasOwn(input, 'source');
+  const candidate = exactRecord(
+    input,
+    hasSource
+      ? ['correctsReportId', 'expectedVersion', 'principal', 'report', 'reportId', 'source']
+      : ['correctsReportId', 'expectedVersion', 'principal', 'report', 'reportId'],
+  );
+  const reportId = validOpaqueId(candidate['reportId']);
+  const correctsReportId = validOpaqueId(candidate['correctsReportId']);
+  if (reportId === correctsReportId) throw new LocalPilotAsq3ReportValidationError();
+  const source = hasSource ? normalizeSource(candidate['source']) : undefined;
+  return Object.freeze({
+    principal: validPrincipal(candidate['principal']),
+    reportId,
+    correctsReportId,
+    expectedVersion: validExpectedVersion(candidate['expectedVersion']),
+    report: normalizeReport(candidate['report']),
+    ...(source === undefined ? {} : { source }),
   });
 }
 
@@ -1684,4 +2242,10 @@ function strictOptions(options: unknown): PgLocalPilotAsq3ReportRepositoryOption
 function hasOwnDataProperty(value: object, key: PropertyKey): boolean {
   const property = Object.getOwnPropertyDescriptor(value, key);
   return property !== undefined && Object.hasOwn(property, 'value');
+}
+
+function isPostgresLineageViolation(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !Object.hasOwn(error, 'code')) return false;
+  const code: unknown = (error as Record<string, unknown>)['code'];
+  return code === '23503' || code === '23505' || code === '23514' || code === 'P0001';
 }

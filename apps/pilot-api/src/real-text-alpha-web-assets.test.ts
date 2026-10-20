@@ -1,12 +1,31 @@
 import { readFile } from 'node:fs/promises';
 import { Script } from 'node:vm';
 
+import { isLocalRealTextAlphaTopicFreeContextualFollowUp } from '@parenting-assistant/local-alpha-core';
 import { describe, expect, it } from 'vitest';
 
 const ASSET_ROOT = new URL('../public/real-text-alpha/', import.meta.url);
 
 async function asset(name: 'app.js' | 'index.html' | 'styles.css'): Promise<string> {
   return await readFile(new URL(name, ASSET_ROOT), 'utf8');
+}
+
+function sourceSection(source: string, startMarker: string, endMarker: string): string {
+  const start = source.indexOf(startMarker);
+  const end = source.indexOf(endMarker, start + startMarker.length);
+  if (start < 0 || end < 0 || end <= start) {
+    throw new Error(`Unable to extract browser production source: ${startMarker}`);
+  }
+  return source.slice(start, end);
+}
+
+function openingTagById(source: string, id: string): string {
+  const idPosition = source.indexOf(`id="${id}"`);
+  if (idPosition < 0) throw new Error(`Unable to find browser element: ${id}`);
+  const start = source.lastIndexOf('<', idPosition);
+  const end = source.indexOf('>', idPosition);
+  if (start < 0 || end < 0) throw new Error(`Unable to read browser element: ${id}`);
+  return source.slice(start, end + 1);
 }
 
 describe('local real-text Alpha browser assets', () => {
@@ -18,6 +37,8 @@ describe('local real-text Alpha browser assets', () => {
 
     expect(requiredIds.length).toBeGreaterThan(10);
     expect(new Set(requiredIds).size).toBe(requiredIds.length);
+    const markupIds = [...html.matchAll(/\sid="([^"]+)"/gu)].map((match) => match[1]);
+    expect(new Set(markupIds).size).toBe(markupIds.length);
     for (const id of requiredIds) {
       expect(html).toContain(`id="${id}"`);
     }
@@ -25,6 +46,112 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('src="/app.js"');
     expect(html).not.toMatch(/<(?:script|style)(?:\s[^>]*)?>\s*[^<\s]/u);
     expect(html).not.toMatch(/https?:\/\/(?!127\.0\.0\.1)/u);
+  });
+
+  it('separates management, testing and settings behind restorable admin routes', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+
+    for (const id of ['admin-sidebar', 'admin-topbar', 'admin-nav-toggle', 'admin-page-title']) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('aria-label="主导航"');
+    expect(html).toContain('aria-controls="admin-sidebar"');
+
+    const navigation = sourceSection(html, '<nav class="admin-navigation"', '</nav>');
+    const navigationRoutes = [...navigation.matchAll(/data-admin-route="([^"]+)"/gu)].map(
+      (match) => match[1],
+    );
+    expect(navigationRoutes).toEqual([
+      'overview',
+      'assistant',
+      'child/basic',
+      'resources/toys',
+      'knowledge',
+      'lab',
+      'settings',
+    ]);
+    for (const label of [
+      '工作台',
+      'AI 助手',
+      '宝宝档案',
+      '成长资源',
+      '知识资料',
+      '测试实验室',
+      '系统设置',
+    ]) {
+      expect(navigation).toContain(label);
+    }
+
+    for (const area of ['management', 'testing', 'settings']) {
+      expect(html).toContain(`data-admin-area="${area}"`);
+    }
+    for (const module of [
+      'overview',
+      'assistant',
+      'child-profile',
+      'resources',
+      'knowledge',
+      'lab',
+    ]) {
+      expect(html).toMatch(new RegExp(`data-admin-module="[^"]*\\b${module}\\b[^"]*"`, 'u'));
+    }
+    expect(html).toMatch(
+      /id="runtime-dependency-section"[\s\S]{0,180}data-admin-module="lab"[\s\S]{0,120}data-admin-area="testing"/u,
+    );
+    expect(html).toMatch(
+      /id="provider-section"[\s\S]{0,180}data-admin-module="settings"[\s\S]{0,120}data-admin-area="settings"/u,
+    );
+    expect(html).toMatch(
+      /id="knowledge-form"[\s\S]{0,120}data-admin-scope="settings"[\s\S]{0,120}data-admin-area="settings"/u,
+    );
+    expect(html).toMatch(
+      /id="knowledge-sources"[\s\S]{0,120}data-admin-scope="knowledge"[\s\S]{0,120}data-admin-area="management"/u,
+    );
+    expect(html).toMatch(
+      /class="knowledge-preview"[\s\S]{0,120}data-admin-scope="lab"[\s\S]{0,120}data-admin-area="testing"/u,
+    );
+    expect(script).toContain("document.querySelectorAll('[data-admin-scope]')");
+
+    for (const route of [
+      '#/overview',
+      '#/assistant',
+      '#/child/basic',
+      '#/child/journal',
+      '#/child/asq',
+      '#/child/health',
+      '#/resources/toys',
+      '#/resources/books',
+      '#/knowledge',
+      '#/lab',
+      '#/settings',
+    ]) {
+      expect(`${html}\n${script}`).toContain(route);
+      expect(script).toContain(`path: '${route.slice(2)}'`);
+    }
+    expect(script).not.toContain("path: 'child-profile/basic'");
+    expect(script).not.toContain('`child-profile/${selectedTab}`');
+    for (const lifecycleFunction of [
+      'function parseAdminRoute(',
+      'function navigateAdminRoute(',
+      'function applyAdminRoute(',
+      'function initializeAdminRouter(',
+    ]) {
+      expect(script).toContain(lifecycleFunction);
+    }
+    expect(script).toMatch(/addEventListener\(['"]hashchange['"]/u);
+    expect(script).toContain('history.replaceState');
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,120}(?:adminRoute|location\.hash)|(?:adminRoute|location\.hash)[\s\S]{0,120}(?:localStorage|sessionStorage)/iu,
+    );
+
+    expect(styles).toContain('.admin-shell');
+    expect(styles).toContain('.admin-sidebar');
+    expect(styles).toContain('.admin-navigation__item.is-active');
+    expect(styles).toContain('.admin-nav-toggle');
   });
 
   it('keeps proof out of browser persistence and avoids markup injection sinks', async () => {
@@ -118,19 +245,20 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('aria-describedby="child-profile-nickname-help"');
     expect(html).toContain('aria-describedby="child-profile-interests-help"');
     expect(html).toContain('aria-describedby="child-profile-routine-count"');
-    expect(html.match(/type="file"/gu)).toHaveLength(4);
+    expect(html.match(/type="file"/gu)).toHaveLength(7);
 
     expect(script).toContain("requestJson('/pilot/v1/child-profile', { method: 'GET' })");
-    expect(script).toContain("? '/pilot/v1/child-profile/draft'");
+    expect(script).not.toContain("requestJson('/pilot/v1/child-profile/draft'");
     expect(script).toContain("requestJson('/pilot/v1/child-profile/identity-draft'");
-    expect(script).toContain("'/pilot/v1/child-profile/observation-draft'");
+    expect(script).not.toContain("'/pilot/v1/child-profile/observation-draft'");
     expect(script).toContain("requestJson('/pilot/v1/child-profile/confirm'");
     expect(script).toContain("method: 'PUT'");
     expect(script).toContain("method: 'POST'");
     expect(script).toContain('expectedVersion: clientState.childProfileVersion');
     expect(script).toContain('identity: formValue.identity');
-    expect(script).toContain('observation: formValue.observation');
-    expect(script).toContain('profile: initialProfile');
+    expect(script).toContain('journal: formValue.observation');
+    expect(script).not.toContain('bootstrapIdentity');
+    expect(script).not.toContain('childProfilePendingInitialIdentity');
     expect(script).toContain('state.canConfirm');
     expect(script).toContain('value.status !== expectedStatus');
     expect(script).toContain("expectedStatus === 'draft' && confirmedAt !== null");
@@ -143,12 +271,963 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('CHILD_PROFILE_NICKNAME_MAX_BYTES');
     expect(script).toContain('CHILD_PROFILE_INTEREST_MAX_BYTES');
     expect(script).toContain('CHILD_PROFILE_ROUTINE_MAX_BYTES');
-    expect(script).toContain('currentUtcDateString()');
+    expect(script).toContain('currentLocalDateString()');
+    expect(script).not.toContain('function currentUtcDateString(');
     expect(script).toContain('void loadChildProfile()');
     expect(script).toContain('clearChildProfile();');
     expect(script).not.toMatch(
       /(?:localStorage|sessionStorage)[\s\S]{0,120}childProfile|childProfile[\s\S]{0,120}(?:localStorage|sessionStorage)/u,
     );
+  });
+
+  it('separates fixed baby identity from the growth journal and defaults both workspaces to query', async () => {
+    const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
+
+    for (const id of [
+      'child-profile-tab-journal',
+      'child-profile-panel-journal',
+      'child-profile-draft-summary',
+      'child-basic-query-tab',
+      'child-basic-edit-tab',
+      'child-basic-query-view',
+      'child-basic-edit-view',
+      'child-journal-query-tab',
+      'child-journal-create-tab',
+      'child-journal-query-view',
+      'child-journal-create-view',
+      'child-growth-journal-status-filter',
+      'child-growth-journal-from-filter',
+      'child-growth-journal-to-filter',
+      'child-growth-journal-list',
+      'child-growth-journal-load-more',
+      'child-growth-journal-detail',
+      'child-growth-journal-edit',
+      'child-growth-journal-lifecycle',
+      'child-growth-journal-delete',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+
+    expect(openingTagById(html, 'child-profile-tab-journal')).toContain(
+      'aria-controls="child-profile-panel-journal"',
+    );
+    const journalPanel = openingTagById(html, 'child-profile-panel-journal');
+    expect(journalPanel).toContain('role="tabpanel"');
+    expect(journalPanel).toContain('aria-labelledby="child-profile-tab-journal"');
+    expect(journalPanel).toMatch(/\shidden(?:\s|>)/u);
+
+    const basicQueryTab = openingTagById(html, 'child-basic-query-tab');
+    expect(basicQueryTab).toContain('role="tab"');
+    expect(basicQueryTab).toContain('aria-selected="true"');
+    expect(basicQueryTab).toContain('aria-controls="child-basic-query-view"');
+    const basicQueryView = openingTagById(html, 'child-basic-query-view');
+    expect(basicQueryView).toContain('role="tabpanel"');
+    expect(basicQueryView).toContain('aria-labelledby="child-basic-query-tab"');
+    expect(basicQueryView).not.toMatch(/\shidden(?:\s|>)/u);
+    const basicEditTab = openingTagById(html, 'child-basic-edit-tab');
+    expect(basicEditTab).toContain('role="tab"');
+    expect(basicEditTab).toContain('aria-selected="false"');
+    expect(basicEditTab).toContain('aria-controls="child-basic-edit-view"');
+    expect(basicEditTab).toContain('tabindex="-1"');
+    const basicEditView = openingTagById(html, 'child-basic-edit-view');
+    expect(basicEditView).toContain('role="tabpanel"');
+    expect(basicEditView).toContain('aria-labelledby="child-basic-edit-tab"');
+    expect(basicEditView).toMatch(/\shidden(?:\s|>)/u);
+
+    const journalQueryTab = openingTagById(html, 'child-journal-query-tab');
+    expect(journalQueryTab).toContain('role="tab"');
+    expect(journalQueryTab).toContain('aria-selected="true"');
+    expect(journalQueryTab).toContain('aria-controls="child-journal-query-view"');
+    const journalQueryView = openingTagById(html, 'child-journal-query-view');
+    expect(journalQueryView).toContain('role="tabpanel"');
+    expect(journalQueryView).toContain('aria-labelledby="child-journal-query-tab"');
+    expect(journalQueryView).not.toMatch(/\shidden(?:\s|>)/u);
+    const journalCreateTab = openingTagById(html, 'child-journal-create-tab');
+    expect(journalCreateTab).toContain('role="tab"');
+    expect(journalCreateTab).toContain('aria-selected="false"');
+    expect(journalCreateTab).toContain('aria-controls="child-journal-create-view"');
+    expect(journalCreateTab).toContain('tabindex="-1"');
+    const journalCreateView = openingTagById(html, 'child-journal-create-view');
+    expect(journalCreateView).toContain('role="tabpanel"');
+    expect(journalCreateView).toContain('aria-labelledby="child-journal-create-tab"');
+    expect(journalCreateView).toMatch(/\shidden(?:\s|>)/u);
+
+    expect(html).toContain('查询基础资料');
+    expect(html).toContain('新增 / 编辑基础资料');
+    expect(html).toContain('查询成长日志');
+    expect(html).toContain('新增成长日志');
+    expect(html).toContain('旧版阶段记录（只读）');
+
+    const basicEditStart = html.indexOf('id="child-basic-edit-view"');
+    const journalPanelStart = html.indexOf('id="child-profile-panel-journal"');
+    const journalQueryStart = html.indexOf('id="child-journal-query-view"');
+    const journalCreateStart = html.indexOf('id="child-journal-create-view"');
+    const asqPanelStart = html.indexOf('id="child-profile-panel-asq"');
+    const confirmedSummaryPosition = html.indexOf('id="child-profile-confirmed-summary"');
+    expect(confirmedSummaryPosition).toBeGreaterThan(html.indexOf('id="child-basic-query-view"'));
+    expect(confirmedSummaryPosition).toBeLessThan(basicEditStart);
+    for (const id of ['child-profile-nickname', 'child-profile-birth-date']) {
+      const position = html.indexOf(`id="${id}"`);
+      expect(position).toBeGreaterThan(basicEditStart);
+      expect(position).toBeLessThan(journalPanelStart);
+    }
+    for (const id of ['child-profile-journal-summary', 'child-profile-history-list']) {
+      const position = html.indexOf(`id="${id}"`);
+      expect(position).toBeGreaterThan(journalQueryStart);
+      expect(position).toBeLessThan(journalCreateStart);
+    }
+    for (const id of [
+      'child-profile-observed-at',
+      'child-profile-interests',
+      'child-profile-routine-notes',
+    ]) {
+      const position = html.indexOf(`id="${id}"`);
+      expect(position).toBeGreaterThan(journalCreateStart);
+      expect(position).toBeLessThan(asqPanelStart);
+    }
+
+    expect(script).toContain("path: 'child/journal'");
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,120}(?:childBasicView|childJournalView)|(?:childBasicView|childJournalView)[\s\S]{0,120}(?:localStorage|sessionStorage)/iu,
+    );
+
+    const identityRenderer = sourceSection(
+      script,
+      'function renderChildProfileConfirmed(',
+      'function renderChildProfileDraft(',
+    );
+    expect(identityRenderer).toMatch(/appendChildProfileFact\(\s*facts,\s*'昵称'/u);
+    expect(identityRenderer).toMatch(/appendChildProfileFact\(\s*facts,\s*'出生日期'/u);
+    expect(identityRenderer).not.toMatch(/appendChildProfileFact\(\s*facts,\s*'阶段记录'/u);
+    expect(identityRenderer).not.toMatch(/appendChildProfileFact\(\s*facts,\s*'兴趣与偏好'/u);
+    expect(identityRenderer).not.toMatch(/appendChildProfileFact\(\s*facts,\s*'作息备注'/u);
+    const journalRenderer = sourceSection(
+      script,
+      'function renderChildGrowthJournalList(',
+      'function renderChildGrowthJournalDetail(',
+    );
+    expect(journalRenderer).toContain('childGrowthJournalStageLabel(record)');
+    expect(journalRenderer).toMatch(/appendChildProfileFact\(\s*facts,\s*'兴趣与偏好'/u);
+    expect(journalRenderer).toMatch(/appendChildProfileFact\(\s*facts,\s*'作息备注'/u);
+    expect(journalRenderer).not.toMatch(/appendChildProfileFact\(\s*facts,\s*'昵称'/u);
+    expect(journalRenderer).not.toMatch(/appendChildProfileFact\(\s*facts,\s*'出生日期'/u);
+
+    const appliedState = sourceSection(
+      script,
+      'function applyChildProfileState(',
+      'function renderChildProfileUnavailable(',
+    );
+    expect(appliedState).toContain("selectChildProfileWorkspaceView('basic', 'query')");
+    expect(appliedState).not.toContain("selectChildProfileWorkspaceView('journal', 'query')");
+    expect(appliedState).toContain(
+      'const formProfile = state.draft?.profile ?? state.confirmed?.profile ?? emptyChildProfile()',
+    );
+    expect(appliedState).toContain('renderChildProfileDraft(state.draft)');
+    expect(appliedState).toContain('renderChildGrowthJournalList()');
+    expect(appliedState).toContain('renderChildGrowthJournalDetail()');
+    const clearedState = sourceSection(
+      script,
+      'function clearChildProfile(',
+      'function updateChildProfileControlAvailability(',
+    );
+    expect(clearedState).toContain("clientState.childProfileBasicView = 'query'");
+    expect(clearedState).toContain("clientState.childProfileJournalView = 'query'");
+    expect(clearedState).toContain("selectChildProfileWorkspaceView('basic', 'query')");
+    expect(clearedState).toContain("selectChildProfileWorkspaceView('journal', 'query')");
+
+    const journalAction = sourceSection(
+      script,
+      'function startNewChildProfileStage(',
+      'function beginChildProfileIdentityEdit(',
+    );
+    expect(journalAction).toContain("navigateAdminRoute('child/journal')");
+    expect(journalAction).toContain(
+      "selectChildProfileWorkspaceView('journal', 'create', focusTab)",
+    );
+    expect(journalAction).toContain("selectChildProfileWorkspaceView('journal', 'query', true)");
+    const identityAction = sourceSection(
+      script,
+      'function beginChildProfileIdentityEdit(',
+      'async function handleChildProfileIdentitySave(',
+    );
+    expect(identityAction).toContain("navigateAdminRoute('child/basic')");
+    expect(identityAction).toContain("selectChildProfileWorkspaceView('basic', 'edit', focusTab)");
+    expect(identityAction).toContain("selectChildProfileWorkspaceView('basic', 'query', true)");
+
+    const profileTabSelection = sourceSection(
+      script,
+      'function selectChildProfileTab(',
+      'function selectResourceLibraryTab(',
+    );
+    expect(profileTabSelection).toContain("['basic', 'journal', 'asq', 'health', 'resources']");
+    expect(profileTabSelection).toContain("selectChildProfileWorkspaceView('basic', 'query')");
+    expect(profileTabSelection).toContain("selectChildProfileWorkspaceView('journal', 'query')");
+    expect(script).toContain(
+      "elements.childProfileTabJournal.addEventListener('click', () => selectChildProfileTab('journal'))",
+    );
+    expect(script).toContain(
+      "elements.childProfileCancelStageButton.addEventListener('click', cancelChildProfileStage)",
+    );
+  });
+
+  it('keeps native growth-journal editing independent after identity-only profile confirmation', async () => {
+    const script = await asset('app.js');
+
+    const draftPolicy = sourceSection(
+      script,
+      'function childProfileDraftKind(',
+      'function syncChildProfileDirtyState(',
+    );
+    expect(draftPolicy).toContain("['none', 'initial', 'identity', 'unchanged']");
+    expect(draftPolicy).not.toContain("['none', 'initial', 'journal', 'unchanged']");
+    expect(draftPolicy).toContain('hasLegacyChildProfileObservation(draft)');
+
+    const journalAction = sourceSection(
+      script,
+      'function startNewChildProfileStage(',
+      'function beginChildProfileIdentityEdit(',
+    );
+    expect(journalAction).toContain('clientState.childProfileConfirmed === null');
+    expect(journalAction).toContain('clientState.childProfileConfirmed.profile.birthDate');
+    expect(journalAction).not.toContain('bootstrapAllowed');
+    expect(journalAction).not.toContain('childProfilePendingInitialIdentity');
+    expect(journalAction).not.toContain('const continuingDraft = clientState.childProfileDraft');
+    expect(journalAction.indexOf('if (clientState.childGrowthJournalDirty)')).toBeLessThan(
+      journalAction.indexOf('elements.childProfileObservedAt.value = currentLocalDateString()'),
+    );
+
+    const identityAction = sourceSection(
+      script,
+      'function beginChildProfileIdentityEdit(',
+      'async function handleChildProfileIdentitySave(',
+    );
+    expect(identityAction.indexOf('if (clientState.childProfileIdentityEditing)')).toBeLessThan(
+      identityAction.indexOf('elements.childProfileNickname.value = identity.nickname'),
+    );
+
+    const identitySave = sourceSection(
+      script,
+      'async function handleChildProfileIdentitySave(',
+      'function markChildProfileConflict(',
+    );
+    const identityRequest = identitySave.indexOf(
+      "requestJson('/pilot/v1/child-profile/identity-draft'",
+    );
+    expect(identityRequest).toBeGreaterThan(0);
+    expect(identitySave.indexOf('childProfileIdentitySignature(formValue.identity)')).toBeLessThan(
+      identityRequest,
+    );
+    expect(identitySave.indexOf('无需生成新的草稿版本')).toBeLessThan(identityRequest);
+
+    const journalSave = sourceSection(
+      script,
+      'async function handleChildProfileSave(',
+      'async function handleChildProfileConfirm(',
+    );
+    expect(journalSave).not.toContain("requestJson('/pilot/v1/child-profile/draft'");
+    expect(journalSave).toContain("? '/pilot/v1/child-growth-journals'");
+    expect(journalSave).toContain("method: editing === null ? 'POST' : 'PATCH'");
+    expect(journalSave).toContain('{ idempotencyKey, journal: formValue.observation }');
+    expect(journalSave).toContain(
+      '{ expectedVersion: editing.version, journal: formValue.observation }',
+    );
+    expect(journalSave).not.toContain('observation-draft');
+    expect(journalSave).toContain("normalized.code === 'child_growth_journal_version_conflict'");
+
+    const reload = sourceSection(
+      script,
+      'function childProfileHasUnsavedLocalInput(',
+      'function childProfileIdentityFromForm(',
+    );
+    expect(reload).not.toContain('childProfilePendingInitialIdentity');
+    expect(reload).toContain('clientState.childGrowthJournalDirty');
+    expect(reload).toContain('function childProfileHasUnsavedBaseInput()');
+    expect(reload.indexOf("typeof globalThis.confirm === 'function'")).toBeLessThan(
+      reload.indexOf('const generation = ++clientState.childProfileRequestGeneration'),
+    );
+    expect(reload.indexOf('确定继续吗？')).toBeLessThan(
+      reload.indexOf("requestJson('/pilot/v1/child-profile'"),
+    );
+    const reloadCatch = reload.slice(reload.indexOf('} catch (error)'));
+    expect(reloadCatch).toContain('clientState.childProfileHistory = Object.freeze([])');
+    expect(reloadCatch).toContain('renderChildProfileHistory([])');
+
+    const dirtyTracking = sourceSection(
+      script,
+      'function markChildProfileIdentityDirty(',
+      'function updateChildProfileRoutineCount(',
+    );
+    expect(dirtyTracking).toContain(
+      'childProfileIdentityFormSignature() !== clientState.childProfileIdentityBaseline',
+    );
+    expect(dirtyTracking).toMatch(
+      /childProfileObservationFormSignature\(\)\s*!==\s*clientState\.childGrowthJournalObservationBaseline/u,
+    );
+  });
+
+  it('supports the complete native growth-journal collection lifecycle with stable paging', async () => {
+    const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
+    const statusFilter = openingTagById(html, 'child-growth-journal-status-filter');
+    expect(statusFilter).toContain('name="status"');
+    expect(html).toMatch(/<option value="active">使用中<\/option>/u);
+    expect(html.indexOf('<option value="active">')).toBeLessThan(
+      html.indexOf('<option value="archived">'),
+    );
+    expect(html).toContain('永久删除');
+    expect(html).toContain('旧版阶段记录（只读）');
+
+    const listLoading = sourceSection(
+      script,
+      'function childGrowthJournalListPath(',
+      'async function loadChildGrowthJournalDetail(',
+    );
+    expect(listLoading).toContain('status: filter.status');
+    expect(listLoading).toContain("query.set('from', filter.from)");
+    expect(listLoading).toContain("query.set('to', filter.to)");
+    expect(listLoading).toContain("query.set('cursor', cursor)");
+    expect(listLoading).toContain(
+      'const previous = append ? clientState.childGrowthJournalItems : []',
+    );
+    expect(listLoading).toContain('identifiers.has(record.journalId)');
+    expect(listLoading).toContain('clientState.childGrowthJournalNextCursor = page.nextCursor');
+    expect(listLoading).toContain('clientState.childGrowthJournalListAbortController?.abort()');
+
+    const editor = sourceSection(
+      script,
+      'function beginChildGrowthJournalEdit(',
+      'function childProfileWorkspaceElements(',
+    );
+    expect(editor).toContain('clientState.childGrowthJournalDirty');
+    expect(editor).toContain(
+      'clientState.childGrowthJournalEditing?.journalId === record.journalId',
+    );
+    expect(editor.indexOf("selectChildProfileWorkspaceView('journal', 'create')")).toBeLessThan(
+      editor.indexOf('clientState.childGrowthJournalEditing = record'),
+    );
+
+    const saving = sourceSection(
+      script,
+      'async function handleChildProfileSave(',
+      'function handleChildGrowthJournalFilterSubmit(',
+    );
+    expect(saving).toContain("? '/pilot/v1/child-growth-journals'");
+    expect(saving).toContain("method: editing === null ? 'POST' : 'PATCH'");
+    expect(saving).toContain('headers: postHeaders(clientState.csrfToken, idempotencyKey)');
+    expect(saving).toContain(
+      '{ expectedVersion: editing.version, journal: formValue.observation }',
+    );
+    expect(saving).toContain('clientState.childProfileConfirmed?.profile');
+    expect(saving).not.toContain('observation-draft');
+
+    const lifecycle = sourceSection(
+      script,
+      'async function mutateChildGrowthJournalLifecycle(',
+      'async function handleChildProfileConfirm(',
+    );
+    expect(lifecycle).toContain('deleting ? base : `${base}/${action}`');
+    expect(lifecycle).toContain("method: deleting ? 'DELETE' : 'POST'");
+    expect(lifecycle).toContain(
+      '{ expectedVersion: record.version, confirmPermanentDeletion: true }',
+    );
+    expect(lifecycle).toContain(
+      'clientState.childGrowthJournalItems.filter((item) => item.journalId !== record.journalId)',
+    );
+    expect(lifecycle).toContain('renderChildGrowthJournalList()');
+    expect(lifecycle).toContain("normalized.code === 'child_growth_journal_version_conflict'");
+    expect(lifecycle).not.toContain('normalized.status === 409');
+
+    const availability = sourceSection(
+      script,
+      'function updateChildProfileControlAvailability(',
+      'function childProfileHasUnsavedLocalInput(',
+    );
+    expect(availability).toContain(
+      "elements.childGrowthJournalEdit.disabled =\n    detail === null || detail.status !== 'active' || journalActionDisabled",
+    );
+    expect(availability).toContain(
+      'elements.childGrowthJournalLifecycle.disabled = detail === null || journalRecordActionDisabled',
+    );
+    expect(availability).toContain(
+      'elements.childGrowthJournalDelete.disabled = detail === null || journalRecordActionDisabled',
+    );
+    expect(availability).not.toContain(
+      'elements.childGrowthJournalLifecycle.disabled = detail === null || journalActionDisabled',
+    );
+
+    expect(script).toContain("code === 'child_growth_journal_version_conflict'");
+    expect(script).toContain("code === 'child_growth_journal_capacity_reached'");
+    expect(script).toContain("code === 'child_growth_journal_unavailable'");
+    expect(script).toContain('function abortChildGrowthJournalRequests()');
+    expect(script).toContain('clientState.childGrowthJournalDetailAbortController?.abort()');
+    expect(script).toContain('clientState.childGrowthJournalMutationAbortController?.abort()');
+  });
+
+  it('validates and presents bounded growth-journal answer sources in natural Chinese', async () => {
+    const [script, styles] = await Promise.all([asset('app.js'), asset('styles.css')]);
+    const journalId = '018f32b7-8d92-7a21-8b10-1234567890ab';
+    const context = {
+      status: 'retrieved',
+      disclosure: 'provider_context',
+      sources: [
+        {
+          journalId,
+          version: 4,
+          observedOn: '2026-09-08',
+          interestsCount: 2,
+          hasRoutineNotes: true,
+        },
+      ],
+    };
+    const validator = new Script(`
+      const CHILD_PROFILE_DATE_PATTERN = /^(\\d{4})-(\\d{2})-(\\d{2})$/u;
+      const RESOURCE_ID_PATTERN =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+      const CHILD_RESOURCE_CONTEXT_DISCLOSURES = new Set(['provider_context', 'not_disclosed']);
+      const GROWTH_JOURNAL_CONTEXT_STATUSES = new Set(['retrieved', 'no_match', 'unavailable']);
+      const GROWTH_JOURNAL_CONTEXT_SOURCE_LIMIT = 5;
+      function isRecord(value) {
+        return typeof value === 'object' && value !== null && !Array.isArray(value);
+      }
+      ${sourceSection(
+        script,
+        'function validChildResourceContextDate(',
+        'function validChildResourceContext(',
+      )}
+      ({ validate: validGrowthJournalContext });
+    `).runInNewContext() as { validate: (value: unknown) => unknown };
+    expect(validator.validate(context)).toBeDefined();
+    expect(validator.validate({ ...context, usedForGeneration: true })).toBeUndefined();
+    expect(
+      validator.validate({ ...context, sources: [{ ...context.sources[0]!, extra: 'hidden' }] }),
+    ).toBeUndefined();
+    expect(
+      validator.validate({ status: 'no_match', disclosure: 'provider_context', sources: [] }),
+    ).toBeUndefined();
+    expect(
+      validator.validate({
+        ...context,
+        sources: [context.sources[0], { ...context.sources[0] }],
+      }),
+    ).toBeUndefined();
+    expect(
+      validator.validate({
+        ...context,
+        sources: [{ ...context.sources[0], observedOn: '2026-02-30' }],
+      }),
+    ).toBeUndefined();
+
+    const renderer = new Script(`
+      function createElement(tagName, className, textContent) {
+        return {
+          tagName,
+          className: className ?? '',
+          textContent: textContent ?? '',
+          title: '',
+          children: [],
+          addEventListener() {},
+          append(...children) { this.children.push(...children); },
+        };
+      }
+      function actionButton(label, className, handler) {
+        const button = createElement('button', className, label);
+        button.addEventListener('click', handler);
+        return button;
+      }
+      function renderedText(node) {
+        return [node.textContent, ...node.children.map(renderedText)].join(' ');
+      }
+      ${sourceSection(
+        script,
+        'function createGrowthJournalUsageBadge(',
+        'function childResourceContextCounts(',
+      )}
+      ({
+        render: (value, source) => ({
+          badge: renderedText(createGrowthJournalUsageBadge(value)),
+          panel: renderedText(createGrowthJournalContextPanel(value, source)),
+        }),
+      });
+    `).runInNewContext() as {
+      render: (value: unknown, source: string) => { badge: string; panel: string };
+    };
+    const rendered = renderer.render(context, 'provider');
+    expect(rendered.badge).toContain('成长日志 · 1 条');
+    expect(rendered.panel).toContain('2026年9月8日');
+    expect(rendered.panel).toContain('记录了 2 项兴趣偏好');
+    expect(rendered.panel).toContain('记录了作息');
+    expect(rendered.panel).toContain('回答时采用第 4 版');
+    expect(rendered.panel).toContain('查看当前记录');
+    expect(rendered.panel).not.toContain(journalId);
+    expect(rendered.panel).not.toMatch(/provider_context|retrieved|\bv4\b/u);
+
+    const unused = renderer.render({ ...context, disclosure: 'not_disclosed' }, 'local_policy');
+    expect(unused.badge).toContain('找到成长日志 · 本轮未使用');
+    expect(unused.panel).toContain('没有把它们提供给智能回答');
+    const noMatch = renderer.render(
+      { status: 'no_match', disclosure: 'not_disclosed', sources: [] },
+      'local_policy',
+    );
+    expect(noMatch.badge).toContain('暂无匹配记录');
+    expect(noMatch.panel).toContain('这不代表宝宝从未有过相关记录');
+    const unavailable = renderer.render(
+      { status: 'unavailable', disclosure: 'not_disclosed', sources: [] },
+      'local_policy',
+    );
+    expect(unavailable.badge).toContain('暂时无法读取');
+    expect(unavailable.panel).toContain('不能据此判断没有记录');
+
+    const completion = sourceSection(
+      script,
+      'function markMessagePending(',
+      'function decorateAssistantMessage(',
+    );
+    expect(completion).toContain('createGrowthJournalUsageBadge(turn.growthJournalContext)');
+    expect(completion).toContain('createGrowthJournalContextPanel(');
+    expect(completion).toContain("querySelectorAll('.message-resource-context')");
+    expect(styles).toContain('.growth-journal-usage-badge');
+    expect(styles).toContain('.growth-journal-usage-badge.is-not-used');
+  });
+
+  it('opens the exact growth-journal source and explains changed, archived or deleted records', async () => {
+    const script = await asset('app.js');
+    const journalId = '018f32b7-8d92-7a21-8b10-1234567890ab';
+    const detailLoader = sourceSection(
+      script,
+      'async function loadChildGrowthJournalDetail(',
+      'function replaceChildGrowthJournalInList(',
+    );
+    expect(detailLoader).toContain(
+      '`/pilot/v1/child-growth-journals/${encodeURIComponent(journalId)}`',
+    );
+    expect(detailLoader).toContain('record.journalId !== journalId');
+    expect(detailLoader).toContain('sessionGeneration !== clientState.sessionGeneration');
+    expect(detailLoader).toContain('系统不会用其他记录替代');
+    expect(detailLoader).not.toContain('loadChildGrowthJournals(');
+
+    const harness = new Script(`
+      const calls = [];
+      const RESOURCE_ID_PATTERN =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+      const clientState = {
+        authenticated: true,
+        sessionGeneration: 8,
+        childGrowthJournalDirty: false,
+        childGrowthJournalEditing: null,
+        childGrowthJournalDetailAbortController: undefined,
+        childGrowthJournalDetailGeneration: 0,
+        childGrowthJournalDetail: null,
+        childGrowthJournalConflict: false,
+      };
+      const elements = {
+        childProfileFormStatus: {},
+        childGrowthJournalDetail: { scrollIntoView(options) { calls.push({ scroll: options }); } },
+      };
+      class AlphaRequestError extends Error {
+        constructor(status, code, publicMessage) {
+          super(publicMessage); this.status = status; this.code = code; this.publicMessage = publicMessage;
+        }
+      }
+      let response = {
+        journal: {
+          journalId: '${journalId}',
+          version: 6,
+          status: 'archived',
+          journal: { observedAt: '2026-09-08', interests: [], routineNotes: '' },
+        },
+      };
+      async function requestJson(path) {
+        calls.push({ path });
+        if (response instanceof Error) throw response;
+        return response;
+      }
+      function childGrowthJournalMutationFromPayload(value) { return value.journal; }
+      function setText() {}
+      function updateChildProfileControlAvailability() {}
+      function navigateAdminRoute(route) { calls.push({ route }); }
+      function selectChildProfileWorkspaceView(kind, view) { calls.push({ kind, view }); }
+      function renderChildGrowthJournalDetail() {}
+      function beginChildGrowthJournalEdit() {}
+      function clearSession() {}
+      function normalizeError(error) {
+        return { status: error.status ?? 500, publicMessage: error.publicMessage ?? '读取失败' };
+      }
+      function showToast(message, isError = false) { calls.push({ message, isError }); }
+      ${detailLoader}
+      ({
+        calls,
+        open: openGrowthJournalSource,
+        resetCalls: () => { calls.length = 0; },
+        useDeleted: () => {
+          response = Object.assign(new Error('missing'), { status: 404, publicMessage: '不存在' });
+        },
+      });
+    `).runInNewContext({ AbortController }) as {
+      calls: Array<Record<string, unknown>>;
+      open: (source: unknown) => Promise<void>;
+      resetCalls: () => void;
+      useDeleted: () => void;
+    };
+    await harness.open({ journalId, version: 4, observedOn: '2026-09-08' });
+    expect(harness.calls).toContainEqual({
+      path: `/pilot/v1/child-growth-journals/${journalId}`,
+    });
+    expect(harness.calls).toContainEqual({ route: 'child/journal' });
+    expect(harness.calls).toContainEqual({ kind: 'journal', view: 'query' });
+    expect(harness.calls).toContainEqual({
+      message: '已打开当前记录；回答时采用第 4 版，现在是第 6 版且已归档。',
+      isError: false,
+    });
+    harness.resetCalls();
+    harness.useDeleted();
+    await harness.open({ journalId, version: 4, observedOn: '2026-09-08' });
+    expect(harness.calls).not.toContainEqual({ route: 'child/journal' });
+    expect(harness.calls).toContainEqual({
+      message: '这条成长日志现已删除或当前账号无法查看；系统不会用其他记录替代。',
+      isError: true,
+    });
+
+    const lifecycle = sourceSection(
+      script,
+      'async function mutateChildGrowthJournalLifecycle(',
+      'async function handleChildProfileConfirm(',
+    );
+    expect(lifecycle).toContain('旧会话中的回答和来源说明不会随这条记录自动删除');
+    expect(lifecycle).toContain('旧会话中的回答和来源说明不会自动删除');
+  });
+
+  it('uses the current confirmed birth date when rendering historical growth-log ages', async () => {
+    const script = await asset('app.js');
+    const historyRenderer = sourceSection(
+      script,
+      'function renderChildProfileHistory(',
+      'function appendChildProfileFact(',
+    );
+    const result = new Script(`
+      const stageBirthDates = [];
+      const clientState = {
+        childProfileConfirmed: { profile: { birthDate: '2024-01-01' } },
+        childProfileDraft: { profile: { birthDate: '2024-01-15' } },
+      };
+      const elements = {
+        childProfileHistoryList: { replaceChildren() {} },
+      };
+      const documentRef = {
+        createDocumentFragment() { return { append() {} }; },
+      };
+      function createElement() { return { append() {} }; }
+      function childProfileJournalTimeline(history) { return history; }
+      function childProfileTimelineStatus() { return 'history'; }
+      function formatProfileTimestamp(value) { return value; }
+      function childProfileDifferenceSummary() { return 'changed'; }
+      function childProfileStageLabel(_profile, birthDate) {
+        stageBirthDates.push(birthDate);
+        return 'stage';
+      }
+      function appendChildProfileFact() {}
+      const childProfileRetirementLabels = Object.freeze({});
+      ${historyRenderer}
+      renderChildProfileHistory([
+        {
+          version: 3,
+          status: 'superseded',
+          retirementReason: 'discarded_draft',
+          retiredAt: '2026-01-03T00:00:00.000Z',
+          confirmedAt: null,
+          updatedAt: '2026-01-03T00:00:00.000Z',
+          profile: {
+            birthDate: '2024-02-01',
+            observedAt: '2025-09-01',
+            interests: ['未确认内容'],
+            routineNotes: '不应展示',
+          },
+        },
+        {
+          version: 2,
+          status: 'superseded',
+          retirementReason: 'legacy_superseded',
+          retiredAt: '2026-01-02T12:00:00.000Z',
+          confirmedAt: null,
+          updatedAt: '2026-01-02T12:00:00.000Z',
+          profile: {
+            birthDate: '2024-03-01',
+            observedAt: '2025-08-15',
+            interests: ['来源不明'],
+            routineNotes: '不能证明曾确认',
+          },
+        },
+        {
+          version: 1,
+          status: 'superseded',
+          retirementReason: 'replaced_confirmed',
+          retiredAt: '2026-01-02T00:00:00.000Z',
+          confirmedAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          profile: {
+            birthDate: '2024-02-01',
+            observedAt: '2025-08-01',
+            interests: ['积木'],
+            routineNotes: '午睡一次',
+          },
+        },
+      ]);
+      ({ stageBirthDates });
+    `).runInNewContext() as { stageBirthDates: string[] };
+
+    expect([...result.stageBirthDates]).toEqual(['2024-01-01']);
+  });
+
+  it('blocks page exit and cancelled logout while baby-profile input is still local', async () => {
+    const script = await asset('app.js');
+    const unloadGuards = sourceSection(
+      script,
+      'function childProfileHasUnsavedLocalInput(',
+      'async function loadChildProfile(',
+    );
+    const unloadResult = new Script(`
+      const clientState = {
+        childProfileDirty: false,
+        childGrowthJournalDirty: false,
+      };
+      ${unloadGuards}
+      function fireBeforeUnload() {
+        const event = {
+          prevented: 0,
+          returnValue: 'untouched',
+          preventDefault() { this.prevented += 1; },
+        };
+        handleChildProfileBeforeUnload(event);
+        return { prevented: event.prevented, returnValue: event.returnValue };
+      }
+      const clean = fireBeforeUnload();
+      clientState.childProfileDirty = true;
+      const dirty = fireBeforeUnload();
+      clientState.childProfileDirty = false;
+      clientState.childGrowthJournalDirty = true;
+      const journalDirty = fireBeforeUnload();
+      ({ clean, dirty, journalDirty });
+    `).runInNewContext() as {
+      clean: { prevented: number; returnValue: string };
+      dirty: { prevented: number; returnValue: string };
+      journalDirty: { prevented: number; returnValue: string };
+    };
+
+    expect(unloadResult.clean).toMatchObject({ prevented: 0, returnValue: 'untouched' });
+    expect(unloadResult.dirty).toMatchObject({ prevented: 1, returnValue: '' });
+    expect(unloadResult.journalDirty).toMatchObject({ prevented: 1, returnValue: '' });
+
+    const logoutHandler = sourceSection(
+      script,
+      'async function handleLogout(',
+      'function updateCountdown(',
+    );
+    expect(logoutHandler.indexOf('globalThis.confirm(')).toBeLessThan(
+      logoutHandler.indexOf("requestJson('/pilot/v1/auth/session'"),
+    );
+    const logoutResult = (await new Script(`
+      (async () => {
+        const events = [];
+        const clientState = {
+          busy: false,
+          authenticated: true,
+          childProfileDirty: true,
+        };
+        function childProfileHasUnsavedLocalInput() {
+          return clientState.childProfileDirty;
+        }
+        globalThis.confirm = () => { events.push('confirm'); return false; };
+        async function requestJson() { events.push('request'); return { status: 'cookie_cleared' }; }
+        function setBusy() { events.push('busy'); }
+        ${logoutHandler}
+        await handleLogout();
+        return { events };
+      })()
+    `).runInNewContext()) as { events: string[] };
+
+    expect([...logoutResult.events]).toEqual(['confirm']);
+  });
+
+  it('switches baby-profile query and action views independently without routing or persistence', async () => {
+    const script = await asset('app.js');
+    const workspaceRouting = sourceSection(
+      script,
+      'function childProfileWorkspaceElements(',
+      'function applyChildProfileState(',
+    );
+    expect(workspaceRouting).not.toContain('navigateAdminRoute(');
+    expect(workspaceRouting).not.toContain('requestJson(');
+    expect(workspaceRouting).not.toMatch(/(?:localStorage|sessionStorage)/u);
+
+    const result = new Script(`
+      function node() {
+        const classes = new Set();
+        const attributes = new Map();
+        return {
+          hidden: false,
+          tabIndex: 0,
+          focusCount: 0,
+          classList: {
+            toggle(name, active) { if (active) classes.add(name); else classes.delete(name); },
+          },
+          setAttribute(name, value) { attributes.set(name, String(value)); },
+          focus() { this.focusCount += 1; },
+          classes,
+          attributes,
+        };
+      }
+      const elements = {
+        childProfileBasicQueryTab: node(), childProfileBasicEditTab: node(),
+        childProfileBasicQueryView: node(), childProfileBasicEditView: node(),
+        childProfileJournalQueryTab: node(), childProfileJournalCreateTab: node(),
+        childProfileJournalQueryView: node(), childProfileJournalCreateView: node(),
+      };
+      const clientState = { childProfileBasicView: 'query', childProfileJournalView: 'query' };
+      let availabilityUpdates = 0;
+      const actions = [];
+      function updateChildProfileControlAvailability() { availabilityUpdates += 1; }
+      function startNewChildProfileStage(focusTab) {
+        actions.push(['journal', 'create']);
+        selectChildProfileWorkspaceView('journal', 'create', focusTab);
+      }
+      function beginChildProfileIdentityEdit(focusTab) {
+        actions.push(['basic', 'edit']);
+        selectChildProfileWorkspaceView('basic', 'edit', focusTab);
+      }
+      ${workspaceRouting}
+      function snapshot(kind) {
+        const workspace = childProfileWorkspaceElements(kind);
+        return {
+          state: clientState[workspace.stateKey],
+          queryHidden: workspace.queryView.hidden,
+          actionHidden: workspace.actionView.hidden,
+          querySelected: workspace.queryTab.attributes.get('aria-selected'),
+          actionSelected: workspace.actionTab.attributes.get('aria-selected'),
+          queryTabIndex: workspace.queryTab.tabIndex,
+          actionTabIndex: workspace.actionTab.tabIndex,
+          queryFocus: workspace.queryTab.focusCount,
+          actionFocus: workspace.actionTab.focusCount,
+        };
+      }
+      selectChildProfileWorkspaceView('basic', 'query');
+      selectChildProfileWorkspaceView('journal', 'query');
+      const initial = { basic: snapshot('basic'), journal: snapshot('journal') };
+      activateChildProfileWorkspaceTab('basic', 'edit', true);
+      const basicEdit = { basic: snapshot('basic'), journal: snapshot('journal') };
+      let prevented = 0;
+      handleChildProfileWorkspaceKeydown({
+        key: 'Home',
+        currentTarget: elements.childProfileBasicEditTab,
+        preventDefault() { prevented += 1; },
+      }, 'basic');
+      const basicKeyboard = snapshot('basic');
+      handleChildProfileWorkspaceKeydown({
+        key: 'End',
+        currentTarget: elements.childProfileJournalQueryTab,
+        preventDefault() { prevented += 1; },
+      }, 'journal');
+      const journalCreate = { basic: snapshot('basic'), journal: snapshot('journal') };
+      ({ initial, basicEdit, basicKeyboard, journalCreate, prevented, availabilityUpdates, actions });
+    `).runInNewContext() as {
+      initial: Record<string, Record<string, unknown>>;
+      basicEdit: Record<string, Record<string, unknown>>;
+      basicKeyboard: Record<string, unknown>;
+      journalCreate: Record<string, Record<string, unknown>>;
+      prevented: number;
+      availabilityUpdates: number;
+      actions: string[][];
+    };
+    const normalized = JSON.parse(JSON.stringify(result)) as typeof result;
+
+    expect(normalized.initial['basic']).toMatchObject({
+      state: 'query',
+      queryHidden: false,
+      actionHidden: true,
+      querySelected: 'true',
+      actionSelected: 'false',
+      queryTabIndex: 0,
+      actionTabIndex: -1,
+    });
+    expect(normalized.initial['journal']).toMatchObject({
+      state: 'query',
+      queryHidden: false,
+      actionHidden: true,
+      querySelected: 'true',
+      actionSelected: 'false',
+    });
+    expect(normalized.basicEdit['basic']).toMatchObject({
+      state: 'edit',
+      queryHidden: true,
+      actionHidden: false,
+      querySelected: 'false',
+      actionSelected: 'true',
+      actionFocus: 1,
+    });
+    expect(normalized.basicEdit['journal']).toEqual(normalized.initial['journal']);
+    expect(normalized.basicKeyboard).toMatchObject({
+      state: 'query',
+      queryHidden: false,
+      actionHidden: true,
+      queryFocus: 1,
+    });
+    expect(normalized.journalCreate['basic']).toEqual(normalized.basicKeyboard);
+    expect(normalized.journalCreate['journal']).toMatchObject({
+      state: 'create',
+      queryHidden: true,
+      actionHidden: false,
+      actionFocus: 1,
+    });
+    expect(normalized.prevented).toBe(2);
+    expect(normalized.actions).toEqual([
+      ['basic', 'edit'],
+      ['journal', 'create'],
+    ]);
+    expect(normalized.availabilityUpdates).toBe(5);
+  });
+
+  it('collapses only consecutive duplicate growth-log revisions', async () => {
+    const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
+    expect(html).toContain('连续且内容相同的版本会合并');
+
+    const recordGuard = sourceSection(script, 'function isRecord(', 'function stringValue(');
+    const legacyObservationGuard = sourceSection(
+      script,
+      'function hasLegacyChildProfileObservation(',
+      'function validAsqAssessmentDate(',
+    );
+    const signature = sourceSection(
+      script,
+      'function childProfileObservationSignature(',
+      'function childProfileDraftKind(',
+    );
+    const timeline = sourceSection(
+      script,
+      'function childProfileJournalTimeline(',
+      'function renderChildProfileHistory(',
+    );
+    const versions = new Script(`
+      ${recordGuard}
+      ${legacyObservationGuard}
+      ${signature}
+      ${timeline}
+      const profileA = Object.freeze({
+        observedAt: '2026-03-01',
+        interests: Object.freeze(['积木']),
+        routineNotes: '午睡一次',
+      });
+      const profileB = Object.freeze({
+        observedAt: '2026-02-01',
+        interests: Object.freeze(['绘本']),
+        routineNotes: '午睡两次',
+      });
+      childProfileJournalTimeline([
+        { version: 5, status: 'confirmed', profile: profileA },
+        { version: 4, status: 'superseded', profile: profileA },
+        { version: 3, status: 'superseded', profile: profileB },
+        { version: 2, status: 'superseded', profile: profileA },
+        { version: 1, status: 'superseded', profile: profileA },
+      ]).map(({ version }) => version);
+    `).runInNewContext() as number[];
+
+    expect([...versions]).toEqual([5, 2, 3]);
   });
 
   it('offers one evidence-first document intake that routes to ASQ or health review forms', async () => {
@@ -193,8 +1272,10 @@ describe('local real-text Alpha browser assets', () => {
     for (const id of [
       'child-profile-tablist',
       'child-profile-tab-basic',
+      'child-profile-tab-journal',
       'child-profile-tab-asq',
       'child-profile-panel-basic',
+      'child-profile-panel-journal',
       'child-profile-panel-asq',
       'asq-report-form',
       'asq-source-file',
@@ -261,6 +1342,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('alt="ASQ-3 报告原件预览"');
     expect(html).toContain('同一阶段可以重复评测，不会覆盖以前的报告');
     expect(html).toContain('不同阶段题目不同');
+    expect(html).toContain('妻子账号可以永久删除重复报告及其原件');
     for (const result of ['on_schedule', 'above_cutoff', 'monitoring', 'below_cutoff']) {
       expect(html).toContain(`value="${result}"`);
       expect(script).toContain(result);
@@ -290,22 +1372,50 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('elements.asqPdfPreview.data = objectUrl');
     expect(script).toContain('elements.asqImagePreview.src = objectUrl');
     expect(script).toContain('elements.asqReviewedAgainstSource.checked = false');
-    expect(script).toContain("method: action === 'discard' ? 'DELETE' : 'POST'");
+    expect(script).toContain("action === 'discard' || action === 'delete' ? 'DELETE' : 'POST'");
     expect(script).toContain('/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/confirm');
     expect(script).toContain('/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/draft');
     expect(script).toContain('/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/deactivate');
+    expect(script).toContain('delete: `/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}`');
     expect(script).toContain('/pilot/v1/asq3-reports/${encodeURIComponent(report.id)}/source');
     expect(script).toContain('dataBase64');
     expect(script).toContain('reviewedAgainstSource: true');
     expect(script).toContain('expectedVersion: report.version');
     expect(script).toContain('randomIdempotencyKey()');
-    expect(script).toContain('clientState.asqRetry?.file === formValue.file');
-    expect(script).toContain("formValue.file === undefined\n      ? '正在保留已有原件并保存修改…'");
+    expect(script).toContain('matchingAsqSaveIdempotencyKey(');
+    expect(script).not.toContain('clientState.asqRetry?.file === formValue.file');
+    expect(script).toMatch(/formValue\.file === undefined\s*\? '正在保留已有原件并保存修改…'/u);
     expect(script).toContain('...(formValue.file === undefined');
     expect(script).toContain("? '重试保存'");
-    expect(script).toContain(".filter(({ status }) => status === 'confirmed')");
+    expect(script).toContain(
+      ".filter(({ status, isCurrent }) => status === 'confirmed' && isCurrent)",
+    );
+    expect(script).toContain("'创建修正版'");
+    expect(script).toContain('reviewedCorrectionDiff: true');
+    expect(script).toContain('function createReportCorrectionDiff(report, reports, kind)');
+    expect(script).toContain(
+      'function createReportCorrectionReviewControl(kind, report, confirmButton)',
+    );
+    expect(html).toContain('id="asq-correction-parent-button"');
+    expect(script).toContain("focusCorrectionEditorParent('asq')");
+    expect(script).toContain('查看被修正的第 ${navigationParent.revisionNumber} 版');
+    expect(script).toContain(
+      '我已逐项核对第 ${report.revisionNumber} 版相对第 ${parent.revisionNumber} 版',
+    );
+    expect(script).toContain('candidate.correctedFromId === report.id &&');
+    expect(script).toContain('!isDiscardedReportCorrection(candidate)');
+    expect(script).toContain('`新修正版 · 修正第 ${correcting.revisionNumber} 版`');
+    expect(script).not.toContain('revisionNumber - 1');
+    expect(styles).toContain('.report-correction-diff');
+    expect(styles).toContain('.report-lineage-navigation');
+    expect(styles).toContain('.report-deletion-note');
+    expect(script).toContain('该记录属于已确认修正链；本阶段不支持单独永久删除其中一个版本。');
     expect(script).toContain("createElement('table', 'asq-trend-table')");
     expect(script).toContain("typeof payload.canDeactivate !== 'boolean'");
+    expect(script).toContain("typeof payload.canDelete !== 'boolean'");
+    expect(script).toContain("createElement('button', 'danger-button', '永久删除')");
+    expect(script).toContain('confirmPermanentDeletion: true');
+    expect(script).toContain('结构化数据和报告原件都会从本地数据库中删除，且无法恢复');
     expect(script).toContain('value.sizeBytes > ASQ_SOURCE_MAX_BYTES');
     expect(script).toContain('generation !== clientState.asqRequestGeneration');
     expect(script).toContain('function currentLocalDateString(date = new Date())');
@@ -318,6 +1428,52 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain(
       'ASQ-3 报告最多保留 256 份，请先整理已有报告；放弃草稿或停用报告仍算保留历史，不会释放名额。',
     );
+
+    const lineageValidator = sourceSection(
+      script,
+      'function validReportLineageCollection',
+      'function reportCorrectionParent',
+    );
+    const root = {
+      id: 'asq3_root',
+      lineageRootId: 'asq3_root',
+      correctedFromId: null,
+      revisionNumber: 1,
+      isCurrent: true,
+      status: 'confirmed',
+      confirmedAt: '2026-10-01T00:00:00.000Z',
+    };
+    const discardedAttempt = {
+      id: 'asq3_discarded',
+      lineageRootId: 'asq3_root',
+      correctedFromId: 'asq3_root',
+      revisionNumber: 2,
+      isCurrent: false,
+      status: 'superseded',
+      confirmedAt: null,
+    };
+    const retryDraft = {
+      id: 'asq3_retry',
+      lineageRootId: 'asq3_root',
+      correctedFromId: 'asq3_root',
+      revisionNumber: 3,
+      isCurrent: false,
+      status: 'draft',
+      confirmedAt: null,
+    };
+    const validatesLineage = (reports: unknown[]): boolean =>
+      new Script(
+        `${lineageValidator}\nvalidReportLineageCollection(${JSON.stringify(reports)});`,
+      ).runInNewContext() as boolean;
+    expect(validatesLineage([root, discardedAttempt, retryDraft])).toBe(true);
+    expect(
+      validatesLineage([
+        root,
+        discardedAttempt,
+        retryDraft,
+        { ...retryDraft, id: 'asq3_second_active', revisionNumber: 4 },
+      ]),
+    ).toBe(false);
 
     const localDateFunction = script.slice(
       script.indexOf('function currentLocalDateString'),
@@ -524,6 +1680,160 @@ describe('local real-text Alpha browser assets', () => {
     expect(styles).toContain('.asq-trend-table');
   });
 
+  it('bounds structured-report saves and always detaches the owning busy operation', async () => {
+    const script = await asset('app.js');
+    const retryMatcher = sourceSection(
+      script,
+      'function matchingAsqSaveIdempotencyKey',
+      'function asqOcrFieldForControl',
+    );
+    const retryHarness = new Script(`
+      ${retryMatcher}
+      ({ match: matchingAsqSaveIdempotencyKey });
+    `).runInNewContext() as {
+      match: (
+        retry: Record<string, unknown> | undefined,
+        file: unknown,
+        reportSignature: string,
+        targetSignature: string,
+      ) => string | undefined;
+    };
+    expect(retryHarness.match(undefined, undefined, 'report', 'correct:parent:1')).toBeUndefined();
+    expect(
+      retryHarness.match(
+        {
+          file: undefined,
+          reportSignature: 'report',
+          targetSignature: 'correct:parent:1',
+          idempotencyKey: 'retry-key',
+        },
+        undefined,
+        'report',
+        'correct:parent:1',
+      ),
+    ).toBe('retry-key');
+
+    const fileEncoder = sourceSection(
+      script,
+      'function cancelledFileReadError',
+      'async function handleAsqSave',
+    );
+    const encoderHarness = new Script(`
+      class AlphaRequestError extends Error {
+        constructor(status, code, publicMessage, networkFailure) {
+          super(publicMessage);
+          this.status = status;
+          this.code = code;
+          this.publicMessage = publicMessage;
+          this.networkFailure = networkFailure;
+        }
+      }
+      ${fileEncoder}
+      ({ encode: asqFileToBase64 });
+    `).runInNewContext({ AbortController }) as {
+      encode: (
+        file: { arrayBuffer: () => Promise<ArrayBuffer> },
+        signal: AbortSignal,
+      ) => Promise<string>;
+    };
+    const controller = new AbortController();
+    const pendingRead = encoderHarness.encode(
+      { arrayBuffer: () => new Promise<ArrayBuffer>(() => undefined) },
+      controller.signal,
+    );
+    controller.abort();
+    await expect(pendingRead).rejects.toMatchObject({
+      code: 'request_cancelled',
+      publicMessage: '本地文件读取已取消。',
+    });
+
+    const asqSave = sourceSection(
+      script,
+      'async function handleAsqSave',
+      'async function mutateAsqReport',
+    );
+    const healthSave = sourceSection(
+      script,
+      'async function handleHealthExamSave',
+      'async function mutateHealthExam',
+    );
+    const saveContracts: ReadonlyArray<readonly [string, string]> = [
+      [asqSave, 'asqSaveAbortController'],
+      [healthSave, 'healthExamSaveAbortController'],
+    ];
+    for (const [save, controllerKey] of saveContracts) {
+      expect(save).toContain('STRUCTURED_REPORT_SAVE_TIMEOUT_MS');
+      expect(save).toContain('signal: controller.signal');
+      expect(save).toContain('saveTimedOut = true');
+      expect(save).toContain('保存超时，输入和原件仍保留，可重试。');
+      expect(save).toContain(`clientState.${controllerKey} === controller`);
+      expect(save).toContain(`clientState.${controllerKey} = undefined`);
+      expect(save.indexOf('try {')).toBeLessThan(save.indexOf("setAttribute('aria-busy', 'true')"));
+      expect(save.indexOf('try {')).toBeLessThan(save.indexOf('randomIdempotencyKey()'));
+    }
+    expect(asqSave).toContain('const sessionGeneration = clientState.sessionGeneration');
+    expect(asqSave).toContain('const csrfToken = clientState.csrfToken');
+    expect(asqSave).toContain('sessionGeneration !== clientState.sessionGeneration');
+    expect(asqSave).toContain('csrfToken !== clientState.csrfToken');
+    expect(asqSave).not.toContain('clientState.asqRetry?.file');
+    expect(asqSave).toContain('retryIdempotencyKey ?? randomIdempotencyKey()');
+
+    const clearAsq = sourceSection(
+      script,
+      'function clearAsqReports',
+      'function updateAsqControlAvailability',
+    );
+    const clearHealth = sourceSection(
+      script,
+      'function clearHealthExam()',
+      'async function loadHealthExamStatus',
+    );
+    expect(clearAsq).toContain('clientState.asqSaveAbortController = undefined');
+    expect(clearAsq).toContain('saveController?.abort()');
+    expect(clearHealth).toContain('clientState.healthExamSaveAbortController = undefined');
+    expect(clearHealth).toContain('saveController?.abort()');
+    expect(script.match(/修正版草稿已保存；正在重新载入原件以继续编辑…/gu)).toHaveLength(2);
+    expect(
+      script.match(/修正版草稿已保存，但原件重新载入失败；可从资料库重新打开。/gu),
+    ).toHaveLength(2);
+  });
+
+  it('keeps growth resources outside the baby-profile tabs while retaining their routed panel', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+    const profileTablist = sourceSection(
+      html,
+      'id="child-profile-tablist"',
+      'id="child-profile-panel-basic"',
+    );
+    const profileTabIds = [...profileTablist.matchAll(/id="child-profile-tab-([^"]+)"/gu)].map(
+      (match) => match[1],
+    );
+
+    expect(profileTabIds).toEqual(['basic', 'journal', 'asq', 'health']);
+    expect(profileTablist).toContain('基础资料');
+    expect(profileTablist).toContain('成长日志');
+    expect(profileTablist).toContain('ASQ-3 评测');
+    expect(profileTablist).toContain('健康体检');
+    expect(profileTablist).not.toContain('玩具与图书');
+    expect(html).not.toContain('id="child-profile-tab-resources"');
+    expect(script).not.toContain("requiredElement('child-profile-tab-resources')");
+    expect(script).not.toContain('elements.childProfileTabResources');
+
+    const resourcePanel = openingTagById(html, 'child-profile-panel-resources');
+    expect(resourcePanel).toContain('role="region"');
+    expect(resourcePanel).toContain('aria-labelledby="resource-library-title"');
+    expect(resourcePanel).toMatch(/\shidden(?:\s|>)/u);
+    expect(html).toContain('id="resource-library-title"');
+    expect(script).toContain("selectChildProfileTab('resources', false, false, false)");
+    expect(script).toContain("elements.resourceLibraryPanel.hidden = selectedTab !== 'resources'");
+    const profileTabStyles = sourceSection(styles, '.child-record-tabs {', '.child-record-tab {');
+    expect(profileTabStyles).toContain('grid-template-columns: repeat(4, minmax(120px, 1fr))');
+  });
+
   it('provides a persisted child health-exam lifecycle with schema preview and model-context disclosure', async () => {
     const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
 
@@ -548,10 +1858,12 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('已确认记录仅在未来明确启用的健康问答中按意图提供最小测量上下文');
     expect(html).toContain('id="health-exam-save-button"');
     expect(html).toContain('id="health-exam-report-list"');
+    expect(html).toContain('id="health-exam-correction-parent-button"');
     expect(script).toContain("requestJson('/pilot/v1/health-exams'");
     expect(script).toContain('handleHealthExamSave');
     expect(html).toContain('本地 Docling 更适合带表格的 PDF');
     expect(html).toContain('保存不会自动确认');
+    expect(html).toContain('妻子账号可以永久删除重复报告及其原件');
     expect(script).toMatch(
       /requestJson\('\/pilot\/v1\/health-exams\/processing\/status',\s*\{\s*method: 'GET',?\s*\}\)/u,
     );
@@ -560,6 +1872,56 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain("control.value !== ''");
     expect(script).toContain("candidate.status !== 'suggested'");
     expect(script).toContain('clearHealthExamTransientBrowserState');
+    expect(script).toContain("typeof value.canDelete !== 'boolean'");
+    expect(script).toContain("deleteButton.dataset.healthExamAction = 'delete'");
+    expect(script).toContain('clientState.healthExamCanDelete = collection.canDelete');
+    expect(script).toContain(
+      "action === 'delete'\n        ? `/pilot/v1/health-exams/${encodeURIComponent(report.id)}`",
+    );
+    expect(script).toContain("action === 'discard' || action === 'delete' ? 'DELETE' : 'POST'");
+    expect(script).toContain('confirmPermanentDeletion: true');
+    expect(script).toContain('结构化数据和报告原件都会从本地数据库中删除，且无法恢复');
+    const healthSaveMutation = sourceSection(
+      script,
+      'async function handleHealthExamSave',
+      'async function mutateHealthExam',
+    );
+    expect(healthSaveMutation).toContain('const sessionGeneration = clientState.sessionGeneration');
+    expect(healthSaveMutation).toContain('const csrfToken = clientState.csrfToken');
+    expect(healthSaveMutation).toContain('sessionGeneration !== clientState.sessionGeneration');
+    expect(healthSaveMutation).toContain('csrfToken !== clientState.csrfToken');
+    expect(healthSaveMutation).toContain('headers: postHeaders(csrfToken, idempotencyKey)');
+    expect(healthSaveMutation).toContain('void editHealthExam(savedCorrectionDraft, true)');
+    expect(script).toContain("focusCorrectionEditorParent('health')");
+    const healthDeleteMutation = script.slice(
+      script.indexOf('async function mutateHealthExam'),
+      script.indexOf('async function fetchHealthExamSourceFile'),
+    );
+    expect(healthDeleteMutation).toContain(
+      'const sessionGeneration = clientState.sessionGeneration',
+    );
+    expect(healthDeleteMutation).toContain('const csrfToken = clientState.csrfToken');
+    expect(healthDeleteMutation).toContain("clearReportCorrectionReview('health')");
+    expect(healthDeleteMutation).toContain('void loadHealthExamReports()');
+    expect(healthDeleteMutation).toContain("if (action === 'delete')");
+    expect(healthDeleteMutation).toContain('resetHealthExamForm');
+    expect(healthDeleteMutation).toContain('revokeHealthExamPreview()');
+    expect(healthDeleteMutation.indexOf('applyHealthExamCollection(collection)')).toBeLessThan(
+      healthDeleteMutation.indexOf("if (action === 'delete')"),
+    );
+    const healthDeleteFailure = healthDeleteMutation.slice(
+      healthDeleteMutation.indexOf('} catch (error) {'),
+      healthDeleteMutation.indexOf('} finally {'),
+    );
+    expect(healthDeleteFailure).not.toContain('resetHealthExamForm');
+    expect(healthDeleteFailure).not.toContain('revokeHealthExamPreview');
+    const healthDeleteHandler = script.slice(
+      script.indexOf('async function deleteHealthExam'),
+      script.indexOf('function normalizedAsqSourceMimeType'),
+    );
+    expect(healthDeleteHandler.indexOf('globalThis.confirm')).toBeLessThan(
+      healthDeleteHandler.indexOf("mutateHealthExam(report, 'delete')"),
+    );
     expect(script).not.toContain('localStorage.setItem');
   });
 
@@ -586,10 +1948,118 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('!Object.hasOwn(providerFailurePresentations, value)');
     expect(script).toContain('const fallbackPresentation = providerFallbackPresentation(turn)');
     expect(script).toContain('fallbackPresentation?.assistantMessage ?? turn.reply');
+    expect(script).toContain('genericStoredProviderFallbackPrefixes');
+    expect(script).toContain("turn.childResourceContext?.status === 'retrieved'");
     expect(script).toContain('clientState.retry = undefined');
     expect(script).toContain('elements.messageInput.value = text');
     expect(script).toContain('showToast(fallbackPresentation.toast, true)');
     expect(script).toContain('本次本地回退已保存');
+  });
+
+  it('keeps a grounded family-resource fallback visible while preserving generic failure messages', async () => {
+    const script = await asset('app.js');
+    const presentation = new Script(`
+      ${sourceSection(
+        script,
+        'const providerFailurePresentations = Object.freeze(',
+        'const feedbackReasonPresentations = Object.freeze(',
+      )}
+      ${sourceSection(
+        script,
+        'function validOriginalReplySource(',
+        'function validConversationSummary(',
+      )}
+      ${sourceSection(script, 'function normalizeReplySource(', 'function providerLabel(')}
+      ({
+        present: (payload) => {
+          const source = normalizeReplySource(payload, payload.replayed);
+          return providerFallbackPresentation({
+            ...payload,
+            source,
+            providerFailureCode: normalizeProviderFailureCode(payload.providerFailureCode, source),
+          });
+        },
+      });
+    `).runInNewContext() as {
+      present: (turn: unknown) => Readonly<{ assistantMessage: string; toast: string }> | undefined;
+    };
+    const childResourceContext = {
+      intent: 'toy_progress',
+      status: 'retrieved',
+      disclosure: 'provider_context',
+      sources: [
+        {
+          kind: 'toy',
+          resourceId: '018f2b6c-7a04-7000-8000-999999999976',
+          version: 1,
+          label: '木质火车',
+          events: [
+            {
+              eventId: '018f2b6c-7a04-7000-8000-999999999977',
+              version: 1,
+              occurredOn: '2026-10-13',
+            },
+          ],
+        },
+      ],
+    };
+    const publicTurn = {
+      conversationId: '018f2b6c-7a04-7000-8000-999999999975',
+      requestId: '018f2b6c-7a04-7000-8000-999999999975',
+      request: '小蛮最近玩具玩的怎样',
+      reply:
+        '家庭记录显示：2026-10-13，玩具“木质火车”这次的观察阶段是“协助下完成”。这是一条当次观察，不能据此判断已经掌握。',
+      replySource: 'provider_fallback',
+      providerFailureCode: 'provider_response_invalid',
+      childResourceContext,
+      replayed: false,
+    };
+
+    expect(presentation.present(publicTurn)).toBeUndefined();
+    expect(presentation.present({ ...publicTurn, replayed: true })).toBeUndefined();
+    expect(
+      presentation.present({
+        ...publicTurn,
+        replySource: undefined,
+        source: 'provider_fallback',
+        replayed: false,
+      }),
+    ).toBeUndefined();
+    expect(
+      presentation.present({
+        ...publicTurn,
+        reply: '当前智能回答暂时不可用，已停止本次生成；请稍后重试。',
+      })?.assistantMessage,
+    ).toContain('模型返回的内容不符合当前结构要求');
+    expect(
+      presentation.present({
+        ...publicTurn,
+        reply: '家庭记录显示：2026-10-13，玩具“木质火车”有一条玩耍观察。',
+        childResourceContext: { ...childResourceContext, disclosure: 'not_disclosed' },
+      })?.assistantMessage,
+    ).toContain('模型返回的内容不符合当前结构要求');
+    expect(
+      presentation.present({
+        ...publicTurn,
+        reply: '另一个历史本地回退回答，没有确定性有据回退标记。',
+      })?.assistantMessage,
+    ).toContain('模型返回的内容不符合当前结构要求');
+    expect(
+      presentation.present({
+        ...publicTurn,
+        replySource: undefined,
+        source: 'provider_fallback',
+        replayed: true,
+        reply: '当前智能回答暂时不可用，已停止本次生成；请稍后重试。',
+      })?.assistantMessage,
+    ).toContain('模型返回的内容不符合当前结构要求');
+    expect(
+      presentation.present({
+        ...publicTurn,
+        providerFailureCode: 'provider_configuration_invalid',
+        reply: '家庭记录显示：2026-10-13，玩具“木质火车”有一条玩耍观察。',
+      })?.assistantMessage,
+    ).toContain('模型配置无效');
   });
 
   it('supports five-provider administration, selection and synthetic connection tests', async () => {
@@ -704,13 +2174,20 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('宝宝报告原件不会写入知识引擎');
     expect(html).toContain('知识引擎的 embedding/reranker');
     expect(html).toContain('已获准处理可能含宝宝信息的检索问题');
+    expect(html).toContain('仅修改当前目标时可留空');
+    expect(html).toContain('Workspace Slug，不是界面显示名称');
     expect(script).toContain("requestJson('/pilot/v1/admin/knowledge-engine'");
+    expect(script).toContain("'/pilot/v1/admin/knowledge-engine/target'");
     expect(script).toContain("'/pilot/v1/admin/knowledge-engine/test'");
     expect(script).toContain("'/pilot/v1/admin/knowledge-retrieval-preview'");
     expect(script).toContain('approvedForLocalKnowledge: true');
     expect(script).toContain('engineId,');
     expect(script).toContain('targetId,');
     expect(script).toContain('handleKnowledgeEngineChange');
+    expect(script).toContain('preserveExistingKey');
+    expect(script).toContain('knowledge_source_target_invalid');
+    expect(script).toContain('knowledge_source_version_exists');
+    expect(script).toContain('source.sourceKey === sourceKey');
     expect(script).toContain("elements.knowledgeApiKey.value = ''");
     expect(script).toContain("payload.usage !== 'conversation_and_preview'");
     expect(script).toContain('payload.chunks.length > 6');
@@ -720,6 +2197,209 @@ describe('local real-text Alpha browser assets', () => {
     );
     expect(styles).toContain('.knowledge-preview__results');
     expect(styles).toContain('.knowledge-chunk__meta');
+  });
+
+  it('creates and publishes governed C3.1 public knowledge-source versions', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+
+    for (const id of [
+      'knowledge-sources',
+      'knowledge-source-form',
+      'knowledge-source-file',
+      'knowledge-source-model-consent',
+      'knowledge-source-recognize-button',
+      'knowledge-source-key',
+      'knowledge-source-type',
+      'knowledge-source-title',
+      'knowledge-source-version',
+      'knowledge-source-publisher',
+      'knowledge-source-document-number',
+      'knowledge-source-published-on',
+      'knowledge-source-effective-on',
+      'knowledge-source-url',
+      'knowledge-source-approval',
+      'knowledge-source-create-button',
+      'knowledge-source-list',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('知识资料目录 C3.1B');
+    expect(html).toContain('原件先作为不可变草稿保存在本机');
+    expect(html).toContain('已发布目录会成为会话检索白名单');
+    expect(html).toContain('识别结果只预填空字段，不会自动保存或发布');
+    expect(html).toContain('快速解析前 4 页并跳过表格模型');
+    expect(script).toContain("requestJson('/pilot/v1/admin/knowledge-sources'");
+    expect(script).toContain("requestJson('/pilot/v1/admin/knowledge-source-metadata-preview'");
+    expect(script).toContain(
+      '`/pilot/v1/admin/knowledge-sources/${encodeURIComponent(source.versionId)}/publish`',
+    );
+    expect(script).toContain('approvedForKnowledge: true');
+    expect(script).toContain('原件尚未发送到 AnythingLLM');
+    expect(script).toContain('后续检索只采用产品目录中的当前已发布版本');
+    expect(script).toContain('发布结果尚未确认，正在重新读取目录');
+    expect(script).toContain("KNOWLEDGE_SOURCE_PUBLISH_STATES = new Set(['publish_pending'])");
+    expect(script).toContain('重试并确认发布结果');
+    expect(script).toContain("source.syncState !== 'publish_pending'");
+    expect(script).toContain('knowledge_source_target_in_use');
+    expect(script).toContain('knowledge_source_sync_incomplete');
+    expect(script).not.toContain('草稿仍保留；修正配置后可安全重试');
+    expect(script).toContain("'withdrawn'");
+    expect(script).toContain('永久删除知识资料草稿');
+    expect(script).toContain('撤回并清理知识资料');
+    expect(script).toContain('`${base}/sync-check`');
+    expect(script).toContain('`${base}/cleanup-retry`');
+    expect(script).toContain("confirmation: '重试并清理知识资料'");
+    expect(script).toContain("if (code === 'knowledge_source_sync_incomplete')");
+    expect(script).toContain('请刷新后重试检查或重建索引');
+    expect(script).toContain('`${base}/rebuild`');
+    expect(script).toContain("source.syncState !== 'ambiguous'");
+    expect(script).toContain('受管目录已启用 · 当前无可用资料');
+    expect(script).toContain('knowledgeSourceAbortController === controller');
+    expect(script).toContain('knowledge_source_download_timeout');
+    expect(script).toContain('function cancelKnowledgeSourceRouteOperation()');
+    expect(script).toContain('cancelKnowledgeSourceRouteOperation();');
+    expect(script).toContain('现有输入未被覆盖。请对照原件确认');
+    expect(script).toContain('const KNOWLEDGE_METADATA_TIMEOUT_MS = 155_000');
+    expect(script).toContain('资料信息识别超过 125 秒');
+    expect(script).toContain('本机 Docling（前 4 页快速识别）');
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,120}knowledgeSource|knowledgeSource[\s\S]{0,120}(?:localStorage|sessionStorage)/iu,
+    );
+    expect(styles).toContain('.knowledge-source-card');
+    expect(styles).toContain('.knowledge-source-status--superseded');
+    expect(styles).toContain('.knowledge-source-status--withdrawn');
+    expect(styles).toContain('.knowledge-source-card__actions');
+  });
+
+  it('detaches and fences a knowledge lifecycle request when its routed module is left', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      let aborts = 0;
+      let detachedBeforeAbort = false;
+      let availabilityUpdates = 0;
+      let summaryRenders = 0;
+      const clientState = {
+        knowledgeSourceAbortController: {
+          abort() {
+            aborts += 1;
+            detachedBeforeAbort = clientState.knowledgeSourceAbortController === undefined;
+          },
+        },
+        knowledgeSourceBusy: true,
+        knowledgeSourceLoadState: 'ready',
+        knowledgeSourceRequestGeneration: 7,
+      };
+      const knowledgeSources = {
+        ariaBusy: 'true',
+        setAttribute(name, value) {
+          if (name === 'aria-busy') this.ariaBusy = value;
+        },
+      };
+      const knowledgeSourceRecognizeButton = { textContent: '正在识别…' };
+      const knowledgeSourceCreateButton = { textContent: '正在保存草稿…' };
+      const elements = {
+        knowledgeSources,
+        knowledgeSourceRecognizeButton,
+        knowledgeSourceCreateButton,
+      };
+      function setText(element, value) { element.textContent = String(value); }
+      function updateKnowledgeSourceAvailability() { availabilityUpdates += 1; }
+      function renderAdminPendingSummary() { summaryRenders += 1; }
+      ${sourceSection(
+        script,
+        'function cancelKnowledgeSourceRouteOperation()',
+        'function applyAdminRoute(',
+      )}
+      ({
+        cancel: cancelKnowledgeSourceRouteOperation,
+        startControllerlessOperation() {
+          clientState.knowledgeSourceBusy = true;
+          clientState.knowledgeSourceLoadState = 'ready';
+          knowledgeSources.ariaBusy = 'true';
+          knowledgeSourceRecognizeButton.textContent = '正在识别…';
+          knowledgeSourceCreateButton.textContent = '正在保存草稿…';
+        },
+        state: () => ({
+          aborts,
+          detachedBeforeAbort,
+          availabilityUpdates,
+          summaryRenders,
+          ariaBusy: knowledgeSources.ariaBusy,
+          busy: clientState.knowledgeSourceBusy,
+          controller: clientState.knowledgeSourceAbortController,
+          generation: clientState.knowledgeSourceRequestGeneration,
+          loadState: clientState.knowledgeSourceLoadState,
+          recognizeLabel: knowledgeSourceRecognizeButton.textContent,
+          createLabel: knowledgeSourceCreateButton.textContent,
+        }),
+      });
+    `).runInNewContext() as {
+      cancel: () => void;
+      startControllerlessOperation: () => void;
+      state: () => Record<string, unknown>;
+    };
+
+    harness.cancel();
+    expect(harness.state()).toEqual({
+      aborts: 1,
+      detachedBeforeAbort: true,
+      availabilityUpdates: 1,
+      summaryRenders: 1,
+      ariaBusy: 'false',
+      busy: false,
+      controller: undefined,
+      generation: 8,
+      loadState: 'idle',
+      recognizeLabel: '识别并预填资料信息',
+      createLabel: '保存为待审核草稿',
+    });
+    harness.cancel();
+    expect(harness.state()).toMatchObject({ aborts: 1, generation: 8 });
+    harness.startControllerlessOperation();
+    harness.cancel();
+    expect(harness.state()).toMatchObject({
+      aborts: 1,
+      availabilityUpdates: 2,
+      summaryRenders: 2,
+      ariaBusy: 'false',
+      busy: false,
+      generation: 9,
+      loadState: 'idle',
+      recognizeLabel: '识别并预填资料信息',
+      createLabel: '保存为待审核草稿',
+    });
+  });
+
+  it('shows authenticated readiness for the fixed local real-data stack', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+
+    for (const id of [
+      'runtime-dependency-section',
+      'runtime-dependency-state',
+      'runtime-dependency-list',
+      'refresh-runtime-dependencies-button',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('AnythingLLM 用于公共知识检索');
+    expect(html).toMatch(/Docling\s+用于本地文档解析/u);
+    expect(script).toContain("'/pilot/v1/admin/local-runtime-status'");
+    expect(script).toContain('function runtimeDependencyStatusFromPayload(payload)');
+    expect(script).toContain('function clearRuntimeDependencyStatus()');
+    expect(script).toContain('void loadRuntimeDependencyStatus();');
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,120}runtimeDependency|runtimeDependency[\s\S]{0,120}(?:localStorage|sessionStorage)/iu,
+    );
+    expect(styles).toContain('.runtime-service-card.is-ready');
+    expect(styles).toContain('.runtime-service-card.is-unavailable');
   });
 
   it('binds at most one confirmed ASQ-3 report and shows generation-request use per turn', async () => {
@@ -737,13 +2417,17 @@ describe('local real-text Alpha browser assets', () => {
       expect(html).toContain(`id="${id}"`);
     }
     expect(html).toContain('ASQ-3 报告上下文（可选 0/1 份）');
-    expect(script).toContain(".filter(({ status }) => status === 'confirmed')");
+    expect(script).toContain(
+      ".filter(({ status, isCurrent }) => status === 'confirmed' && isCurrent)",
+    );
     expect(script).toContain('clientState.newConversationAsq3Report');
     expect(script).toContain('? { asq3Report: requestedAsq3Report }');
     expect(script).toContain('targetConversationId === null && requestedAsq3Report !== null');
     expect(script).toContain('sameAsq3ReportReference(clientState.retry.asq3Report');
     expect(script).toContain('conversation.asq3Report === null');
     expect(script).toContain('elements.conversationAsqReport.disabled = true');
+    expect(script).toContain("status === 'confirmed' &&\n        isCurrent");
+    expect(script).toContain('绑定报告已成为历史版本，请用当前报告新建对话');
     expect(script).toContain("!['disclosed', 'not_disclosed'].includes(value.disclosure)");
     expect(script).toContain("context.disclosure === 'disclosed'");
     expect(script).toContain(
@@ -771,6 +2455,562 @@ describe('local real-text Alpha browser assets', () => {
     );
     expect(turnHandler).toContain('targetConversationId === null');
     expect(turnHandler).toContain('{ asq3Report: requestedAsq3Report }');
+  });
+
+  it('validates and renders bounded child-resource provenance without exposing identifiers', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+    expect(html).toContain('系统最多读取 5');
+    expect(html).toContain('并在回答下显示实际来源');
+    for (const id of [
+      'conversation-resource-target',
+      'conversation-resource-target-label',
+      'conversation-resource-target-clear',
+      'toy-analyze-button',
+      'book-analyze-button',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('只作用于发送时的这一轮；不会绑定整段对话');
+    expect(script).toContain("Object.hasOwn(payload, 'childResourceContext')");
+    expect(script).toContain('createChildResourceContextPanel(');
+    expect(script).toContain('createChildResourceDisclosureBadge(');
+    expect(script).toContain('当前回答由本地逻辑根据这些已确认记录生成');
+    expect(script).toContain("'家庭记录 · 未匹配'");
+    expect(script).toContain("'家庭记录 · 读取不可用'");
+    expect(styles).toContain('.child-resource-disclosure-badge.is-not-disclosed');
+    expect(styles).toContain('.message-resource-context__source');
+    expect(styles).toContain('.conversation-resource-target');
+    expect(styles).toContain('.resource-timeline-item.is-cited');
+    expect(script).toContain('{ childResourceTarget: requestedChildResourceTarget }');
+    expect(script).toContain('effectiveOutboundChildResourceTarget(');
+    expect(script).toContain('sameChildResourceTarget(clientState.retry.childResourceTarget');
+    const resourceTurnHandler = sourceSection(
+      script,
+      'async function handleTurn',
+      'async function handleConversationDelete',
+    );
+    expect(resourceTurnHandler).toContain(
+      'const requestedChildResourceTarget = effectiveOutboundChildResourceTarget(',
+    );
+    expect(resourceTurnHandler).toContain(
+      'sameChildResourceTarget(clientState.retry.childResourceTarget, requestedChildResourceTarget)',
+    );
+    expect(resourceTurnHandler).toContain('{ childResourceTarget: requestedChildResourceTarget }');
+    expect(resourceTurnHandler).toContain(
+      'childResourceContextMatchesTarget(\n        turn.childResourceContext,\n        requestedChildResourceTarget,\n        turn.childResourceTargetDisposition,',
+    );
+    expect(script).toContain('selectChildResourceForAnalysis');
+    expect(script).toContain('openChildResourceSource(source)');
+    expect(script).toContain('loadChildResourceSourceEventHistory(source, sessionGeneration)');
+    expect(script).toContain('RESOURCE_SOURCE_NAVIGATION_MAX_PAGES');
+    expect(script).toContain('resourceEventPageFromPayload(payload, source.kind)');
+    expect(script).toContain('highlightChildResourceSourceEvents(source, detail)');
+    expect(script).toContain('clientState.childResourceTarget = null');
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,120}childResourceTarget|childResourceTarget[\s\S]{0,120}(?:localStorage|sessionStorage)/iu,
+    );
+
+    const targetMatcher = new Script(`
+      ${sourceSection(
+        script,
+        'const LOCAL_REAL_TEXT_ALPHA_TOPIC_FREE_ELABORATION_PATTERN',
+        'function renderChildResourceTarget(',
+      )}
+      ({ matches: childResourceContextMatchesTarget });
+    `).runInNewContext() as {
+      matches: (context: unknown, target: unknown, disposition: unknown) => boolean;
+    };
+    const requestedTarget = {
+      kind: 'book',
+      resourceId: '018f32b7-8d92-7a21-8b10-1234567890ab',
+      version: 3,
+    };
+    expect(targetMatcher.matches(null, null, 'none')).toBe(true);
+    expect(targetMatcher.matches(null, requestedTarget, 'ignored')).toBe(true);
+    expect(targetMatcher.matches(null, requestedTarget, 'applied')).toBe(false);
+    expect(targetMatcher.matches(null, requestedTarget, 'none')).toBe(false);
+    expect(
+      targetMatcher.matches(
+        {
+          status: 'retrieved',
+          sources: [requestedTarget],
+        },
+        requestedTarget,
+        'applied',
+      ),
+    ).toBe(true);
+    expect(
+      targetMatcher.matches(
+        {
+          status: 'retrieved',
+          sources: [{ ...requestedTarget, version: 4 }],
+        },
+        requestedTarget,
+        'applied',
+      ),
+    ).toBe(false);
+
+    const outboundTarget = new Script(`
+      ${sourceSection(
+        script,
+        'const LOCAL_REAL_TEXT_ALPHA_TOPIC_FREE_ELABORATION_PATTERN',
+        'function sameChildResourceTarget(',
+      )}
+      ({
+        topicFree: isLocalRealTextAlphaTopicFreeContextualFollowUp,
+        effective: effectiveOutboundChildResourceTarget,
+      });
+    `).runInNewContext() as {
+      topicFree: (text: unknown) => boolean;
+      effective: (text: unknown, target: unknown) => unknown;
+    };
+    const staleTarget = { ...requestedTarget, version: 99, label: '页面旧选择' };
+    const topicFreeElaborations = [
+      '详细解释一下',
+      '请展开讲讲',
+      '请展开讲讲，并给出依据',
+      '请详细解释一下刚才的回答',
+      '把刚才的回答展开讲讲',
+      '针对上一轮回复给出依据',
+      '为什么',
+      '为什么呢？',
+      '那为什么呢',
+      '为什么这么判断？',
+      '为什么会这样',
+      '为什么啊',
+      '为什么这么说呀',
+    ];
+    for (const text of topicFreeElaborations) {
+      expect(outboundTarget.topicFree(text)).toBe(
+        isLocalRealTextAlphaTopicFreeContextualFollowUp(text),
+      );
+      expect(outboundTarget.topicFree(text)).toBe(true);
+      expect(outboundTarget.effective(text, null)).toBeNull();
+      expect(outboundTarget.effective(text, staleTarget)).toEqual({
+        kind: requestedTarget.kind,
+        resourceId: requestedTarget.resourceId,
+        version: 99,
+      });
+    }
+    const requestsWithIndependentSemantics = [
+      '为什么宝宝今天咳嗽？',
+      '为什么这样',
+      '为什么是这样',
+      '请详细解释一下宝宝今天咳嗽的问题',
+      '请详细解释一下刚才的回答并记录下来',
+      '把刚才的回答删除',
+      '分析这本书',
+    ];
+    for (const text of requestsWithIndependentSemantics) {
+      expect(outboundTarget.topicFree(text)).toBe(
+        isLocalRealTextAlphaTopicFreeContextualFollowUp(text),
+      );
+      expect(outboundTarget.topicFree(text)).toBe(false);
+    }
+    expect(outboundTarget.effective('分析这本书', staleTarget)).toEqual({
+      kind: requestedTarget.kind,
+      resourceId: requestedTarget.resourceId,
+      version: 99,
+    });
+    expect(
+      targetMatcher.matches(
+        {
+          status: 'retrieved',
+          sources: [requestedTarget, { ...requestedTarget }],
+        },
+        requestedTarget,
+        'applied',
+      ),
+    ).toBe(false);
+
+    const resourceId = '018f32b7-8d92-7a21-8b10-1234567890ab';
+    const eventId = '018f32b7-8d92-7a22-8b10-1234567890ab';
+    const secondResourceId = '018f32b7-8d92-7a23-8b10-1234567890ab';
+    const context = {
+      intent: 'book_comprehension',
+      status: 'retrieved',
+      disclosure: 'provider_context',
+      sources: [
+        {
+          kind: 'book',
+          resourceId,
+          version: 3,
+          label: '<img src=x onerror=alert(1)> 小熊晚安',
+          events: [{ eventId, version: 2, occurredOn: '2026-09-08' }],
+        },
+      ],
+    };
+    const source = context.sources[0]!;
+    const validator = new Script(`
+      const CHILD_PROFILE_DATE_PATTERN = /^(\\d{4})-(\\d{2})-(\\d{2})$/u;
+      const RESOURCE_ID_PATTERN =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+      const CHILD_RESOURCE_CONTEXT_INTENTS = new Set([
+        'toy_progress', 'book_reading', 'book_comprehension', 'mixed_progress',
+        'toy_inventory', 'book_inventory', 'mixed_inventory'
+      ]);
+      const CHILD_RESOURCE_INVENTORY_INTENTS = new Set([
+        'toy_inventory', 'book_inventory', 'mixed_inventory'
+      ]);
+      const CHILD_RESOURCE_CONTEXT_STATUSES = new Set(['retrieved', 'no_match', 'unavailable']);
+      const CHILD_RESOURCE_CONTEXT_DISCLOSURES = new Set(['provider_context', 'not_disclosed']);
+      const CHILD_RESOURCE_CONTEXT_SOURCE_LIMIT = 5;
+      const CHILD_RESOURCE_CONTEXT_EVENT_LIMIT = 5;
+      function isRecord(value) {
+        return typeof value === 'object' && value !== null && !Array.isArray(value);
+      }
+      ${sourceSection(
+        script,
+        'function validChildResourceContextDate(',
+        'function validTurnPayload(',
+      )}
+      ({
+        validate: (value) => validChildResourceContext(value),
+      });
+    `).runInNewContext() as {
+      validate: (value: unknown) => unknown;
+    };
+    expect(validator.validate(context)).toBeDefined();
+    expect(
+      validator.validate({
+        ...context,
+        sources: [source, { ...source }],
+      }),
+    ).toBeUndefined();
+    const inventoryContext = {
+      intent: 'mixed_inventory',
+      status: 'retrieved',
+      disclosure: 'not_disclosed',
+      sources: [
+        { ...source, events: [] },
+        {
+          ...source,
+          kind: 'toy',
+          resourceId: secondResourceId,
+          label: '动物拼图',
+          events: [],
+        },
+      ],
+    };
+    expect(validator.validate(inventoryContext)).toBeDefined();
+    expect(
+      validator.validate({ ...inventoryContext, disclosure: 'provider_context' }),
+    ).toBeUndefined();
+    expect(
+      validator.validate({
+        ...inventoryContext,
+        sources: [{ ...inventoryContext.sources[0]!, events: source.events }],
+      }),
+    ).toBeUndefined();
+    expect(
+      validator.validate({
+        ...context,
+        sources: [
+          {
+            ...source,
+            events: [
+              ...source.events,
+              ...Array.from({ length: 2 }, (_, index) => ({
+                eventId: `018f32b7-8d92-7a3${index}-8b10-1234567890ab`,
+                version: 1,
+                occurredOn: '2026-09-08',
+              })),
+            ],
+          },
+          {
+            ...source,
+            resourceId: secondResourceId,
+            events: Array.from({ length: 3 }, (_, index) => ({
+              eventId: `018f32b7-8d92-7a4${index}-8b10-1234567890ab`,
+              version: 1,
+              occurredOn: '2026-09-09',
+            })),
+          },
+        ],
+      }),
+    ).toBeUndefined();
+    expect(
+      validator.validate({
+        ...context,
+        sources: [
+          {
+            ...source,
+            events: [{ ...source.events[0]!, occurredOn: '2026-02-30' }],
+          },
+        ],
+      }),
+    ).toBeUndefined();
+
+    const renderer = new Script(`
+      function createElement(tagName, className, textContent) {
+        return {
+          tagName,
+          className: className ?? '',
+          textContent: textContent ?? '',
+          title: '',
+          children: [],
+          addEventListener() {},
+          append(...children) { this.children.push(...children); },
+        };
+      }
+      function actionButton(label, className, handler) {
+        const button = createElement('button', className, label);
+        button.addEventListener('click', handler);
+        return button;
+      }
+      function renderedText(node) {
+        return [node.textContent, ...node.children.map(renderedText)].join(' ');
+      }
+      ${sourceSection(script, 'function childResourceContextCounts(', 'function markMessagePending(')}
+      ({
+        render: (value, source, groundedFallback = false) => {
+          const badge = createChildResourceDisclosureBadge(value, source, groundedFallback);
+          const panel = createChildResourceContextPanel(value, source, groundedFallback);
+          return {
+            badge: renderedText(badge),
+            panel: renderedText(panel),
+          };
+        },
+      });
+    `).runInNewContext() as {
+      render: (
+        value: unknown,
+        source: string,
+        groundedFallback?: boolean,
+      ) => { badge: string; panel: string };
+    };
+    const rendered = renderer.render(context, 'provider');
+    expect(rendered.badge).toContain('家庭记录 · 图书 1');
+    expect(rendered.panel).toContain('<img src=x onerror=alert(1)> 小熊晚安');
+    expect(rendered.panel).toContain('档案 v3 · 1 条观察 · 2026-09-08');
+    expect(rendered.panel).toContain('打开当前档案');
+    expect(rendered.panel).not.toContain(resourceId);
+    expect(rendered.panel).not.toContain(eventId);
+
+    const groundedFallback = renderer.render(context, 'provider_fallback', true);
+    expect(groundedFallback.panel).toContain('当前回答由本地逻辑根据这些已确认记录生成');
+    const genericFallback = renderer.render(context, 'provider_fallback');
+    expect(genericFallback.panel).toContain('通用本地回退回答，没有采用这些记录');
+
+    const noMatch = renderer.render(
+      {
+        intent: 'toy_progress',
+        status: 'no_match',
+        disclosure: 'not_disclosed',
+        sources: [],
+      },
+      'local_policy',
+    );
+    expect(noMatch.badge).toContain('家庭记录 · 未匹配');
+    expect(noMatch.panel).toContain('这不代表宝宝没有相关经历');
+
+    const inventory = renderer.render(
+      {
+        intent: 'mixed_inventory',
+        status: 'retrieved',
+        disclosure: 'not_disclosed',
+        sources: [
+          {
+            kind: 'toy',
+            resourceId,
+            version: 3,
+            label: '动物拼图',
+            events: [],
+          },
+          {
+            kind: 'book',
+            resourceId: secondResourceId,
+            version: 1,
+            label: '小熊晚安',
+            events: [],
+          },
+        ],
+      },
+      'local_policy',
+    );
+    expect(inventory.badge).toContain('家庭记录 · 玩具 1 / 图书 1');
+    expect(inventory.panel).toContain('已保存玩具与图书');
+    expect(inventory.panel).toContain('档案 v3 · 本轮未采用成长事件');
+
+    const navigation = new Script(`
+      const calls = [];
+      const clientState = {
+        authenticated: true,
+        sessionGeneration: 7,
+        toyDetail: { toy: { toyId: '${resourceId}', version: 3 } },
+        bookDetail: null,
+      };
+      const elements = {
+        toyDetail: { scrollIntoView() { calls.push('stale-scroll'); } },
+        bookDetail: { scrollIntoView() { calls.push('book-scroll'); } },
+      };
+      function selectChildProfileTab() {}
+      function selectResourceLibraryTab() {}
+      async function loadResourceLibraryCapabilities() {}
+      async function loadResourceCollection() {}
+      async function loadToyDetail() { calls.push('load-failed'); return false; }
+      async function loadBookDetail() { throw new Error('unexpected'); }
+      function showToast(message, isError) { calls.push({ message, isError }); }
+      ${sourceSection(
+        script,
+        'async function openChildResourceSource(',
+        'function highlightChildResourceSourceEvents(',
+      )}
+      ({ open: openChildResourceSource, calls });
+    `).runInNewContext() as {
+      open: (value: unknown) => Promise<void>;
+      calls: unknown[];
+    };
+    await navigation.open({ ...source, kind: 'toy' });
+    expect(navigation.calls).toEqual([
+      'load-failed',
+      { message: '该历史来源对应的档案已删除或当前不可读取。', isError: true },
+    ]);
+
+    const pagedNavigation = new Script(`
+      const RESOURCE_LIST_LIMIT = 50;
+      const RESOURCE_EVENT_MAX_ITEMS = 5_000;
+      const RESOURCE_SOURCE_NAVIGATION_MAX_PAGES = 100;
+      const calls = [];
+      const currentEventId = '018f32b7-8d92-7a24-8b10-1234567890ab';
+      const clientState = {
+        authenticated: true,
+        sessionGeneration: 9,
+        toyDetail: null,
+        bookDetail: null,
+        toyRequestGeneration: 0,
+        bookRequestGeneration: 0,
+        toyBusy: false,
+        bookBusy: false,
+      };
+      const elements = {
+        resourceLibraryPanel: { setAttribute() {} },
+        toyDetail: { scrollIntoView() { calls.push('toy-scroll'); } },
+        bookDetail: { scrollIntoView() { calls.push('book-scroll'); } },
+      };
+      class AlphaRequestError extends Error {}
+      function selectChildProfileTab() {}
+      function selectResourceLibraryTab() {}
+      async function loadResourceLibraryCapabilities() {}
+      async function loadResourceCollection() {}
+      async function loadToyDetail() {
+        clientState.toyDetail = {
+          toy: { toyId: '${resourceId}', version: 4 },
+          playEvents: [{ eventId: currentEventId, toyId: '${resourceId}', version: 1 }],
+          nextEventCursor: 'older-page',
+        };
+        return true;
+      }
+      async function loadBookDetail() { throw new Error('unexpected'); }
+      async function requestJson(path) {
+        calls.push(path);
+        return {
+          playEvents: [{ eventId: '${eventId}', toyId: '${resourceId}', version: 2 }],
+          nextCursor: null,
+        };
+      }
+      function resourceEventPageFromPayload(payload) {
+        return { events: payload.playEvents, nextCursor: payload.nextCursor };
+      }
+      function resourceIdentifier(value, key) { return value?.[key]; }
+      function resourceVersion(value) { return value?.version; }
+      function updateResourceLibraryAvailability() {}
+      function renderToyDetail() { calls.push('render-toy'); }
+      function renderBookDetail() { throw new Error('unexpected'); }
+      function normalizeError() { return { status: 500 }; }
+      function clearSession() { throw new Error('unexpected'); }
+      function highlightChildResourceSourceEvents(_source, detail) {
+        calls.push({ highlightedIds: detail.playEvents.map(({ eventId }) => eventId) });
+        return { scrollIntoView() { calls.push('event-scroll'); } };
+      }
+      function showToast(message, isError = false) { calls.push({ message, isError }); }
+      ${sourceSection(
+        script,
+        'async function openChildResourceSource(',
+        'function highlightChildResourceSourceEvents(',
+      )}
+      ({ open: openChildResourceSource, calls });
+    `).runInNewContext({ URLSearchParams }) as {
+      open: (value: unknown) => Promise<void>;
+      calls: unknown[];
+    };
+    await pagedNavigation.open({ ...source, kind: 'toy', version: 3 });
+    expect(pagedNavigation.calls).toEqual([
+      expect.stringContaining('/play-events?cursor=older-page&limit=50'),
+      'render-toy',
+      { highlightedIds: ['018f32b7-8d92-7a24-8b10-1234567890ab', eventId] },
+      'event-scroll',
+      {
+        message: '已打开当前档案 v4；本轮回答引用的是历史 v3。',
+        isError: false,
+      },
+    ]);
+  });
+
+  it('blocks topic-free follow-ups after a visible failed turn without blocking an exact retry', async () => {
+    const script = await asset('app.js');
+    const guard = new Script(`
+      ${sourceSection(
+        script,
+        'const LOCAL_REAL_TEXT_ALPHA_TOPIC_FREE_ELABORATION_PATTERN',
+        'function effectiveOutboundChildResourceTarget(',
+      )}
+      ({
+        topicFree: isLocalRealTextAlphaTopicFreeContextualFollowUp,
+        block: shouldBlockContextualFollowUpAfterVisibleFailure,
+      });
+    `).runInNewContext() as {
+      topicFree: (text: unknown) => boolean;
+      block: (
+        text: unknown,
+        isRetry: unknown,
+        visibleFailedTurn: unknown,
+        hasExplicitChildResourceTarget: unknown,
+      ) => boolean;
+    };
+
+    for (const text of ['详细解释一下', '为什么呢']) {
+      expect(guard.topicFree(text)).toBe(true);
+      expect(guard.block(text, false, true, false)).toBe(true);
+      expect(guard.block(text, true, true, false)).toBe(false);
+      expect(guard.block(text, false, false, false)).toBe(false);
+      expect(guard.block(text, false, true, true)).toBe(false);
+    }
+    expect(guard.block('为什么宝宝咳嗽？', false, true, false)).toBe(false);
+    expect(guard.block('重新回答刚才的问题', false, true, false)).toBe(false);
+
+    const turnHandler = sourceSection(
+      script,
+      'async function handleTurn',
+      'async function handleConversationDelete',
+    );
+    expect(turnHandler).toContain('shouldBlockContextualFollowUpAfterVisibleFailure(');
+    expect(turnHandler).toContain('requestedChildResourceTarget !== null');
+    expect(turnHandler).toContain(
+      "showToast('上一条请求未完成，请补充要追问的主题或先重试原问题。', true)",
+    );
+    expect(turnHandler).toContain('clientState.visibleFailedTurn = true');
+    expect(turnHandler).toContain('clientState.visibleFailedTurn = false');
+    expect(turnHandler.indexOf('clientState.visibleFailedTurn = true')).toBeLessThan(
+      turnHandler.indexOf("normalized.code === 'child_resource_target_unavailable'"),
+    );
+    expect(turnHandler).toContain('clearChildResourceTarget()');
+    expect(script).toContain('visibleFailedTurn: false');
+    for (const section of [
+      sourceSection(script, 'function clearConversationWorkspace', 'function startNewConversation'),
+      sourceSection(
+        script,
+        'function enterNewConversationState',
+        'async function loadConversations',
+      ),
+      sourceSection(script, 'async function loadConversation', 'function renderConversationTurns'),
+    ]) {
+      expect(section).toContain('clientState.visibleFailedTurn = false');
+    }
   });
 
   it('explains the conversation gate and reserves progress cursors for real busy state', async () => {
@@ -826,6 +3066,2562 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).not.toMatch(/(?:localStorage|sessionStorage)[\s\S]{0,120}apiKey/iu);
     expect(script).not.toMatch(/apiKey[\s\S]{0,120}(?:localStorage|sessionStorage)/iu);
     expect(script).not.toMatch(/\bconsole\./u);
+  });
+
+  it('manages toys and concrete book editions in separate resource workspaces', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+
+    for (const id of [
+      'child-profile-panel-resources',
+      'resource-library-tab-toys',
+      'resource-library-panel-toys',
+      'toy-library-view-tab',
+      'toy-import-view-tab',
+      'toy-library-view',
+      'toy-import-view',
+      'toy-form',
+      'toy-list',
+      'toy-detail',
+      'toy-ability-form',
+      'toy-challenge-form',
+      'toy-event-form',
+      'resource-library-tab-books',
+      'resource-library-panel-books',
+      'book-library-view-tab',
+      'book-import-view-tab',
+      'book-library-view',
+      'book-import-view',
+      'book-form',
+      'book-list',
+      'book-detail',
+      'book-goal-form',
+      'book-event-form',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+
+    expect(html).toContain('连续多次独立完成（家长观察）');
+    expect(html).toContain('阅读次数不会自动转化为理解结论');
+
+    for (const [kind, libraryLabel, importLabel] of [
+      ['toy', '查询已保存玩具', '导入 / 新增玩具'],
+      ['book', '查询已保存图书', '导入 / 新增图书'],
+    ]) {
+      const libraryTab = openingTagById(html, `${kind}-library-view-tab`);
+      const importTab = openingTagById(html, `${kind}-import-view-tab`);
+      const libraryView = openingTagById(html, `${kind}-library-view`);
+      const importView = openingTagById(html, `${kind}-import-view`);
+      expect(libraryTab).toContain('role="tab"');
+      expect(libraryTab).toContain('aria-selected="true"');
+      expect(libraryTab).toContain(`aria-controls="${kind}-library-view"`);
+      expect(libraryTab).not.toContain('tabindex="-1"');
+      expect(importTab).toContain('role="tab"');
+      expect(importTab).toContain('aria-selected="false"');
+      expect(importTab).toContain(`aria-controls="${kind}-import-view"`);
+      expect(importTab).toContain('tabindex="-1"');
+      expect(libraryView).toContain('role="tabpanel"');
+      expect(libraryView).toContain(`aria-labelledby="${kind}-library-view-tab"`);
+      expect(libraryView).not.toMatch(/\shidden(?:\s|>)/u);
+      expect(importView).toContain('role="tabpanel"');
+      expect(importView).toContain(`aria-labelledby="${kind}-import-view-tab"`);
+      expect(importView).toMatch(/\shidden(?:\s|>)/u);
+      expect(html).toContain(libraryLabel);
+      expect(html).toContain(importLabel);
+    }
+
+    const toyPanel = sourceSection(
+      html,
+      'id="resource-library-panel-toys"',
+      'id="resource-library-panel-books"',
+    );
+    const toyImportView = sourceSection(toyPanel, 'id="toy-import-view"', 'id="toy-library-view"');
+    const toyLibraryView = toyPanel.slice(toyPanel.indexOf('id="toy-library-view"'));
+    expect(toyImportView).toContain('id="toy-photo-intake"');
+    expect(toyImportView).toContain('id="toy-lookup-form"');
+    expect(toyImportView).toContain('id="toy-form"');
+    expect(toyImportView).not.toContain('id="toy-list"');
+    expect(toyImportView).not.toContain('id="toy-detail"');
+    expect(toyLibraryView).toContain('id="toy-list"');
+    expect(toyLibraryView).toContain('id="toy-detail"');
+    expect(toyLibraryView).not.toContain('id="toy-photo-intake"');
+    expect(toyLibraryView).not.toContain('id="toy-lookup-form"');
+    expect(toyLibraryView).not.toContain('id="toy-form"');
+
+    const bookPanel = sourceSection(
+      html,
+      'id="resource-library-panel-books"',
+      'id="knowledge-section"',
+    );
+    const bookImportView = sourceSection(
+      bookPanel,
+      'id="book-import-view"',
+      'id="book-library-view"',
+    );
+    const bookLibraryView = bookPanel.slice(bookPanel.indexOf('id="book-library-view"'));
+    expect(bookImportView).toContain('id="book-photo-intake"');
+    expect(bookImportView).toContain('id="book-lookup-form"');
+    expect(bookImportView).toContain('id="book-form"');
+    expect(bookImportView).not.toContain('id="book-list"');
+    expect(bookImportView).not.toContain('id="book-detail"');
+    expect(bookLibraryView).toContain('id="book-list"');
+    expect(bookLibraryView).toContain('id="book-detail"');
+    expect(bookLibraryView).not.toContain('id="book-photo-intake"');
+    expect(bookLibraryView).not.toContain('id="book-lookup-form"');
+    expect(bookLibraryView).not.toContain('id="book-form"');
+
+    expect(script).toContain("? '/pilot/v1/toys'");
+    expect(script).toContain("? '/pilot/v1/books'");
+    expect(script).toContain("method: editing === null ? 'POST' : 'PATCH'");
+    expect(script).toContain('confirmCascade: true');
+    expect(script).toContain('/retire`');
+    expect(script).toContain('expectedVersion: editing.version');
+    expect(script).toContain('{ idempotencyKey, toy }');
+    expect(script).toContain('{ idempotencyKey, book }');
+    expect(script).toContain('function childResourceEventDateLabel(event)');
+    expect(script).toContain('`${occurredOn} · ${ageMonths} 月龄`');
+    const resourceLoader = script.slice(
+      script.indexOf('async function loadResourceLibrary('),
+      script.indexOf('function toyLookupQuery('),
+    );
+    const activateSession = script.slice(
+      script.indexOf('function activateSession('),
+      script.indexOf('function clearSession('),
+    );
+    expect(resourceLoader).toContain(
+      "clientState.resourceLibraryActiveTab === 'books' ? 'book' : 'toy'",
+    );
+    expect(activateSession).toContain(
+      'if (!elements.resourceLibraryPanel.hidden) void loadResourceLibrary();',
+    );
+    expect(script).toContain("selectedTab === 'resources' && clientState.authenticated");
+    expect(script).toContain('clientState.resourceLibraryActiveTab = selected');
+    expect(script).toContain(
+      "selectResourceLibraryView(selected === 'books' ? 'book' : 'toy', 'library')",
+    );
+    expect(script).toContain('async function loadAllResourceStatusPages(');
+    expect(script).toContain('async function loadMoreResourceEvents(kind)');
+    expect(script).toContain('cursor,\n      limit: String(RESOURCE_LIST_LIMIT)');
+    expect(script).toContain("'加载更早的玩耍记录'");
+    expect(script).toContain("'加载更早的阅读记录'");
+    expect(script).toContain(
+      "createElement('time', 'resource-event-date', childResourceEventDateLabel(playEvent))",
+    );
+    expect(script).toContain(
+      "createElement('time', 'resource-event-date', childResourceEventDateLabel(readingEvent))",
+    );
+    for (const code of [
+      'toy_version_conflict',
+      'book_version_conflict',
+      'resource_capacity_reached',
+      'resource_referenced',
+      'child_profile_required',
+      'child_resource_unavailable',
+    ]) {
+      expect(script).toContain(`code === '${code}'`);
+    }
+    expect(script).toContain('`查看来源 ${index + 1}`');
+    expect(script).toContain("link.rel = 'noreferrer noopener'");
+    expect(script).not.toContain('newResourceId');
+    expect(styles).toContain('.resource-workspace');
+    expect(styles).toContain('.resource-detail-columns');
+  });
+
+  it('defaults reports and knowledge sources to saved lists and renders the server-authoritative review inbox', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+
+    for (const [kind, libraryTabId, importTabId, formId] of [
+      ['ASQ-3', 'asq-library-view-tab', 'asq-import-view-tab', 'asq-report-form'],
+      ['体检', 'health-library-view-tab', 'health-import-view-tab', 'health-exam-form'],
+      [
+        '知识资料',
+        'knowledge-library-view-tab',
+        'knowledge-import-view-tab',
+        'knowledge-source-form',
+      ],
+    ] as const) {
+      expect(openingTagById(html, libraryTabId)).toContain('aria-selected="true"');
+      expect(openingTagById(html, importTabId)).toContain('aria-selected="false"');
+      expect(openingTagById(html, formId)).toMatch(/\shidden(?:\s|>)/u);
+      expect(html).toContain(kind);
+    }
+    expect(openingTagById(html, 'document-intake')).toMatch(/\shidden(?:\s|>)/u);
+    for (const id of [
+      'admin-review-inbox',
+      'admin-pending-count',
+      'admin-pending-status',
+      'admin-pending-list',
+      'admin-pending-refresh',
+      'admin-import-action',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+
+    const recordWorkspace = sourceSection(
+      script,
+      'function recordWorkspaceElements(',
+      'function selectResourceLibraryView(',
+    );
+    expect(recordWorkspace).toContain("stateKey: 'asqRecordView'");
+    expect(recordWorkspace).toContain("stateKey: 'healthRecordView'");
+    expect(recordWorkspace).toContain("stateKey: 'knowledgeSourceView'");
+    expect(recordWorkspace).toContain("viewName === 'import' ? 'import' : 'library'");
+    expect(recordWorkspace).not.toContain('requestJson(');
+    expect(recordWorkspace).not.toMatch(/(?:localStorage|sessionStorage)/u);
+
+    const inbox = sourceSection(
+      script,
+      'function reviewInboxItemFromPayload(',
+      'function revealAdminRouteTarget(',
+    );
+    expect(html).toContain('审核收件箱');
+    expect(inbox).toContain('/pilot/v1/review-inbox?${query}');
+    expect(inbox).toContain('limit=${REVIEW_INBOX_LIST_LIMIT}');
+    expect(inbox).toContain('&cursor=${encodeURIComponent(cursor)}');
+    expect(inbox).toContain('/review-inbox/${encodeURIComponent(itemId)}/read`');
+    expect(inbox).toContain("method: 'POST'");
+    expect(inbox).toContain('headers: postHeaders(csrfToken)');
+    expect(inbox).toContain('body: JSON.stringify({})');
+    expect(inbox).toContain("stringValue(payload.status) !== 'ok'");
+    expect(inbox).toContain('const roleMatchesAction =');
+    expect(inbox).toContain("loadingMore ? '正在加载…' : '加载更多'");
+    expect(inbox).toContain('loadReviewInbox(false, true)');
+    expect(inbox).toContain('审核收件箱分页响应重复');
+    expect(inbox).toContain('已加载的审核事项仍保留，可重试加载更多');
+    expect(inbox).toContain("link.dataset.reviewInboxRefresh = 'true'");
+    expect(inbox).toContain('reviewInboxIncompleteSourcesAfterPage(');
+    expect(inbox).toContain('current.includes(source) || incoming.includes(source)');
+    expect(inbox.match(/normalized\.status === 401/gu)).toHaveLength(2);
+    expect(inbox).toContain('部分来源未完整');
+    expect(inbox).toContain('不能把失败结果视为 0');
+    expect(inbox).toContain('标记已读不代表事项已处理');
+    expect(inbox).toContain("return 'child/basic'");
+    expect(inbox).toContain("return 'child/asq'");
+    expect(inbox).toContain("return 'child/health'");
+    expect(inbox).toContain("return 'knowledge'");
+    expect(inbox).toContain('clientState.reviewInboxRequestGeneration');
+    expect(inbox).toContain('sessionGeneration !== clientState.sessionGeneration');
+    expect(inbox).toContain('clientState.reviewInboxAbortController !== controller');
+    expect(inbox).toContain(
+      'clientState.reviewInboxReadAbortControllers.get(itemId) !== controller',
+    );
+    expect(inbox).toContain('for (const readController of readControllers) readController.abort()');
+    expect(inbox).not.toContain('clientState.asqReports');
+    expect(inbox).not.toContain('clientState.healthExamReports');
+    expect(inbox).not.toContain('clientState.knowledgeSources');
+    expect(inbox).not.toContain('item.title');
+    expect(inbox).not.toContain('item.detail');
+    expect(styles).toContain('.admin-review-inbox__item');
+    expect(styles).toContain('.admin-review-inbox__read-state.is-unread');
+    expect(styles).toContain('.admin-review-inbox__load-more');
+    const routeLifecycle = sourceSection(
+      script,
+      'function loadAdminRouteData(',
+      'function writeAdminRouteHistory(',
+    );
+    expect(routeLifecycle).toContain("route.module === 'overview'");
+    expect(routeLifecycle).toContain('void loadReviewInbox(true)');
+    expect(routeLifecycle).toContain('options.reviewInboxRefresh === true');
+    expect(routeLifecycle).toContain('void loadChildProfile(true)');
+    expect(routeLifecycle).toContain('void loadAsqReports(true)');
+    expect(routeLifecycle).toContain('void loadHealthExamReports(true)');
+    expect(routeLifecycle).toContain('void loadKnowledgeSources(true)');
+    expect(routeLifecycle).toContain("previousRoutePath === 'overview'");
+    expect(routeLifecycle).toContain('cancelReviewInboxRouteOperation()');
+    expect(script).toContain("reviewInboxRefresh: origin.dataset.reviewInboxRefresh === 'true'");
+    const sessionLifecycle = sourceSection(
+      script,
+      'function activateSession(',
+      'async function handleLogout(',
+    );
+    expect(sessionLifecycle.match(/clearReviewInbox\(\)/gu)).toHaveLength(2);
+    expect(script).toContain("selectRecordWorkspaceView('asq', 'import')");
+    expect(script).toContain("selectRecordWorkspaceView('health', 'import')");
+    expect(script).toContain("selectRecordWorkspaceView('knowledge', 'library')");
+
+    const parseInbox = (payload: Readonly<Record<string, unknown>>) =>
+      new Script(`
+        const REVIEW_INBOX_LIST_LIMIT = 50;
+        const REVIEW_INBOX_SUBJECT_KINDS = new Set([
+          'child_profile', 'asq3_report', 'health_exam', 'knowledge_source'
+        ]);
+        const REVIEW_INBOX_ACTIONS = new Set([
+          'confirm_child_profile', 'review_asq3_report', 'review_health_exam',
+          'publish_knowledge_source', 'resume_knowledge_publication',
+          'retry_knowledge_cleanup', 'repair_knowledge_index'
+        ]);
+        const REVIEW_INBOX_REQUIRED_ROLES = new Set(['family_steward', 'system_admin']);
+        const REVIEW_INBOX_ITEM_ID_PATTERN =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+        const REVIEW_INBOX_SUBJECT_ID_PATTERN =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+        function isRecord(value) {
+          return typeof value === 'object' && value !== null && !Array.isArray(value);
+        }
+        function stringValue(value, fallback = '') {
+          return typeof value === 'string' ? value : fallback;
+        }
+        ${sourceSection(
+          script,
+          'function reviewInboxItemFromPayload(',
+          'function reviewInboxSubjectLabel(',
+        )}
+        reviewInboxCollectionFromPayload(${JSON.stringify(payload)});
+      `).runInNewContext() as
+        | {
+            items: Array<Record<string, unknown>>;
+            incompleteSources: string[];
+            nextCursor: string | null;
+          }
+        | undefined;
+
+    const validPayload = {
+      items: [
+        {
+          itemId: '019a0000-0000-7000-8000-000000000001',
+          subjectKind: 'asq3_report',
+          subjectId: '019a0000-0000-7000-8000-000000000002',
+          subjectVersion: 2,
+          action: 'review_asq3_report',
+          requiredRole: 'family_steward',
+          status: 'open',
+          read: false,
+          canAct: true,
+          title: '不应缓存的服务端标题',
+          detail: '不应缓存的资料字段',
+          createdAt: '2026-10-19T02:00:00.000Z',
+          updatedAt: '2026-10-19T02:01:00.000Z',
+        },
+      ],
+      nextCursor: 'next-page',
+      incompleteSources: ['knowledge_source'],
+    };
+    const parsed = parseInbox(validPayload);
+    expect(parsed?.items).toHaveLength(1);
+    expect(parsed?.items[0]).not.toHaveProperty('title');
+    expect(parsed?.items[0]).not.toHaveProperty('detail');
+    expect(parsed?.incompleteSources).toEqual(['knowledge_source']);
+    expect(parsed?.nextCursor).toBe('next-page');
+    expect(
+      parseInbox({
+        ...validPayload,
+        items: [{ ...validPayload.items[0], action: 'unknown_action' }],
+      }),
+    ).toBeUndefined();
+    expect(
+      parseInbox({
+        ...validPayload,
+        items: [{ ...validPayload.items[0], action: 'review_health_exam' }],
+      }),
+    ).toBeUndefined();
+
+    const mergeIncompleteSources = sourceSection(
+      script,
+      'function reviewInboxIncompleteSourcesAfterPage(',
+      'function reviewInboxSubjectLabel(',
+    );
+    const mergedIncompleteSources = new Script(`
+      const REVIEW_INBOX_SUBJECT_KINDS = new Set([
+        'child_profile', 'asq3_report', 'health_exam', 'knowledge_source'
+      ]);
+      ${mergeIncompleteSources}
+      JSON.stringify([
+        reviewInboxIncompleteSourcesAfterPage(['knowledge_source'], [], true),
+        reviewInboxIncompleteSourcesAfterPage(
+          ['knowledge_source'], ['health_exam'], true
+        ),
+        reviewInboxIncompleteSourcesAfterPage(['knowledge_source'], ['asq3_report'], false)
+      ]);
+    `).runInNewContext() as string;
+    expect(JSON.parse(mergedIncompleteSources)).toEqual([
+      ['knowledge_source'],
+      ['health_exam', 'knowledge_source'],
+      ['asq3_report'],
+    ]);
+
+    const routeFunctions = sourceSection(
+      script,
+      'function reviewInboxSubjectLabel(',
+      'function reviewInboxTimestamp(',
+    );
+    const mappedRoutes = new Script(`
+      ${routeFunctions}
+      [
+        reviewInboxRoute({ subjectKind: 'child_profile', action: 'confirm_child_profile' }),
+        reviewInboxRoute({ subjectKind: 'asq3_report', action: 'review_asq3_report' }),
+        reviewInboxRoute({ subjectKind: 'health_exam', action: 'review_health_exam' }),
+        reviewInboxRoute({ subjectKind: 'knowledge_source', action: 'repair_knowledge_index' })
+      ];
+    `).runInNewContext() as string[];
+    expect(mappedRoutes).toEqual(['child/basic', 'child/asq', 'child/health', 'knowledge']);
+
+    const renderSummary = sourceSection(
+      script,
+      'function renderAdminPendingSummary(',
+      'function cancelReviewInboxRouteOperation(',
+    );
+    const renderInbox = (overrides: Readonly<Record<string, unknown>>) =>
+      new Script(`
+        function node(textContent = '') {
+          return {
+            textContent,
+            children: [],
+            disabled: false,
+            attributes: new Map(),
+            setAttribute(name, value) { this.attributes.set(name, String(value)); },
+            replaceChildren(...children) { this.children = children; }
+          };
+        }
+        function createElement(_tag, className, textContent) {
+          const value = node(textContent ?? '');
+          value.className = className ?? '';
+          return value;
+        }
+        function setText(element, value) { element.textContent = String(value); }
+        function reviewInboxSubjectLabel(source) {
+          return source === 'knowledge_source' ? '知识资料' : source;
+        }
+        function reviewInboxItemElement(item) { return createElement('article', '', item.itemId); }
+        const REVIEW_INBOX_LIST_LIMIT = 50;
+        const elements = {
+          adminReviewInbox: node(), adminPendingRefresh: node(), adminPendingCount: node(),
+          adminPendingStatus: node(), adminPendingList: node()
+        };
+        const clientState = Object.assign({
+          authenticated: true,
+          reviewInboxLoadState: 'ready',
+          reviewInboxItems: [],
+          reviewInboxIncompleteSources: [],
+          reviewInboxNextCursor: null,
+          reviewInboxReadAbortControllers: new Map()
+        }, ${JSON.stringify(overrides)});
+        ${renderSummary}
+        renderAdminPendingSummary();
+        ({
+          count: elements.adminPendingCount.textContent,
+          status: elements.adminPendingStatus.textContent,
+          content: elements.adminPendingList.children.map(({ textContent }) => textContent)
+        });
+      `).runInNewContext() as { count: string; status: string; content: string[] };
+
+    const failed = renderInbox({ reviewInboxLoadState: 'error' });
+    expect(failed.count).toBe('读取失败');
+    expect(failed.status).toContain('不能把失败结果视为 0');
+    const partial = renderInbox({ reviewInboxIncompleteSources: ['knowledge_source'] });
+    expect(partial.count).toBe('状态未完整');
+    expect(partial.status).toContain('部分来源未完整');
+    const empty = renderInbox({});
+    expect(empty.count).toBe('0 项');
+    expect(empty.status).toContain('当前没有待处理事项');
+  });
+
+  it('keeps each resource library view independent with accessible keyboard switching', async () => {
+    const script = await asset('app.js');
+    const viewRouting = sourceSection(
+      script,
+      'function resourceLibraryViewElements(',
+      'function handleResourceLibraryTabKeydown(',
+    );
+    expect(viewRouting).not.toContain('navigateAdminRoute(');
+    expect(viewRouting).not.toContain('requestJson(');
+    expect(viewRouting).not.toMatch(/(?:localStorage|sessionStorage)/u);
+    const result = new Script(`
+      function node() {
+        const classes = new Set();
+        const attributes = new Map();
+        return {
+          dataset: {},
+          hidden: false,
+          tabIndex: 0,
+          focusCount: 0,
+          classList: {
+            toggle(name, active) { if (active) classes.add(name); else classes.delete(name); },
+          },
+          setAttribute(name, value) { attributes.set(name, String(value)); },
+          focus() { this.focusCount += 1; },
+          classes,
+          attributes,
+        };
+      }
+      const elements = {
+        toyLibraryViewTab: node(), toyImportViewTab: node(),
+        toyLibraryView: node(), toyImportView: node(), resourceLibraryPanelToys: node(),
+        bookLibraryViewTab: node(), bookImportViewTab: node(),
+        bookLibraryView: node(), bookImportView: node(), resourceLibraryPanelBooks: node(),
+      };
+      const clientState = { toyResourceView: 'library', bookResourceView: 'library' };
+      ${viewRouting}
+      function snapshot(kind) {
+        const controls = resourceLibraryViewElements(kind);
+        return {
+          state: clientState[controls.stateKey],
+          parent: controls.parent.dataset.resourceActiveView,
+          libraryHidden: controls.libraryView.hidden,
+          importHidden: controls.importView.hidden,
+          librarySelected: controls.libraryTab.attributes.get('aria-selected'),
+          importSelected: controls.importTab.attributes.get('aria-selected'),
+          libraryTabIndex: controls.libraryTab.tabIndex,
+          importTabIndex: controls.importTab.tabIndex,
+          libraryActive: controls.libraryTab.classes.has('is-active'),
+          importActive: controls.importTab.classes.has('is-active'),
+          libraryFocus: controls.libraryTab.focusCount,
+          importFocus: controls.importTab.focusCount,
+        };
+      }
+      selectResourceLibraryView('toy', 'library');
+      selectResourceLibraryView('book', 'library');
+      const initial = { toy: snapshot('toy'), book: snapshot('book') };
+      selectResourceLibraryView('toy', 'import', true);
+      const toyImport = { toy: snapshot('toy'), book: snapshot('book') };
+      let prevented = 0;
+      handleResourceLibraryViewKeydown({ key: 'Home', preventDefault() { prevented += 1; } }, 'toy');
+      const toyKeyboard = snapshot('toy');
+      handleResourceLibraryViewKeydown({ key: 'End', preventDefault() { prevented += 1; } }, 'book');
+      const bookKeyboard = { toy: snapshot('toy'), book: snapshot('book'), prevented };
+      ({ initial, toyImport, toyKeyboard, bookKeyboard });
+    `).runInNewContext() as Record<string, unknown>;
+
+    expect(JSON.parse(JSON.stringify(result))).toEqual({
+      initial: {
+        toy: {
+          state: 'library',
+          parent: 'library',
+          libraryHidden: false,
+          importHidden: true,
+          librarySelected: 'true',
+          importSelected: 'false',
+          libraryTabIndex: 0,
+          importTabIndex: -1,
+          libraryActive: true,
+          importActive: false,
+          libraryFocus: 0,
+          importFocus: 0,
+        },
+        book: {
+          state: 'library',
+          parent: 'library',
+          libraryHidden: false,
+          importHidden: true,
+          librarySelected: 'true',
+          importSelected: 'false',
+          libraryTabIndex: 0,
+          importTabIndex: -1,
+          libraryActive: true,
+          importActive: false,
+          libraryFocus: 0,
+          importFocus: 0,
+        },
+      },
+      toyImport: {
+        toy: {
+          state: 'import',
+          parent: 'import',
+          libraryHidden: true,
+          importHidden: false,
+          librarySelected: 'false',
+          importSelected: 'true',
+          libraryTabIndex: -1,
+          importTabIndex: 0,
+          libraryActive: false,
+          importActive: true,
+          libraryFocus: 0,
+          importFocus: 1,
+        },
+        book: {
+          state: 'library',
+          parent: 'library',
+          libraryHidden: false,
+          importHidden: true,
+          librarySelected: 'true',
+          importSelected: 'false',
+          libraryTabIndex: 0,
+          importTabIndex: -1,
+          libraryActive: true,
+          importActive: false,
+          libraryFocus: 0,
+          importFocus: 0,
+        },
+      },
+      toyKeyboard: {
+        state: 'library',
+        parent: 'library',
+        libraryHidden: false,
+        importHidden: true,
+        librarySelected: 'true',
+        importSelected: 'false',
+        libraryTabIndex: 0,
+        importTabIndex: -1,
+        libraryActive: true,
+        importActive: false,
+        libraryFocus: 1,
+        importFocus: 1,
+      },
+      bookKeyboard: {
+        toy: {
+          state: 'library',
+          parent: 'library',
+          libraryHidden: false,
+          importHidden: true,
+          librarySelected: 'true',
+          importSelected: 'false',
+          libraryTabIndex: 0,
+          importTabIndex: -1,
+          libraryActive: true,
+          importActive: false,
+          libraryFocus: 1,
+          importFocus: 1,
+        },
+        book: {
+          state: 'import',
+          parent: 'import',
+          libraryHidden: true,
+          importHidden: false,
+          librarySelected: 'false',
+          importSelected: 'true',
+          libraryTabIndex: -1,
+          importTabIndex: 0,
+          libraryActive: false,
+          importActive: true,
+          libraryFocus: 0,
+          importFocus: 1,
+        },
+        prevented: 2,
+      },
+    });
+  });
+
+  it('opens editing in import and successful detail or source flows in the saved library', async () => {
+    const script = await asset('app.js');
+    const detailLoaders = sourceSection(
+      script,
+      'async function loadToyDetail(',
+      'async function loadResourceLibrary(',
+    );
+    expect(detailLoaders).toMatch(
+      /if \(edit\) \{[\s\S]*?fillToyEditor\(detail\.toy\);[\s\S]*?selectResourceLibraryView\('toy', 'import'\);[\s\S]*?\} else \{[\s\S]*?selectResourceLibraryView\('toy', 'library'\);/u,
+    );
+    expect(detailLoaders).toMatch(
+      /if \(edit\) \{[\s\S]*?fillBookEditor\(detail\.book\);[\s\S]*?selectResourceLibraryView\('book', 'import'\);[\s\S]*?\} else \{[\s\S]*?selectResourceLibraryView\('book', 'library'\);/u,
+    );
+
+    const saveHandlers = sourceSection(
+      script,
+      'async function handleToySave(',
+      'async function mutateResourceLifecycle(',
+    );
+    expect(saveHandlers).toContain('await loadToyDetail(savedId);');
+    expect(saveHandlers).toContain('await loadBookDetail(savedId);');
+    const sourceNavigation = sourceSection(
+      script,
+      'async function openChildResourceSource(',
+      'async function loadChildResourceSourceEventHistory(',
+    );
+    expect(sourceNavigation).toContain('? await loadToyDetail(source.resourceId)');
+    expect(sourceNavigation).toContain(': await loadBookDetail(source.resourceId)');
+  });
+
+  it('uses transient photos as identity clues before explicit catalog enrichment', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+
+    for (const id of [
+      'toy-photo-intake',
+      'toy-photo-input',
+      'toy-photo-previews',
+      'toy-photo-disclosure',
+      'toy-photo-analyze',
+      'toy-photo-cancel',
+      'toy-photo-result',
+      'toy-photo-fields',
+      'toy-photo-apply',
+      'toy-photo-lookup',
+      'book-photo-intake',
+      'book-photo-input',
+      'book-photo-previews',
+      'book-photo-disclosure',
+      'book-photo-analyze',
+      'book-photo-cancel',
+      'book-photo-result',
+      'book-photo-fields',
+      'book-photo-apply',
+      'book-photo-lookup',
+      'book-photo-lookup-provider-hint',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+
+    expect(html.match(/accept="image\/jpeg,image\/png"/gu)).toHaveLength(2);
+    expect(html.match(/capture="environment"/gu)).toHaveLength(2);
+    expect((html.match(/识别关键线索/gu) ?? []).length).toBeGreaterThanOrEqual(4);
+    expect((html.match(/联网检索线索/gu) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(html.match(/使用该线索联网补全/gu)).toHaveLength(2);
+    expect(html.match(/仅填入关键线索/gu)).toHaveLength(2);
+    expect(html.match(/class="resource-photo-flow"/gu)).toHaveLength(2);
+    expect(html).toContain('照片仅用于识别名称、品牌、型号、条码等联网检索线索');
+    expect(html).toContain('其他书目信息由网络来源补全');
+    expect(html).toContain('不是完整产品资料');
+    expect(html).toContain('不是完整书目资料');
+    expect(html).toContain('仅用于本次关键线索识别');
+    expect(html).toContain('玩具名称（名称或条码至少填写一项）');
+    expect(html).not.toMatch(/id="toy-lookup-name"[^>]*\brequired\b/u);
+    expect(script).toContain("requestJson('/pilot/v1/resource-photo-intake/status'");
+    expect(script).toContain("requestJson('/pilot/v1/resource-photo-intake:preview'");
+    expect(script).toContain(
+      'body: JSON.stringify({ kind, sources, cloudDisclosureConsent: true })',
+    );
+    expect(script).toContain('if (element.value.trim().length > 0)');
+    expect(script).toContain('element.value = value;');
+    expect(script).toContain('function selectResourcePhotoCandidate(kind, index)');
+    expect(script).toContain("createElement('div', 'resource-photo-candidate-switcher')");
+    expect(script).toContain(
+      "createElement('span', 'resource-origin-badge resource-origin-badge--photo', '照片线索')",
+    );
+    expect(script).toContain("'resource-origin-badge resource-origin-badge--network'");
+    expect(script).toContain('已用照片线索填写玩具联网查询条件');
+    expect(script).toContain('已确认通过');
+    expect(script).toContain('item.evidenceText.slice(0, 77)');
+    expect(script).toContain('if (evidence[field] === undefined) delete values[field]');
+    expect(script).toContain('function cancelOrClearResourcePhotoIntake(kind)');
+    expect(script).toContain('controller.abort();');
+    expect(script).toContain('所选照片会保留以便重试');
+    expect(script).toContain('已配置，待家庭数据批准');
+    expect(script).toContain('Qwen 照片识别尚未配置');
+    expect(script).toContain('await loadResourceLibraryCapabilities();');
+    expect(script).toContain('elements.toyLookupForm.requestSubmit();');
+    expect(script).toContain('elements.bookLookupForm.requestSubmit();');
+    expect(script).toContain('query.name !== undefined || query.barcode !== undefined');
+    expect(script).toContain('请填写玩具名称或条码；品牌和型号可用于缩小范围。');
+    expect(script).toContain(
+      "globalThis.addEventListener('pagehide', clearAllResourcePhotoIntake)",
+    );
+    expect(script).toContain('globalThis.URL.revokeObjectURL(url)');
+    expect(script).toContain("clearResourcePhotoIntake('toy')");
+    expect(script).toContain("clearResourcePhotoIntake('book')");
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,120}resourcePhoto|resourcePhoto[\s\S]{0,120}(?:localStorage|sessionStorage)/iu,
+    );
+    expect(styles).toContain('.resource-photo-intake');
+    expect(styles).toContain('.resource-photo-flow');
+    expect(styles).toContain('.resource-photo-preview-list');
+    expect(styles).toContain('.resource-photo-field');
+    expect(styles).toContain('.resource-origin-badge--photo');
+    expect(styles).toContain('.resource-origin-badge--network');
+
+    const photoAvailability = sourceSection(
+      script,
+      'function updateResourcePhotoAvailability(',
+      'const toyAbilityLabels',
+    );
+    expect(photoAvailability).toContain('controls.input.disabled = !formMutable || analyzing;');
+    expect(photoAvailability).not.toContain(
+      'controls.input.disabled = !formMutable || !photoReady || analyzing;',
+    );
+    const photoAvailabilityStates = new Script(`
+      function controls() {
+        return {
+          input: { disabled: true },
+          disclosure: { checked: false, disabled: true },
+          analyze: { disabled: true },
+          cancel: { disabled: true },
+          apply: { disabled: true },
+          lookup: { disabled: true },
+        };
+      }
+      const toyControls = controls();
+      const bookControls = controls();
+      const TOY_LOOKUP_PROVIDER = 'qwen_web_toy_lookup';
+      const elements = { bookLookupProviderSelect: { value: 'open_library_book_lookup' } };
+      const clientState = {
+        resourcePhotoStatus: { available: false },
+        toyPhotoAbortController: undefined,
+        toyPhotoFiles: [],
+        toyPhotoResult: undefined,
+        bookPhotoAbortController: undefined,
+        bookPhotoFiles: [],
+        bookPhotoResult: undefined,
+      };
+      function resourcePhotoElements(kind) {
+        return kind === 'toy' ? toyControls : bookControls;
+      }
+      function resourcePhotoStateKeys(kind) {
+        return kind === 'toy'
+          ? { files: 'toyPhotoFiles', result: 'toyPhotoResult', abortController: 'toyPhotoAbortController' }
+          : { files: 'bookPhotoFiles', result: 'bookPhotoResult', abortController: 'bookPhotoAbortController' };
+      }
+      function resourcePhotoCandidateHasLookupAnchor() { return false; }
+      function providerStatus() { return undefined; }
+      function renderBookPhotoLookupProviderChoice() { return 'open_library_book_lookup'; }
+      ${photoAvailability}
+      updateResourcePhotoAvailability(true, true, true);
+      const unavailable = {
+        inputDisabled: toyControls.input.disabled,
+        disclosureDisabled: toyControls.disclosure.disabled,
+        analyzeDisabled: toyControls.analyze.disabled,
+      };
+      clientState.resourcePhotoStatus = { available: true };
+      clientState.toyPhotoFiles = [{}];
+      toyControls.disclosure.checked = true;
+      updateResourcePhotoAvailability(true, true, true);
+      ({
+        unavailable,
+        ready: {
+          inputDisabled: toyControls.input.disabled,
+          disclosureDisabled: toyControls.disclosure.disabled,
+          analyzeDisabled: toyControls.analyze.disabled,
+        },
+      });
+    `).runInNewContext() as {
+      unavailable: {
+        inputDisabled: boolean;
+        disclosureDisabled: boolean;
+        analyzeDisabled: boolean;
+      };
+      ready: {
+        inputDisabled: boolean;
+        disclosureDisabled: boolean;
+        analyzeDisabled: boolean;
+      };
+    };
+    expect(photoAvailabilityStates).toEqual({
+      unavailable: {
+        inputDisabled: false,
+        disclosureDisabled: true,
+        analyzeDisabled: true,
+      },
+      ready: {
+        inputDisabled: false,
+        disclosureDisabled: false,
+        analyzeDisabled: false,
+      },
+    });
+
+    const photoFileSelection = sourceSection(
+      script,
+      'function updateResourcePhotoFiles(',
+      'function resourcePhotoEvidenceLabel(',
+    );
+    expect(script).toContain(
+      "elements.toyPhotoInput.addEventListener('change', () => updateResourcePhotoFiles('toy'))",
+    );
+    expect(photoFileSelection).not.toContain('requestJson(');
+    const selectedLocalPhoto = new Script(`
+      const RESOURCE_PHOTO_DEFAULT_MAX_IMAGES = 3;
+      const RESOURCE_PHOTO_DEFAULT_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+      const RESOURCE_PHOTO_DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
+      const RESOURCE_PHOTO_MIME_TYPES = new Set(['image/jpeg', 'image/png']);
+      const controls = {
+        input: { files: [{ name: 'toy.png', type: 'image/png', size: 128 }] },
+        disclosure: { checked: true },
+        status: { textContent: '' },
+      };
+      const clientState = { resourcePhotoStatus: undefined, toyPhotoFiles: [] };
+      let resultCleared = 0;
+      let previewsRendered = 0;
+      let availabilityUpdated = 0;
+      function resourcePhotoElements() { return controls; }
+      function resourcePhotoStateKeys() { return { files: 'toyPhotoFiles' }; }
+      function clearResourcePhotoIntake() { throw new Error('valid photo was rejected'); }
+      function clearResourcePhotoResult() { resultCleared += 1; }
+      function renderResourcePhotoPreviews() { previewsRendered += 1; }
+      function setText(element, value) { element.textContent = value; }
+      function updateResourceLibraryAvailability() { availabilityUpdated += 1; }
+      ${photoFileSelection}
+      updateResourcePhotoFiles('toy');
+      ({
+        files: clientState.toyPhotoFiles.length,
+        disclosureChecked: controls.disclosure.checked,
+        status: controls.status.textContent,
+        resultCleared,
+        previewsRendered,
+        availabilityUpdated,
+      });
+    `).runInNewContext() as {
+      files: number;
+      disclosureChecked: boolean;
+      status: string;
+      resultCleared: number;
+      previewsRendered: number;
+      availabilityUpdated: number;
+    };
+    expect(selectedLocalPhoto).toEqual({
+      files: 1,
+      disclosureChecked: false,
+      status: '已在本页选择 1 张照片，照片尚未上传；视觉服务状态确认后才可同意并识别。',
+      resultCleared: 1,
+      previewsRendered: 1,
+      availabilityUpdated: 1,
+    });
+
+    const clueDefinitions = sourceSection(
+      script,
+      'function resourcePhotoFieldDefinitions(',
+      'function resourcePhotoDisplayValue(',
+    );
+    expect(clueDefinitions).toContain("name: Object.freeze({ label: '玩具名称'");
+    expect(clueDefinitions).toContain("barcode: Object.freeze({ label: '条码'");
+    expect(clueDefinitions).toContain("title: Object.freeze({ label: '书名'");
+    expect(clueDefinitions).toContain("isbn13: Object.freeze({ label: 'ISBN-13'");
+    expect(clueDefinitions).not.toContain('playDescription');
+    expect(clueDefinitions).not.toContain('recommendedAge');
+    expect(clueDefinitions).not.toContain('description:');
+
+    const applyCandidate = sourceSection(
+      script,
+      'function applyResourcePhotoCandidate(',
+      'function applyResourcePhotoLookup(',
+    );
+    const applied = new Script(`
+      const name = { value: '' };
+      const brand = { value: '家长已填写品牌' };
+      const status = { textContent: '' };
+      const clientState = {
+        toyPhotoResult: {
+          selectedIndex: 0,
+          candidates: [{ values: { name: '彩虹磁力片', brand: '模型品牌' } }],
+        },
+      };
+      function resourcePhotoElements() { return { status }; }
+      function resourcePhotoStateKeys() { return { result: 'toyPhotoResult' }; }
+      function resourcePhotoFieldDefinitions() {
+        return { name: { element: name }, brand: { element: brand } };
+      }
+      function renderResourcePhotoResult() {}
+      function setText(element, value) { element.textContent = value; }
+      function showToast() {}
+      ${applyCandidate}
+      applyResourcePhotoCandidate('toy');
+      ({ name: name.value, brand: brand.value, status: status.textContent });
+    `).runInNewContext() as { name: string; brand: string; status: string };
+    expect(applied).toEqual({
+      name: '彩虹磁力片',
+      brand: '家长已填写品牌',
+      status: '已将 1 个照片关键线索填入空白字段；保留 1 个已有输入。其他资料尚未补全，也未保存。',
+    });
+
+    const barcodeLookup = new Script(`
+      const status = { textContent: '' };
+      let submissions = 0;
+      let scrolls = 0;
+      let scrollBehavior = '';
+      let scrollBlock = '';
+      const catalogSection = {
+        scrollIntoView(options) {
+          scrolls += 1;
+          scrollBehavior = options.behavior;
+          scrollBlock = options.block;
+        },
+      };
+      const elements = {
+        toyLookupName: { value: '' },
+        toyLookupBrand: { value: '' },
+        toyLookupModel: { value: '' },
+        toyLookupBarcode: { value: '' },
+        toyLookupForm: {
+          closest(selector) { return selector === '.catalog-lookup' ? catalogSection : null; },
+          requestSubmit() { submissions += 1; },
+        },
+        toyPhotoStatus: status,
+      };
+      const clientState = {
+        toyPhotoResult: {
+          selectedIndex: 0,
+          candidates: [{ lookupQuery: { barcode: '  6901234567890  ' } }],
+        },
+      };
+      function resourcePhotoStateKeys() { return { result: 'toyPhotoResult' }; }
+      function resourcePhotoCandidateHasLookupAnchor() { return true; }
+      function stringValue(value) { return typeof value === 'string' ? value : ''; }
+      function setText(element, value) { element.textContent = value; }
+      function showToast() {}
+      ${sourceSection(script, 'function applyResourcePhotoLookup(', 'function toyLookupQuery(')}
+      const scrollsBeforeExplicitAction = scrolls;
+      applyResourcePhotoLookup('toy');
+      ({
+        barcode: elements.toyLookupBarcode.value,
+        name: elements.toyLookupName.value,
+        scrollBehavior,
+        scrollBlock,
+        scrolls,
+        scrollsBeforeExplicitAction,
+        status: status.textContent,
+        submissions,
+      });
+    `).runInNewContext() as {
+      barcode: string;
+      name: string;
+      scrollBehavior: string;
+      scrollBlock: string;
+      scrolls: number;
+      scrollsBeforeExplicitAction: number;
+      status: string;
+      submissions: number;
+    };
+    expect(barcodeLookup).toEqual({
+      barcode: '6901234567890',
+      name: '',
+      scrollBehavior: 'smooth',
+      scrollBlock: 'start',
+      scrolls: 1,
+      scrollsBeforeExplicitAction: 0,
+      status: '已将当前照片线索填入联网查询条件；查找进度与结果请查看下方联网查询区域。',
+      submissions: 1,
+    });
+
+    const queryInputs = {
+      toyLookupName: { value: '   ' },
+      toyLookupBrand: { value: ' 品牌 ' },
+      toyLookupModel: { value: '' },
+      toyLookupBarcode: { value: ' 6901234567890 ' },
+    };
+    const barcodeOnlyQuery = new Script(`
+      ${sourceSection(script, 'function optionalTrimmedValue(', 'function optionalIntegerValue(')}
+      ${sourceSection(script, 'function toyLookupQuery(', 'function bookLookupQuery(')}
+      toyLookupQuery();
+    `).runInNewContext({ elements: queryInputs }) as Record<string, unknown>;
+    expect(barcodeOnlyQuery).toEqual({
+      barcode: '6901234567890',
+      brand: '品牌',
+      locale: 'zh-CN',
+      region: 'CN',
+    });
+  });
+
+  it('treats an evidence-backed cover title as a usable explicit book lookup', async () => {
+    const script = await asset('app.js');
+    const resultParsing = sourceSection(
+      script,
+      'function resourcePhotoDisplayValue(',
+      'function revokeResourcePhotoObjectUrls(',
+    );
+    const photoAvailability = sourceSection(
+      script,
+      'function updateResourcePhotoAvailability(',
+      'const toyAbilityLabels',
+    );
+    const explicitLookup = sourceSection(
+      script,
+      'function applyResourcePhotoLookup(',
+      'function toyLookupQuery(',
+    );
+    const harness = new Script(`
+      const RESOURCE_PHOTO_DEFAULT_MAX_IMAGES = 3;
+      const TOY_LOOKUP_PROVIDER = 'qwen_web_toy_lookup';
+      const BOOK_LOOKUP_PROVIDERS = new Set([
+        'open_library_book_lookup',
+        'google_books_book_lookup',
+        'qwen_web_book_enrichment',
+      ]);
+      const control = (value = '') => ({ value, disabled: true, dataset: {}, textContent: '' });
+      const toyControls = {
+        input: control(), disclosure: { checked: false, disabled: true }, analyze: control(),
+        cancel: control(), apply: control(), lookup: control(),
+      };
+      const bookControls = {
+        input: control(), disclosure: { checked: false, disabled: true }, analyze: control(),
+        cancel: control(), apply: control(), lookup: control(),
+      };
+      let submissions = 0;
+      let scrolls = 0;
+      let scrollBehavior = '';
+      let scrollBlock = '';
+      const catalogSection = {
+        scrollIntoView(options) {
+          scrolls += 1;
+          scrollBehavior = options.behavior;
+          scrollBlock = options.block;
+        },
+      };
+      const elements = {
+        bookTitle: control(), bookSubtitle: control(), bookAuthors: control(),
+        bookPublisher: control(), bookIsbn10: control(), bookIsbn13: control(),
+        bookSeries: control(), bookVolume: control(),
+        bookLookupProviderSelect: { value: 'open_library_book_lookup' },
+        bookLookupIsbn: control(), bookLookupTitleInput: control(),
+        bookLookupAuthor: control(), bookLookupPublisher: control(),
+        bookLookupForm: {
+          closest(selector) { return selector === '.catalog-lookup' ? catalogSection : null; },
+          requestSubmit() { submissions += 1; },
+        },
+        bookPhotoLookup: bookControls.lookup,
+        bookPhotoLookupProviderHint: { textContent: '' },
+        bookPhotoStatus: { textContent: '' },
+      };
+      const clientState = {
+        bookLookupProviderUserSelected: false,
+        resourcePhotoStatus: { available: true },
+        toyPhotoAbortController: undefined,
+        toyPhotoFiles: [],
+        toyPhotoResult: undefined,
+        bookPhotoAbortController: undefined,
+        bookPhotoFiles: [{}],
+        bookPhotoResult: undefined,
+      };
+      function isRecord(value) {
+        return typeof value === 'object' && value !== null && !Array.isArray(value);
+      }
+      function resourcePhotoFieldDefinitions(kind) {
+        return kind === 'book'
+          ? {
+              title: { element: elements.bookTitle },
+              subtitle: { element: elements.bookSubtitle },
+              authors: { element: elements.bookAuthors },
+              publisher: { element: elements.bookPublisher },
+              isbn10: { element: elements.bookIsbn10 },
+              isbn13: { element: elements.bookIsbn13 },
+              series: { element: elements.bookSeries },
+              volumeNumber: { element: elements.bookVolume },
+            }
+          : { name: { element: control() }, barcode: { element: control() } };
+      }
+      function canonicalBookCandidate(candidate) { return candidate; }
+      function canonicalToyCandidate(candidate) { return candidate; }
+      function candidateFieldAliases(_kind, field) { return [field]; }
+      function resourcePhotoElements(kind) { return kind === 'book' ? bookControls : toyControls; }
+      function resourcePhotoStateKeys(kind) {
+        return kind === 'book'
+          ? { files: 'bookPhotoFiles', result: 'bookPhotoResult', abortController: 'bookPhotoAbortController' }
+          : { files: 'toyPhotoFiles', result: 'toyPhotoResult', abortController: 'toyPhotoAbortController' };
+      }
+      let qwenReady = true;
+      function providerStatus(provider) {
+        return { ready: provider === 'qwen_web_book_enrichment' ? qwenReady : true };
+      }
+      function catalogProviderLabel(provider) {
+        return provider === 'qwen_web_book_enrichment'
+          ? 'Qwen 中文联网补全'
+          : provider === 'open_library_book_lookup'
+            ? 'Open Library 书目'
+            : provider;
+      }
+      function stringValue(value) { return typeof value === 'string' ? value : ''; }
+      function setText(element, value) { element.textContent = value; }
+      function showToast() {}
+      ${resultParsing}
+      ${photoAvailability}
+      ${explicitLookup}
+
+      const titleOnlyPayload = {
+        resourceKind: 'book',
+        classification: { value: 'book', confidence: 0.98 },
+        insufficient: true,
+        candidates: [{
+          data: { title: '猜猜我有多爱你' },
+          fieldEvidence: [{
+            field: 'title',
+            evidence: [{
+              sourceIndex: 0,
+              evidenceKind: 'visible_text',
+              confidence: 0.99,
+              evidenceText: '猜猜我有多爱你',
+            }],
+          }],
+          lookupQuery: {
+            isbn: null,
+            title: '猜猜我有多爱你',
+            author: null,
+            publisher: null,
+            locale: 'zh-CN',
+          },
+        }],
+        metadata: { provider: 'qwen-resource-photo-understanding' },
+      };
+      const result = resourcePhotoResultFromPayload(titleOnlyPayload, 'book');
+      if (result === undefined) throw new Error('title-only result was rejected');
+      clientState.bookPhotoResult = result;
+      updateResourcePhotoAvailability(true, true, true);
+      const submissionsBeforeExplicitAction = submissions;
+      const scrollsBeforeExplicitAction = scrolls;
+      const providerBeforeExplicitAction = elements.bookLookupProviderSelect.value;
+      const recommendedProvider = bookControls.lookup.dataset.catalogProvider;
+      const recommendedButton = bookControls.lookup.textContent;
+      const recommendationHint = elements.bookPhotoLookupProviderHint.textContent;
+      const titleOnlyStatus = resourcePhotoResultStatus('book', result);
+      const normalizedInsufficient = result.insufficient;
+      const parsedTitle = result.candidates[0]?.values.title;
+      const applyDisabled = bookControls.apply.disabled;
+      const lookupDisabled = bookControls.lookup.disabled;
+
+      clientState.bookLookupProviderUserSelected = true;
+      elements.bookLookupProviderSelect.value = 'open_library_book_lookup';
+      updateResourcePhotoAvailability(true, true, true);
+      const manualProvider = bookControls.lookup.dataset.catalogProvider;
+      const manualButton = bookControls.lookup.textContent;
+
+      clientState.bookLookupProviderUserSelected = false;
+      qwenReady = false;
+      updateResourcePhotoAvailability(true, true, true);
+      const unavailableRecommendationProvider = bookControls.lookup.dataset.catalogProvider;
+
+      qwenReady = true;
+      updateResourcePhotoAvailability(true, true, true);
+
+      const ungrounded = resourcePhotoResultFromPayload({
+        ...titleOnlyPayload,
+        candidates: [{ ...titleOnlyPayload.candidates[0], fieldEvidence: [] }],
+      }, 'book');
+      if (ungrounded === undefined) throw new Error('ungrounded result shape was rejected');
+      clientState.bookPhotoResult = ungrounded;
+      updateResourcePhotoAvailability(true, true, true);
+      const ungroundedLookupDisabled = bookControls.lookup.disabled;
+
+      const empty = resourcePhotoResultFromPayload({
+        ...titleOnlyPayload,
+        candidates: [],
+      }, 'book');
+      if (empty === undefined) throw new Error('empty result shape was rejected');
+      const emptyStatus = resourcePhotoResultStatus('book', empty);
+
+      clientState.bookPhotoResult = result;
+      updateResourcePhotoAvailability(true, true, true);
+      applyResourcePhotoLookup('book');
+      ({
+        applyDisabled,
+        emptyStatus,
+        isbn: elements.bookLookupIsbn.value,
+        lookupDisabled,
+        lookupStatus: elements.bookPhotoStatus.textContent,
+        manualButton,
+        manualProvider,
+        normalizedInsufficient,
+        parsedTitle,
+        providerAfterExplicitAction: elements.bookLookupProviderSelect.value,
+        providerBeforeExplicitAction,
+        recommendationHint,
+        recommendedButton,
+        recommendedProvider,
+        scrollBehavior,
+        scrollBlock,
+        scrollsAfterExplicitAction: scrolls,
+        scrollsBeforeExplicitAction,
+        submissionsAfterExplicitAction: submissions,
+        submissionsBeforeExplicitAction,
+        title: elements.bookLookupTitleInput.value,
+        titleOnlyStatus,
+        ungroundedLookupDisabled,
+        unavailableRecommendationProvider,
+      });
+    `).runInNewContext() as {
+      applyDisabled: boolean;
+      emptyStatus: string;
+      isbn: string;
+      lookupDisabled: boolean;
+      lookupStatus: string;
+      manualButton: string;
+      manualProvider: string;
+      normalizedInsufficient: boolean;
+      parsedTitle: string;
+      providerAfterExplicitAction: string;
+      providerBeforeExplicitAction: string;
+      recommendationHint: string;
+      recommendedButton: string;
+      recommendedProvider: string;
+      scrollBehavior: string;
+      scrollBlock: string;
+      scrollsAfterExplicitAction: number;
+      scrollsBeforeExplicitAction: number;
+      submissionsAfterExplicitAction: number;
+      submissionsBeforeExplicitAction: number;
+      title: string;
+      titleOnlyStatus: string;
+      ungroundedLookupDisabled: boolean;
+      unavailableRecommendationProvider: string;
+    };
+
+    expect(harness).toEqual({
+      applyDisabled: false,
+      emptyStatus:
+        '未从照片中读到可用于联网查找的书名或 ISBN；可裁剪到封面标题后重试，或直接手工输入书名进行联网查找。',
+      isbn: '',
+      lookupDisabled: false,
+      lookupStatus:
+        '已将当前照片线索填入联网查询条件，并按你的点击确认使用 Qwen 中文联网补全；查找进度与结果请查看下方联网查询区域。',
+      manualButton: '确认用 Open Library 书目 查找',
+      manualProvider: 'open_library_book_lookup',
+      normalizedInsufficient: false,
+      parsedTitle: '猜猜我有多爱你',
+      providerAfterExplicitAction: 'qwen_web_book_enrichment',
+      providerBeforeExplicitAction: 'open_library_book_lookup',
+      recommendationHint:
+        '推荐并将在点击后使用：Qwen 中文联网补全（已就绪）。识别到中文书名且没有 ISBN；点击按钮才会联网，不会自动改用其他服务。',
+      recommendedButton: '确认用 Qwen 中文联网补全 查找',
+      recommendedProvider: 'qwen_web_book_enrichment',
+      scrollBehavior: 'smooth',
+      scrollBlock: 'start',
+      scrollsAfterExplicitAction: 1,
+      scrollsBeforeExplicitAction: 0,
+      submissionsAfterExplicitAction: 1,
+      submissionsBeforeExplicitAction: 0,
+      title: '猜猜我有多爱你',
+      titleOnlyStatus:
+        '已识别 1 组联网检索线索；可见书名足以联网查找，具体版次需由联网候选补全并确认。',
+      ungroundedLookupDisabled: true,
+      unavailableRecommendationProvider: 'open_library_book_lookup',
+    });
+    expect(script).not.toContain('可以补拍包装、封底或版权页');
+  });
+
+  it('offers a user-triggered Qwen retry after a zero-result Chinese title lookup', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      let qwenReady = true;
+      let submissions = 0;
+      let clears = 0;
+      let rendered = 0;
+      let toast = '';
+      const appended = [];
+      const elements = {
+        bookLookupCandidates: { append(button) { appended.push(button); } },
+        bookLookupForm: { requestSubmit() { submissions += 1; } },
+        bookLookupProviderSelect: { value: 'open_library_book_lookup' },
+      };
+      const clientState = {
+        authenticated: true,
+        bookBusy: false,
+        bookLookupProviderUserSelected: false,
+      };
+      function providerStatus(provider) {
+        return provider === 'qwen_web_book_enrichment' ? { ready: qwenReady } : { ready: true };
+      }
+      function createElement(_tag, _className, textContent) {
+        return {
+          textContent,
+          type: '',
+          addEventListener(_event, listener) { this.click = listener; },
+        };
+      }
+      function clearLookupCandidates() { clears += 1; }
+      function renderCatalogProviderStatus() { rendered += 1; }
+      function showToast(message) { toast = message; }
+      function catalogProviderLabel(provider) {
+        return provider === 'open_library_book_lookup' ? 'Open Library 书目' : provider;
+      }
+      ${sourceSection(
+        script,
+        'function renderBookLookupRetrySuggestion(',
+        'async function handleCatalogLookup(',
+      )}
+      const offered = renderBookLookupRetrySuggestion(
+        'open_library_book_lookup',
+        { title: '猜猜我有多爱你', locale: 'zh-CN' },
+      );
+      const submissionsBeforeClick = submissions;
+      appended[0]?.click();
+      const afterClick = {
+        clears,
+        provider: elements.bookLookupProviderSelect.value,
+        rendered,
+        submissions,
+        userSelected: clientState.bookLookupProviderUserSelected,
+      };
+      appended.length = 0;
+      qwenReady = false;
+      const unavailable = renderBookLookupRetrySuggestion(
+        'open_library_book_lookup',
+        { title: '猜猜我有多爱你', locale: 'zh-CN' },
+      );
+      const withIsbn = renderBookLookupRetrySuggestion(
+        'open_library_book_lookup',
+        { isbn: '9780306406157', title: '猜猜我有多爱你', locale: 'zh-CN' },
+      );
+      ({
+        afterClick,
+        appendedWhenUnavailable: appended.length,
+        noCandidateMessage: catalogNoCandidatesMessage(
+          'book',
+          'open_library_book_lookup',
+          { title: '猜猜我有多爱你', locale: 'zh-CN' },
+          true,
+        ),
+        offered,
+        submissionsBeforeClick,
+        toast,
+        unavailable,
+        withIsbn,
+      });
+    `).runInNewContext() as {
+      afterClick: {
+        clears: number;
+        provider: string;
+        rendered: number;
+        submissions: number;
+        userSelected: boolean;
+      };
+      appendedWhenUnavailable: number;
+      noCandidateMessage: string;
+      offered: boolean;
+      submissionsBeforeClick: number;
+      toast: string;
+      unavailable: boolean;
+      withIsbn: boolean;
+    };
+
+    expect(harness).toEqual({
+      afterClick: {
+        clears: 1,
+        provider: 'qwen_web_book_enrichment',
+        rendered: 1,
+        submissions: 1,
+        userSelected: true,
+      },
+      appendedWhenUnavailable: 0,
+      noCandidateMessage:
+        'Open Library 书目 没有找到候选；Open Library 对中文译名和具体版本的覆盖可能有限。表单未改变，可点击下方按钮明确改用 Qwen 中文联网补全再查一次，也可补充 ISBN、调整查询或手工录入。',
+      offered: true,
+      submissionsBeforeClick: 0,
+      toast: '',
+      unavailable: false,
+      withIsbn: false,
+    });
+    expect(script).toContain('Open Library 对中文译名和具体版本的覆盖可能有限。');
+    expect(script).toContain('可点击下方按钮明确改用 Qwen 中文联网补全再查一次');
+  });
+
+  it('keeps archived resources read-only while preserving restore and history paging', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      const control = () => ({ disabled: false, value: '' });
+      const toyMutation = { disabled: false, dataset: {} };
+      const toyHistory = { disabled: true, dataset: { resourceHistoryPaging: 'true' } };
+      const bookMutation = { disabled: false, dataset: {} };
+      const bookHistory = { disabled: true, dataset: { resourceHistoryPaging: 'true' } };
+      const toyCandidate = control();
+      const bookCandidate = control();
+      const elements = {
+        toyForm: {},
+        bookForm: {},
+        toyLookupForm: {},
+        bookLookupForm: {},
+        toyLookupButton: control(),
+        bookLookupButton: control(),
+        toyLookupCancelButton: control(),
+        bookLookupCancelButton: control(),
+        toyLookupCandidates: { querySelectorAll: () => [toyCandidate] },
+        bookLookupCandidates: { querySelectorAll: () => [bookCandidate] },
+        resourceLibraryReloadButton: control(),
+        toyListSearch: control(),
+        toyListStatus: control(),
+        bookListSearch: control(),
+        bookListStatus: control(),
+        toyAbilityForm: {},
+        toyChallengeForm: {},
+        toyEventForm: {},
+        bookGoalForm: {},
+        bookEventForm: {},
+        toyAnalyzeButton: control(),
+        bookAnalyzeButton: control(),
+        toyDetail: { querySelectorAll: () => [toyMutation, toyHistory] },
+        bookDetail: { querySelectorAll: () => [bookMutation, bookHistory] },
+        toyArchiveButton: control(),
+        toyDeleteButton: control(),
+        bookArchiveButton: control(),
+        bookDeleteButton: control(),
+        toyFormResetButton: control(),
+        bookFormResetButton: control(),
+        googleBooksConfigForm: { hidden: false },
+        googleBooksApiKey: control(),
+        googleBooksConfigSaveButton: control(),
+        bookLookupProviderSelect: { value: 'open_library_book_lookup' },
+      };
+      const clientState = {
+        authenticated: true,
+        busy: false,
+        turnBusy: false,
+        toyBusy: false,
+        bookBusy: false,
+        toyEditing: { status: 'archived' },
+        bookEditing: { status: 'archived' },
+        toyDetail: { toy: { status: 'archived' } },
+        bookDetail: { book: { status: 'archived' } },
+        toyLookupAbortController: undefined,
+        bookLookupAbortController: undefined,
+        toyLookupCandidates: [{}],
+        bookLookupCandidates: [{}],
+        catalogLookupCanManage: true,
+      };
+      function setFormDisabled(form, disabled) { form.disabled = disabled; }
+      function providerStatus() { return { ready: true }; }
+      const TOY_LOOKUP_PROVIDER = 'qwen_web_toy_lookup';
+      ${sourceSection(
+        script,
+        'function updateResourceLibraryAvailability()',
+        'const toyAbilityLabels',
+      )}
+      ({
+        archived: () => {
+          updateResourceLibraryAvailability();
+          return {
+            toyForm: elements.toyForm.disabled,
+            bookForm: elements.bookForm.disabled,
+            toyCandidate: toyCandidate.disabled,
+            bookCandidate: bookCandidate.disabled,
+            toyMutation: toyMutation.disabled,
+            bookMutation: bookMutation.disabled,
+            toyHistory: toyHistory.disabled,
+            bookHistory: bookHistory.disabled,
+            toyArchive: elements.toyArchiveButton.disabled,
+            bookArchive: elements.bookArchiveButton.disabled,
+            toyDelete: elements.toyDeleteButton.disabled,
+            bookDelete: elements.bookDeleteButton.disabled,
+            toyReset: elements.toyFormResetButton.disabled,
+            bookReset: elements.bookFormResetButton.disabled,
+          };
+        },
+        saving: () => {
+          clientState.toyEditing = { status: 'active' };
+          clientState.toyDetail = { toy: { status: 'active' } };
+          clientState.toyBusy = true;
+          updateResourceLibraryAvailability();
+          const withoutLookup = {
+            candidate: toyCandidate.disabled,
+            cancel: elements.toyLookupCancelButton.disabled,
+          };
+          clientState.toyLookupAbortController = { abort() {} };
+          updateResourceLibraryAvailability();
+          return { ...withoutLookup, activeLookupCancel: elements.toyLookupCancelButton.disabled };
+        },
+      });
+    `).runInNewContext() as {
+      archived: () => Record<string, boolean>;
+      saving: () => Record<string, boolean>;
+    };
+
+    expect(harness.archived()).toEqual({
+      toyForm: true,
+      bookForm: true,
+      toyCandidate: true,
+      bookCandidate: true,
+      toyMutation: true,
+      bookMutation: true,
+      toyHistory: false,
+      bookHistory: false,
+      toyArchive: false,
+      bookArchive: false,
+      toyDelete: true,
+      bookDelete: true,
+      toyReset: false,
+      bookReset: false,
+    });
+    expect(harness.saving()).toEqual({
+      candidate: true,
+      cancel: true,
+      activeLookupCancel: false,
+    });
+
+    expect(script.match(/\.dataset\.resourceHistoryPaging = 'true'/gu)).toHaveLength(2);
+    expect(script).toContain("clientState.toyEditing?.status === 'archived'");
+    expect(script).toContain("clientState.bookEditing?.status === 'archived'");
+    expect(script).toContain("parent?.status !== 'active'");
+  });
+
+  it('refreshes visible resource age labels after the confirmed birth date changes', async () => {
+    const script = await asset('app.js');
+    const toyLabels = [{ textContent: '旧玩具月龄' }, { textContent: '旧玩具月龄' }];
+    const bookLabels = [{ textContent: '旧图书月龄' }];
+    const harness = new Script(`
+      const clientState = {
+        toyDetail: { playEvents: [{ label: '玩具 1' }, { label: '玩具 2' }] },
+        bookDetail: { readingEvents: [{ label: '图书 1' }] },
+      };
+      const elements = {
+        toyEventList: { querySelectorAll: () => toyLabels },
+        bookEventList: { querySelectorAll: () => bookLabels },
+      };
+      function setText(element, value) { element.textContent = value; }
+      function childResourceEventDateLabel(event) { return event.label; }
+      ${sourceSection(
+        script,
+        'function refreshResourceEventDateLabels()',
+        'function childProfileStageLabel(',
+      )}
+      ({ refreshResourceEventDateLabels });
+    `).runInNewContext({ toyLabels, bookLabels }) as {
+      refreshResourceEventDateLabels: () => void;
+    };
+
+    harness.refreshResourceEventDateLabels();
+    expect(toyLabels.map(({ textContent }) => textContent)).toEqual(['玩具 1', '玩具 2']);
+    expect(bookLabels.map(({ textContent }) => textContent)).toEqual(['图书 1']);
+
+    const applyProfile = sourceSection(
+      script,
+      'function applyChildProfileState(',
+      'function renderChildProfileUnavailable(',
+    );
+    expect(applyProfile).toContain('refreshResourceEventDateLabels();');
+  });
+
+  it('uses explicit transient catalog lookup with source review and admin-only Google Books setup', async () => {
+    const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
+
+    for (const id of [
+      'catalog-lookup-provider-status-list',
+      'toy-lookup-form',
+      'toy-lookup-candidates',
+      'toy-field-review',
+      'toy-candidate-confirmed',
+      'book-lookup-form',
+      'book-lookup-provider-select',
+      'book-photo-lookup-provider-hint',
+      'book-lookup-candidates',
+      'book-field-review',
+      'book-candidate-confirmed',
+      'google-books-config-form',
+      'google-books-api-key',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+
+    expect(html).toContain('不会发送宝宝昵称、出生日期、成长记录、家庭备注或登录成员信息');
+    expect(html).toContain('Qwen 中文联网补全（中文书名推荐）');
+    expect(html).toContain('点击确认前不会联网');
+    expect(script).toContain("requestJson('/pilot/v1/catalog-lookup/status'");
+    expect(script).toContain("'/pilot/v1/toy-catalog:lookup'");
+    expect(script).toContain("'/pilot/v1/book-catalog:lookup'");
+    expect(script).toContain("'/pilot/v1/admin/catalog-lookup/google-books'");
+    expect(script).toContain('body: JSON.stringify({ provider, query })');
+    expect(script).toContain('query.barcode !== undefined && !validToyProductCode(query.barcode)');
+    expect(script).toContain('标准长度的纯数字 GTIN 还需通过校验位');
+    expect(script).toContain('approvedForCatalogLookup: true');
+    expect(script).toContain('activeController?.abort()');
+    expect(script).toContain('generation !== clientState[generationKey]');
+    expect(script).toContain('clientState[candidatesKey] = Object.freeze([])');
+    expect(script).toContain('clientState.toys = Object.freeze([])');
+    expect(script).toContain('clientState.books = Object.freeze([])');
+    expect(script).toContain('clientState.toyDetail = null');
+    expect(script).toContain('clientState.bookDetail = null');
+    expect(script).toContain('sourceUrlsForIds(candidate, ability.sourceIds)');
+    expect(script).toContain('resourceCreateIdempotencyKey(createAttemptScope');
+    expect(script).toContain('shouldRetainResourceCreateAttempt(error)');
+    expect(script).toContain('clientState.resourceCreateAttempts.clear()');
+    expect(script).toContain('clientState.bookLookupProviderUserSelected = true');
+    expect(script).toContain('retrievedAt: catalogRetrievedAt(payload.descriptor, candidate)');
+    expect(script).toContain('sourceUrl === existingSourceUrls[0]');
+    expect(script).toContain("notes: typeof editing?.notes === 'string' ? editing.notes : null");
+    expect(script).toContain('validOptionalPublicationDate(candidatePublishedOn)');
+    expect(html).toContain('placeholder="例如 2020、2020-06 或 2020年6月"');
+    expect(script).toContain('sourceUrlForField(kind, candidate, field)');
+    expect(script).toContain('candidateSourceUrl !== null');
+    expect(script).toContain('currentValues = currentResourceFormValues(kind)');
+    expect(script).toContain("const currentValues = currentResourceFormValues('toy')");
+    expect(script).toContain("const currentValues = currentResourceFormValues('book')");
+    expect(script).toContain('element.value.trim().length > 0');
+    expect(script).toContain('现有手工值和照片线索均未覆盖');
+    expect(script).toContain("const manuallyChanged = rollbackCandidatePrefill('toy')");
+    expect(script).toContain("const manuallyChanged = rollbackCandidatePrefill('book')");
+    expect(script).toContain('manuallyChanged.has(element)');
+    expect(script).toContain('!elements.toyCandidateConfirmed.checked');
+    expect(script).toContain('!elements.bookCandidateConfirmed.checked');
+    expect(script).toContain("namedValue(provider, ['model'])");
+    expect(script).toContain("namedValue(provider, ['retention'])");
+    expect(html).toContain('qwen-plus');
+    for (const code of [
+      'catalog_authentication_failed',
+      'catalog_rate_limited',
+      'catalog_timeout',
+      'catalog_cancelled',
+      'catalog_configuration_invalid',
+      'catalog_response_invalid',
+      'catalog_upstream_error',
+    ]) {
+      expect(script).toContain(`${code}:`);
+    }
+    expect(script).toContain('catalogErrorMessage(normalized, kind)');
+    expect(script).toContain("elements.googleBooksApiKey.value = ''");
+    expect(script).toContain('clearResourceLibrary();');
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,120}(?:toy|book|catalog)|(?:toy|book|catalog)[\s\S]{0,120}(?:localStorage|sessionStorage)/iu,
+    );
+  });
+
+  it('releases book lookup busy state after a stalled body, cancellation, and non-2xx response', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      const REQUEST_TIMEOUT_MS = 35_000;
+      const CATALOG_LOOKUP_REQUEST_TIMEOUT_MS = 45_000;
+      const TOY_LOOKUP_PROVIDER = 'qwen_web_toy_lookup';
+      const BOOK_LOOKUP_PROVIDERS = new Set([
+        'open_library_book_lookup',
+        'google_books_book_lookup',
+        'qwen_web_book_enrichment',
+      ]);
+      const elements = {
+        bookLookupProviderSelect: { value: 'open_library_book_lookup' },
+        bookLookupIsbn: { value: '' },
+        bookLookupTitleInput: { value: '猜猜我有多爱你' },
+        bookLookupAuthor: { value: '' },
+        bookLookupPublisher: { value: '' },
+        bookLookupStatus: { textContent: '' },
+        toyLookupStatus: { textContent: '' },
+      };
+      const clientState = {
+        authenticated: true,
+        bookBusy: false,
+        bookLookupAbortController: undefined,
+        bookLookupCandidates: Object.freeze([]),
+        bookLookupGeneration: 0,
+        bookLookupProviderDescriptor: undefined,
+        bookLookupProviderId: undefined,
+        csrfToken: 'csrf-token',
+        toyBusy: false,
+        toyLookupAbortController: undefined,
+        toyLookupCandidates: Object.freeze([]),
+        toyLookupGeneration: 0,
+      };
+      const timers = new Map();
+      let nextTimer = 0;
+      let fetchMode = 'stalled-body';
+      let lastTimeoutMs;
+      let toast = '';
+      globalThis.setTimeout = (callback, timeoutMs) => {
+        const timer = ++nextTimer;
+        timers.set(timer, callback);
+        lastTimeoutMs = timeoutMs;
+        return timer;
+      };
+      globalThis.clearTimeout = (timer) => { timers.delete(timer); };
+      globalThis.fetch = async (_path, init) => {
+        if (fetchMode === 'non-2xx') {
+          return {
+            status: 429,
+            ok: false,
+            json: async () => ({ code: 'catalog_rate_limited' }),
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          json: async () => await new Promise((_resolve, reject) => {
+            const rejectOnAbort = () => reject(new Error('body aborted'));
+            if (init.signal.aborted) rejectOnAbort();
+            else init.signal.addEventListener('abort', rejectOnAbort, { once: true });
+          }),
+        };
+      };
+      function isRecord(value) {
+        return typeof value === 'object' && value !== null && !Array.isArray(value);
+      }
+      function stringValue(value, fallback = '') {
+        return typeof value === 'string' ? value : fallback;
+      }
+      function errorMessage() { return '请求失败。'; }
+      function setText(element, value) { element.textContent = String(value); }
+      function showToast(message) { toast = String(message); }
+      function providerStatus() { return { ready: true }; }
+      function optionalTrimmedValue(value) {
+        const trimmed = value.trim();
+        return trimmed.length === 0 ? null : trimmed;
+      }
+      function toyLookupQuery() { return { name: '积木', locale: 'zh-CN', region: 'CN' }; }
+      function bookLookupQuery() {
+        const title = optionalTrimmedValue(elements.bookLookupTitleInput.value);
+        return { ...(title === null ? {} : { title }), locale: 'zh-CN' };
+      }
+      function utf8ByteLength(value) { return value.length; }
+      function validToyProductCode() { return true; }
+      function normalizedCatalogIsbn(value) { return value === undefined ? null : value; }
+      function clearLookupCandidates(kind) {
+        if (kind === 'book') clientState.bookLookupCandidates = Object.freeze([]);
+        else clientState.toyLookupCandidates = Object.freeze([]);
+      }
+      function postHeaders() { return {}; }
+      function catalogProviderLabel() { return 'Open Library 书目'; }
+      function updateResourceLibraryAvailability() {}
+      function catalogCandidatesFromPayload() { return undefined; }
+      function renderLookupCandidates() {}
+      function normalizeError(error) {
+        return error instanceof AlphaRequestError
+          ? error
+          : new AlphaRequestError(0, 'unexpected_failure', '页面处理失败。');
+      }
+      const catalogFailurePresentations = Object.freeze({
+        catalog_rate_limited: '联网资料服务请求过多或额度不足，请稍后重试或切换查询服务。',
+      });
+      function clearSession() { clientState.authenticated = false; }
+      ${sourceSection(script, 'class AlphaRequestError', 'function requiredElement(')}
+      ${sourceSection(script, 'async function requestJson(', 'function errorMessage(')}
+      ${sourceSection(script, 'function catalogErrorMessage(', 'function providerIdFromStatus(')}
+      ${sourceSection(
+        script,
+        'async function handleCatalogLookup(',
+        'async function handleGoogleBooksConfig(',
+      )}
+      ({
+        cancel: () => clientState.bookLookupAbortController?.abort(),
+        fireTimeouts: () => {
+          const callbacks = [...timers.values()];
+          timers.clear();
+          for (const callback of callbacks) callback();
+        },
+        lookup: () => handleCatalogLookup({ preventDefault() {} }, 'book'),
+        setFetchMode: (mode) => { fetchMode = mode; },
+        snapshot: () => ({
+          busy: clientState.bookBusy,
+          controllerPresent: clientState.bookLookupAbortController !== undefined,
+          lastTimeoutMs,
+          pendingTimers: timers.size,
+          status: elements.bookLookupStatus.textContent,
+          toast,
+        }),
+        toyTimeoutMessage: () =>
+          catalogErrorMessage(
+            new AlphaRequestError(0, 'request_timeout', '本地请求在限定时间内没有完成。'),
+            'toy',
+          ),
+      });
+    `).runInNewContext({ AbortController }) as {
+      cancel: () => void;
+      fireTimeouts: () => void;
+      lookup: () => Promise<void>;
+      setFetchMode: (mode: string) => void;
+      snapshot: () => {
+        busy: boolean;
+        controllerPresent: boolean;
+        lastTimeoutMs: number;
+        pendingTimers: number;
+        status: string;
+        toast: string;
+      };
+      toyTimeoutMessage: () => string;
+    };
+
+    expect(harness.toyTimeoutMessage()).toBe(
+      '联网资料查询超时，照片线索和表单已保留；可稍后重试或手工录入。',
+    );
+
+    const stalled = harness.lookup();
+    await Promise.resolve();
+    expect(harness.snapshot()).toMatchObject({
+      busy: true,
+      controllerPresent: true,
+      lastTimeoutMs: 45_000,
+      status: '正在通过 Open Library 书目 查找；可随时取消…',
+    });
+    harness.fireTimeouts();
+    await stalled;
+    expect(harness.snapshot()).toEqual({
+      busy: false,
+      controllerPresent: false,
+      lastTimeoutMs: 45_000,
+      pendingTimers: 0,
+      status: '联网资料查询超时，照片线索和表单已保留；可重试或切换图书查询服务。',
+      toast: '联网资料查询超时，照片线索和表单已保留；可重试或切换图书查询服务。',
+    });
+
+    const cancelled = harness.lookup();
+    await Promise.resolve();
+    harness.cancel();
+    await cancelled;
+    expect(harness.snapshot()).toMatchObject({
+      busy: false,
+      controllerPresent: false,
+      pendingTimers: 0,
+      status: '联网查找已取消；当前手工表单未改变。',
+    });
+
+    harness.setFetchMode('non-2xx');
+    await harness.lookup();
+    expect(harness.snapshot()).toEqual({
+      busy: false,
+      controllerPresent: false,
+      lastTimeoutMs: 45_000,
+      pendingTimers: 0,
+      status:
+        '联网资料服务请求过多或额度不足，请稍后重试或切换查询服务。 当前手工表单未改变，也没有创建半成品。',
+      toast: '联网资料服务请求过多或额度不足，请稍后重试或切换查询服务。',
+    });
+    expect(script).toContain('timeoutMs: CATALOG_LOOKUP_REQUEST_TIMEOUT_MS');
+  });
+
+  it('keeps new-draft manual and photo clues while catalog candidates fill only blanks', async () => {
+    const script = await asset('app.js');
+    const control = (value = '') => ({ value, focus() {} });
+    const elements = {
+      toyName: control('家长手工名称'),
+      toyBrand: control(),
+      toySeries: control(),
+      toyModel: control(),
+      toyBarcode: control('照片识别条码'),
+      toyManufacturer: control(),
+      toyType: control(),
+      toyAgeMin: control(),
+      toyAgeMax: control(),
+      toyPlaySummary: control(),
+      toyMaterialSummary: control(),
+      toySafetyNotes: control(),
+      toyImageUrl: control(),
+      toyCandidateConfirmed: { checked: true },
+      toyFormStatus: { textContent: '' },
+    };
+    const candidate = {
+      toy: {
+        name: '网络候选名称',
+        brand: '网络候选品牌',
+        barcode: '网络候选条码',
+      },
+    };
+    const harness = new Script(`
+      const clientState = {
+        toyEditing: null,
+        toySelectedCandidate: undefined,
+        toyCandidatePrefill: undefined,
+      };
+      let reviewedValues;
+      function candidateData(value, kind) { return value?.[kind]; }
+      function rollbackCandidatePrefill() { return new Set(); }
+      function valueFromCandidate(data, ...keys) {
+        for (const key of keys) {
+          let current = data;
+          for (const part of key.split('.')) current = current?.[part];
+          if (current !== undefined && current !== null) return current;
+        }
+        return undefined;
+      }
+      function setInputValue(element, value) {
+        element.value = value === undefined || value === null ? '' : String(value);
+      }
+      function optionalTrimmedValue(value) {
+        const trimmed = value.trim();
+        return trimmed.length === 0 ? null : trimmed;
+      }
+      function optionalIntegerValue(value) {
+        if (value.trim() === '') return null;
+        const parsed = Number(value);
+        return Number.isSafeInteger(parsed) ? parsed : undefined;
+      }
+      function commaSeparatedValues(value) {
+        return value.split(/[,，]/u).map((item) => item.trim()).filter(Boolean);
+      }
+      function setText(element, value) { element.textContent = value; }
+      function updateResourceLibraryAvailability() {}
+      ${sourceSection(
+        script,
+        'function currentResourceFormValues(',
+        'function renderCandidateFieldReview(',
+      )}
+      function renderCandidateFieldReview(_kind, _candidate, currentValues) {
+        reviewedValues = currentValues;
+      }
+      ${sourceSection(script, 'function prefillToyCandidate(', 'function prefillBookCandidate(')}
+      prefillToyCandidate(candidate);
+      ({
+        barcode: elements.toyBarcode.value,
+        brand: elements.toyBrand.value,
+        changes: clientState.toyCandidatePrefill.changes.length,
+        name: elements.toyName.value,
+        reviewedValues,
+        selectedCandidatePreserved: clientState.toySelectedCandidate === candidate,
+        status: elements.toyFormStatus.textContent,
+      });
+    `).runInNewContext({ candidate, elements }) as {
+      barcode: string;
+      brand: string;
+      changes: number;
+      name: string;
+      reviewedValues: Record<string, unknown>;
+      selectedCandidatePreserved: boolean;
+      status: string;
+    };
+
+    expect(harness.name).toBe('家长手工名称');
+    expect(harness.barcode).toBe('照片识别条码');
+    expect(harness.brand).toBe('网络候选品牌');
+    expect(harness.changes).toBe(1);
+    expect(harness.selectedCandidatePreserved).toBe(true);
+    expect(harness.reviewedValues['name']).toBe('家长手工名称');
+    expect(harness.reviewedValues['barcode']).toBe('照片识别条码');
+    expect(harness.reviewedValues['brand']).toBeNull();
+    expect(harness.status).toContain('现有手工值和照片线索均未覆盖');
+  });
+
+  it('does not invent a catalog language when a book candidate has no language source', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      function candidateData(candidate) { return candidate.book; }
+      function valueFromCandidate(data, ...keys) {
+        for (const key of keys) {
+          let current = data;
+          for (const part of key.split('.')) current = current?.[part];
+          if (current !== undefined && current !== null) return current;
+        }
+        return undefined;
+      }
+      function validOptionalPublicationDate() { return true; }
+      ${sourceSection(
+        script,
+        'function canonicalBookCandidate(',
+        'function flattenedResourceFields(',
+      )}
+      ({ canonicalBookCandidate });
+    `).runInNewContext() as {
+      canonicalBookCandidate: (candidate: unknown) => { language: string | null };
+    };
+
+    expect(harness.canonicalBookCandidate({ book: { languages: [] } }).language).toBeNull();
+    expect(harness.canonicalBookCandidate({ book: {} }).language).toBeNull();
+    expect(harness.canonicalBookCandidate({ book: { languages: ['en'] } }).language).toBe('en');
+
+    const bookPrefill = sourceSection(
+      script,
+      'function prefillBookCandidate(',
+      'function fillToyEditor(',
+    );
+    expect(bookPrefill).not.toContain("?? 'zh-CN'");
+    expect(bookPrefill).toContain(
+      "Array.isArray(data.languages) ? data.languages[0] : valueFromCandidate(data, 'language')",
+    );
+  });
+
+  it('freezes a missing catalog retrieval timestamp once before candidate confirmation', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      const TOY_LOOKUP_PROVIDER = 'qwen_web_toy_lookup';
+      const BOOK_LOOKUP_PROVIDERS = new Set([
+        'open_library_book_lookup',
+        'google_books_book_lookup',
+        'qwen_web_book_enrichment',
+      ]);
+      const NativeDate = globalThis.Date;
+      const fallbackTimes = [
+        '2026-10-09T00:00:01.000Z',
+        '2026-10-09T00:00:02.000Z',
+      ];
+      let fallbackClockReads = 0;
+      globalThis.Date = class ControlledDate extends NativeDate {
+        constructor(...arguments_) {
+          if (arguments_.length === 0) {
+            const fallback = fallbackTimes[Math.min(fallbackClockReads, fallbackTimes.length - 1)];
+            fallbackClockReads += 1;
+            super(fallback);
+          } else {
+            super(...arguments_);
+          }
+        }
+      };
+      const clientState = {
+        toySelectedCandidate: undefined,
+        toyEditing: null,
+        toyLookupProviderId: undefined,
+        toyLookupProviderDescriptor: undefined,
+        bookSelectedCandidate: undefined,
+        bookEditing: null,
+        bookLookupProviderId: undefined,
+        bookLookupProviderDescriptor: undefined,
+      };
+      ${sourceSection(script, 'function isRecord(', 'function setText(')}
+      ${sourceSection(script, 'function namedValue(', 'function catalogProviderLabel(')}
+      ${sourceSection(script, 'function candidateData(', 'function safeExternalUrl(')}
+      ${sourceSection(script, 'function candidateIdentifier(', 'function canonicalToyCandidate(')}
+      ${sourceSection(script, 'function catalogSourceForForm(', 'function toyFormValue(')}
+      ({
+        catalogCandidatesFromPayload,
+        catalogSourceForForm,
+        clientState,
+        fallbackClockReads: () => fallbackClockReads,
+      });
+    `).runInNewContext() as {
+      catalogCandidatesFromPayload: (
+        payload: unknown,
+        kind: 'toy' | 'book',
+      ) =>
+        | {
+            provider: string;
+            descriptor: Record<string, unknown>;
+            candidates: ReadonlyArray<Record<string, unknown>>;
+          }
+        | undefined;
+      catalogSourceForForm: (
+        kind: 'toy' | 'book',
+      ) => { providerId: string; candidateId: string; retrievedAt: string } | null;
+      clientState: Record<string, unknown>;
+      fallbackClockReads: () => number;
+    };
+
+    const scenarios = [
+      {
+        kind: 'toy' as const,
+        provider: 'qwen_web_toy_lookup',
+        candidate: { candidateId: 'toy-1', toy: { name: '彩虹积木' } },
+      },
+      {
+        kind: 'book' as const,
+        provider: 'open_library_book_lookup',
+        candidate: { candidateId: 'book-1', book: { title: '小熊晚安' } },
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const result = harness.catalogCandidatesFromPayload(
+        {
+          provider: scenario.provider,
+          descriptor: { model: 'catalog-test' },
+          candidates: [scenario.candidate],
+        },
+        scenario.kind,
+      );
+      expect(result).toBeDefined();
+      if (result === undefined) throw new Error('Expected a valid catalog candidate result.');
+      const candidate = result.candidates[0];
+      expect(candidate).toBeDefined();
+      if (candidate === undefined) throw new Error('Expected one catalog candidate.');
+
+      Object.assign(harness.clientState, {
+        [`${scenario.kind}SelectedCandidate`]: candidate,
+        [`${scenario.kind}Editing`]: null,
+        [`${scenario.kind}LookupProviderId`]: result.provider,
+        [`${scenario.kind}LookupProviderDescriptor`]: result.descriptor,
+      });
+      const firstSaveSource = harness.catalogSourceForForm(scenario.kind);
+      const retrySaveSource = harness.catalogSourceForForm(scenario.kind);
+
+      expect(firstSaveSource?.['retrievedAt']).toBe(candidate['retrievedAt']);
+      expect(retrySaveSource?.['retrievedAt']).toBe(candidate['retrievedAt']);
+      expect(retrySaveSource).toEqual(firstSaveSource);
+    }
+    expect(harness.fallbackClockReads()).toBe(2);
+  });
+
+  it('rolls candidate-prefilled values back on cancel while preserving later manual edits', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      const toyName = { value: '联网候选名称' };
+      const fallback = { value: '' };
+      const elements = new Proxy({ toyName }, { get: (target, key) => target[key] ?? fallback });
+      const clientState = {
+        toyCandidatePrefill: {
+          changes: [{ element: toyName, injectedValue: '联网候选名称', previousValue: '原手工名称' }],
+        },
+        bookCandidatePrefill: undefined,
+      };
+      ${sourceSection(script, 'function isRecord(', 'function setText(')}
+      ${sourceSection(script, 'function candidatePrefillElements(', 'function resetToySubrecordForms(')}
+      ({
+        cancel: () => rollbackCandidatePrefill('toy'),
+        clientState,
+        discard: () => discardCandidatePrefill('toy'),
+        toyName,
+      });
+    `).runInNewContext() as {
+      cancel: () => Set<unknown>;
+      clientState: Record<string, unknown>;
+      discard: () => void;
+      toyName: { value: string };
+    };
+
+    expect(harness.cancel().size).toBe(0);
+    expect(harness.toyName.value).toBe('原手工名称');
+
+    harness.toyName.value = '家长手工修正';
+    harness.clientState['toyCandidatePrefill'] = {
+      changes: [
+        {
+          element: harness.toyName,
+          injectedValue: '联网候选名称',
+          previousValue: '原手工名称',
+        },
+      ],
+    };
+    expect(harness.cancel().size).toBe(1);
+    expect(harness.toyName.value).toBe('家长手工修正');
+
+    harness.clientState['toyCandidatePrefill'] = {
+      changes: [
+        {
+          element: harness.toyName,
+          injectedValue: '新候选名称',
+          previousValue: '家长手工修正',
+        },
+      ],
+    };
+    harness.toyName.value = '新候选名称';
+    harness.discard();
+    expect(harness.clientState['toyCandidatePrefill']).toBeUndefined();
+    expect(harness.toyName.value).toBe('新候选名称');
+  });
+
+  it('canonicalizes only credential-free HTTPS URLs and verifies ISBN checksums', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      ${sourceSection(script, 'function utf8ByteLength(', 'function hasDisallowedProfileControlCharacter(')}
+      ${sourceSection(script, 'function optionalIntegerValue(', 'function commaSeparatedValues(')}
+      ${sourceSection(script, 'function safeExternalUrl(', 'function candidateSources(')}
+      ${sourceSection(script, 'function normalizedIsbn(', 'function optionalHttpsUrl(')}
+      ({ normalizedIsbn, optionalIntegerValue, safeExternalUrl, validToyProductCode });
+    `).runInNewContext({ TextEncoder, URL }) as {
+      normalizedIsbn: (value: string, length: number) => string | null | undefined;
+      optionalIntegerValue: (value: string) => number | null | undefined;
+      safeExternalUrl: (value: unknown) => string | undefined;
+      validToyProductCode: (value: string) => boolean;
+    };
+
+    expect(harness.safeExternalUrl(' https://EXAMPLE.com/a ')).toBe('https://example.com/a');
+    expect(harness.safeExternalUrl('http://example.com/a')).toBeUndefined();
+    expect(harness.safeExternalUrl('https://user:secret@example.com/a')).toBeUndefined();
+    expect(harness.safeExternalUrl(`https://example.com/${'a'.repeat(2_100)}`)).toBeUndefined();
+    expect(harness.normalizedIsbn('0-306-40615-2', 10)).toBe('0306406152');
+    expect(harness.normalizedIsbn('978-0-306-40615-7', 13)).toBe('9780306406157');
+    expect(harness.normalizedIsbn('978-0-306-40615-8', 13)).toBeUndefined();
+    expect(harness.optionalIntegerValue('')).toBeNull();
+    expect(harness.optionalIntegerValue('1.5')).toBeUndefined();
+    expect(harness.optionalIntegerValue('0')).toBe(0);
+    expect(harness.validToyProductCode('4006381333931')).toBe(true);
+    expect(harness.validToyProductCode('4006381333932')).toBe(false);
+    expect(harness.validToyProductCode('SKU-AB12')).toBe(true);
+    expect(harness.validToyProductCode('123456789')).toBe(true);
+  });
+
+  it('does not let a completed save from an old account clear or refresh the new session', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      const dummyElement = {
+        checked: false,
+        focus() {},
+        textContent: '',
+      };
+      const elements = new Proxy({}, { get: () => dummyElement });
+      const clientState = {
+        authenticated: true,
+        csrfToken: 'csrf-old',
+        resourceCreateAttempts: new Map(),
+        sessionGeneration: 1,
+        toyBusy: false,
+        toyEditing: null,
+        toyRequestGeneration: 0,
+        toySelectedCandidate: undefined,
+      };
+      let completeRequest;
+      const request = new Promise((resolve) => { completeRequest = resolve; });
+      const requests = [];
+      let reloads = 0;
+      let resets = 0;
+      let toasts = 0;
+      function candidateToyAbilities() { return []; }
+      function loadResourceCollection() { reloads += 1; }
+      function loadToyDetail() { reloads += 1; }
+      function resetToyEditor() { resets += 1; }
+      function setText(element, value) { element.textContent = String(value); }
+      function showToast() { toasts += 1; }
+      function toyFormValue() { return { name: '积木', catalogSource: null, fieldSources: [] }; }
+      function updateResourceLibraryAvailability() {}
+      async function requestJson(path, options) {
+        requests.push({ path, headers: { ...options.headers } });
+        return await request;
+      }
+      ${sourceSection(script, 'class AlphaRequestError', 'function requiredElement(')}
+      ${sourceSection(script, 'function isRecord(', 'function stringValue(')}
+      ${sourceSection(script, 'function postHeaders(', 'function currentLocalDateString(')}
+      ${sourceSection(script, 'function randomIdempotencyKey(', 'function validConversationIdentifier(')}
+      ${sourceSection(script, 'async function handleToySave(', 'async function handleBookSave(')}
+      ({
+        complete: (value) => completeRequest(value),
+        counts: () => ({ reloads, resets, toasts }),
+        busy: () => clientState.toyBusy,
+        requests,
+        save: () => handleToySave({ preventDefault() {} }),
+        switchAccount: () => {
+          clientState.sessionGeneration = 2;
+          clientState.csrfToken = 'csrf-new';
+          clientState.toyRequestGeneration += 1;
+          clientState.toyBusy = true;
+          clientState.resourceCreateAttempts = new Map([
+            ['toy:create', { signature: 'new-account', idempotencyKey: 'new-account-key' }],
+          ]);
+        },
+        attempts: () => clientState.resourceCreateAttempts,
+      });
+    `).runInNewContext({
+      btoa: (value: string) => Buffer.from(value, 'binary').toString('base64'),
+      crypto: { getRandomValues: (bytes: Uint8Array) => bytes.fill(7) },
+    }) as {
+      attempts: () => Map<string, { signature: string }>;
+      busy: () => boolean;
+      complete: (value: unknown) => void;
+      counts: () => { reloads: number; resets: number; toasts: number };
+      requests: Array<{ headers: Record<string, string> }>;
+      save: () => Promise<void>;
+      switchAccount: () => void;
+    };
+
+    const pendingSave = harness.save();
+    await Promise.resolve();
+    expect(harness.requests[0]?.headers['x-csrf-token']).toBe('csrf-old');
+    harness.switchAccount();
+    harness.complete({ toy: { toyId: '018f47de-1111-7111-8111-111111111111' } });
+    await pendingSave;
+
+    expect(harness.counts()).toEqual({ reloads: 0, resets: 0, toasts: 0 });
+    expect(harness.busy()).toBe(true);
+    expect(harness.attempts().get('toy:create')?.signature).toBe('new-account');
+  });
+
+  it('reuses canonical toy and book create keys only across unknown network outcomes', async () => {
+    const script = await asset('app.js');
+    let entropyCalls = 0;
+    const harness = new Script(`
+      const dummyElement = {
+        checked: false,
+        className: '',
+        focus() {},
+        hidden: false,
+        replaceChildren() {},
+        reset() {},
+        setAttribute() {},
+        textContent: '',
+        value: '',
+      };
+      const elements = new Proxy({}, { get: () => dummyElement });
+      const clientState = {
+        authenticated: true,
+        bookBusy: false,
+        bookEditing: null,
+        bookRequestGeneration: 0,
+        bookSelectedCandidate: undefined,
+        catalogLookupStatusGeneration: 0,
+        csrfToken: 'csrf-token',
+        resourceCreateAttempts: new Map(),
+        toyBusy: false,
+        toyEditing: null,
+        toyRequestGeneration: 0,
+        toySelectedCandidate: undefined,
+      };
+      const requests = [];
+      let currentToy;
+      let currentBook;
+      function setText(element, value) { element.textContent = String(value); }
+      function showToast() {}
+      function updateResourceLibraryAvailability() {}
+      function clearLookupCandidates() {}
+      function discardCandidatePrefill() {}
+      function resetToySubrecordForms() {}
+      function resetBookSubrecordForms() {}
+      function selectResourceLibraryView() {}
+      function clearSession() {}
+      function candidateToyAbilities() { return []; }
+      function toyFormValue() { return currentToy; }
+      function bookFormValue() { return currentBook; }
+      async function requestJson(path, options) {
+        requests.push({
+          path,
+          headers: { ...options.headers },
+          body: JSON.parse(options.body),
+        });
+        throw new AlphaRequestError(0, 'network_failure', '网络结果未知。', true);
+      }
+      ${sourceSection(script, 'class AlphaRequestError', 'function requiredElement(')}
+      ${sourceSection(script, 'function postHeaders(', 'function currentLocalDateString(')}
+      ${sourceSection(script, 'function randomIdempotencyKey(', 'function validConversationIdentifier(')}
+      ${sourceSection(script, 'function resetToyEditor(', 'function clearResourceLibrary(')}
+      ${sourceSection(
+        script,
+        'function clearResourceLibrary()',
+        'function updateResourceLibraryAvailability()',
+      )}
+      ${sourceSection(script, 'async function handleToySave(', 'async function mutateResourceLifecycle(')}
+      ${sourceSection(script, 'function normalizeError(', 'function showToast(')}
+      ({
+        clearResourceLibrary,
+        requests,
+        resetBookEditor,
+        resetToyEditor,
+        saveBook: () => handleBookSave({ preventDefault() {} }),
+        saveToy: () => handleToySave({ preventDefault() {} }),
+        setBook: (book) => { currentBook = book; },
+        setToy: (toy) => { currentToy = toy; },
+      });
+    `).runInNewContext({
+      btoa: (value: string) => Buffer.from(value, 'binary').toString('base64'),
+      crypto: {
+        getRandomValues: (bytes: Uint8Array) => {
+          entropyCalls += 1;
+          bytes.fill(entropyCalls);
+          return bytes;
+        },
+      },
+    }) as {
+      clearResourceLibrary: () => void;
+      requests: Array<{
+        path: string;
+        headers: Record<string, string>;
+        body: { idempotencyKey: string; toy?: unknown; book?: unknown };
+      }>;
+      resetBookEditor: (clearCandidate?: boolean) => void;
+      resetToyEditor: (clearCandidate?: boolean) => void;
+      saveBook: () => Promise<void>;
+      saveToy: () => Promise<void>;
+      setBook: (payload: unknown) => void;
+      setToy: (payload: unknown) => void;
+    };
+    const clone = <Value>(value: Value): Value => JSON.parse(JSON.stringify(value)) as Value;
+    const latestRequest = () => {
+      const request = harness.requests.at(-1);
+      if (request === undefined) throw new Error('Expected a captured resource create request.');
+      expect(request.headers['idempotency-key']).toBe(request.body.idempotencyKey);
+      expect(request.body.idempotencyKey).toHaveLength(43);
+      return request;
+    };
+    const toy = {
+      name: '彩虹积木',
+      brand: '示例品牌',
+      series: null,
+      model: 'RB-01',
+      barcode: null,
+      manufacturer: null,
+      toyType: '积木',
+      playDescription: '颜色配对与搭建',
+      material: '木质',
+      recommendedAge: { minimumMonths: 18, maximumMonths: 36 },
+      safetyNotes: null,
+      acquiredOn: '2026-09-01',
+      acquisitionMethod: '购买',
+      tags: ['积木'],
+      notes: null,
+      imageUrl: null,
+      catalogSource: null,
+      fieldSources: [{ field: 'name', origin: 'user', providerId: null, sourceUrl: null }],
+    };
+    const book = {
+      title: '小熊晚安',
+      subtitle: null,
+      authors: ['示例作者'],
+      translators: [],
+      illustrators: [],
+      publisher: '示例出版社',
+      publishedOn: '2024',
+      edition: null,
+      binding: '精装',
+      pageCount: 32,
+      language: 'zh-CN',
+      isbn10: null,
+      isbn13: '9781234567897',
+      series: null,
+      volumeNumber: null,
+      subjects: ['睡前故事'],
+      bookType: '绘本',
+      recommendedAge: { minimumMonths: 18, maximumMonths: 48 },
+      description: null,
+      coverUrl: null,
+      acquiredOn: '2026-09-02',
+      acquisitionMethod: '购买',
+      tags: ['睡前'],
+      notes: null,
+      catalogSource: null,
+      fieldSources: [{ field: 'title', origin: 'user', providerId: null, sourceUrl: null }],
+    };
+
+    harness.setToy(clone(toy));
+    await harness.saveToy();
+    const firstToyKey = latestRequest().body.idempotencyKey;
+    harness.setToy(clone(toy));
+    await harness.saveToy();
+    expect(latestRequest().body.idempotencyKey).toBe(firstToyKey);
+
+    const changedToy = { ...clone(toy), notes: '改为亲子共同搭建' };
+    harness.setToy(changedToy);
+    await harness.saveToy();
+    const changedToyKey = latestRequest().body.idempotencyKey;
+    expect(changedToyKey).not.toBe(firstToyKey);
+    harness.resetToyEditor(false);
+    harness.setToy(clone(changedToy));
+    await harness.saveToy();
+    const resetToyKey = latestRequest().body.idempotencyKey;
+    expect(resetToyKey).not.toBe(changedToyKey);
+
+    harness.setBook(clone(book));
+    await harness.saveBook();
+    const firstBookKey = latestRequest().body.idempotencyKey;
+    harness.setBook(clone(book));
+    await harness.saveBook();
+    expect(latestRequest().body.idempotencyKey).toBe(firstBookKey);
+
+    const changedBook = { ...clone(book), notes: '适合睡前共读' };
+    harness.setBook(changedBook);
+    await harness.saveBook();
+    const changedBookKey = latestRequest().body.idempotencyKey;
+    expect(changedBookKey).not.toBe(firstBookKey);
+    harness.resetBookEditor(false);
+    harness.setBook(clone(changedBook));
+    await harness.saveBook();
+    const resetBookKey = latestRequest().body.idempotencyKey;
+    expect(resetBookKey).not.toBe(changedBookKey);
+
+    harness.clearResourceLibrary();
+    harness.setToy(clone(changedToy));
+    await harness.saveToy();
+    expect(latestRequest().body.idempotencyKey).not.toBe(resetToyKey);
+    harness.setBook(clone(changedBook));
+    await harness.saveBook();
+    expect(latestRequest().body.idempotencyKey).not.toBe(resetBookKey);
+    expect(entropyCalls).toBe(8);
+  });
+
+  it('clears resource state across identity boundaries and ignores stale catalog results', async () => {
+    const script = await asset('app.js');
+    const clearResourceLibrary = script.slice(
+      script.indexOf('function clearResourceLibrary()'),
+      script.indexOf('function updateResourceLibraryAvailability()'),
+    );
+    const activateSession = script.slice(
+      script.indexOf('function activateSession('),
+      script.indexOf('function clearSession('),
+    );
+    const clearSession = script.slice(
+      script.indexOf('function clearSession('),
+      script.indexOf('async function handleLogout('),
+    );
+    const catalogLookup = script.slice(
+      script.indexOf('async function handleCatalogLookup('),
+      script.indexOf('async function handleGoogleBooksConfig('),
+    );
+    const lifecycle = script.slice(
+      script.indexOf('async function mutateResourceLifecycle('),
+      script.indexOf('async function runNestedMutation('),
+    );
+    const abilityMapping = script.slice(
+      script.indexOf('function candidateToyAbilities()'),
+      script.indexOf('async function importCandidateToyAbilities('),
+    );
+
+    for (const source of [activateSession, clearSession]) {
+      expect(source).toContain('clearResourceLibrary();');
+    }
+    for (const statement of [
+      'clientState.toys = Object.freeze([])',
+      'clientState.books = Object.freeze([])',
+      'clientState.toyDetail = null',
+      'clientState.bookDetail = null',
+      "clearLookupCandidates('toy')",
+      "clearLookupCandidates('book')",
+      "elements.googleBooksApiKey.value = ''",
+      'resetToyEditor(false)',
+      'resetBookEditor(false)',
+      "selectResourceLibraryView('toy', 'library')",
+      "selectResourceLibraryView('book', 'library')",
+    ]) {
+      expect(clearResourceLibrary).toContain(statement);
+    }
+    expect(script).toContain("toyResourceView: 'library'");
+    expect(script).toContain("bookResourceView: 'library'");
+    expect(catalogLookup).toContain('generation !== clientState[generationKey]');
+    expect(catalogLookup).toContain('signal: controller.signal');
+    expect(lifecycle).toContain('clientState.toyDetail = null');
+    expect(lifecycle).toContain('clientState.bookDetail = null');
+    expect(lifecycle).toContain('resetToyEditor(true)');
+    expect(lifecycle).toContain('resetBookEditor(true)');
+    expect(abilityMapping).toContain("['generation']");
+    expect(abilityMapping).toContain('evidenceLevel,');
+    expect(abilityMapping).toContain('TOY_ABILITY_EVIDENCE_LEVELS.has(evidenceLevel)');
+    expect(abilityMapping).toContain('sourceUrlsForIds(candidate, ability.sourceIds)');
+    expect(abilityMapping).toContain("source.sourceType === 'retailer_or_media'");
+    expect(abilityMapping).not.toContain('generationMethod');
   });
 
   it('makes real-data persistence and current Alpha limitations visible', async () => {

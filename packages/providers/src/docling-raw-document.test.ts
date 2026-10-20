@@ -381,6 +381,30 @@ describe('Docling raw document provider', () => {
     expect(jpeg).toEqual(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]));
   });
 
+  it('uses a bounded page range without the table model for front-matter metadata', async () => {
+    let submittedBody: FormData | undefined;
+    const inspectRequest: DoclingRawDocumentFetch = async (_input, init) => {
+      submittedBody = init.body;
+      return singleResponse();
+    };
+    const fetcher = vi.fn(inspectRequest);
+
+    await provider(fetcher).parse({
+      ...request,
+      source: { kind: 'inline_pdf', bytes: pdf, mimeType: 'application/pdf' },
+      processing: {
+        pageRange: [1, 4],
+        tableStructure: 'disabled',
+      },
+    });
+
+    if (submittedBody === undefined) throw new Error('Expected Docling request body');
+    expect(submittedBody.getAll('page_range')).toEqual(['1', '4']);
+    expect(submittedBody.get('do_table_structure')).toBe('false');
+    expect(submittedBody.get('table_mode')).toBe('fast');
+    expect(submittedBody.has('files')).toBe(false);
+  });
+
   it('accepts the documented batch documents/content wrapper without broad shape guessing', async () => {
     const result = await provider(vi.fn(async () => batchResponse())).parse({
       ...request,

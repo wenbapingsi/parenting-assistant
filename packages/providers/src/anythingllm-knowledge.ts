@@ -33,8 +33,8 @@ const anythingLlmResultSchema = z
     text: z.string().trim().min(1).max(MAX_KNOWLEDGE_CHUNK_CHARACTERS),
     metadata: z
       .object({
-        title: z.string().trim().min(1).max(1_024).optional(),
-        chunkSource: z.string().trim().min(1).max(1_024).optional(),
+        title: z.string().trim().max(1_024).optional(),
+        chunkSource: z.string().trim().max(1_024).optional(),
       })
       .passthrough(),
     distance: z.number().finite().optional(),
@@ -135,7 +135,9 @@ export class AnythingLlmKnowledgeProvider implements KnowledgeRetrievalProvider 
         const result = anythingLlmResponseSchema.safeParse(await boundedJson(response));
         if (!result.success || result.data.results.length > parsed.limit) invalidOutput();
         const chunks = result.data.results.map((candidate) => {
-          const documentName = candidate.metadata.title ?? candidate.metadata.chunkSource;
+          const documentName =
+            nonEmptyMetadata(candidate.metadata.title) ??
+            nonEmptyMetadata(candidate.metadata.chunkSource);
           if (documentName === undefined) return invalidOutput();
           return Object.freeze({
             id: candidate.id,
@@ -160,6 +162,10 @@ export class AnythingLlmKnowledgeProvider implements KnowledgeRetrievalProvider 
       parsed.signal,
     );
   }
+}
+
+function nonEmptyMetadata(value: string | undefined): string | undefined {
+  return value === undefined || value.length === 0 ? undefined : value;
 }
 
 function parseOptions(options: unknown): Readonly<{

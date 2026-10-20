@@ -184,6 +184,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0008_local_pilot_asq3_reports.up.sql',
             '0009_local_pilot_asq3_guided_workflow.up.sql',
             '0010_local_pilot_structured_document_kinds.up.sql',
+            '0011_local_pilot_asq3_report_deletion.up.sql',
+            '0012_local_pilot_child_toys_and_books.up.sql',
+            '0013_local_pilot_child_resource_owner_privileges.up.sql',
+            '0014_local_pilot_health_exam_deletion.up.sql',
+            '0015_local_pilot_presentation_failure_code.up.sql',
+            '0016_local_pilot_child_growth_journals.up.sql',
+            '0017_local_pilot_structured_document_lineage.up.sql',
+            '0018_local_pilot_review_work_items.up.sql',
           ]);
         } finally {
           await migrationPool.end();

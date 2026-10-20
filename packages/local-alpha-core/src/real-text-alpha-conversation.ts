@@ -1,13 +1,20 @@
 import {
   orchestrateAssist,
+  classifyBoundChildResourceContextRequest,
+  classifyChildResourceContextRequest,
+  classifyGrowthJournalContextRequest,
+  isTopicFreeContextualFollowUp,
   renderAgentDecision,
   shouldLoadHealthExamContext,
   type AgentContext,
   type AgentKnowledgeRetrievalTrace,
+  type ChildResourceContextRequest,
+  type GrowthJournalContextRequest,
   type ProviderFallbackFailureCode,
 } from '@parenting-assistant/agent';
 import { AssistRequestSchema, type OpaqueId } from '@parenting-assistant/contracts';
 import {
+  LOCAL_PILOT_CHILD_GROWTH_JOURNAL_ASSISTANT_LIMIT_MAX,
   LOCAL_PILOT_TURN_CANONICAL_REQUEST_ENVELOPE_MAX_BYTES,
   LOCAL_PILOT_TURN_REPLY_MAX_BYTES,
   LocalPilotTurnAuthorityError,
@@ -17,18 +24,31 @@ import {
   LocalPilotTurnValidationError,
   type FindExactLocalPilotTurnInput,
   type DeleteLocalPilotConversationInput,
+  type GetActiveExactLocalPilotChildGrowthJournalInput,
   type GetLocalPilotConversationInput,
   type ListLocalPilotConversationContextTurnsInput,
   type ListLocalPilotConversationTurnsInput,
   type ListLocalPilotConversationsInput,
   type ListRecentLocalPilotTurnsInput,
   type LocalPilotAsq3Report,
+  type LocalPilotChildGrowthJournal,
+  type LocalPilotChildGrowthJournalAssistantContext,
   type LocalPilotChildProfile,
   type LocalPilotConversation,
   type LocalPilotConversationProviderId,
   type LocalPilotHealthExam,
+  type LocalPilotBookAssistantContext,
+  type LocalPilotToyAssistantContext,
+  type ReadLocalPilotBookAssistantContextInput,
+  type ReadLocalPilotChildGrowthJournalAssistantContextInput,
+  type ReadLocalPilotToyAssistantContextInput,
   type LocalPilotTurn,
+  type LocalPilotTurnChildResourceContext,
+  type LocalPilotTurnChildResourceIntent,
+  type LocalPilotTurnChildResourceSelectionOrigin,
+  type LocalPilotTurnChildResourceTarget,
   type LocalPilotTurnFeedbackState,
+  type LocalPilotTurnGrowthJournalContext,
   type LocalPilotTurnPrincipal,
   type SetLocalPilotTurnFeedbackInput,
   type StoreResolvedLocalPilotTurnInput,
@@ -42,6 +62,7 @@ import type {
 } from '@parenting-assistant/providers';
 
 export const LOCAL_REAL_TEXT_ALPHA_RECENT_TURN_LIMIT = 4 as const;
+const LOCAL_REAL_TEXT_ALPHA_ELABORATION_LINEAGE_LIMIT = 8 as const;
 export const LOCAL_REAL_TEXT_ALPHA_OVERSIZED_REPLY =
   '本次回答超出本地保存上限，已停止保存原始回答。请缩小问题范围后重试。' as const;
 
@@ -138,11 +159,44 @@ export interface LocalRealTextAlphaHealthExamStore {
   ): Promise<LocalRealTextAlphaHealthExam | undefined>;
 }
 
+/** Single-transaction, active-only toy projection for explicit conversation reads. */
+export interface LocalRealTextAlphaToyContextStore {
+  readAssistantContext(
+    input: ReadLocalPilotToyAssistantContextInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotToyAssistantContext>;
+}
+
+/** Single-transaction, active-only book projection for explicit conversation reads. */
+export interface LocalRealTextAlphaBookContextStore {
+  readAssistantContext(
+    input: ReadLocalPilotBookAssistantContextInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotBookAssistantContext>;
+}
+
+/** Active-only, bounded projection used for explicit growth-journal questions. */
+export interface LocalRealTextAlphaGrowthJournalStore {
+  readAssistantContext(
+    input: ReadLocalPilotChildGrowthJournalAssistantContextInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildGrowthJournalAssistantContext>;
+  getActiveExact(
+    input: GetActiveExactLocalPilotChildGrowthJournalInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotChildGrowthJournal | undefined>;
+}
+
 export type LocalRealTextAlphaConversationOptions = Readonly<{
   turns: LocalRealTextAlphaTurnStore;
   childProfiles: LocalRealTextAlphaChildProfileStore;
   asq3Reports: LocalRealTextAlphaAsq3ReportStore;
   healthExams?: LocalRealTextAlphaHealthExamStore;
+  /** Optional together for compatibility; reviewed Web composition binds both. */
+  toys?: LocalRealTextAlphaToyContextStore;
+  books?: LocalRealTextAlphaBookContextStore;
+  /** Optional for compatibility; reviewed Web composition always binds the native repository. */
+  growthJournals?: LocalRealTextAlphaGrowthJournalStore;
   generationProvider: GenerationProvider;
   /** Optional public-knowledge retrieval capability; private reports never enter this provider. */
   knowledgeProvider?: KnowledgeRetrievalProvider;
@@ -181,10 +235,26 @@ export type LocalRealTextAlphaBoundGenerationProvider = Readonly<{
 }>;
 
 export type StoreLocalRealTextAlphaContinuationInput = StoreLocalPilotTurnInput &
-  Readonly<{ conversationId: string }>;
+  Readonly<{
+    conversationId: string;
+    childResourceTarget?: LocalRealTextAlphaChildResourceTarget;
+  }>;
+
+export type LocalRealTextAlphaChildResourceTarget = LocalPilotTurnChildResourceTarget;
+
+export type LocalRealTextAlphaChildResourceSelection =
+  | Readonly<{ mode: 'none' }>
+  | Readonly<{ mode: 'untargeted' }>
+  | Readonly<{
+      mode: 'exact';
+      target: LocalRealTextAlphaChildResourceTarget;
+    }>;
 
 export type StoreLocalRealTextAlphaFirstInput = StoreLocalPilotTurnInput &
-  Readonly<{ asq3Report?: LocalRealTextAlphaAsq3ReportBinding }>;
+  Readonly<{
+    asq3Report?: LocalRealTextAlphaAsq3ReportBinding;
+    childResourceTarget?: LocalRealTextAlphaChildResourceTarget;
+  }>;
 
 export type LocalRealTextAlphaConversationDetail = Readonly<{
   conversation: LocalPilotConversation;
@@ -196,6 +266,9 @@ type ConversationState = Readonly<{
   childProfiles: LocalRealTextAlphaChildProfileStore;
   asq3Reports: LocalRealTextAlphaAsq3ReportStore;
   healthExams?: LocalRealTextAlphaHealthExamStore;
+  toys?: LocalRealTextAlphaToyContextStore;
+  books?: LocalRealTextAlphaBookContextStore;
+  growthJournals?: LocalRealTextAlphaGrowthJournalStore;
   generationProvider: GenerationProvider;
   knowledgeProvider?: KnowledgeRetrievalProvider;
   healthAnswersEnabled: boolean;
@@ -220,12 +293,20 @@ type WorkspaceTurnStore = LocalRealTextAlphaTurnStore &
     >
   >;
 
+type ElaborationAnchor = Readonly<{
+  /** The physical previous turn owns the exact evidence coordinates to re-read. */
+  provenanceTurn: LocalPilotTurn;
+  /** The first non-elaboration provider turn owns the subject to explain. */
+  topicTurn: LocalPilotTurn;
+}>;
+
 type WorkspaceStoreTarget =
   | Readonly<
       {
         kind: 'new';
         conversationId: string;
         asq3Report?: LocalRealTextAlphaAsq3ReportBinding;
+        childResourceTarget?: LocalRealTextAlphaChildResourceTarget;
       } & LocalRealTextAlphaBoundGenerationProvider
     >
   | Readonly<
@@ -233,6 +314,7 @@ type WorkspaceStoreTarget =
         kind: 'existing';
         conversation: LocalPilotConversation;
         asq3Report?: LocalRealTextAlphaAsq3ReportBinding;
+        childResourceTarget?: LocalRealTextAlphaChildResourceTarget;
       } & LocalRealTextAlphaBoundGenerationProvider
     >;
 
@@ -251,6 +333,15 @@ export class LocalRealTextAlphaAsq3ReportBindingError extends Error {
   constructor() {
     super('Bound ASQ-3 report is unavailable');
     this.name = 'LocalRealTextAlphaAsq3ReportBindingError';
+  }
+}
+
+export class LocalRealTextAlphaChildResourceTargetBindingError extends Error {
+  readonly code = 'LOCAL_REAL_TEXT_ALPHA_CHILD_RESOURCE_TARGET_CONFLICT';
+
+  constructor() {
+    super('Bound child resource target is unavailable or has changed');
+    this.name = 'LocalRealTextAlphaChildResourceTargetBindingError';
   }
 }
 
@@ -396,6 +487,7 @@ export class LocalRealTextAlphaConversation {
     const normalized = normalizeInput(input);
     const bound = normalizeBoundProvider(boundProvider);
     const asq3Report = normalizeOptionalAsq3ReportBinding(input);
+    const childResourceTarget = normalizeOptionalChildResourceTarget(input);
     return await storeWorkspaceTurn(
       activeState(this),
       normalized,
@@ -404,6 +496,7 @@ export class LocalRealTextAlphaConversation {
         conversationId: normalized.requestId,
         ...bound,
         ...(asq3Report === undefined ? {} : { asq3Report }),
+        ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
       }),
       signal,
     );
@@ -420,6 +513,7 @@ export class LocalRealTextAlphaConversation {
       throw new LocalRealTextAlphaAsq3ReportBindingError();
     }
     const conversationId = validConversationId(input.conversationId);
+    const childResourceTarget = normalizeOptionalChildResourceTarget(input);
     const bound = normalizeBoundProvider(boundProvider);
     const state = activeState(this);
     return await serializeConversationOperation(
@@ -459,6 +553,7 @@ export class LocalRealTextAlphaConversation {
             conversation,
             ...bound,
             ...(asq3Report === undefined ? {} : { asq3Report }),
+            ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
           }),
           signal,
         );
@@ -617,6 +712,28 @@ export class LocalRealTextAlphaConversation {
     );
   }
 
+  static isBoundToChildResourceStores(
+    value: unknown,
+    toys: LocalRealTextAlphaToyContextStore,
+    books: LocalRealTextAlphaBookContextStore,
+  ): boolean {
+    return (
+      LocalRealTextAlphaConversation.isRuntimeInstance(value) &&
+      CONVERSATION_STATES.get(value)?.toys === toys &&
+      CONVERSATION_STATES.get(value)?.books === books
+    );
+  }
+
+  static isBoundToGrowthJournals(
+    value: unknown,
+    growthJournals: LocalRealTextAlphaGrowthJournalStore,
+  ): boolean {
+    return (
+      LocalRealTextAlphaConversation.isRuntimeInstance(value) &&
+      CONVERSATION_STATES.get(value)?.growthJournals === growthJournals
+    );
+  }
+
   static hasHealthAnswersEnabled(value: unknown, expected: boolean): boolean {
     return (
       typeof expected === 'boolean' &&
@@ -635,6 +752,20 @@ async function storeWorkspaceTurn(
   const store = workspaceTurnStore(state.turns);
   const conversationId =
     target.kind === 'new' ? target.conversationId : target.conversation.conversationId;
+  const submittedGrowthJournalRequest = classifyGrowthJournalContextRequest(normalized.request);
+  const submittedChildResourceSelectionMode = classifyLocalRealTextAlphaChildResourceSelection(
+    normalized.request,
+    target.childResourceTarget,
+  );
+  const submittedChildResourceTarget =
+    submittedChildResourceSelectionMode.mode === 'exact'
+      ? submittedChildResourceSelectionMode.target
+      : undefined;
+  const topicFreeContextualFollowUp =
+    target.kind === 'existing' &&
+    isLocalRealTextAlphaTopicFreeContextualFollowUp(normalized.request);
+  const inheritsPriorTurnContext =
+    topicFreeContextualFollowUp && submittedChildResourceSelectionMode.mode !== 'exact';
   signal?.throwIfAborted();
 
   const existing = await store.findExact(
@@ -643,14 +774,27 @@ async function storeWorkspaceTurn(
   );
   signal?.throwIfAborted();
   if (existing !== undefined) {
+    const childResourceReplayMatches =
+      (inheritsPriorTurnContext &&
+        (existing.childResourceContext?.selectionOrigin === 'inherited_context' ||
+          existing.childResourceContext?.selectionOrigin === undefined)) ||
+      sameChildResourceSelection(existing, submittedChildResourceSelectionMode);
     if (
       existing.request !== normalized.request ||
       existing.conversationId !== conversationId ||
-      !sameAsq3ReportBinding(existing, target.asq3Report)
+      !sameAsq3ReportBinding(existing, target.asq3Report) ||
+      !childResourceReplayMatches
     ) {
       throw new LocalPilotTurnReplayConflictError();
     }
     return storedWorkspaceResult(Object.freeze({ ...existing, replayed: true }));
+  }
+
+  if (
+    submittedChildResourceTarget !== undefined &&
+    (state.toys === undefined || state.books === undefined)
+  ) {
+    throw new LocalPilotTurnPersistenceError();
   }
 
   assertStorableRequest(
@@ -666,23 +810,93 @@ async function storeWorkspaceTurn(
   }
   signal?.throwIfAborted();
 
-  const confirmedAsq3Report = await resolveConfirmedAsq3Report(
-    state,
-    normalized.principal,
-    target.asq3Report,
-    signal,
-  );
-  signal?.throwIfAborted();
-
-  const confirmedChildProfile = await state.childProfiles.getConfirmed(
-    normalized.principal,
-    signal,
-  );
-  signal?.throwIfAborted();
-
-  const latestConfirmedHealthExam = shouldResolveHealthExam(state, normalized.request)
-    ? await state.healthExams?.getLatestConfirmed(normalized.principal, signal)
+  const elaborationAnchor = inheritsPriorTurnContext
+    ? await resolveElaborationAnchor(
+        store,
+        normalized.principal,
+        conversationId,
+        target.binding.providerId,
+        target.binding.model,
+        signal,
+      )
     : undefined;
+  signal?.throwIfAborted();
+  const shouldLoadElaborationContext = !inheritsPriorTurnContext || elaborationAnchor !== undefined;
+
+  const inheritedChildResourceContext = eligibleElaborationChildResourceContext(elaborationAnchor);
+  const inheritedGrowthJournalContext = eligibleElaborationGrowthJournalContext(elaborationAnchor);
+  const childResourceSelectionMode =
+    inheritedChildResourceContext === undefined
+      ? submittedChildResourceSelectionMode
+      : inheritedChildResourceContext.target === null
+        ? Object.freeze({ mode: 'untargeted' as const })
+        : Object.freeze({
+            mode: 'exact' as const,
+            target: inheritedChildResourceContext.target,
+          });
+  const childResourceTarget =
+    childResourceSelectionMode.mode === 'exact' ? childResourceSelectionMode.target : undefined;
+
+  // A conversation keeps its exact report coordinate for historical display, but every turn that
+  // can generate from that binding must prove it is still the current confirmed version. Never
+  // follow a successor implicitly or continue generation from a corrected predecessor. A
+  // deterministic local "topic unavailable" response does not read or disclose the bound report.
+  const confirmedAsq3Report = shouldLoadElaborationContext
+    ? await resolveConfirmedAsq3Report(state, normalized.principal, target.asq3Report, true, signal)
+    : undefined;
+  signal?.throwIfAborted();
+
+  const confirmedChildProfile = shouldLoadElaborationContext
+    ? await state.childProfiles.getConfirmed(normalized.principal, signal)
+    : undefined;
+  signal?.throwIfAborted();
+
+  const latestConfirmedHealthExam = shouldLoadElaborationContext
+    ? await resolveLatestConfirmedHealthExam(
+        state,
+        normalized.principal,
+        normalized.request,
+        elaborationAnchor,
+        signal,
+      )
+    : undefined;
+  signal?.throwIfAborted();
+
+  const growthJournalSelection =
+    inheritedGrowthJournalContext === undefined
+      ? await resolveGrowthJournalSelection(
+          state,
+          normalized.principal,
+          submittedGrowthJournalRequest,
+          signal,
+        )
+      : await resolveElaborationGrowthJournalSelection(
+          state,
+          normalized.principal,
+          requiredElaborationAnchor(elaborationAnchor).topicTurn.request,
+          inheritedGrowthJournalContext,
+          signal,
+        );
+  signal?.throwIfAborted();
+
+  const childResourceSelection =
+    childResourceSelectionMode.mode === 'none'
+      ? undefined
+      : inheritedChildResourceContext === undefined
+        ? await resolveChildResourceSelection(
+            state,
+            normalized.principal,
+            normalized.request,
+            childResourceTarget,
+            signal,
+          )
+        : await resolveElaborationChildResourceSelection(
+            state,
+            normalized.principal,
+            requiredElaborationAnchor(elaborationAnchor).topicTurn.request,
+            inheritedChildResourceContext,
+            signal,
+          );
   signal?.throwIfAborted();
 
   assertStorableRequest(
@@ -698,10 +912,16 @@ async function storeWorkspaceTurn(
           version: latestConfirmedHealthExam.version,
           usedForGeneration: false,
         },
+    childResourceSelection === undefined
+      ? undefined
+      : childResourcePersistenceContext(childResourceSelection, false),
+    growthJournalSelection === undefined
+      ? undefined
+      : growthJournalPersistenceContext(growthJournalSelection, false),
   );
 
   const recent =
-    target.kind === 'existing'
+    target.kind === 'existing' && !topicFreeContextualFollowUp
       ? await store.listConversationContextTurns(
           {
             principal: normalized.principal,
@@ -716,11 +936,55 @@ async function storeWorkspaceTurn(
     .filter(
       (turn) =>
         turn.replySource === 'provider' &&
+        (turn.childResourceContext === undefined || turn.childResourceContext === null) &&
+        (turn.growthJournalContext === undefined || turn.growthJournalContext === null) &&
+        (turn.healthExamContext === undefined || turn.healthExamContext === null) &&
         turn.providerMetadata?.provider === target.binding.providerId &&
         turn.providerMetadata.model === target.binding.model,
     )
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
     .slice(-LOCAL_REAL_TEXT_ALPHA_RECENT_TURN_LIMIT);
+
+  const agentContext: AgentContext = Object.freeze({
+    confirmedChildFacts: confirmedChildFacts(
+      confirmedChildProfile,
+      state.now(),
+      growthJournalSelection === undefined,
+    ),
+    recentSharedEvents: Object.freeze([]),
+    memberPrivatePreferences: Object.freeze({}),
+    allowedSourceIds: Object.freeze([]),
+    ...(confirmedAsq3Report === undefined
+      ? {}
+      : { selectedAsq3Report: selectedAsq3ReportForAgent(confirmedAsq3Report) }),
+    ...(latestConfirmedHealthExam === undefined
+      ? {}
+      : { latestConfirmedHealthExam: healthExamForAgent(latestConfirmedHealthExam) }),
+    ...(childResourceSelection === undefined
+      ? {}
+      : { childResourceContext: childResourceSelection.agentContext }),
+    ...(growthJournalSelection === undefined
+      ? {}
+      : { growthJournalContext: growthJournalSelection.agentContext }),
+    ...(elaborationAnchor === undefined
+      ? {}
+      : {
+          elaborationTopic: Object.freeze({ request: elaborationAnchor.topicTurn.request }),
+        }),
+    ...(inheritsPriorTurnContext && elaborationAnchor === undefined
+      ? { elaborationSourceUnavailable: 'topic' as const }
+      : inheritedGrowthJournalContext !== undefined &&
+          growthJournalSelection?.status === 'unavailable'
+        ? { elaborationSourceUnavailable: 'growth_journal' as const }
+        : elaborationHealthExamSourceUnavailable(elaborationAnchor, latestConfirmedHealthExam)
+          ? { elaborationSourceUnavailable: 'health_exam' as const }
+          : {}),
+    recentMemberTurns: Object.freeze(
+      (topicFreeContextualFollowUp ? [] : recentProviderTurns).map((turn) =>
+        Object.freeze({ request: turn.request, reply: turn.reply }),
+      ),
+    ),
+  });
 
   const result = await orchestrateAssist(
     {
@@ -732,23 +996,7 @@ async function storeWorkspaceTurn(
         input: { text: normalized.request },
       }),
       membership: activeMembership(normalized.principal),
-      context: Object.freeze({
-        confirmedChildFacts: confirmedChildFacts(confirmedChildProfile, state.now()),
-        recentSharedEvents: Object.freeze([]),
-        memberPrivatePreferences: Object.freeze({}),
-        allowedSourceIds: Object.freeze([]),
-        ...(confirmedAsq3Report === undefined
-          ? {}
-          : { selectedAsq3Report: selectedAsq3ReportForAgent(confirmedAsq3Report) }),
-        ...(latestConfirmedHealthExam === undefined
-          ? {}
-          : { latestConfirmedHealthExam: healthExamForAgent(latestConfirmedHealthExam) }),
-        recentMemberTurns: Object.freeze(
-          recentProviderTurns.map((turn) =>
-            Object.freeze({ request: turn.request, reply: turn.reply }),
-          ),
-        ),
-      }),
+      context: agentContext,
     },
     {
       generationProvider: target.generationProvider,
@@ -794,7 +1042,7 @@ async function storeWorkspaceTurn(
     ),
     replySource: result.decisionSource,
     ...(confirmedChildProfile?.status === 'confirmed' &&
-    (result.decisionSource === 'provider' || result.decisionSource === 'provider_fallback')
+    result.generationContextUsage?.confirmedChildFacts === true
       ? { childProfileVersionUsed: confirmedChildProfile.version }
       : {}),
     ...(target.asq3Report === undefined
@@ -803,8 +1051,7 @@ async function storeWorkspaceTurn(
           asq3ReportContext: {
             reportId: target.asq3Report.reportId,
             version: target.asq3Report.version,
-            usedForGeneration:
-              result.decisionSource === 'provider' || result.decisionSource === 'provider_fallback',
+            usedForGeneration: result.generationContextUsage?.selectedAsq3Report === true,
           },
         }),
     ...(latestConfirmedHealthExam === undefined
@@ -813,9 +1060,24 @@ async function storeWorkspaceTurn(
           healthExamContext: {
             examId: latestConfirmedHealthExam.examId,
             version: latestConfirmedHealthExam.version,
-            usedForGeneration:
-              result.decisionSource === 'provider' || result.decisionSource === 'provider_fallback',
+            usedForGeneration: result.generationContextUsage?.latestConfirmedHealthExam === true,
           },
+        }),
+    ...(childResourceSelection === undefined
+      ? {}
+      : {
+          childResourceContext: childResourcePersistenceContext(
+            childResourceSelection,
+            result.generationContextUsage?.childResourceContext === true,
+          ),
+        }),
+    ...(growthJournalSelection === undefined
+      ? {}
+      : {
+          growthJournalContext: growthJournalPersistenceContext(
+            growthJournalSelection,
+            result.generationContextUsage?.growthJournalContext === true,
+          ),
         }),
     ...(result.decisionSource === 'provider' && result.providerMetadata !== undefined
       ? { providerMetadata: result.providerMetadata }
@@ -839,6 +1101,685 @@ async function storeWorkspaceTurn(
     signal,
   );
   return storedWorkspaceResult(stored);
+}
+
+type ResolvedGrowthJournalSelection = Readonly<{
+  status: LocalPilotTurnGrowthJournalContext['status'];
+  agentContext: NonNullable<AgentContext['growthJournalContext']>;
+  sources: LocalPilotTurnGrowthJournalContext['sources'];
+}>;
+
+type ResolvedChildResourceSelection = Readonly<{
+  intent: LocalPilotTurnChildResourceIntent;
+  status: LocalPilotTurnChildResourceContext['status'];
+  selectionOrigin: LocalPilotTurnChildResourceSelectionOrigin;
+  target: LocalPilotTurnChildResourceTarget | null;
+  agentContext: NonNullable<AgentContext['childResourceContext']>;
+  sources: LocalPilotTurnChildResourceContext['sources'];
+}>;
+
+type ChildResourceCandidate =
+  | Readonly<{
+      kind: 'toy';
+      id: string;
+      version: number;
+      label: string;
+      updatedAt: string;
+      toyType: string | null;
+      events: LocalPilotToyAssistantContext['events'];
+      potentialAbilityLinks: LocalPilotToyAssistantContext['potentialAbilityLinks'];
+      challenges: LocalPilotToyAssistantContext['challenges'];
+    }>
+  | Readonly<{
+      kind: 'book';
+      id: string;
+      version: number;
+      label: string;
+      updatedAt: string;
+      authors: readonly string[];
+      events: LocalPilotBookAssistantContext['events'];
+      goals: LocalPilotBookAssistantContext['goals'];
+    }>;
+
+async function resolveGrowthJournalSelection(
+  state: ConversationState,
+  principal: LocalPilotTurnPrincipal,
+  query: GrowthJournalContextRequest | undefined,
+  signal?: AbortSignal,
+): Promise<ResolvedGrowthJournalSelection | undefined> {
+  if (query === undefined) return undefined;
+  // Compatibility-only compositions may omit the port. Reviewed Web
+  // composition proves the native repository binding before serving traffic.
+  if (state.growthJournals === undefined) return undefined;
+  try {
+    const context = await state.growthJournals.readAssistantContext(
+      {
+        principal,
+        filter: query.filter,
+        limit: Math.min(query.limit, LOCAL_PILOT_CHILD_GROWTH_JOURNAL_ASSISTANT_LIMIT_MAX),
+      },
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (context.filter !== query.filter) return unavailableGrowthJournalSelection(query.filter);
+    return growthJournalSelectionFromEntries(query.filter, query.limit, context.journals);
+  } catch {
+    signal?.throwIfAborted();
+    return unavailableGrowthJournalSelection(query.filter);
+  }
+}
+
+async function resolveElaborationGrowthJournalSelection(
+  state: ConversationState,
+  principal: LocalPilotTurnPrincipal,
+  topicRequest: string,
+  previous: LocalPilotTurnGrowthJournalContext,
+  signal?: AbortSignal,
+): Promise<ResolvedGrowthJournalSelection> {
+  const query = classifyGrowthJournalContextRequest(topicRequest);
+  if (
+    query === undefined ||
+    previous.status !== 'retrieved' ||
+    !previous.usedForGeneration ||
+    previous.sources.length === 0 ||
+    state.growthJournals === undefined
+  ) {
+    return unavailableGrowthJournalSelection(query?.filter ?? 'all');
+  }
+  try {
+    const exact = await Promise.all(
+      previous.sources.map((source) =>
+        state.growthJournals!.getActiveExact(
+          {
+            principal,
+            journalId: source.journalId,
+            version: source.version,
+          },
+          signal,
+        ),
+      ),
+    );
+    signal?.throwIfAborted();
+    if (
+      exact.some((journal, index) => {
+        const source = previous.sources[index];
+        return (
+          journal === undefined ||
+          journal.status !== 'active' ||
+          source === undefined ||
+          journal.journal.observedAt !== source.observedOn ||
+          journal.journal.interests.length !== source.interestsCount ||
+          journal.journal.routineNotes.trim().length > 0 !== source.hasRoutineNotes
+        );
+      })
+    ) {
+      return unavailableGrowthJournalSelection(query.filter);
+    }
+    return growthJournalSelectionFromEntries(
+      query.filter,
+      query.limit,
+      exact.map((journal, index) => {
+        const source = previous.sources[index]!;
+        const active = journal!;
+        return Object.freeze({
+          journalId: source.journalId,
+          version: source.version,
+          observedOn: active.journal.observedAt,
+          interests: active.journal.interests,
+          routineNotes: active.journal.routineNotes,
+        });
+      }),
+    );
+  } catch {
+    signal?.throwIfAborted();
+    return unavailableGrowthJournalSelection(query.filter);
+  }
+}
+
+function growthJournalSelectionFromEntries(
+  filter: GrowthJournalContextRequest['filter'],
+  limit: GrowthJournalContextRequest['limit'],
+  entries: LocalPilotChildGrowthJournalAssistantContext['journals'],
+): ResolvedGrowthJournalSelection {
+  const bounded = entries.slice(
+    0,
+    Math.min(limit, LOCAL_PILOT_CHILD_GROWTH_JOURNAL_ASSISTANT_LIMIT_MAX),
+  );
+  if (bounded.length === 0) {
+    return Object.freeze({
+      status: 'no_match' as const,
+      agentContext: Object.freeze({ status: 'no_match' as const, filter }),
+      sources: Object.freeze([]),
+    });
+  }
+  return Object.freeze({
+    status: 'retrieved' as const,
+    agentContext: Object.freeze({
+      status: 'retrieved' as const,
+      filter,
+      journals: Object.freeze(
+        bounded.map((entry) =>
+          Object.freeze({
+            observedAt: entry.observedOn,
+            interests: Object.freeze([...entry.interests]),
+            routineNotes: entry.routineNotes,
+          }),
+        ),
+      ),
+    }),
+    sources: Object.freeze(
+      bounded.map((entry) =>
+        Object.freeze({
+          journalId: entry.journalId,
+          version: entry.version,
+          observedOn: entry.observedOn,
+          interestsCount: entry.interests.length,
+          hasRoutineNotes: entry.routineNotes.trim().length > 0,
+        }),
+      ),
+    ),
+  });
+}
+
+function unavailableGrowthJournalSelection(
+  filter: GrowthJournalContextRequest['filter'],
+): ResolvedGrowthJournalSelection {
+  return Object.freeze({
+    status: 'unavailable' as const,
+    agentContext: Object.freeze({ status: 'unavailable' as const, filter }),
+    sources: Object.freeze([]),
+  });
+}
+
+async function resolveChildResourceSelection(
+  state: ConversationState,
+  principal: LocalPilotTurnPrincipal,
+  request: string,
+  target: LocalRealTextAlphaChildResourceTarget | undefined,
+  signal?: AbortSignal,
+): Promise<ResolvedChildResourceSelection | undefined> {
+  const query =
+    target === undefined
+      ? classifyChildResourceContextRequest(request)
+      : classifyBoundChildResourceContextRequest(request, target.kind);
+  if (query === undefined || state.toys === undefined || state.books === undefined) {
+    return undefined;
+  }
+  const terms =
+    target !== undefined || query.selector === 'recent' || query.selector === 'inventory'
+      ? Object.freeze([])
+      : boundedChildResourceTerms(request);
+  try {
+    const [toyContext, bookContext] = await Promise.all([
+      query.scope === 'toy' || query.scope === 'both'
+        ? state.toys.readAssistantContext(
+            {
+              principal,
+              selector: toySelector(query),
+              terms,
+              ...(target?.kind === 'toy'
+                ? { target: { resourceId: target.resourceId, version: target.version } }
+                : {}),
+            },
+            signal,
+          )
+        : Promise.resolve(undefined),
+      query.scope === 'book' || query.scope === 'both'
+        ? state.books.readAssistantContext(
+            {
+              principal,
+              selector: bookSelector(query),
+              terms,
+              ...(target?.kind === 'book'
+                ? { target: { resourceId: target.resourceId, version: target.version } }
+                : {}),
+            },
+            signal,
+          )
+        : Promise.resolve(undefined),
+    ]);
+    signal?.throwIfAborted();
+    return withChildResourceSelectionOrigin(
+      selectedChildResources(query.intent, toyContext, bookContext, target),
+      target === undefined ? 'text_selection' : 'explicit_target',
+    );
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (target !== undefined) {
+      if (isChildResourceTargetConflict(error)) {
+        throw new LocalRealTextAlphaChildResourceTargetBindingError();
+      }
+      throw error;
+    }
+    return Object.freeze({
+      intent: query.intent,
+      status: 'unavailable' as const,
+      selectionOrigin: 'text_selection' as const,
+      target: null,
+      agentContext: Object.freeze({ status: 'unavailable' as const }),
+      sources: Object.freeze([]),
+    });
+  }
+}
+
+async function resolveElaborationChildResourceSelection(
+  state: ConversationState,
+  principal: LocalPilotTurnPrincipal,
+  topicRequest: string,
+  previous: LocalPilotTurnChildResourceContext,
+  signal?: AbortSignal,
+): Promise<ResolvedChildResourceSelection> {
+  const target = previous.target ?? undefined;
+  const query =
+    target === undefined
+      ? classifyChildResourceContextRequest(topicRequest)
+      : classifyBoundChildResourceContextRequest(topicRequest, target.kind);
+  if (query === undefined || query.intent !== previous.intent) {
+    return unavailableChildResourceSelection(previous.intent);
+  }
+  try {
+    const current = await resolveChildResourceSelection(
+      state,
+      principal,
+      topicRequest,
+      target,
+      signal,
+    );
+    signal?.throwIfAborted();
+    return current !== undefined && sameChildResourceProvenance(previous, current)
+      ? inheritedChildResourceSelection(current)
+      : unavailableChildResourceSelection(previous.intent);
+  } catch {
+    signal?.throwIfAborted();
+    return unavailableChildResourceSelection(previous.intent);
+  }
+}
+
+function inheritedChildResourceSelection(
+  selection: ResolvedChildResourceSelection,
+): ResolvedChildResourceSelection {
+  if (selection.agentContext.status !== 'retrieved') {
+    return Object.freeze({ ...selection, selectionOrigin: 'inherited_context' as const });
+  }
+  return Object.freeze({
+    ...selection,
+    selectionOrigin: 'inherited_context' as const,
+    agentContext: Object.freeze({
+      status: 'retrieved' as const,
+      ...(selection.target === null ? {} : { selection: 'inherited_target' as const }),
+      resources: selection.agentContext.resources,
+    }),
+  });
+}
+
+function unavailableChildResourceSelection(
+  intent: LocalPilotTurnChildResourceIntent,
+): ResolvedChildResourceSelection {
+  return Object.freeze({
+    intent,
+    status: 'unavailable' as const,
+    selectionOrigin: 'inherited_context' as const,
+    target: null,
+    agentContext: Object.freeze({ status: 'unavailable' as const }),
+    sources: Object.freeze([]),
+  });
+}
+
+function withChildResourceSelectionOrigin(
+  selection: Omit<ResolvedChildResourceSelection, 'selectionOrigin'>,
+  selectionOrigin: LocalPilotTurnChildResourceSelectionOrigin,
+): ResolvedChildResourceSelection {
+  return Object.freeze({ ...selection, selectionOrigin });
+}
+
+function sameChildResourceProvenance(
+  previous: LocalPilotTurnChildResourceContext,
+  current: ResolvedChildResourceSelection,
+): boolean {
+  if (
+    previous.status !== 'retrieved' ||
+    current.status !== 'retrieved' ||
+    previous.intent !== current.intent ||
+    !sameChildResourceTarget(previous.target, current.target) ||
+    previous.sources.length !== current.sources.length
+  ) {
+    return false;
+  }
+  return previous.sources.every((source, sourceIndex) => {
+    const candidate = current.sources[sourceIndex];
+    return (
+      candidate !== undefined &&
+      source.kind === candidate.kind &&
+      source.resourceId === candidate.resourceId &&
+      source.version === candidate.version &&
+      source.label === candidate.label &&
+      source.events.length === candidate.events.length &&
+      source.events.every((event, eventIndex) => {
+        const candidateEvent = candidate.events[eventIndex];
+        return (
+          candidateEvent !== undefined &&
+          event.eventId === candidateEvent.eventId &&
+          event.version === candidateEvent.version &&
+          event.occurredOn === candidateEvent.occurredOn
+        );
+      })
+    );
+  });
+}
+
+function sameChildResourceTarget(
+  previous: LocalPilotTurnChildResourceTarget | null,
+  current: LocalPilotTurnChildResourceTarget | null,
+): boolean {
+  if (previous === null || current === null) return previous === current;
+  return (
+    previous.kind === current.kind &&
+    previous.resourceId === current.resourceId &&
+    previous.version === current.version
+  );
+}
+
+function boundedChildResourceTerms(request: string): readonly string[] {
+  const chunks: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+  for (const character of request.normalize('NFKC').trim()) {
+    const bytes = Buffer.byteLength(character, 'utf8');
+    if (currentBytes + bytes > 160) {
+      if (current.length > 0 && !chunks.includes(current)) chunks.push(current);
+      current = '';
+      currentBytes = 0;
+      if (chunks.length === 8) break;
+    }
+    current += character;
+    currentBytes += bytes;
+  }
+  if (chunks.length < 8 && current.length > 0 && !chunks.includes(current)) chunks.push(current);
+  return Object.freeze(chunks);
+}
+
+function toySelector(query: ChildResourceContextRequest): 'specific' | 'recent' | 'inventory' {
+  if (query.selector === 'recent' || query.selector === 'inventory') return query.selector;
+  return 'specific';
+}
+
+function bookSelector(
+  query: ChildResourceContextRequest,
+): 'specific' | 'recent' | 'comprehension' | 'inventory' {
+  return query.selector;
+}
+
+function selectedChildResources(
+  intent: LocalPilotTurnChildResourceIntent,
+  toyContext: LocalPilotToyAssistantContext | undefined,
+  bookContext: LocalPilotBookAssistantContext | undefined,
+  target: LocalRealTextAlphaChildResourceTarget | undefined,
+): Omit<ResolvedChildResourceSelection, 'selectionOrigin'> {
+  const candidates: ChildResourceCandidate[] = [
+    ...(toyContext?.resources ?? []).map((resource) =>
+      Object.freeze({
+        kind: 'toy' as const,
+        id: resource.toyId,
+        version: resource.version,
+        label: resource.name,
+        updatedAt: resource.updatedAt,
+        toyType: resource.toyType,
+        potentialAbilityLinks: Object.freeze(
+          (toyContext?.potentialAbilityLinks ?? []).filter((link) => link.toyId === resource.toyId),
+        ),
+        challenges: Object.freeze(
+          (toyContext?.challenges ?? []).filter((challenge) => challenge.toyId === resource.toyId),
+        ),
+        events: Object.freeze(
+          (toyContext?.events ?? []).filter((event) => event.toyId === resource.toyId),
+        ),
+      }),
+    ),
+    ...(bookContext?.resources ?? []).map((resource) =>
+      Object.freeze({
+        kind: 'book' as const,
+        id: resource.bookId,
+        version: resource.version,
+        label: resource.title,
+        updatedAt: resource.updatedAt,
+        authors: Object.freeze(resource.authors.slice(0, 3)),
+        goals: Object.freeze(
+          (bookContext?.goals ?? []).filter((goal) => goal.bookId === resource.bookId),
+        ),
+        events: Object.freeze(
+          (bookContext?.events ?? []).filter((event) => event.bookId === resource.bookId),
+        ),
+      }),
+    ),
+  ];
+  if (
+    target !== undefined &&
+    (candidates.length !== 1 ||
+      candidates[0]?.kind !== target.kind ||
+      candidates[0].id !== target.resourceId ||
+      candidates[0].version !== target.version)
+  ) {
+    throw new LocalRealTextAlphaChildResourceTargetBindingError();
+  }
+  candidates.sort(compareChildResourceCandidates);
+  const selected = candidates.slice(0, 5);
+  if (selected.length === 0) {
+    return Object.freeze({
+      intent,
+      status: 'no_match' as const,
+      target: null,
+      agentContext: Object.freeze({ status: 'no_match' as const }),
+      sources: Object.freeze([]),
+    });
+  }
+
+  const selectedEvents = selected
+    .flatMap((resource) =>
+      resource.events.map((event) =>
+        Object.freeze({
+          key: `${resource.kind}:${event.eventId}`,
+          eventId: event.eventId,
+          occurredOn: event.occurredOn,
+          updatedAt: event.updatedAt,
+        }),
+      ),
+    )
+    .sort(compareChildResourceEvents)
+    .slice(0, 5);
+  const selectedEventKeys = new Set(selectedEvents.map(({ key }) => key));
+  const resources = selected.map((resource) => {
+    if (resource.kind === 'toy') {
+      const events = resource.events.filter((event) =>
+        selectedEventKeys.has(`${resource.kind}:${event.eventId}`),
+      );
+      const challengeTitles = new Map(
+        resource.challenges.map((challenge) => [challenge.challengeId, challenge.title]),
+      );
+      return Object.freeze({
+        kind: 'toy' as const,
+        name: resource.label,
+        ...(resource.toyType === null ? {} : { toyType: resource.toyType }),
+        updatedAt: resource.updatedAt,
+        ...(target === undefined
+          ? {}
+          : {
+              potentialAbilities: Object.freeze(
+                resource.potentialAbilityLinks.map((ability) =>
+                  Object.freeze({
+                    dimension: ability.dimension,
+                    summary: ability.summary,
+                    evidenceLevel: ability.evidenceLevel,
+                  }),
+                ),
+              ),
+              challenges: Object.freeze(
+                resource.challenges.map((challenge) =>
+                  Object.freeze({
+                    title: challenge.title,
+                    localRef: challenge.challengeId,
+                    ...(challenge.successCriteria === null
+                      ? {}
+                      : { successCriteria: challenge.successCriteria }),
+                  }),
+                ),
+              ),
+            }),
+        events: Object.freeze(
+          events.map((event) => {
+            const challengeTitle =
+              target === undefined || event.challengeId === null
+                ? undefined
+                : challengeTitles.get(event.challengeId);
+            return Object.freeze({
+              occurredOn: event.occurredOn,
+              playMode: event.playMode,
+              observationStage: event.observationStage,
+              ...(challengeTitle === undefined ? {} : { challengeTitle }),
+              ...(target === undefined || event.challengeId === null
+                ? {}
+                : { challengeRef: event.challengeId }),
+              ...(event.notes === null ? {} : { notes: event.notes }),
+            });
+          }),
+        ),
+      });
+    }
+    const events = resource.events.filter((event) =>
+      selectedEventKeys.has(`${resource.kind}:${event.eventId}`),
+    );
+    const goalTitles = new Map(resource.goals.map((goal) => [goal.goalId, goal.title]));
+    return Object.freeze({
+      kind: 'book' as const,
+      title: resource.label,
+      authors: resource.authors,
+      updatedAt: resource.updatedAt,
+      ...(target === undefined
+        ? {}
+        : {
+            goals: Object.freeze(
+              resource.goals.map((goal) =>
+                Object.freeze({
+                  type: goal.type,
+                  title: goal.title,
+                  localRef: goal.goalId,
+                  ...(goal.successCriteria === null
+                    ? {}
+                    : { successCriteria: goal.successCriteria }),
+                }),
+              ),
+            ),
+          }),
+      events: Object.freeze(
+        events.map((event) => {
+          const goalTitle =
+            target === undefined || event.goalId === null
+              ? undefined
+              : goalTitles.get(event.goalId);
+          return Object.freeze({
+            occurredOn: event.occurredOn,
+            readingMode: event.readingMode,
+            observationStage: event.observationStage,
+            comprehensionSignals: event.comprehensionSignals,
+            ...(goalTitle === undefined ? {} : { goalTitle }),
+            ...(target === undefined || event.goalId === null ? {} : { goalRef: event.goalId }),
+            ...(event.notes === null ? {} : { notes: event.notes }),
+          });
+        }),
+      ),
+    });
+  });
+  const sources = selected.map((resource) =>
+    Object.freeze({
+      kind: resource.kind,
+      resourceId: resource.id,
+      version: resource.version,
+      label: resource.label,
+      events: Object.freeze(
+        resource.events
+          .filter((event) => selectedEventKeys.has(`${resource.kind}:${event.eventId}`))
+          .map((event) =>
+            Object.freeze({
+              eventId: event.eventId,
+              version: event.version,
+              occurredOn: event.occurredOn,
+            }),
+          ),
+      ),
+    }),
+  );
+  return Object.freeze({
+    intent,
+    status: 'retrieved' as const,
+    target: target ?? null,
+    agentContext: Object.freeze({
+      status: 'retrieved' as const,
+      ...(target === undefined ? {} : { selection: 'explicit_target' as const }),
+      resources: Object.freeze(resources),
+    }),
+    sources: Object.freeze(sources),
+  });
+}
+
+function compareChildResourceCandidates(
+  left: ChildResourceCandidate,
+  right: ChildResourceCandidate,
+): number {
+  const leftActivity = left.events[0]?.occurredOn ?? left.updatedAt;
+  const rightActivity = right.events[0]?.occurredOn ?? right.updatedAt;
+  return (
+    compareDescendingText(leftActivity, rightActivity) ||
+    compareDescendingText(left.updatedAt, right.updatedAt) ||
+    left.kind.localeCompare(right.kind) ||
+    left.id.localeCompare(right.id)
+  );
+}
+
+function compareChildResourceEvents(
+  left: Readonly<{
+    eventId: string;
+    occurredOn: string;
+    updatedAt: string;
+  }>,
+  right: Readonly<{
+    eventId: string;
+    occurredOn: string;
+    updatedAt: string;
+  }>,
+): number {
+  return (
+    compareDescendingText(left.occurredOn, right.occurredOn) ||
+    compareDescendingText(left.updatedAt, right.updatedAt) ||
+    compareDescendingText(left.eventId, right.eventId)
+  );
+}
+
+function compareDescendingText(left: string, right: string): number {
+  return left === right ? 0 : left > right ? -1 : 1;
+}
+
+function childResourcePersistenceContext(
+  selection: ResolvedChildResourceSelection,
+  usedForGeneration: boolean,
+): LocalPilotTurnChildResourceContext {
+  return Object.freeze({
+    intent: selection.intent,
+    status: selection.status,
+    usedForGeneration: selection.status === 'retrieved' && usedForGeneration,
+    selectionOrigin: selection.selectionOrigin,
+    target: selection.target,
+    sources: selection.sources,
+  });
+}
+
+function growthJournalPersistenceContext(
+  selection: ResolvedGrowthJournalSelection,
+  usedForGeneration: boolean,
+): LocalPilotTurnGrowthJournalContext {
+  return Object.freeze({
+    status: selection.status,
+    usedForGeneration: selection.status === 'retrieved' && usedForGeneration,
+    sources: selection.sources,
+  });
 }
 
 function activeMembership(principal: LocalPilotTurnPrincipal): HouseholdMembership {
@@ -927,7 +1868,7 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
   const keys = Reflect.ownKeys(options);
   if (
     keys.length < 4 ||
-    keys.length > 9 ||
+    keys.length > 12 ||
     !keys.includes('turns') ||
     !keys.includes('childProfiles') ||
     !keys.includes('asq3Reports') ||
@@ -938,6 +1879,9 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
         key !== 'childProfiles' &&
         key !== 'asq3Reports' &&
         key !== 'healthExams' &&
+        key !== 'toys' &&
+        key !== 'books' &&
+        key !== 'growthJournals' &&
         key !== 'generationProvider' &&
         key !== 'knowledgeProvider' &&
         key !== 'healthAnswersEnabled' &&
@@ -952,6 +1896,9 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
   const childProfiles = options.childProfiles;
   const asq3Reports = options.asq3Reports;
   const healthExams = options.healthExams;
+  const toys = options.toys;
+  const books = options.books;
+  const growthJournals = options.growthJournals;
   const provider = options.generationProvider;
   const knowledgeProvider = options.knowledgeProvider;
   const healthAnswersEnabled = options.healthAnswersEnabled ?? false;
@@ -965,6 +1912,12 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
     typeof childProfiles?.getConfirmed !== 'function' ||
     typeof asq3Reports?.getConfirmedExact !== 'function' ||
     (healthExams !== undefined && typeof healthExams.getLatestConfirmed !== 'function') ||
+    (toys === undefined) !== (books === undefined) ||
+    (toys !== undefined && typeof toys.readAssistantContext !== 'function') ||
+    (books !== undefined && typeof books.readAssistantContext !== 'function') ||
+    (growthJournals !== undefined &&
+      (typeof growthJournals.readAssistantContext !== 'function' ||
+        typeof growthJournals.getActiveExact !== 'function')) ||
     typeof provider?.generateStructured !== 'function' ||
     provider.approvedForSensitiveData !== true ||
     provider.provider === 'mock' ||
@@ -987,6 +1940,9 @@ function normalizeOptions(options: LocalRealTextAlphaConversationOptions): Conve
     childProfiles,
     asq3Reports,
     ...(healthExams === undefined ? {} : { healthExams }),
+    ...(toys === undefined ? {} : { toys }),
+    ...(books === undefined ? {} : { books }),
+    ...(growthJournals === undefined ? {} : { growthJournals }),
     generationProvider: provider,
     ...(knowledgeProvider === undefined ? {} : { knowledgeProvider }),
     healthAnswersEnabled,
@@ -1000,6 +1956,180 @@ function shouldResolveHealthExam(state: ConversationState, request: string): boo
   return (
     state.healthExams !== undefined &&
     shouldLoadHealthExamContext(request, state.healthAnswersEnabled)
+  );
+}
+
+async function resolveElaborationAnchor(
+  store: WorkspaceTurnStore,
+  principal: LocalPilotTurnPrincipal,
+  conversationId: string,
+  providerId: LocalPilotConversationProviderId,
+  model: string,
+  signal?: AbortSignal,
+): Promise<ElaborationAnchor | undefined> {
+  const turns = await store.listConversationTurns({ principal, conversationId, limit: 1 }, signal);
+  signal?.throwIfAborted();
+  const previous = turns[0];
+  if (!isEligibleElaborationLineageTurn(previous, principal, conversationId, providerId, model)) {
+    return undefined;
+  }
+  if (isExplicitChildResourceTopicRoot(previous)) {
+    return Object.freeze({ provenanceTurn: previous, topicTurn: previous });
+  }
+  if (!isLocalRealTextAlphaTopicFreeContextualFollowUp(previous.request)) {
+    return Object.freeze({ provenanceTurn: previous, topicTurn: previous });
+  }
+
+  const lineage = await store.listConversationTurns(
+    {
+      principal,
+      conversationId,
+      limit: LOCAL_REAL_TEXT_ALPHA_ELABORATION_LINEAGE_LIMIT,
+    },
+    signal,
+  );
+  signal?.throwIfAborted();
+  if (lineage.at(-1)?.requestId !== previous.requestId) return undefined;
+
+  let newerTurn = previous;
+  for (let index = lineage.length - 1; index >= 0; index -= 1) {
+    const candidate = lineage[index];
+    if (
+      !isEligibleElaborationLineageTurn(candidate, principal, conversationId, providerId, model)
+    ) {
+      return undefined;
+    }
+    if (
+      candidate.requestId !== newerTurn.requestId &&
+      childResourceLineageChanged(newerTurn, candidate)
+    ) {
+      // An exact resource chosen on a topic-free phrase establishes a new
+      // subject. Later no-target follow-ups may inherit it, but must never
+      // cross back into an older resource topic.
+      return Object.freeze({ provenanceTurn: previous, topicTurn: newerTurn });
+    }
+    if (isExplicitChildResourceTopicRoot(candidate)) {
+      return Object.freeze({ provenanceTurn: previous, topicTurn: candidate });
+    }
+    if (!isLocalRealTextAlphaTopicFreeContextualFollowUp(candidate.request)) {
+      return Object.freeze({ provenanceTurn: previous, topicTurn: candidate });
+    }
+    newerTurn = candidate;
+  }
+
+  // The root is older than the bounded window (or never existed). Do not guess.
+  return undefined;
+}
+
+function isExplicitChildResourceTopicRoot(turn: LocalPilotTurn): boolean {
+  return turn.childResourceContext?.selectionOrigin === 'explicit_target';
+}
+
+function childResourceLineageChanged(newer: LocalPilotTurn, older: LocalPilotTurn): boolean {
+  const newerContext =
+    newer.childResourceContext?.status === 'retrieved' &&
+    newer.childResourceContext.usedForGeneration
+      ? newer.childResourceContext
+      : undefined;
+  const olderContext =
+    older.childResourceContext?.status === 'retrieved' &&
+    older.childResourceContext.usedForGeneration
+      ? older.childResourceContext
+      : undefined;
+  if (newerContext === undefined || olderContext === undefined) {
+    return newerContext !== olderContext;
+  }
+  return !sameChildResourceTarget(newerContext.target, olderContext.target);
+}
+
+function isEligibleElaborationLineageTurn(
+  turn: LocalPilotTurn | undefined,
+  principal: LocalPilotTurnPrincipal,
+  conversationId: string,
+  providerId: LocalPilotConversationProviderId,
+  model: string,
+): turn is LocalPilotTurn {
+  return (
+    turn !== undefined &&
+    turn.conversationId === conversationId &&
+    turn.householdId === principal.householdId &&
+    turn.memberId === principal.memberId &&
+    turn.replySource === 'provider' &&
+    turn.providerMetadata?.provider === providerId &&
+    turn.providerMetadata.model === model
+  );
+}
+
+function eligibleElaborationChildResourceContext(
+  anchor: ElaborationAnchor | undefined,
+): LocalPilotTurnChildResourceContext | undefined {
+  const context = anchor?.provenanceTurn.childResourceContext;
+  return context !== undefined &&
+    context !== null &&
+    context.status === 'retrieved' &&
+    context.usedForGeneration
+    ? context
+    : undefined;
+}
+
+function eligibleElaborationGrowthJournalContext(
+  anchor: ElaborationAnchor | undefined,
+): LocalPilotTurnGrowthJournalContext | undefined {
+  const context = anchor?.provenanceTurn.growthJournalContext;
+  return context !== undefined &&
+    context !== null &&
+    context.status === 'retrieved' &&
+    context.usedForGeneration
+    ? context
+    : undefined;
+}
+
+function requiredElaborationAnchor(anchor: ElaborationAnchor | undefined): ElaborationAnchor {
+  if (anchor === undefined) throw new LocalPilotTurnPersistenceError();
+  return anchor;
+}
+
+async function resolveLatestConfirmedHealthExam(
+  state: ConversationState,
+  principal: LocalPilotTurnPrincipal,
+  request: string,
+  elaborationAnchor: ElaborationAnchor | undefined,
+  signal?: AbortSignal,
+): Promise<LocalRealTextAlphaHealthExam | undefined> {
+  if (state.healthExams === undefined) return undefined;
+  if (shouldResolveHealthExam(state, request)) {
+    return await state.healthExams.getLatestConfirmed(principal, signal);
+  }
+  const previous = elaborationAnchor?.provenanceTurn.healthExamContext;
+  const inheritedHealthTopic =
+    elaborationAnchor !== undefined &&
+    shouldResolveHealthExam(state, elaborationAnchor.topicTurn.request);
+  if (
+    ((previous === undefined || previous === null) && !inheritedHealthTopic) ||
+    (previous !== undefined && previous !== null && !previous.usedForGeneration)
+  ) {
+    return undefined;
+  }
+  const latest = await state.healthExams.getLatestConfirmed(principal, signal);
+  signal?.throwIfAborted();
+  if (previous === undefined || previous === null) return latest;
+  return latest?.status === 'confirmed' &&
+    latest.examId === previous.examId &&
+    latest.version === previous.version
+    ? latest
+    : undefined;
+}
+
+function elaborationHealthExamSourceUnavailable(
+  anchor: ElaborationAnchor | undefined,
+  current: LocalRealTextAlphaHealthExam | undefined,
+): boolean {
+  const previous = anchor?.provenanceTurn.healthExamContext;
+  return (
+    previous !== undefined &&
+    previous !== null &&
+    previous.usedForGeneration &&
+    current === undefined
   );
 }
 
@@ -1040,6 +2170,113 @@ function normalizeOptionalAsq3ReportBinding(
     throw new LocalRealTextAlphaAsq3ReportBindingError();
   }
   return normalizeAsq3ReportBinding(descriptor.value);
+}
+
+function normalizeOptionalChildResourceTarget(
+  input: StoreLocalRealTextAlphaFirstInput | StoreLocalRealTextAlphaContinuationInput,
+): LocalRealTextAlphaChildResourceTarget | undefined {
+  const descriptor = Object.getOwnPropertyDescriptor(input, 'childResourceTarget');
+  if (descriptor === undefined) return undefined;
+  if (!Object.hasOwn(descriptor, 'value') || descriptor.value === undefined) {
+    throw new LocalRealTextAlphaChildResourceTargetBindingError();
+  }
+  const value: unknown = descriptor.value;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new LocalRealTextAlphaChildResourceTargetBindingError();
+  }
+  const keys = Reflect.ownKeys(value);
+  const kindDescriptor = Object.getOwnPropertyDescriptor(value, 'kind');
+  const resourceIdDescriptor = Object.getOwnPropertyDescriptor(value, 'resourceId');
+  const versionDescriptor = Object.getOwnPropertyDescriptor(value, 'version');
+  const kind: unknown = kindDescriptor?.value;
+  const resourceId: unknown = resourceIdDescriptor?.value;
+  const version: unknown = versionDescriptor?.value;
+  if (
+    keys.length !== 3 ||
+    keys.some((key) => key !== 'kind' && key !== 'resourceId' && key !== 'version') ||
+    kindDescriptor === undefined ||
+    resourceIdDescriptor === undefined ||
+    versionDescriptor === undefined ||
+    !Object.hasOwn(kindDescriptor, 'value') ||
+    !Object.hasOwn(resourceIdDescriptor, 'value') ||
+    !Object.hasOwn(versionDescriptor, 'value') ||
+    (kind !== 'toy' && kind !== 'book') ||
+    typeof resourceId !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
+      resourceId,
+    ) ||
+    typeof version !== 'number' ||
+    !Number.isSafeInteger(version) ||
+    version < 1 ||
+    version > 2_147_483_647
+  ) {
+    throw new LocalRealTextAlphaChildResourceTargetBindingError();
+  }
+  return Object.freeze({ kind, resourceId, version });
+}
+
+/**
+ * Returns the target only when this turn is an eligible read-only resource
+ * analysis. Safety, mutation, purchase, and unrelated requests ignore a stale
+ * UI selection consistently in both API replay admission and orchestration.
+ */
+export function effectiveLocalRealTextAlphaChildResourceTarget(
+  request: string,
+  target: LocalRealTextAlphaChildResourceTarget | undefined,
+): LocalRealTextAlphaChildResourceTarget | undefined {
+  const selection = classifyLocalRealTextAlphaChildResourceSelection(request, target);
+  return selection.mode === 'exact' ? selection.target : undefined;
+}
+
+/**
+ * Identifies a strict, topic-free request to elaborate on the immediately
+ * preceding turn. API replay admission uses this same boundary so a UI target
+ * which orchestration intentionally ignores cannot create a false conflict.
+ */
+export function isLocalRealTextAlphaTopicFreeContextualFollowUp(request: string): boolean {
+  return isTopicFreeContextualFollowUp(request);
+}
+
+/** Shared tri-state used before replay so ignored and untargeted reads cannot alias. */
+export function classifyLocalRealTextAlphaChildResourceSelection(
+  request: string,
+  submittedTarget: LocalRealTextAlphaChildResourceTarget | undefined,
+): LocalRealTextAlphaChildResourceSelection {
+  if (submittedTarget !== undefined) {
+    return classifyBoundChildResourceContextRequest(request, submittedTarget.kind) === undefined
+      ? Object.freeze({ mode: 'none' as const })
+      : Object.freeze({ mode: 'exact' as const, target: submittedTarget });
+  }
+  return classifyChildResourceContextRequest(request) === undefined
+    ? Object.freeze({ mode: 'none' as const })
+    : Object.freeze({ mode: 'untargeted' as const });
+}
+
+function sameChildResourceSelection(
+  existing: LocalPilotTurn,
+  requested: LocalRealTextAlphaChildResourceSelection,
+): boolean {
+  const storedContext = existing.childResourceContext;
+  if (requested.mode === 'none') return storedContext === null || storedContext === undefined;
+  if (storedContext === null || storedContext === undefined) return false;
+  if (requested.mode === 'untargeted') return storedContext.target === null;
+  const stored = storedContext.target;
+  return (
+    stored?.kind === requested.target.kind &&
+    stored.resourceId === requested.target.resourceId &&
+    stored.version === requested.target.version
+  );
+}
+
+function isChildResourceTargetConflict(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code: unknown = (error as Readonly<{ code?: unknown }>).code;
+  return (
+    code === 'LOCAL_PILOT_TOY_NOT_FOUND' ||
+    code === 'LOCAL_PILOT_TOY_VERSION_CONFLICT' ||
+    code === 'LOCAL_PILOT_BOOK_NOT_FOUND' ||
+    code === 'LOCAL_PILOT_BOOK_VERSION_CONFLICT'
+  );
 }
 
 function normalizeAsq3ReportBinding(value: unknown): LocalRealTextAlphaAsq3ReportBinding {
@@ -1096,6 +2333,7 @@ async function resolveConfirmedAsq3Report(
   state: ConversationState,
   principal: LocalPilotTurnPrincipal,
   binding: LocalRealTextAlphaAsq3ReportBinding | undefined,
+  requireCurrent: boolean,
   signal?: AbortSignal,
 ): Promise<LocalRealTextAlphaAsq3Report | undefined> {
   if (binding === undefined) return undefined;
@@ -1107,6 +2345,7 @@ async function resolveConfirmedAsq3Report(
   if (
     report === undefined ||
     report.status !== 'confirmed' ||
+    (requireCurrent && !report.isCurrent) ||
     report.reportId !== binding.reportId ||
     report.version !== binding.version
   ) {
@@ -1159,6 +2398,7 @@ function healthExamForAgent(
   const exam = snapshot.exam;
   if (
     snapshot.status !== 'confirmed' ||
+    !snapshot.isCurrent ||
     snapshot.schemaId !== 'child-health-exam/v1' ||
     typeof exam.examDate !== 'string' ||
     !Number.isSafeInteger(exam.ageMonths) ||
@@ -1188,19 +2428,27 @@ function healthExamForAgent(
 function confirmedChildFacts(
   snapshot: LocalRealTextAlphaChildProfile | undefined,
   now: Date,
+  includeLegacyTimeline = true,
 ): Readonly<Record<string, string | number | boolean>> {
   if (snapshot === undefined || snapshot.status !== 'confirmed') return Object.freeze({});
   const ageMonths = utcCalendarAgeMonths(snapshot.profile.birthDate, now);
+  if (ageMonths === undefined) {
+    throw new LocalPilotTurnPersistenceError();
+  }
+  const baseFacts = Object.freeze({
+    nickname: snapshot.profile.nickname,
+    ageMonths,
+  });
+  if (!includeLegacyTimeline || !('observedAt' in snapshot.profile)) return baseFacts;
   const observationAgeMonths = utcCalendarAgeMonths(
     snapshot.profile.birthDate,
     new Date(`${snapshot.profile.observedAt}T00:00:00.000Z`),
   );
-  if (ageMonths === undefined || observationAgeMonths === undefined) {
+  if (observationAgeMonths === undefined) {
     throw new LocalPilotTurnPersistenceError();
   }
   return Object.freeze({
-    nickname: snapshot.profile.nickname,
-    ageMonths,
+    ...baseFacts,
     observationDate: snapshot.profile.observedAt,
     observationAgeMonths,
     interests: snapshot.profile.interests.join('、'),
@@ -1273,13 +2521,15 @@ function assertStorableRequest(
     version: number;
     usedForGeneration: boolean;
   }>,
+  childResourceContext?: LocalPilotTurnChildResourceContext,
+  growthJournalContext?: LocalPilotTurnGrowthJournalContext,
 ): void {
   const requestBytes = Buffer.from(request, 'utf8');
   const envelopeBytes = Buffer.from(
     JSON.stringify(
-      healthExamContext !== undefined
+      growthJournalContext !== undefined
         ? [
-            3,
+            7,
             requestId,
             request,
             asq3ReportContext === undefined
@@ -1289,22 +2539,114 @@ function assertStorableRequest(
                   asq3ReportContext.version,
                   asq3ReportContext.usedForGeneration,
                 ],
+            healthExamContext === undefined
+              ? null
+              : [
+                  healthExamContext.examId,
+                  healthExamContext.version,
+                  healthExamContext.usedForGeneration,
+                ],
+            childResourceContext === undefined
+              ? null
+              : [
+                  childResourceContext.intent,
+                  childResourceContext.status,
+                  childResourceContext.usedForGeneration,
+                  childResourceContext.target === null
+                    ? null
+                    : [
+                        childResourceContext.target.kind,
+                        childResourceContext.target.resourceId,
+                        childResourceContext.target.version,
+                      ],
+                  childResourceContext.sources.map((source) => [
+                    source.kind,
+                    source.resourceId,
+                    source.version,
+                    source.label,
+                    source.events.map((event) => [event.eventId, event.version, event.occurredOn]),
+                  ]),
+                  childResourceContext.selectionOrigin ?? null,
+                ],
             [
-              healthExamContext.examId,
-              healthExamContext.version,
-              healthExamContext.usedForGeneration,
+              growthJournalContext.status,
+              growthJournalContext.usedForGeneration,
+              growthJournalContext.sources.map((source) => [
+                source.journalId,
+                source.version,
+                source.observedOn,
+                source.interestsCount,
+                source.hasRoutineNotes,
+              ]),
             ],
           ]
-        : asq3ReportContext === undefined
-          ? [1, requestId, request]
-          : [
-              2,
+        : childResourceContext !== undefined
+          ? [
+              5,
               requestId,
               request,
-              asq3ReportContext.reportId,
-              asq3ReportContext.version,
-              asq3ReportContext.usedForGeneration,
-            ],
+              asq3ReportContext === undefined
+                ? null
+                : [
+                    asq3ReportContext.reportId,
+                    asq3ReportContext.version,
+                    asq3ReportContext.usedForGeneration,
+                  ],
+              healthExamContext === undefined
+                ? null
+                : [
+                    healthExamContext.examId,
+                    healthExamContext.version,
+                    healthExamContext.usedForGeneration,
+                  ],
+              [
+                childResourceContext.intent,
+                childResourceContext.status,
+                childResourceContext.usedForGeneration,
+                childResourceContext.target === null
+                  ? null
+                  : [
+                      childResourceContext.target.kind,
+                      childResourceContext.target.resourceId,
+                      childResourceContext.target.version,
+                    ],
+                childResourceContext.sources.map((source) => [
+                  source.kind,
+                  source.resourceId,
+                  source.version,
+                  source.label,
+                  source.events.map((event) => [event.eventId, event.version, event.occurredOn]),
+                ]),
+              ],
+            ]
+          : healthExamContext !== undefined
+            ? [
+                3,
+                requestId,
+                request,
+                asq3ReportContext === undefined
+                  ? null
+                  : [
+                      asq3ReportContext.reportId,
+                      asq3ReportContext.version,
+                      asq3ReportContext.usedForGeneration,
+                    ],
+                [
+                  healthExamContext.examId,
+                  healthExamContext.version,
+                  healthExamContext.usedForGeneration,
+                ],
+              ]
+            : asq3ReportContext === undefined
+              ? [1, requestId, request]
+              : [
+                  2,
+                  requestId,
+                  request,
+                  asq3ReportContext.reportId,
+                  asq3ReportContext.version,
+                  asq3ReportContext.usedForGeneration,
+                ],
     ),
     'utf8',
   );

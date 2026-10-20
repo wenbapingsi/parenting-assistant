@@ -41,7 +41,7 @@
 
 ## 5. Explicit next change
 
-- [ ] 5.1 Persist the exact health-exam version used by each generated turn and display that provenance
+- [x] 5.1 Persist the exact health-exam version used by each generated turn and display that provenance
       without exposing additional report content
 - [ ] 5.2 Replace the physical ASQ-named compatibility table with a generic structured-document relation
       only after an online migration/rollback design is accepted

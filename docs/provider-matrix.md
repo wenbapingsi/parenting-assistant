@@ -34,25 +34,118 @@ does not approve local OCR for production or establish representative family-rep
 `child-health-exam/v1` is now durable only after a separate human source review and save; the
 Docling/semantic preview itself remains transient and has no write authority.
 
-| Capability                 | Candidate                                                       | Endpoint coordinate / region                                           | Retention                                                   | Timeout                         | Structured output                     | Real family data                                                                                                                                            |
-| -------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Generation                 | local deterministic mock                                        | local                                                                  | none                                                        | bounded                         | yes                                   | synthetic only                                                                                                                                              |
-| Generation                 | OpenAI Responses `gpt-5.4-mini-2026-03-17`                      | `https://api.openai.com/v1/responses`; residency unapproved            | reviewed `none`/`contractual`; `store: false`               | bounded                         | strict JSON Schema                    | default/production blocked; supervised local Alpha only after exact review                                                                                  |
-| Generation                 | MiniMax Chat Completions `MiniMax-M3`                           | `https://api.minimax.cn/v1/chat/completions`; not a residency claim    | reviewed `none`/`contractual`                               | bounded                         | JSON-only instruction + strict Zod    | default/production blocked; supervised local Alpha only after exact review                                                                                  |
-| Generation                 | Qwen Chat Completions `qwen3.7-plus`                            | DashScope default endpoint or fixed Beijing workspace host             | reviewed `none`/`contractual`                               | bounded                         | JSON-only instruction + strict Zod    | default/production blocked; supervised local Alpha only after exact review                                                                                  |
-| Generation                 | GLM Chat Completions `glm-5.2`                                  | `https://open.bigmodel.cn/api/paas/v4/chat/completions`; not residency | reviewed `none`/`contractual`                               | bounded                         | JSON-only instruction + strict Zod    | default/production blocked; supervised local Alpha only after exact review                                                                                  |
-| Generation                 | Kimi Chat Completions `kimi-k3`                                 | `https://api.moonshot.cn/v1/chat/completions`; not a residency claim   | reviewed `none`/`contractual`                               | bounded                         | JSON-only instruction + strict Zod    | default/production blocked; supervised local Alpha only after exact review                                                                                  |
-| Embedding                  | not selected                                                    | unknown                                                                | unknown                                                     | unknown                         | n/a                                   | blocked                                                                                                                                                     |
-| Knowledge retrieval        | AnythingLLM + built-in LanceDB (ARM64 default)                  | local `http://127.0.0.1:3001/api/v1/workspace/:slug/vector-search`     | engine-managed; product stores only encrypted source note   | preview 15 s; conversation 4 s  | bounded chunk candidates              | supervised local C2 preview + conversation retrieval; public/authorized source documents only; no family source documents or default/production composition |
-| Knowledge retrieval        | RAGFlow external engine (advanced option)                       | local `http://127.0.0.1:9380/api/v1/retrieval`                         | engine-managed; product stores only encrypted source note   | preview 15 s; conversation 4 s  | bounded chunk candidates              | supervised local C2 preview + conversation retrieval; public/authorized source documents only; no family source documents or default/production composition |
-| ASR                        | Alibaba Cloud Intelligent Speech Interaction (preferred)        | cn-shanghai / cn-beijing / cn-shenzhen                                 | unreviewed                                                  | bounded                         | required                              | blocked                                                                                                                                                     |
-| OCR                        | macOS Vision local adapter                                      | same supervised Mac; no network destination                            | none; transient                                             | bounded                         | field candidates                      | supervised local Alpha default only                                                                                                                         |
-| OCR                        | Alibaba Cloud OCR `2021-07-07` RecognizeGeneral                 | allowlisted cn-hangzhou endpoint; residency unconfirmed                | reviewed `none`/`contractual`                               | bounded                         | field candidates                      | default/production blocked; Alpha only after independent approval                                                                                           |
-| Document parsing           | `qwen-document-ocr` / `qwen3.5-ocr`                             | fixed native image endpoint or public/workspace Responses PDF endpoint | reuse reviewed Qwen `none`/`contractual`; PDF `store:false` | 90 s                            | field-tolerant `ocr_result.kv_result` | default/production blocked; supervised local Alpha only after Qwen approval, separate parser selection and source consent                                   |
-| Document normalization     | `docling-serve` / `docling-standard-pipeline` + `rapidocr` `ch` | host `127.0.0.1:5002` → container `/v1/convert/file` on `5001`         | local transient; no parsing-derivative persistence          | preview 90 s; adapter max 120 s | strict `RawDocument v1`               | default/production blocked; supervised local ASQ-3 and health-exam preview; pinned non-PII canary passed, real-report quality unverified                    |
-| Semantic document matching | selected OpenAI, MiniMax, Qwen, GLM or Kimi generation adapter  | exact endpoint/model of the selected provider snapshot                 | reviewed `none`/`contractual`                               | bounded                         | strict evidence-grounded JSON         | default/production blocked; supervised local Alpha only after provider approval and per-request recognized-text consent                                     |
-| Document intake routing    | local `local-document-intake-v1` schema adapters                | same-process; reuses one parser result                                 | request-local; optional user-downloaded feedback            | within parser request           | typed route, field value and evidence | supervised local Alpha only; no provider choice, no database write, unknown routes remain manual                                                            |
-| Web retrieval              | not selected                                                    | unknown                                                                | snapshot required                                           | bounded                         | required                              | blocked                                                                                                                                                     |
+The 2026-10-09 C2.5 local stack command and authenticated WebUI readiness panel do not add or approve
+any provider. They only check the fixed Alpha Web, AnythingLLM and Docling loopback coordinates and
+keep endpoint reachability separate from synthetic provider tests and real-document quality evidence.
+AnythingLLM and Docling remain optional components with independent data ownership; unified stop
+preserves their local data and configuration.
+
+The D1.2 toy-and-book module implements a separate `catalog_lookup` capability. Qwen toy lookup and
+book enrichment reuse the configured Qwen key/workspace/retention approval but use fixed catalog model
+`qwen-plus`; they do not follow the selected chat provider/model. Qwen structured catalog requests
+do not set `max_tokens` or `max_completion_tokens`; candidate count, field lengths, response bytes,
+timeout, and cancellation remain bounded without risking a truncated JSON document. Book lookup also supports keyless
+Open Library and Google Books with a separately administrator-configured API key. These are not chat,
+OCR, knowledge-retrieval, or generic Web retrieval fallbacks, and adapters are always selected
+explicitly. Lookup may disclose only product/book identifiers and locale, never child identity, dates,
+observations, member identity, or household notes. Candidates remain transient until human selection;
+the product retains only normalized selected fields and bounded provenance. Open Library title search
+uses the query-matched `editions.docs[0]` projection in one bounded Search API request, avoiding per-edition
+or per-author N+1 calls; malformed siblings and missing-cover sentinels are skipped without inventing data.
+It does not treat a work-level aggregate or the first work `edition_key` as an owned edition. Google Books
+`printType` is not mapped to physical binding. A valid Google Books ISBN is queried on its own, without
+locale, author, or publisher restrictions that could suppress an exact edition match. Both adapters emit provenance only for non-empty accepted
+fields, and all retained source/image URLs must be canonical, credential-free HTTPS URLs within the UTF-8
+limit and an adapter-controlled host allowlist. Candidates are validated independently: a structurally
+malformed candidate is quarantined while valid siblings remain reviewable. For otherwise parseable
+candidates, the adapter applies a trusted-field projection: a toy `name` or book `title` is retained only
+with valid same-candidate provenance; optional fields with missing or dangling provenance are cleared;
+invalid toy abilities are dropped individually. It never synthesizes provenance or reclassifies a network
+claim as user input, and only a missing valid `name`/`title` source rejects the entire otherwise parseable
+candidate. This does not relax canonical HTTPS, referential, or complete provenance requirements for any
+retained field. A later quality slice may use DashScope native search
+source metadata followed by a separate structured mapping pass so source URLs are bound by code rather
+than emitted by the model. That two-stage source path is not implemented or attended-validated yet. Mocked contract tests are
+complete, but real-upstream Chinese toy/book attended quality, account terms, region and quota review
+remain open and no candidate is approved for default/production use. Official protocol references:
+[Alibaba Cloud web search](https://help.aliyun.com/zh/model-studio/web-search/),
+[Open Library Books API](https://openlibrary.org/dev/docs/api/books),
+[Open Library Search API](https://openlibrary.org/dev/docs/api/search), and
+[Google Books Volumes search](https://developers.google.com/books/docs/v1/using).
+
+D1.3A adds a separate `resource_photo_understanding` capability. It reuses only the configured and
+family-data-approved Qwen credential/workspace, binds the code-fixed `qwen3.5-35b-a3b` visual model, and
+does not follow the selected chat model, document parser, OCR provider, or catalog provider. After an
+explicit per-request disclosure acknowledgement it may receive one to three validated JPEG/PNG images,
+at most 7 MiB each and 12 MiB in total. Before provider disclosure the API removes EXIF/GPS, XMP, IPTC,
+comments and PNG text/application metadata; an image that cannot be safely sanitized fails locally rather
+than being sent unchanged. The adapter emits strict toy/book candidates with source-image
+indices and distinguishes visible text from visual inference. It emits only catalog identity anchors such
+as a toy name/model/barcode or book title/author/ISBN; age, play, ability, safety and publication details
+belong to the later sourced catalog lookup. A toy lookup requires at least a name or valid product code,
+and standard-length numeric GTIN values must pass their check digit. Catalog candidates are accepted only
+when every populated adoptable field resolves to a source carried by that candidate. Files, full recognized
+text, candidates, and raw responses remain transient. It does not receive filenames, child identity, dates,
+events, family
+notes, or existing library contents. A later catalog lookup is a separate explicit request and receives
+only the adopted bounded text/identifier query—never the photos. There is no fallback to another visual
+provider. Mocked contracts do not establish real-photo quality, account terms, region/retention guarantees,
+or default/production approval. Official capability references:
+[Qwen visual understanding models](https://help.aliyun.com/zh/model-studio/vision-model) and
+[OpenAI-compatible Qwen visual API](https://help.aliyun.com/en/model-studio/qwen-vl-compatible-with-openai).
+
+D2.1 does not add a provider. It allows the already selected, family-data-reviewed **generation**
+adapter to receive a separate minimal family-resource projection only for an explicit toy progress,
+book reading, book comprehension, or mixed-progress request. The active-only selector reads resource
+identity and dated play/reading events, not ability links, challenges, or goals. Across one request the
+projection contains at most five saved resources and five dated events; it may include the bounded saved
+label, necessary resource metadata, event date/stage/signals, and bounded family observation text. It
+excludes resource and event IDs, catalog/source URLs, lookup queries, unselected records, and the rest of
+the library. AnythingLLM/RAGFlow never receives this projection. No-match and repository-unavailable
+outcomes use fixed local policy and make zero knowledge/generation calls.
+
+The encrypted turn stores local source coordinates; the WebUI shows a deterministic redacted source
+panel. `provider_context` means the projection reached the generation-adapter call boundary, not that an
+upstream service successfully received, cited, or agreed with it. A provider fallback therefore keeps
+that disclosure while stating that the local fallback answer did not use the records. Real family testing
+still requires the exact provider/account/model/region/retention approval already required for generation.
+
+D2.2 also does not add a provider. A member may select one exact active toy/book version for one turn;
+the server then replaces the D2.1 multi-resource search with a single-resource projection. Only that path
+may additionally include bounded toy ability links/challenges or book reading/comprehension goals. Code
+computes the first/latest dates and stages, observed challenge/goal links or comprehension signals, and
+current-window evidence gaps from at most five selected events before generation. The adapter receives
+that summary separately from catalog/source claims and family observations, without resource/subrecord/
+event IDs, catalog URLs, unselected history, or the rest of the library. The model may suggest a next play,
+shared-reading, or observation step, but no provider output writes back to the resource domain. Exact-target
+repository failures and pre-commit selected/conversation-bound provider-configuration binding failures
+abort without a stored turn; they are not converted into a misleading no-match answer or sent to a second
+provider. Real family use remains subject to the same selected generation provider review.
+
+| Capability                   | Candidate                                                       | Endpoint coordinate / region                                                                                         | Retention                                                                                                             | Timeout                                                                                             | Structured output                                             | Real family data                                                                                                                                                                                                                                    |
+| ---------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Generation                   | local deterministic mock                                        | local                                                                                                                | none                                                                                                                  | bounded                                                                                             | yes                                                           | synthetic only                                                                                                                                                                                                                                      |
+| Generation                   | OpenAI Responses `gpt-5.4-mini-2026-03-17`                      | `https://api.openai.com/v1/responses`; residency unapproved                                                          | reviewed `none`/`contractual`; `store: false`                                                                         | bounded                                                                                             | strict JSON Schema                                            | default/production blocked; supervised local Alpha only after exact review                                                                                                                                                                          |
+| Generation                   | MiniMax Chat Completions `MiniMax-M3`                           | `https://api.minimax.cn/v1/chat/completions`; not a residency claim                                                  | reviewed `none`/`contractual`                                                                                         | bounded                                                                                             | JSON-only instruction + strict Zod                            | default/production blocked; supervised local Alpha only after exact review                                                                                                                                                                          |
+| Generation                   | Qwen Chat Completions `qwen3.7-plus`                            | DashScope default endpoint or fixed Beijing workspace host                                                           | reviewed `none`/`contractual`                                                                                         | bounded                                                                                             | JSON-only instruction + strict Zod                            | default/production blocked; supervised local Alpha only after exact review                                                                                                                                                                          |
+| Generation                   | GLM Chat Completions `glm-5.2`                                  | `https://open.bigmodel.cn/api/paas/v4/chat/completions`; not residency                                               | reviewed `none`/`contractual`                                                                                         | bounded                                                                                             | JSON-only instruction + strict Zod                            | default/production blocked; supervised local Alpha only after exact review                                                                                                                                                                          |
+| Generation                   | Kimi Chat Completions `kimi-k3`                                 | `https://api.moonshot.cn/v1/chat/completions`; not a residency claim                                                 | reviewed `none`/`contractual`                                                                                         | bounded                                                                                             | JSON-only instruction + strict Zod                            | default/production blocked; supervised local Alpha only after exact review                                                                                                                                                                          |
+| Embedding                    | not selected                                                    | unknown                                                                                                              | unknown                                                                                                               | unknown                                                                                             | n/a                                                           | blocked                                                                                                                                                                                                                                             |
+| Knowledge retrieval          | AnythingLLM + built-in LanceDB (ARM64 default)                  | local `http://127.0.0.1:3001/api/v1/workspace/:slug/vector-search`                                                   | engine-managed index plus product-local public-source originals/catalog v2, lifecycle state and encrypted source note | publish 120 s; preview 15 s; conversation 4 s; lifecycle operations bounded and cancellable         | bounded chunk candidates plus permanent governed allowlist    | supervised local C2/C3.1/C3.1B retrieval, publish, exact check/rebuild and withdraw cleanup; public/authorized source documents only; fixed-image destructive attended canary pending; no family source documents or default/production composition |
+| Knowledge retrieval          | RAGFlow external engine (advanced option)                       | local `http://127.0.0.1:9380/api/v1/retrieval`                                                                       | engine-managed; product stores only encrypted source note                                                             | preview 15 s; conversation 4 s                                                                      | bounded chunk candidates                                      | supervised local C2 preview + conversation retrieval; public/authorized source documents only; no family source documents or default/production composition                                                                                         |
+| ASR                          | Alibaba Cloud Intelligent Speech Interaction (preferred)        | cn-shanghai / cn-beijing / cn-shenzhen                                                                               | unreviewed                                                                                                            | bounded                                                                                             | required                                                      | blocked                                                                                                                                                                                                                                             |
+| OCR                          | macOS Vision local adapter                                      | same supervised Mac; no network destination                                                                          | none; transient                                                                                                       | bounded                                                                                             | field candidates                                              | supervised local Alpha default only                                                                                                                                                                                                                 |
+| OCR                          | Alibaba Cloud OCR `2021-07-07` RecognizeGeneral                 | allowlisted cn-hangzhou endpoint; residency unconfirmed                                                              | reviewed `none`/`contractual`                                                                                         | bounded                                                                                             | field candidates                                              | default/production blocked; Alpha only after independent approval                                                                                                                                                                                   |
+| Document parsing             | `qwen-document-ocr` / `qwen3.5-ocr`                             | fixed native image endpoint or public/workspace Responses PDF endpoint                                               | reuse reviewed Qwen `none`/`contractual`; PDF `store:false`                                                           | 90 s                                                                                                | field-tolerant `ocr_result.kv_result`                         | default/production blocked; supervised local Alpha only after Qwen approval, separate parser selection and source consent                                                                                                                           |
+| Resource photo understanding | Qwen `qwen3.5-35b-a3b` general vision                           | configured fixed Beijing workspace endpoint; independent of chat/parser/catalog                                      | reuses reviewed Qwen `none`/`contractual`; local request and candidates transient                                     | bounded and cancellable                                                                             | max 3 typed toy/book candidates with per-field image evidence | supervised Alpha preview only after per-request consent; no filenames/child facts; real-photo attended quality unverified; default/production blocked                                                                                               |
+| Document normalization       | `docling-serve` / `docling-standard-pipeline` + `rapidocr` `ch` | host `127.0.0.1:5002` → container `/v1/convert/file` on `5001`                                                       | local transient; no parsing-derivative persistence                                                                    | preview 90 s; adapter max 120 s                                                                     | strict `RawDocument v1`; optional page range/table profile    | default/production blocked; supervised local previews; C3.1 metadata uses pages 1–4 without table model; pinned non-PII canary passed, real-report quality unverified                                                                               |
+| Semantic document matching   | selected OpenAI, MiniMax, Qwen, GLM or Kimi generation adapter  | exact endpoint/model of the selected provider snapshot                                                               | reviewed `none`/`contractual`                                                                                         | bounded                                                                                             | strict evidence-grounded JSON                                 | default/production blocked; supervised local Alpha only after provider approval and per-request recognized-text consent; also supports optional C3.1 public-source metadata prefill                                                                 |
+| Document intake routing      | local `local-document-intake-v1` schema adapters                | same-process; reuses one parser result                                                                               | request-local; optional user-downloaded feedback                                                                      | within parser request                                                                               | typed route, field value and evidence                         | supervised local Alpha only; no provider choice, no database write, unknown routes remain manual                                                                                                                                                    |
+| Catalog lookup: toys         | Qwen `qwen-plus` with forced Alibaba Cloud web search           | configured DashScope default/Beijing workspace; independent of chat                                                  | reuses reviewed Qwen `none`/`contractual`; selected normalized fields/provenance local                                | 30 s operation; no output-token cap; response bounded + cancellable                                 | max 5 product candidates + sourced ability links              | supervised Alpha implementation; per-candidate quarantine + trusted-field projection; invalid abilities dropped individually; no provenance synthesis or HTTPS weakening; real-upstream attended quality unverified; default/production blocked     |
+| Catalog lookup: books        | Open Library Books/Search API                                   | `https://openlibrary.org`; no API key; stable non-user agent without personal contact; region/residency not asserted | upstream terms unreviewed; selected normalized fields/provenance local                                                | 30 s operation; one request per lookup and default unidentified rate assumed; bounded + cancellable | max 10 query-matched edition candidates                       | supervised Alpha implementation; public bibliographic identifiers only; real-upstream attended quality unverified; default/production blocked                                                                                                       |
+| Catalog lookup: books        | Google Books Volumes API                                        | `https://www.googleapis.com/books/v1/volumes`; separate admin API key                                                | upstream terms unreviewed; selected normalized fields/provenance local; API-key terms require review                  | 30 s operation; bounded + cancellable                                                               | max 10 volume candidates                                      | supervised Alpha implementation; public bibliographic identifiers only; real-upstream attended quality unverified; default/production blocked                                                                                                       |
+| Catalog lookup: books        | explicit Qwen `qwen-plus` forced-web enrichment                 | configured DashScope default/Beijing workspace; independent of chat                                                  | reuses reviewed Qwen `none`/`contractual`; selected normalized fields/provenance local                                | 30 s operation; no output-token cap; response bounded + cancellable                                 | max 10 edition candidates with field sources                  | supervised Alpha implementation; per-candidate quarantine + trusted-field projection; no provenance synthesis or HTTPS weakening; no silent fallback; real-upstream attended quality unverified; default/production blocked                         |
+| Web retrieval                | not selected                                                    | unknown                                                                                                              | snapshot required                                                                                                     | bounded                                                                                             | required                                                      | blocked                                                                                                                                                                                                                                             |
 
 Approval requires contractual region/data-processing review, retention controls, failure behavior, cost limits, and a dated owner decision. API keys alone do not constitute approval.
 
@@ -80,12 +173,34 @@ projection. Its exact exam ID/version and generation-use flag stay inside the en
 and only a redacted version badge reaches the Web UI. On the same date, phase B2 added a same-process intake contract that
 parses one source once, reuses the resulting evidence across the ASQ-3 and health adapters, and returns
 only a review preview. It introduces no new provider or automatic provider fallback. No user report
-was used for automated verification. The same date's basic-profile timeline change adds only
-`observationDate` and derived `observationAgeMonths` to the already approved minimal child-profile
-projection. It sends neither birth date nor older revisions; provider instructions must not present
-an older stage's interests or routine as current facts. Post-creation identity correction and dated
-observation maintenance use separate local mutation contracts; this changes no provider field or
-disclosure boundary.
+was used for automated verification. The same date's basic-profile timeline change allowed a legacy
+v1/v2 confirmed profile to add `observationDate`, derived `observationAgeMonths`, interests, and
+routine notes to the already approved minimal child-profile projection. It sends neither birth date nor
+older revisions; provider instructions must not present an older stage's interests or routine as current
+facts. Post-creation identity correction and dated observation maintenance use separate local mutation
+contracts; this changes no provider field or disclosure boundary.
+
+On 2026-10-16, E1.4 made the current first-profile write identity-only. A confirmed v3 profile may
+contribute only nickname and locally derived current age months to a provider-backed turn. It is not
+padded with an empty interest list, routine note, observation date, or inferred stage fact. Existing
+v1/v2 revisions remain readable without automatic ciphertext rewrite and may still contribute their
+legacy observation only under the preceding compatibility rules. This is a storage and UI decoupling,
+not a broader disclosure: identity save/confirmation, saved-list navigation for ASQ-3/health/knowledge,
+and the dashboard's client-side pending snapshot call no generation, OCR, Docling, catalog, or knowledge
+provider. Native growth-journal selection retains precedence over any legacy observation.
+
+On 2026-10-15, E1.1B1 added independently encrypted native growth-journal records for local
+maintenance. E1.3 subsequently permits a bounded disclosure only for explicit read-only interest,
+routine, or growth-journal-history questions: latest requests select at most one active record and
+recent/change requests at most five. The generation provider receives observation dates, interests,
+and optional routine notes, never journal IDs, versions, lifecycle state, birth date, or unselected
+records. Whenever this native context is present, legacy-profile interests and routine notes are
+removed from the confirmed-profile projection so the two timelines cannot compete. Exact source
+IDs/versions/dates and bounded display summaries remain encrypted in the turn envelope. No-match and
+repository-unavailable paths call neither generation nor knowledge retrieval. Journal-backed history
+is excluded from ordinary provider history, and exact follow-up fails closed after edit, archive, or
+deletion. Native journals remain excluded from semantic document matching, OCR, catalog lookup, and
+AnythingLLM/RAGFlow ingestion.
 
 On 2026-09-22, C1 first implemented Apache-2.0 RAGFlow, then selected MIT-licensed AnythingLLM as the
 ARM64 local default while keeping RAGFlow as an advanced option. AnythingLLM uses the official
@@ -98,9 +213,40 @@ deadline, treats their bounded bodies as untrusted references, and never lets th
 actions. Retrieval failure or no match does not block generation. Local code appends the actual document
 names and similarities—or an explicit unavailable/no-match note—to the encrypted reply; candidate bodies,
 queries and upstream errors are not separately persisted. Child reports, profiles, conversations and notes
-remain in the product database and must never be uploaded as knowledge documents. The external documents
-are not product knowledge versions or approved citations. A dedicated digest-pinned AnythingLLM Compose
-profile is available, but neither engine is an implicit `alpha:web` dependency. See
+remain in the product database and must never be uploaded as knowledge documents. On 2026-10-09, C3.1
+added a product-local immutable source/version catalog for PDF, Markdown and text plus an explicit
+AnythingLLM publication adapter using the official document-upload API. Draft creation does not call the
+engine. A successful admin-confirmed publish records the returned engine location, supersedes the prior
+published version of the same `sourceKey`, and enables a retrieval allowlist containing only current
+published mappings. Existing documents manually uploaded to the Workspace remain eligible only until the
+first managed publish; afterward they are filtered rather than deleted. This is source/version governance,
+not page/table citation, authoritative claim validation, deterministic standard calculation or a retrieval
+quality approval. PDF metadata preview passes only pages 1–4 to Docling with table-structure extraction
+disabled; the complete original remains unchanged for draft storage and publication. It uses a bounded
+125-second host operation around the 90-second local Docling pass and optional 25-second model pass, with a 155-second browser fallback; unrelated API operations
+retain their 30-second default. RAGFlow remains usable for C2 preview/retrieval but does not support product-side C3.1
+publication. Publication now preflights the configured Workspace against the AnythingLLM workspace list,
+accepts the pinned runtime's location/title-only upload response, and reconciles an exact existing managed
+document through `update-embeddings` on retry instead of uploading a duplicate. The current engine target can
+be corrected without re-entering its private Key; changing engines still requires a new Key. Retrieval also
+accepts the pinned runtime's empty optional `chunkSource` when a non-empty managed title is present, while
+rejecting candidates without either identity. C3.1B / E1.6 upgrades the local catalog from v1 to v2 with
+exact revisions, a durable pre-mutation `publish_pending` fence and a permanent `governanceEnabled` flag.
+After the first managed publication attempt passes local/Workspace read-only preflight, zero current
+published versions return zero candidates and never restore the C2 legacy path for manual/unknown workspace
+documents. Admin-only, CSRF- and revision-protected lifecycle actions can delete an unpublished draft with
+content-object reference-count garbage collection; published/superseded versions are first persisted as
+withdrawn, then detached from their exact Workspace, globally deleted from AnythingLLM and checked again.
+Incomplete cleanup stays `cleanup_pending`/`cleanup_failed` and is retryable from the saved exact mapping;
+active publication/retrieval/cleanup bindings prevent silent engine or Workspace retargeting.
+Current published versions support exact synchronization checks and hash-verified index rebuilds; ambiguous,
+manual or unrelated documents are never guessed or deleted. Rebuild alone may reconcile one unique
+managed-title/filename-prefix commit-unknown candidate; exact cleanup never adopts it. Wife access remains read/download-only. These
+operations do not erase backups, snapshots, prior downloads or unknown engine documents, do not manage
+RAGFlow, and do not add citation locators or a background queue. Existing turns are not rewritten. The
+fixed ARM64 AnythingLLM publish→retrieve→check→rebuild→withdraw→retry attended canary is still pending. A dedicated
+digest-pinned AnythingLLM Compose profile is available, but neither engine is an
+implicit `alpha:web` dependency. See
 [the current selection ADR](adr/local-knowledge-engine-selection.md) and
 [the initial RAGFlow evaluation](adr/ragflow-knowledge-engine-selection.md).
 

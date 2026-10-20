@@ -32,7 +32,7 @@ describe('AnythingLlmKnowledgeProvider', () => {
         {
           id: '5a6bee0a-306c-47fc-942b-8ab9bf3899c4',
           text: '18～24 月龄儿童应进行健康检查。',
-          metadata: { title: '儿童健康检查服务技术规范.pdf' },
+          metadata: { title: '儿童健康检查服务技术规范.pdf', chunkSource: '' },
           distance: 0.08,
           score: 0.92,
         },
@@ -102,6 +102,23 @@ describe('AnythingLlmKnowledgeProvider', () => {
       testOnlyFetch: async () => response([{ id: 'candidate', text: 'content', metadata: {} }]),
     });
     await expect(malformed.retrieve(request)).rejects.toMatchObject({
+      code: 'PROVIDER_INVALID_OUTPUT',
+    });
+
+    const unnamed = new AnythingLlmKnowledgeProvider({
+      apiKey: 'key',
+      workspaceSlug,
+      testOnlyFetch: async () =>
+        response([
+          {
+            id: 'candidate',
+            text: 'content',
+            metadata: { title: '', chunkSource: '' },
+            score: 0.5,
+          },
+        ]),
+    });
+    await expect(unnamed.retrieve(request)).rejects.toMatchObject({
       code: 'PROVIDER_INVALID_OUTPUT',
     });
 

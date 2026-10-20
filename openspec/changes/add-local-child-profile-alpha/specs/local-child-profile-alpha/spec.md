@@ -6,9 +6,11 @@ The local Alpha SHALL maintain at most one child profile for its fixed household
 SHALL contain exactly `nickname`, `birthDate`, `interests`, and `routineNotes`; after trimming,
 nickname SHALL be a non-empty value of at most 64 UTF-8 bytes, interests SHALL contain at most 12 unique
 non-empty values of at most 80 UTF-8 bytes each, routine notes SHALL be at most 2000 UTF-8 bytes, and
-birth date SHALL be a valid non-future `YYYY-MM-DD` calendar date. The API SHALL reject unknown fields,
-malformed values, a stale expected version, and request shapes that add file/attachment fields or
-non-string structured payloads.
+birth date SHALL be a valid non-future `YYYY-MM-DD` calendar date. For this attended loopback Alpha,
+the future-date boundary SHALL use the local calendar day of the Node process running the API so it
+agrees with the same-machine Web date control. The API SHALL reject unknown fields, malformed values,
+a stale expected version, and request shapes that add file/attachment fields or non-string structured
+payloads.
 
 #### Scenario: Spouse saves a valid draft
 
@@ -22,6 +24,12 @@ non-string structured payloads.
 - **WHEN** a caller submits a future or malformed birth date, an over-limit field, an unknown or
   attachment field, a stale version, or a non-string structured payload
 - **THEN** the system rejects the request before profile persistence or provider disclosure
+
+#### Scenario: Browser and API have entered a new local day before UTC
+
+- **WHEN** the same-machine Web submits a birth date equal to the API process local calendar day while
+  UTC is still on the previous day
+- **THEN** the system accepts the birth date as today rather than rejecting it as a future date
 
 #### Scenario: Caller attempts a second child
 

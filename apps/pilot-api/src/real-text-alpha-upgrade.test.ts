@@ -16,8 +16,8 @@ const RUNTIME_URL =
 const SECRET_ROOT = join(tmpdir(), 'pa-alpha-upgrade-secret-root');
 
 describe('local real-text Alpha forward upgrade', () => {
-  it('reports only the applied migration and disposes loaded runtime material', async () => {
-    const fixture = fakeDependencies(['0010_local_pilot_structured_document_kinds.up.sql']);
+  it('advances an exact 0017 installation to 0018 and disposes loaded runtime material', async () => {
+    const fixture = fakeDependencies(['0018_local_pilot_review_work_items.up.sql']);
 
     const result = await upgradeLocalRealTextAlpha(
       { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
@@ -50,6 +50,14 @@ describe('local real-text Alpha forward upgrade', () => {
       '0008_local_pilot_asq3_reports.up.sql',
       '0009_local_pilot_asq3_guided_workflow.up.sql',
       '0010_local_pilot_structured_document_kinds.up.sql',
+      '0011_local_pilot_asq3_report_deletion.up.sql',
+      '0012_local_pilot_child_toys_and_books.up.sql',
+      '0013_local_pilot_child_resource_owner_privileges.up.sql',
+      '0014_local_pilot_health_exam_deletion.up.sql',
+      '0015_local_pilot_presentation_failure_code.up.sql',
+      '0016_local_pilot_child_growth_journals.up.sql',
+      '0017_local_pilot_structured_document_lineage.up.sql',
+      '0018_local_pilot_review_work_items.up.sql',
     ]);
 
     await expect(
@@ -57,11 +65,46 @@ describe('local real-text Alpha forward upgrade', () => {
         { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
         fixture.dependencies,
       ),
-    ).resolves.toEqual({ status: 'ok', state: 'upgraded', appliedCount: 7 });
+    ).resolves.toEqual({ status: 'ok', state: 'upgraded', appliedCount: 15 });
     expect(fixture.dispose).toHaveBeenCalledOnce();
   });
 
-  it('is an explicit no-op result when the exact current contract is already installed', async () => {
+  it('accepts only each ordered suffix from supported 0003 through 0017 ledgers', async () => {
+    const migrations = [
+      '0004_local_pilot_child_profiles.up.sql',
+      '0005_local_pilot_conversations.up.sql',
+      '0006_local_pilot_child_profile_lifecycle.up.sql',
+      '0007_local_pilot_conversation_row_lock_privilege.up.sql',
+      '0008_local_pilot_asq3_reports.up.sql',
+      '0009_local_pilot_asq3_guided_workflow.up.sql',
+      '0010_local_pilot_structured_document_kinds.up.sql',
+      '0011_local_pilot_asq3_report_deletion.up.sql',
+      '0012_local_pilot_child_toys_and_books.up.sql',
+      '0013_local_pilot_child_resource_owner_privileges.up.sql',
+      '0014_local_pilot_health_exam_deletion.up.sql',
+      '0015_local_pilot_presentation_failure_code.up.sql',
+      '0016_local_pilot_child_growth_journals.up.sql',
+      '0017_local_pilot_structured_document_lineage.up.sql',
+      '0018_local_pilot_review_work_items.up.sql',
+    ] as const;
+
+    for (let offset = 0; offset < migrations.length; offset += 1) {
+      const fixture = fakeDependencies(migrations.slice(offset));
+      await expect(
+        upgradeLocalRealTextAlpha(
+          { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
+          fixture.dependencies,
+        ),
+      ).resolves.toEqual({
+        status: 'ok',
+        state: 'upgraded',
+        appliedCount: migrations.length - offset,
+      });
+      expect(fixture.dispose).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('is an explicit no-op when the exact 0018 contract is already installed', async () => {
     const fixture = fakeDependencies([]);
 
     await expect(

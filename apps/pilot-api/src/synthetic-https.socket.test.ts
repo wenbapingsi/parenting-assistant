@@ -571,6 +571,7 @@ class SyntheticTurns {
       childProfileVersionUsed: null,
       asq3ReportContext: null,
       healthExamContext: null,
+      growthJournalContext: null,
       feedback: null,
       feedbackReason: null,
       feedbackAt: null,

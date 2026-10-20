@@ -129,6 +129,14 @@ export type LocalPilotPurgeWatermarkMigrations = readonly [
   LocalPilotPurgeWatermarkMigration,
   LocalPilotPurgeWatermarkMigration,
   LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
 ];
 
 export type LocalPilotDeletionWatermarkReceipt = Readonly<{
@@ -612,7 +620,7 @@ function normalizePurgeReceipt(value: unknown): LocalPilotPurgeWatermarkReceipt 
 }
 
 function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations {
-  if (!Array.isArray(value) || value.length !== 10) return fail();
+  if (!Array.isArray(value) || value.length !== 18) return fail();
   const normalized = value.map((candidate) => {
     const migration = exactRecord(candidate, MIGRATION_KEYS);
     const name = exactString(migration['name']);
@@ -634,6 +642,14 @@ function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations
   const eighth = normalized[7];
   const ninth = normalized[8];
   const tenth = normalized[9];
+  const eleventh = normalized[10];
+  const twelfth = normalized[11];
+  const thirteenth = normalized[12];
+  const fourteenth = normalized[13];
+  const fifteenth = normalized[14];
+  const sixteenth = normalized[15];
+  const seventeenth = normalized[16];
+  const eighteenth = normalized[17];
   if (
     first === undefined ||
     second === undefined ||
@@ -645,7 +661,15 @@ function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations
     eighth === undefined ||
     ninth === undefined ||
     tenth === undefined ||
-    expected.length !== 10 ||
+    eleventh === undefined ||
+    twelfth === undefined ||
+    thirteenth === undefined ||
+    fourteenth === undefined ||
+    fifteenth === undefined ||
+    sixteenth === undefined ||
+    seventeenth === undefined ||
+    eighteenth === undefined ||
+    expected.length !== 18 ||
     first.name !== expected[0]?.name ||
     first.sha256 !== expected[0]?.sha256 ||
     second.name !== expected[1]?.name ||
@@ -666,11 +690,46 @@ function normalizeMigrations(value: unknown): LocalPilotPurgeWatermarkMigrations
     ninth.name !== expected[8]?.name ||
     ninth.sha256 !== expected[8]?.sha256 ||
     tenth.name !== expected[9]?.name ||
-    tenth.sha256 !== expected[9]?.sha256
+    tenth.sha256 !== expected[9]?.sha256 ||
+    eleventh.name !== expected[10]?.name ||
+    eleventh.sha256 !== expected[10]?.sha256 ||
+    twelfth.name !== expected[11]?.name ||
+    twelfth.sha256 !== expected[11]?.sha256 ||
+    thirteenth.name !== expected[12]?.name ||
+    thirteenth.sha256 !== expected[12]?.sha256 ||
+    fourteenth.name !== expected[13]?.name ||
+    fourteenth.sha256 !== expected[13]?.sha256 ||
+    fifteenth.name !== expected[14]?.name ||
+    fifteenth.sha256 !== expected[14]?.sha256 ||
+    sixteenth.name !== expected[15]?.name ||
+    sixteenth.sha256 !== expected[15]?.sha256 ||
+    seventeenth.name !== expected[16]?.name ||
+    seventeenth.sha256 !== expected[16]?.sha256 ||
+    eighteenth.name !== expected[17]?.name ||
+    eighteenth.sha256 !== expected[17]?.sha256
   ) {
     return fail();
   }
-  return Object.freeze([first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth]);
+  return Object.freeze([
+    first,
+    second,
+    third,
+    fourth,
+    fifth,
+    sixth,
+    seventh,
+    eighth,
+    ninth,
+    tenth,
+    eleventh,
+    twelfth,
+    thirteenth,
+    fourteenth,
+    fifteenth,
+    sixteenth,
+    seventeenth,
+    eighteenth,
+  ]);
 }
 
 function createDeletionRecord(
