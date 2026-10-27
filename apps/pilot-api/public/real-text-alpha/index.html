@@ -3381,6 +3381,128 @@
           </section>
 
           <section
+            class="provider-section surface quality-diagnostics-section"
+            id="quality-diagnostics-section"
+            data-admin-module="lab"
+            data-admin-area="testing"
+            aria-labelledby="quality-diagnostics-title"
+            aria-busy="false"
+          >
+            <div class="section-heading section-heading--wide provider-section__heading">
+              <div>
+                <p class="section-kicker">06A · 质量工作台</p>
+                <h2 id="quality-diagnostics-title">检查一次回答实际走过的链路</h2>
+                <small class="quality-diagnostics-checked-at" id="quality-diagnostics-checked-at">
+                  尚未检查
+                </small>
+              </div>
+              <div class="provider-section__actions">
+                <span class="connection-state" id="quality-diagnostics-state">等待登录</span>
+                <button
+                  class="icon-button"
+                  id="refresh-quality-diagnostics-button"
+                  type="button"
+                  disabled
+                >
+                  刷新就绪快照
+                </button>
+              </div>
+            </div>
+            <div class="quality-diagnostics-disclosure" role="note">
+              <span aria-hidden="true">检</span>
+              <p>
+                这里只显示脱敏、只读的运行元数据：模型与解析方式、是否可能外发、使用了哪类资料、
+                结果、耗时和失败阶段。不会显示提问或回复正文、宝宝姓名、资料名称或标识、API Key、
+                检索片段和供应商原始响应；检查诊断不会重放请求，也不会新增或修改业务资料。
+              </p>
+            </div>
+            <div class="quality-readiness-grid" id="quality-readiness-grid" aria-live="polite">
+              <article class="quality-readiness-card">
+                <span>当前模型</span>
+                <strong id="quality-readiness-generation">尚未读取</strong>
+                <small>显示供应商、模型与使用时的外发路径；不代表本次已经发送。</small>
+              </article>
+              <article class="quality-readiness-card">
+                <span>文档解析</span>
+                <strong id="quality-readiness-document">尚未读取</strong>
+                <small>显示原件解析通道，以及是否需要单独外发同意。</small>
+              </article>
+              <article class="quality-readiness-card">
+                <span>知识检索</span>
+                <strong id="quality-readiness-knowledge">尚未读取</strong>
+                <small>只显示本机连接与配置状态；下游是否外发未观测。</small>
+              </article>
+              <article class="quality-readiness-card">
+                <span>诊断隐私</span>
+                <strong id="quality-readiness-privacy">不保存敏感正文</strong>
+                <small>不暴露供应商原始响应。</small>
+              </article>
+            </div>
+            <div class="quality-run-workspace">
+              <aside class="quality-run-list-panel" aria-labelledby="quality-run-list-title">
+                <div class="quality-run-list-panel__heading">
+                  <div>
+                    <strong id="quality-run-list-title">本次页面运行记录</strong>
+                    <small>刷新或退出登录后清空，不写入浏览器存储。</small>
+                  </div>
+                  <span class="child-profile-version" id="quality-run-count">0 条</span>
+                </div>
+                <div class="quality-run-list" id="quality-run-list" role="list" aria-live="polite">
+                  <p class="quality-run-empty">
+                    还没有可检查的运行。可先刷新链路状态，或在回答下方选择“查看运行诊断”。
+                  </p>
+                </div>
+              </aside>
+              <section
+                class="quality-run-inspector"
+                id="quality-run-inspector"
+                aria-labelledby="quality-run-inspector-title"
+              >
+                <div class="quality-run-inspector__heading">
+                  <div>
+                    <strong id="quality-run-inspector-title">上下文检查器</strong>
+                    <small id="quality-run-inspector-status">选择一条运行后查看脱敏详情。</small>
+                  </div>
+                  <span class="quality-run-outcome" id="quality-run-outcome">尚未选择</span>
+                </div>
+                <dl class="quality-run-facts" id="quality-run-facts">
+                  <div>
+                    <dt>运行类型</dt>
+                    <dd>尚未选择</dd>
+                  </div>
+                  <div>
+                    <dt>供应商 / 模型</dt>
+                    <dd>未提供</dd>
+                  </div>
+                  <div>
+                    <dt>生成 / 业务合同版本</dt>
+                    <dd>未记录</dd>
+                  </div>
+                  <div>
+                    <dt>数据是否外发</dt>
+                    <dd>未提供</dd>
+                  </div>
+                  <div>
+                    <dt>使用的数据范围</dt>
+                    <dd>未提供</dd>
+                  </div>
+                  <div>
+                    <dt>结果与耗时</dt>
+                    <dd>未提供</dd>
+                  </div>
+                  <div>
+                    <dt>链路 / 失败阶段</dt>
+                    <dd>未提供</dd>
+                  </div>
+                </dl>
+                <p class="quality-run-privacy-note" id="quality-run-privacy-note">
+                  诊断详情不会显示内部请求标识或家庭内容。
+                </p>
+              </section>
+            </div>
+          </section>
+
+          <section
             class="provider-section surface runtime-dependency-section"
             id="runtime-dependency-section"
             data-admin-module="lab"
@@ -3390,7 +3512,7 @@
           >
             <div class="section-heading section-heading--wide provider-section__heading">
               <div>
-                <p class="section-kicker">06 · 本地测试环境</p>
+                <p class="section-kicker">06B · 本地测试环境</p>
                 <h2 id="runtime-dependency-title">检查真实数据链路组件</h2>
               </div>
               <div class="provider-section__actions">

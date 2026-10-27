@@ -1173,6 +1173,317 @@ describe('local Alpha generation provider administration', () => {
     expect(response.body).not.toContain('private');
   });
 
+  it('returns one redacted read-only quality snapshot without configuration secrets', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetcher);
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    await harness.providerAdmin.configure({
+      providerId: 'qwen',
+      apiKey: 'qwen-quality-snapshot-secret-do-not-echo',
+      model: LOCAL_ALPHA_PROVIDER_CATALOG.qwen.defaultModel,
+      workspaceId: 'private-workspace-id',
+      retention: 'none',
+      approvedForFamilyData: true,
+    });
+    await harness.providerAdmin.select('qwen');
+    await harness.providerAdmin.selectDocumentParser('qwen_ocr');
+    await harness.providerAdmin.configureKnowledgeEngine({
+      engineId: 'anythingllm',
+      apiKey: 'anythingllm-quality-snapshot-secret-do-not-echo',
+      targetId: 'private-knowledge-target',
+      approvedForLocalKnowledge: true,
+    });
+    const unauthenticated = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/quality-diagnostics/snapshot',
+      headers: transportHeaders(false),
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    const credentials = credentialsFrom(await login(harness.app));
+
+    const response = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/quality-diagnostics/snapshot',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+
+    expect(unauthenticated.statusCode).toBe(401);
+    expect(response.statusCode).toBe(200);
+    expect(fetcher.mock.calls.map(([input]) => fetchInputUrl(input))).toEqual([
+      'http://127.0.0.1:3001/api/ping',
+      'http://127.0.0.1:5002/ready',
+    ]);
+    for (const [, init] of fetcher.mock.calls) {
+      expect(init).toMatchObject({
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+      });
+    }
+    expect(response.json()).toMatchObject({
+      schemaVersion: '1',
+      services: [
+        { id: 'alpha_web', status: 'ready', optional: false },
+        { id: 'anythingllm', status: 'ready', optional: true },
+        { id: 'docling', status: 'ready', optional: true },
+      ],
+      generation: {
+        status: 'configured',
+        providerId: 'qwen',
+        model: LOCAL_ALPHA_PROVIDER_CATALOG.qwen.defaultModel,
+        requestDataLeavesDevice: true,
+      },
+      documentParsing: {
+        availability: 'available',
+        runtimeReadiness: 'not_observed',
+        parserId: 'qwen_ocr',
+        providerId: 'qwen',
+        rawSourceLeavesDevice: true,
+        semanticAnalysisRequiresSeparateConsent: true,
+      },
+      knowledge: {
+        status: 'configured',
+        engineId: 'anythingllm',
+        connectionScope: 'fixed_loopback',
+        downstreamDisclosure: 'not_observed',
+      },
+      dataScope: {
+        mode: 'metadata_only',
+        runLookup: 'member_private_exact_request',
+      },
+      privacy: {
+        diagnosticProjectionStored: false,
+        sourceRecord: 'none',
+        sensitiveContentIncluded: false,
+        credentialsIncluded: false,
+        providerRawResponseIncluded: false,
+        remoteReceiptProven: false,
+      },
+    });
+    for (const secret of [
+      'qwen-quality-snapshot-secret-do-not-echo',
+      'private-workspace-id',
+      'anythingllm-quality-snapshot-secret-do-not-echo',
+      'private-knowledge-target',
+      '127.0.0.1',
+    ]) {
+      expect(response.body).not.toContain(secret);
+    }
+  });
+
+  it('returns one exact member-private run projection and never returns conversation content', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetcher);
+    const repository = new MemoryTurns();
+    const harness = await createProviderAdminHarness(
+      alphaPrincipal('husband'),
+      new MemoryChildProfiles(),
+      undefined,
+      undefined,
+      repository,
+    );
+    await harness.repository.storeResolved({
+      principal: alphaPrincipal('husband'),
+      requestId: REQUEST_ID,
+      request: 'private child question',
+      reply: 'private provider answer',
+      replySource: 'provider',
+      newConversation: {
+        conversationId: '018f2b6c-7a00-7000-8000-777777777777',
+        providerId: 'qwen',
+        providerConfigurationId: '018f2b6c-7a00-8000-8000-888888888888',
+        model: 'qwen-plus',
+      },
+      providerMetadata: {
+        provider: 'qwen',
+        model: 'qwen-plus',
+        version: '2026-09',
+        region: 'private-region',
+        retention: 'private-retention',
+        latencyMs: 432,
+        inputUnits: 120,
+        outputUnits: 32,
+        correlationId: 'private-correlation-id',
+        upstreamRequestId: 'private-upstream-id',
+      },
+      childProfileVersionUsed: 3,
+      childResourceContext: {
+        intent: 'toy_progress',
+        status: 'retrieved',
+        usedForGeneration: true,
+        selectionOrigin: 'text_selection',
+        target: null,
+        sources: [
+          {
+            kind: 'toy',
+            resourceId: 'private-toy-id',
+            version: 2,
+            label: 'private toy label',
+            events: [{ eventId: 'private-event-id', version: 1, occurredOn: '2026-10-19' }],
+          },
+        ],
+      },
+    });
+    const fallbackRequestId = '018f2b6c-7a00-7000-8000-dddddddddddd';
+    const fallbackConversationId = '018f2b6c-7a00-7000-8000-eeeeeeeeeeee';
+    await harness.repository.storeResolved({
+      principal: alphaPrincipal('husband'),
+      requestId: fallbackRequestId,
+      request: 'private fallback question',
+      reply: 'private local fallback reply',
+      replySource: 'provider_fallback',
+      providerFailureCode: 'timeout',
+      newConversation: {
+        conversationId: fallbackConversationId,
+        providerId: 'qwen',
+        providerConfigurationId: '018f2b6c-7a00-8000-8000-ffffffffffff',
+        model: 'qwen-plus-fallback-binding',
+      },
+    });
+    const crossHouseholdRequestId = '018f2b6c-7a00-7000-8000-aaaaaaaaaaaa';
+    await harness.repository.storeResolved({
+      principal: Object.freeze({
+        householdId: '018f2b6c-7a00-7000-8000-bbbbbbbbbbbb',
+        memberId: '018f2b6c-7a00-7000-8000-cccccccccccc',
+      }),
+      requestId: crossHouseholdRequestId,
+      request: 'other household private question',
+      reply: 'other household private reply',
+      replySource: 'local_policy',
+    });
+    const credentials = credentialsFrom(await login(harness.app));
+
+    const found = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/admin/quality-diagnostics/runs/${REQUEST_ID}`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    const fallback = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/admin/quality-diagnostics/runs/${fallbackRequestId}`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    const absent = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/quality-diagnostics/runs/018f2b6c-7a00-7000-8000-999999999999',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    const malformed = await harness.app.inject({
+      method: 'GET',
+      url: '/pilot/v1/admin/quality-diagnostics/runs/not-a-request-id',
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+    const wife = await createProviderAdminHarness(
+      alphaPrincipal('wife'),
+      new MemoryChildProfiles(),
+      undefined,
+      undefined,
+      repository,
+    );
+    const wifeCredentials = credentialsFrom(await login(wife.app));
+    const crossMember = await wife.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/admin/quality-diagnostics/runs/${REQUEST_ID}`,
+      headers: { ...transportHeaders(false), cookie: wifeCredentials.cookie },
+    });
+    const crossHousehold = await harness.app.inject({
+      method: 'GET',
+      url: `/pilot/v1/admin/quality-diagnostics/runs/${crossHouseholdRequestId}`,
+      headers: { ...transportHeaders(false), cookie: credentials.cookie },
+    });
+
+    expect(found.statusCode).toBe(200);
+    expect(found.json()).toMatchObject({
+      schemaVersion: '1',
+      kind: 'conversation',
+      requestId: REQUEST_ID,
+      outcome: { replySource: 'provider', providerFailureCode: null },
+      generation: {
+        providerPath: 'completed',
+        providerId: 'qwen',
+        modelVersion: '2026-09',
+        model: 'qwen-plus',
+        latencyMs: 432,
+        inputUnits: 120,
+        outputUnits: 32,
+        externalProviderSelected: true,
+      },
+      dataScope: {
+        childProfile: { status: 'retrieved', version: 3, usedForGeneration: true },
+        childResources: {
+          intent: 'toy_progress',
+          status: 'retrieved',
+          sourceCount: 1,
+          eventCount: 1,
+          usedForGeneration: true,
+        },
+        knowledge: {
+          status: 'not_recorded',
+          sourceCount: null,
+          usedForGeneration: null,
+        },
+      },
+      privacy: {
+        diagnosticProjectionStored: false,
+        sourceRecord: 'existing_encrypted_turn',
+        sensitiveContentIncluded: false,
+        credentialsIncluded: false,
+        providerRawResponseIncluded: false,
+        remoteReceiptProven: false,
+      },
+    });
+    expect(fallback.statusCode).toBe(200);
+    expect(fallback.json()).toMatchObject({
+      schemaVersion: '1',
+      kind: 'conversation',
+      requestId: fallbackRequestId,
+      outcome: { replySource: 'provider_fallback', providerFailureCode: 'provider_timeout' },
+      generation: {
+        providerPath: 'failed',
+        providerId: 'qwen',
+        modelVersion: null,
+        model: 'qwen-plus-fallback-binding',
+        latencyMs: null,
+        inputUnits: null,
+        outputUnits: null,
+        externalProviderSelected: true,
+      },
+    });
+    for (const secret of [
+      'private child question',
+      'private provider answer',
+      'private-region',
+      'private-retention',
+      'private-correlation-id',
+      'private-upstream-id',
+      'private-toy-id',
+      'private toy label',
+      'private-event-id',
+      'private fallback question',
+      'private local fallback reply',
+      fallbackConversationId,
+      '018f2b6c-7a00-8000-8000-ffffffffffff',
+      '018f2b6c-7a00-7000-8000-777777777777',
+      '888888888888',
+    ]) {
+      expect(found.body).not.toContain(secret);
+      expect(fallback.body).not.toContain(secret);
+    }
+    for (const response of [absent, malformed, crossMember, crossHousehold]) {
+      expect(response.statusCode).toBe(404);
+      expect(response.json()).toEqual({ code: 'not_found', message: 'Resource not found' });
+    }
+    expect(repository.conversationGetInputs).toEqual([
+      {
+        principal: alphaPrincipal('husband'),
+        conversationId: '018f2b6c-7a00-7000-8000-777777777777',
+      },
+      { principal: alphaPrincipal('husband'), conversationId: fallbackConversationId },
+    ]);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('requires an authenticated active Alpha member for the provider catalog', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
 
@@ -11059,9 +11370,9 @@ async function createProviderAdminHarness(
   profiles = new MemoryChildProfiles(),
   ocrProvider?: OcrProvider,
   rawDocumentProvider?: RawDocumentProvider,
+  repository = new MemoryTurns(),
 ) {
   const temporaryRoot = await realpath(await mkdtemp(join(tmpdir(), 'pa-provider-admin-routes-')));
-  const repository = new MemoryTurns();
   const asq3Reports = new MemoryAsq3Reports();
   let providerAdmin: LocalAlphaProviderAdmin | undefined;
   try {
@@ -13123,6 +13434,7 @@ class MemoryTurns implements LocalPilotTurnRepositoryPort {
   readonly deletionCalls: Array<Readonly<{ principal: LocalPilotPrincipal; requestId: string }>> =
     [];
   readonly deletionSignals: Array<AbortSignal | undefined> = [];
+  readonly conversationGetInputs: GetLocalPilotConversationInput[] = [];
   readonly #turns = new Map<string, StoredLocalPilotTurn>();
   readonly #conversations = new Map<string, LocalPilotConversation>();
   readonly #replyPolicy = createLocalPilotLocalReplyPolicy();
@@ -13219,6 +13531,7 @@ class MemoryTurns implements LocalPilotTurnRepositoryPort {
     signal?: AbortSignal,
   ): Promise<LocalPilotConversation | undefined> {
     signal?.throwIfAborted();
+    this.conversationGetInputs.push(input);
     return this.#conversations.get(
       `${input.principal.householdId}:${input.principal.memberId}:${input.conversationId}`,
     );

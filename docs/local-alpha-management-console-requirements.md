@@ -1,6 +1,6 @@
 # 本地 Alpha 管理后台信息架构与交互需求
 
-状态：**UI-A、基础资料/成长日志 UI-B、E1.1B1、E1.3、E1.4、E1.5、E1.6/C3.1B 与 E1.7A/UI-B2 自动化闭环已实现；知识资料固定镜像 attended canary 与完整人工验收矩阵仍在进行**
+状态：**UI-A、基础资料/成长日志 UI-B、E1.1B1、E1.3、E1.4、E1.5、E1.6/C3.1B、E1.7A/UI-B2 与 UI-C1 单次运行/上下文检查器已实现，并通过 Node 24 完整门禁和登录后只读 snapshot smoke；真实数据 attended 矩阵、浏览器 E2E 和质量评测仍未完成**
 适用范围：当前单家庭、单宝宝、loopback 本地 Alpha WebUI
 相关变更：`openspec/changes/reorganize-local-alpha-management-console/`、
 `openspec/changes/persist-local-alpha-independent-growth-journal/`、
@@ -8,7 +8,8 @@
 `openspec/changes/complete-local-alpha-trusted-record-maintenance/`、
 `openspec/changes/add-local-alpha-structured-report-correction-lineage/`、
 `openspec/changes/maintain-local-alpha-knowledge-source-lifecycle/`、
-`openspec/changes/persist-local-alpha-review-inbox/`
+`openspec/changes/persist-local-alpha-review-inbox/`、
+`openspec/changes/add-local-alpha-quality-lab/`
 
 ## 1. 背景与目标
 
@@ -297,8 +298,64 @@ GET 可不含该即时字段。
 测试动作必须明确显示使用的 provider/model、是否会外发、数据范围和结果状态。UI-A 只是重组既有入口，
 不授权新增外发，也不把测试结果自动写入正式资料。
 
-业务详情以后可以提供“用当前记录测试”的上下文跳转，但目标仍在实验室，并且默认只读；把结果应用到
-业务草稿需要另一个明确动作和既有人工复核。
+UI-C1 首个切片把诊断分成两层。第一层是在当前页面内为受支持操作建立有界、瞬态的“单次运行记录”，
+只记录实际已知的操作类型、provider/model、诊断 schema/version、可能的外发类别和去向、数据范围类别、
+结果、耗时与 HTTP/错误阶段；真实 generation/business contract/version 只有已持久化时才能另列。未知值
+必须显示“未提供/未记录”，不得从诊断版本、上一次运行或页面标签猜测。记录
+最多保留当前页最新 30 条，只存在于页面内存，不进入 localStorage、IndexedDB、产品数据库、应用日志
+或知识引擎；刷新、退出、会话失效和切换账号都会清除，旧账号迟到响应不得重新填充。
+
+第二层是只读“上下文检查器”。当前最小服务端切片只检查一条已保存会话：使用该成员已有的精确
+request 坐标，从加密 turn provenance 映射 reply source、错误阶段以及
+基础资料、ASQ-3、体检、成长日志、玩具/图书上下文的状态、数量和必要版本坐标。它不得返回提问、回答、
+昵称/资源名称、报告字段、文件名、备注、OCR/RawDocument 正文、RAG query/chunk、provider 原响应、
+credential、endpoint 或 upstream/correlation ID。响应可回显调用方已经提交的 exact 本机 request 坐标，
+但只用于前端绑定校验，不得展示或持久化。畸形、缺失、跨成员和跨家庭坐标都返回相同 404，不能形成
+枚举入口。
+
+会话运行的 provider/model 必须来自该会话不可变绑定，即使 provider 失败 turn 没有 metadata 也不能显示成
+“未提供”。provider metadata 只有与绑定一致时，才可补充 `modelVersion`、模型调用耗时和输入/输出单位；
+`modelVersion` 面向用户显示为“模型版本”，不得误写成适配器版本。`local_policy` / `local_safety` 必须显示
+`providerPath=skipped`、`externalProviderSelected=false`；此时仍可显示会话绑定的 provider/model，但不能
+暗示本轮进入了 provider 路径。页面观测到的快照、显式组件刷新、合成连接测试和知识预览耗时统一标为
+“页面操作耗时”，已保存 generation 的 latency 标为“模型调用耗时”。
+
+服务端快照显式给出 `privacy.sourceRecord=none`；会话详情给出
+`privacy.sourceRecord=existing_encrypted_turn`。两者的 `diagnosticProjectionStored=false` 只说明删减诊断
+投影不另行持久化，不代表作为来源的加密 turn 是瞬态数据。旧 turn 没有持久化知识检索 trace 时，knowledge
+上下文必须显示“未记录”，不得为补齐它再次检索或从回答正文反推。
+
+诊断响应自己的 `schemaVersion` 只版本化诊断投影，不能冒充当次 generation contract 或业务 schema 版本；
+若旧 turn 没有持久化真实 contract/version，页面只能显示“未记录”。`provider` / `provider_fallback` 以及
+`generation.providerPath` / `externalProviderSelected` 也只表示选择或进入过供应商路径，不能证明远端实际
+收到请求；`privacy.remoteReceiptProven` 固定为 false。文档路径显示 `local_pipeline` 时，
+`rawSourceLeavesDevice` 只描述原件解析，必须与 `semanticAnalysisRequiresSeparateConsent=true` 所代表的
+另行逐次同意语义 evidence 外发分开，不能把整次运行笼统标成纯本地。
+
+打开实验室、刷新快照或检查一次运行只能读取现有配置/来源。它不得重放、重试 provider，不能应用候选，
+也不能创建、更新、确认、发布、归档或删除任何正式资料。业务详情以后可以提供“用当前记录测试”的上下文
+跳转，但目标仍在实验室，并且默认只读；把结果应用到业务草稿需要另一个明确动作和既有人工复核。
+快照为获取 readiness，可以向代码固定的 loopback AnythingLLM `/api/ping` 与 Docling `/ready` 发起无凭据
+GET；不得携带用户内容、任意 URL 或 Key，也不得借此执行生成、OCR/解析、检索、目录查询或 mutation。
+运行详情本身不发起 readiness probe。AnythingLLM 的 knowledge 投影只能把连接范围标为
+`connectionScope=fixed_loopback`、把下游披露标为 `downstreamDisclosure=not_observed`：configured/ready 只
+证明本机连接器状态，不能证明它配置的下游 embedding/LLM 是否收到内容，也不得断言
+`sourceLeavesDevice=false`。
+
+进入 `#/lab` 时每次都重新读取质量快照并显示本次 `checkedAt`。该自动路径直接用快照中的三项服务状态
+渲染既有组件卡片，不得同时再次调用 legacy runtime-status API；只有操作者点击原有组件刷新按钮时才执行
+后者并形成独立页面操作记录。文档解析状态必须拆成 `availability` 与 `runtimeReadiness`：本机
+`local_pipeline` 固定为 `available/not_applicable`；`docling_local` 为 `available`，运行时取本次固定
+Docling probe 的 `ready|unavailable`；`qwen_ocr` 的 `available|unavailable` 来自配置，云端运行时固定为
+`not_observed`。这些字段不是一次真实解析或准确率结果。
+
+本批不建设跨重启的通用 trace store，也不把每一次 OCR、Docling、目录查询和 RAG 调用补录成持久历史。
+真实浏览器 E2E 与版本化质量评测集分别属于 UI-C2/UI-C3；在对应工具、合成 fixture 和指标证据完成前，
+不能从 UI-C1 的运行记录推断它们已实现。
+
+UI-C1 继续沿用当前无构建单文件 Web。为容纳 strict decoder、瞬态列表与检查器，受审 `app.js` 启动上限
+从 832 KiB 窄幅调整为 896 KiB；自动合同同时要求真实文件不超过上限且剩余 headroom 小于 64 KiB，避免
+把这次调整解释成无界静态资源预算。是否拆分前端 package 仍是后续架构决策。
 
 ### 5.3 系统设置
 
@@ -315,7 +372,7 @@ GET 可不含该即时字段。
 - 路由切换不得复制业务数据、发起写操作或改变当前账号；旧业务表单的加载、取消、重试和 stale-response
   fence 继续生效。
 
-## 7. UI-A 验收标准
+## 7. 管理后台验收标准
 
 ### 自动合同
 
@@ -324,6 +381,11 @@ GET 可不含该即时字段。
 - 页面源码包含 hash 初始化、解析、应用和 `hashchange` 恢复边界；
 - 管理、测试和设置区域有不同的机器可读标记；
 - 既有 DOM 坐标、API 路径、凭据不回显和浏览器不持久化合同保持通过。
+- UI-C1 快照和 exact run-detail 响应按版本严格解析，认证/跨成员/禁用字段/固定 probe/零业务 mutation
+  边界有负向测试；
+- knowledge 快照固定输出 `connectionScope=fixed_loopback` 与
+  `downstreamDisclosure=not_observed`，不得从 AnythingLLM configured/readiness 推断下游不外发；
+- `#/lab` 瞬态列表、详情选择、未知字段、退出/切号清理和迟到响应 fence 有可执行 Web 合同。
 
 ### 人工验收
 
@@ -378,6 +440,22 @@ GET 可不含该即时字段。
     但任务继续 open、来源对象不变，另一个账号不会继承已读。不得出现批量确认或工作台直接业务 mutation。
 27. 从收件箱逐项进入基础资料、ASQ-3、体检和知识资料模块；确认地址不含 item/subject ID，目标模块重新
     加载来源真值并独立校验权限。离开 overview 或切换账号时中止旧请求，迟到响应不得污染新账号。
+28. 在 `#/lab` 运行受支持的会话/诊断操作，确认单次记录显示已知 provider/model、诊断 schema/version、
+    外发范围、耗时、结果和错误阶段；页面操作耗时与模型调用耗时名称不混用，真实
+    generation/business contract 未持久化时明确显示“未记录”，详情区不能修改或重放该次操作。
+29. 用当前成员精确 request 坐标打开会话上下文检查器，确认只显示类别状态、有界计数和必要版本坐标；
+    provider/model 来自不可变会话绑定，metadata 只补“模型版本”和指标；provider 失败仍保留绑定，
+    local policy/safety 显示跳过 provider path。提问、回答、宝宝/资源名称、报告字段、文件名、OCR/RAG
+    正文和 provider 原响应均不得出现。
+30. 分别使用畸形、当前成员不存在和另一成员拥有的坐标，确认响应统一为未找到；切换账号、退出和刷新后，
+    原页面的运行列表、选择、pending 请求和迟到响应全部清除。
+31. 验证快照只向固定 loopback AnythingLLM `/api/ping` 与 Docling `/ready` 发起无凭据 GET；运行详情零
+    probe，两者都不执行生成、OCR/解析、检索、联网目录或任何 mutation，也不会保存、确认、发布、归档
+    或删除正式资料。AnythingLLM ready 仍显示“下游外发未观测”，不能显示“资料不会离开设备”。此项通过
+    仍不等于真实数据 attended 矩阵已完成。
+32. 每次进入 `#/lab` 都确认 `checkedAt` 已刷新，组件卡片复用同一 snapshot 而不自动并发调用旧组件状态
+    API；显式点击旧刷新按钮时才产生独立 runtime 操作。分别选择 local、Docling、Qwen parser，核对
+    `availability/runtimeReadiness` 精确组合，且页面不把任一组合写成真实解析已成功。
 
 ## 8. E1.1 资料维护可信闭环
 
@@ -502,12 +580,43 @@ AnythingLLM Workspace、全局删除并复查，失败保持可重试状态。cu
 上述核心后续都需要独立 migration、历史兼容、并发冲突和删除语义设计，不与单报告删除策略混为
 一次隐式升级。
 
+### 8.8 已实现：UI-C1 单次运行记录与上下文检查器
+
+UI-C1 只建立可验证的最小诊断闭环：固定本地依赖和当前已选 provider/parser/knowledge 配置使用删减的
+只读快照；一条已保存会话可按当前成员精确 request 坐标从既有加密 provenance 投影运行元数据和各类
+上下文的状态/数量/版本；页面内受支持操作只形成有界瞬态记录。两者都不是新的业务事实来源，也没有
+provider、OCR、目录、知识或资料 mutation 权限。
+
+快照中的 generation 与 knowledge 只使用 `configured|not_configured` 表示配置是否存在；它们不得使用
+`ready` 冒充真实可调用。AnythingLLM/Docling 的本机运行时可达性由独立 service readiness 表达，云模型
+是否真实可调用仍须通过对应连接测试或业务调用证明。
+
+UI-C1 服务端投影、页面内运行列表/检查器、定向自动合同、Node 24 全仓门禁及受监督 loopback
+restart/doctor/登录后只读 snapshot smoke 已经完成。下面三组工作保持独立且未完成，不能由 UI-C1 自动化
+或该 smoke 代替：
+
+页面内逐操作记录当前只覆盖质量快照、显式旧组件刷新、供应商合成连接测试和知识检索预览；OCR/Docling
+文档预览、照片识别与目录查询尚未接入，当前终态必须以原业务页为准。现有取消、迟到响应和零写入 Web
+证据是静态脚本/合同测试，不是真实浏览器 E2E。
+
+每次进入实验室都会刷新并显示快照检查时间，三项组件卡片直接复用该快照；不会为自动渲染再调用一次
+旧组件状态接口。已保存会话检查使用不可变会话绑定显示 provider/model，用匹配的 turn metadata 显示模型
+版本与模型调用指标；本地 policy/safety 回答明确为“跳过模型调用”。parser 的配置可用性与运行时就绪度
+分别显示，不把 Docling/Qwen 的可配置或可达状态当成一次文档解析通过。
+
+1. 按 runbook 逐项留证的 ASQ-3、体检、无关文档、知识生命周期、成长资源、双账号/重启及模型失败恢复
+   attended 真实数据矩阵；
+2. 使用隔离合成 fixture 驱动真实浏览器的登录、账号切换、深链刷新、表单保存、超时恢复、会话、审核
+   收件箱和旧响应隔离 E2E；
+3. 使用非个人、许可明确、版本化 fixture 计算文档分类、字段预填、evidence、检索命中和结构化输出失败
+   指标的质量评测集及阈值。
+
 ## 9. 非目标与后续
 
 UI-A 本身不将当前 Alpha 宣称为 production 管理中心。后续 UI-B 已渐进完成成长资源、E1.1B1 原生成长
 日志的列表/详情/显式编辑及 E1.3 回答来源；E1.4 又增加了不落库的工作台即时汇总与三个资料模块的
 列表优先视图；E1.5 增加 ASQ-3/体检修正版、typed diff 复核和 current/history 展示；E1.7A / UI-B2
 增加四来源最小持久审核收件箱与逐成员单项已读，但不是通用文件导入或后台处理队列。E1.6/C3.1B 已增加
-知识资料删除、撤回清理、同步检查和重建，但其真实固定镜像 canary 仍待执行。UI-C
-再建设带单次运行记录的 OCR/RAG/模型测试台和从业务详情进入的只读测试深链。是否抽取为独立前端 package
-应在当前路由和模块边界稳定后单独决策。
+知识资料删除、撤回清理、同步检查和重建，但其真实固定镜像 canary 仍待执行。UI-C1 先建设会话级只读
+上下文检查和页面内瞬态单次运行记录；独立 OCR/RAG 持久 trace、业务详情只读测试深链、真实浏览器 E2E
+和版本化质量评测仍按后续阶段推进。是否抽取为独立前端 package 应在当前路由和模块边界稳定后单独决策。

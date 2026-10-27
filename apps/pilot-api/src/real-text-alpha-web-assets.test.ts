@@ -4,6 +4,8 @@ import { Script } from 'node:vm';
 import { isLocalRealTextAlphaTopicFreeContextualFollowUp } from '@parenting-assistant/local-alpha-core';
 import { describe, expect, it } from 'vitest';
 
+import { LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES } from './real-text-alpha-web.js';
+
 const ASSET_ROOT = new URL('../public/real-text-alpha/', import.meta.url);
 
 async function asset(name: 'app.js' | 'index.html' | 'styles.css'): Promise<string> {
@@ -29,6 +31,15 @@ function openingTagById(source: string, id: string): string {
 }
 
 describe('local real-text Alpha browser assets', () => {
+  it('keeps the reviewed no-build script inside its explicit narrow asset bound', async () => {
+    const script = await asset('app.js');
+    const bytes = Buffer.byteLength(script, 'utf8');
+
+    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(896 * 1_024);
+    expect(bytes).toBeLessThanOrEqual(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES);
+    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES - bytes).toBeLessThan(64 * 1_024);
+  });
+
   it('provides a self-contained same-origin page with every required DOM coordinate', async () => {
     const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
     const requiredIds = [...script.matchAll(/requiredElement\('([^']+)'\)/gu)].map(
@@ -2394,12 +2405,746 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain("'/pilot/v1/admin/local-runtime-status'");
     expect(script).toContain('function runtimeDependencyStatusFromPayload(payload)');
     expect(script).toContain('function clearRuntimeDependencyStatus()');
-    expect(script).toContain('void loadRuntimeDependencyStatus();');
+    expect(script).toContain('() => void loadRuntimeDependencyStatus(true)');
     expect(script).not.toMatch(
       /(?:localStorage|sessionStorage)[\s\S]{0,120}runtimeDependency|runtimeDependency[\s\S]{0,120}(?:localStorage|sessionStorage)/iu,
     );
     expect(styles).toContain('.runtime-service-card.is-ready');
     expect(styles).toContain('.runtime-service-card.is-unavailable');
+  });
+
+  it('adds an ephemeral read-only quality lab without exposing conversation coordinates', async () => {
+    const [html, script, styles] = await Promise.all([
+      asset('index.html'),
+      asset('app.js'),
+      asset('styles.css'),
+    ]);
+
+    for (const id of [
+      'quality-diagnostics-section',
+      'quality-diagnostics-state',
+      'quality-diagnostics-checked-at',
+      'refresh-quality-diagnostics-button',
+      'quality-readiness-generation',
+      'quality-readiness-document',
+      'quality-readiness-knowledge',
+      'quality-run-list',
+      'quality-run-inspector',
+      'quality-run-facts',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toMatch(
+      /id="quality-diagnostics-section"[\s\S]{0,180}data-admin-module="lab"[\s\S]{0,120}data-admin-area="testing"/u,
+    );
+    expect(html).toContain('不会显示提问或回复正文');
+    expect(html).toContain('不会重放请求，也不会新增或修改业务资料');
+    expect(html).toContain('刷新或退出登录后清空，不写入浏览器存储');
+    expect(html).toContain('不代表本次已经发送');
+    expect(html).toContain('尚未检查');
+    expect(script).toContain("generation.requestDataLeavesDevice ? '使用时需外发'");
+    expect(script).toContain("'/pilot/v1/admin/quality-diagnostics/snapshot'");
+    expect(script).toContain(
+      '`/pilot/v1/admin/quality-diagnostics/runs/${encodeURIComponent(requestId)}`',
+    );
+    expect(script).toContain("{ method: 'GET', signal: controller.signal }");
+    expect(script).toContain("'查看运行诊断'");
+    expect(script).toContain("navigateAdminRoute('lab')");
+    expect(script).toContain('`快照检查时间：${formatProfileTimestamp(snapshot.checkedAt)}`');
+    expect(script).toContain('runtimeDependencyStatusFromQualitySnapshot(snapshot)');
+    expect(script).toContain("if (durationKind === 'model_call') return '结果 / 模型调用耗时'");
+    expect(script).toContain("if (run.durationKind === 'not_recorded') return '耗时未记录'");
+    expect(script).toContain('`${provider}（模型版本 ${generation.modelVersion}）`');
+    expect(script).toContain("snapshot.knowledge.status === 'configured' ? '已配置' : '未配置'");
+    expect(script).toContain('已选择本机知识检索路径；页面不能证明知识引擎或其下游实际接收');
+    expect(script).not.toContain("externalDisclosure: '进入本机知识引擎；");
+    const labRouteLoader = sourceSection(
+      script,
+      'function loadAdminRouteData(',
+      'function cancelKnowledgeSourceRouteOperation()',
+    );
+    expect(labRouteLoader).toContain("if (route.module === 'lab')");
+    expect(labRouteLoader).toContain('void loadQualityDiagnosticSnapshot();');
+    expect(labRouteLoader).not.toContain('loadRuntimeDependencyStatus');
+    const activation = sourceSection(script, 'function activateSession(', 'function clearSession(');
+    expect(activation).toContain(
+      "if (clientState.adminRoutePath === 'lab') void loadQualityDiagnosticSnapshot();",
+    );
+    expect(activation).not.toContain('loadRuntimeDependencyStatus');
+    expect(script).not.toMatch(
+      /(?:localStorage|sessionStorage)[\s\S]{0,160}qualityDiagnostic|qualityDiagnostic[\s\S]{0,160}(?:localStorage|sessionStorage)/iu,
+    );
+    expect(script).not.toMatch(/location\.(?:hash|search)[^\n]*requestId/iu);
+    const reset = sourceSection(
+      script,
+      'function clearQualityDiagnostics()',
+      'async function loadQualityDiagnosticSnapshot(',
+    );
+    expect(reset).toContain('qualityDiagnosticSnapshotAbortController?.abort()');
+    expect(reset).toContain('qualityDiagnosticRunAbortController?.abort()');
+    expect(reset).toContain('qualityDiagnosticRuns = Object.freeze([])');
+    expect(reset).toContain('qualityDiagnosticSelectedRunId = null');
+    expect(reset).toContain('qualityDiagnosticTransientSequence = 0');
+    const lookup = sourceSection(
+      script,
+      'async function loadConversationQualityDiagnostic(',
+      'function clearQualityDiagnostics()',
+    );
+    expect(lookup).toContain('sessionGeneration !== clientState.sessionGeneration');
+    expect(lookup).toContain('generation !== clientState.qualityDiagnosticRunGeneration');
+    expect(lookup).toContain('clientState.qualityDiagnosticRunAbortController !== controller');
+    const busySync = new Script(`
+      const attributes = [];
+      let availabilityUpdates = 0;
+      const elements = {
+        qualityDiagnosticsSection: {
+          setAttribute: (...args) => attributes.push(args),
+        },
+      };
+      const clientState = {
+        qualityDiagnosticSnapshotBusy: true,
+        qualityDiagnosticRunBusy: false,
+      };
+      function updateQualityDiagnosticAvailability() { availabilityUpdates += 1; }
+      ${sourceSection(
+        script,
+        'function syncQualityDiagnosticBusyState()',
+        'function renderQualityDiagnosticSnapshot(',
+      )}
+      syncQualityDiagnosticBusyState();
+      clientState.qualityDiagnosticSnapshotBusy = false;
+      clientState.qualityDiagnosticRunBusy = true;
+      syncQualityDiagnosticBusyState();
+      clientState.qualityDiagnosticRunBusy = false;
+      syncQualityDiagnosticBusyState();
+      ({ attributes, availabilityUpdates });
+    `).runInNewContext() as {
+      attributes: Array<[string, string]>;
+      availabilityUpdates: number;
+    };
+    expect(busySync.attributes).toEqual([
+      ['aria-busy', 'true'],
+      ['aria-busy', 'true'],
+      ['aria-busy', 'false'],
+    ]);
+    expect(busySync.availabilityUpdates).toBe(3);
+    const durationKinds = new Script(`
+      const sourcePresentations = Object.freeze({
+        provider: Object.freeze({ label: '供应商回答' }),
+        provider_fallback: Object.freeze({ label: '供应商失败后回退' }),
+        local_policy: Object.freeze({ label: '本地策略' }),
+      });
+      function providerLabel(value) { return value; }
+      function qualityDiagnosticProviderFailureLabel(value) { return value; }
+      function qualityDiagnosticConversationDataScopes() { return Object.freeze([]); }
+      function qualityDiagnosticStageSummary() { return '阶段'; }
+      ${sourceSection(
+        script,
+        'function qualityDiagnosticConversationDisplayRun(',
+        'function beginConversationQualityDiagnosticRun(',
+      )}
+      const base = {
+        schemaVersion: '1',
+        requestId: '018f1234-5678-7abc-8def-0123456789ab',
+        createdAt: '2026-10-20T08:01:00.000Z',
+        outcome: { replySource: 'provider', providerFailureCode: null },
+        generation: {
+          providerPath: 'completed',
+          providerId: 'qwen',
+          modelVersion: '2026-10',
+          model: 'qwen-plus',
+          latencyMs: 420,
+          inputUnits: 30,
+          outputUnits: 12,
+          externalProviderSelected: true,
+        },
+        dataScope: {},
+        stages: [],
+      };
+      const skipped = qualityDiagnosticConversationDisplayRun({
+          ...base,
+          outcome: { replySource: 'local_policy', providerFailureCode: null },
+          generation: {
+            ...base.generation,
+            providerPath: 'skipped',
+            modelVersion: null,
+            latencyMs: null,
+            inputUnits: null,
+            outputUnits: null,
+            externalProviderSelected: false,
+          },
+        });
+      ({
+        completed: qualityDiagnosticConversationDisplayRun(base).durationKind,
+        skipped: skipped.durationKind,
+        skippedSummary: skipped.resultSummary,
+        failed: qualityDiagnosticConversationDisplayRun({
+          ...base,
+          outcome: { replySource: 'provider_fallback', providerFailureCode: 'provider_timeout' },
+          generation: {
+            ...base.generation,
+            providerPath: 'failed',
+            modelVersion: null,
+            latencyMs: null,
+            inputUnits: null,
+            outputUnits: null,
+          },
+        }).durationKind,
+      });
+    `).runInNewContext() as {
+      completed: string;
+      skipped: string;
+      skippedSummary: string;
+      failed: string;
+    };
+    expect(durationKinds).toEqual({
+      completed: 'model_call',
+      skipped: 'not_recorded',
+      skippedSummary: '本地策略 · 跳过模型调用',
+      failed: 'not_recorded',
+    });
+    expect(styles).toContain('.quality-run-workspace');
+    expect(styles).toContain(".quality-run-list-item[aria-current='true']");
+    expect(styles).toContain('.quality-diagnostic-button');
+  });
+
+  it('strictly validates redacted quality snapshot and conversation-run responses', async () => {
+    const script = await asset('app.js');
+    const snapshotDecoder = new Script(`
+      const DOCUMENT_PARSER_IDS = new Set(['local_pipeline', 'docling_local', 'qwen_ocr']);
+      const KNOWLEDGE_ENGINE_IDS = new Set(['anythingllm', 'ragflow']);
+      const QUALITY_DIAGNOSTIC_SERVICE_IDS = new Set(['alpha_web', 'anythingllm', 'docling']);
+      const QUALITY_DIAGNOSTIC_CONTEXT_COUNT_LIMIT = 5;
+      const QUALITY_DIAGNOSTIC_VERSION_LIMIT = 2_147_483_647;
+      const QUALITY_DIAGNOSTIC_SERVICE_STATUSES = new Set(['ready', 'unavailable']);
+      const QUALITY_DIAGNOSTIC_GENERATION_STATUSES = new Set(['configured', 'not_configured']);
+      const QUALITY_DIAGNOSTIC_DOCUMENT_AVAILABILITIES = new Set(['available', 'unavailable']);
+      const QUALITY_DIAGNOSTIC_DOCUMENT_RUNTIME_READINESS = new Set(['ready', 'unavailable', 'not_observed', 'not_applicable']);
+      const QUALITY_DIAGNOSTIC_KNOWLEDGE_STATUSES = new Set(['configured', 'not_configured']);
+      const providerPresentations = Object.freeze({ openai: {}, minimax: {}, qwen: {}, glm: {}, kimi: {} });
+      function isRecord(value) { return typeof value === 'object' && value !== null && !Array.isArray(value); }
+      ${sourceSection(
+        script,
+        'function recordHasExactKeys(',
+        'function qualityDiagnosticErrorStage(',
+      )}
+      ({ parse: qualityDiagnosticSnapshotFromPayload });
+    `).runInNewContext() as { parse: (payload: unknown) => unknown };
+    const snapshot = {
+      schemaVersion: '1',
+      checkedAt: '2026-10-20T08:00:00.000Z',
+      services: [
+        { id: 'alpha_web', status: 'ready', optional: false },
+        { id: 'anythingllm', status: 'ready', optional: true },
+        { id: 'docling', status: 'unavailable', optional: true },
+      ],
+      generation: {
+        status: 'configured',
+        providerId: 'qwen',
+        model: 'qwen-plus',
+        requestDataLeavesDevice: true,
+      },
+      documentParsing: {
+        availability: 'available',
+        runtimeReadiness: 'not_applicable',
+        parserId: 'local_pipeline',
+        providerId: null,
+        model: null,
+        execution: 'local',
+        rawSourceLeavesDevice: false,
+        semanticAnalysisRequiresSeparateConsent: true,
+      },
+      knowledge: {
+        status: 'configured',
+        engineId: 'anythingllm',
+        connectionScope: 'fixed_loopback',
+        downstreamDisclosure: 'not_observed',
+      },
+      dataScope: { mode: 'metadata_only', runLookup: 'member_private_exact_request' },
+      privacy: {
+        diagnosticProjectionStored: false,
+        sourceRecord: 'none',
+        sensitiveContentIncluded: false,
+        credentialsIncluded: false,
+        providerRawResponseIncluded: false,
+        remoteReceiptProven: false,
+      },
+    };
+    expect(snapshotDecoder.parse(snapshot)).toBeDefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        generation: { ...snapshot.generation, status: 'ready' },
+      }),
+    ).toBeUndefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        knowledge: { ...snapshot.knowledge, status: 'ready' },
+      }),
+    ).toBeUndefined();
+    expect(snapshotDecoder.parse({ ...snapshot, schemaVersion: '2' })).toBeUndefined();
+    expect(snapshotDecoder.parse({ ...snapshot, apiKey: 'forbidden' })).toBeUndefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        privacy: { ...snapshot.privacy, providerRawResponseIncluded: true },
+      }),
+    ).toBeUndefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        services: snapshot.services.map((service) =>
+          service.id === 'alpha_web' ? { ...service, optional: true } : service,
+        ),
+      }),
+    ).toBeUndefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        services: snapshot.services.map((service) =>
+          service.id === 'alpha_web' ? { ...service, status: 'unavailable' } : service,
+        ),
+      }),
+    ).toBeUndefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        generation: { ...snapshot.generation, status: 'not_configured' },
+      }),
+    ).toBeUndefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        generation: {
+          status: 'not_configured',
+          providerId: null,
+          model: null,
+          requestDataLeavesDevice: false,
+        },
+      }),
+    ).toBeDefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        generation: { ...snapshot.generation, model: null },
+      }),
+    ).toBeUndefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        documentParsing: {
+          ...snapshot.documentParsing,
+          runtimeReadiness: 'ready',
+        },
+      }),
+    ).toBeUndefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        documentParsing: {
+          availability: 'available',
+          runtimeReadiness: 'unavailable',
+          parserId: 'docling_local',
+          providerId: 'docling',
+          model: 'docling-standard-pipeline',
+          execution: 'local',
+          rawSourceLeavesDevice: false,
+          semanticAnalysisRequiresSeparateConsent: true,
+        },
+      }),
+    ).toBeDefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        documentParsing: {
+          availability: 'unavailable',
+          runtimeReadiness: 'not_observed',
+          parserId: 'qwen_ocr',
+          providerId: 'qwen',
+          model: 'qwen3.5-ocr',
+          execution: 'cloud',
+          rawSourceLeavesDevice: true,
+          semanticAnalysisRequiresSeparateConsent: true,
+        },
+      }),
+    ).toBeDefined();
+    expect(
+      snapshotDecoder.parse({
+        ...snapshot,
+        knowledge: { ...snapshot.knowledge, downstreamDisclosure: 'no_external_transfer' },
+      }),
+    ).toBeUndefined();
+
+    const runDecoder = new Script(`
+      const RESOURCE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+      const CHILD_RESOURCE_CONTEXT_INTENTS = new Set(['toy_progress', 'book_reading', 'book_comprehension', 'mixed_progress', 'toy_inventory', 'book_inventory', 'mixed_inventory']);
+      const QUALITY_DIAGNOSTIC_REPLY_SOURCES = new Set(['legacy_unknown', 'local_safety', 'local_policy', 'provider', 'provider_fallback']);
+      const QUALITY_DIAGNOSTIC_PROVIDER_PATHS = new Set(['completed', 'failed', 'skipped', 'unknown']);
+      const QUALITY_DIAGNOSTIC_CONTEXT_STATUSES = new Set(['retrieved', 'no_match', 'unavailable', 'not_recorded']);
+      const QUALITY_DIAGNOSTIC_CONTEXT_COUNT_LIMIT = 5;
+      const QUALITY_DIAGNOSTIC_VERSION_LIMIT = 2_147_483_647;
+      const QUALITY_DIAGNOSTIC_STAGE_IDS = new Set(['context_selection', 'knowledge_retrieval', 'generation', 'persistence']);
+      const QUALITY_DIAGNOSTIC_STAGE_STATUSES = new Set(['completed', 'failed', 'skipped', 'not_recorded']);
+      const providerPresentations = Object.freeze({ openai: {}, minimax: {}, qwen: {}, glm: {}, kimi: {} });
+      const providerFailurePresentations = Object.freeze({ provider_timeout: {} });
+      function isRecord(value) { return typeof value === 'object' && value !== null && !Array.isArray(value); }
+      ${sourceSection(
+        script,
+        'function recordHasExactKeys(',
+        'function qualityDiagnosticErrorStage(',
+      )}
+      ({ parse: qualityDiagnosticConversationRunFromPayload });
+    `).runInNewContext() as { parse: (payload: unknown, requestId: string) => unknown };
+    const requestId = '018f1234-5678-7abc-8def-0123456789ab';
+    const run = {
+      schemaVersion: '1',
+      kind: 'conversation',
+      requestId,
+      createdAt: '2026-10-20T08:01:00.000Z',
+      outcome: { replySource: 'provider', providerFailureCode: null },
+      generation: {
+        providerPath: 'completed',
+        providerId: 'qwen',
+        modelVersion: '2026-10',
+        model: 'qwen-plus',
+        latencyMs: 420,
+        inputUnits: 30,
+        outputUnits: 12,
+        externalProviderSelected: true,
+      },
+      dataScope: {
+        childProfile: { status: 'retrieved', version: 3, usedForGeneration: true },
+        asq3: { status: 'not_recorded', version: null, usedForGeneration: null },
+        healthExam: { status: 'not_recorded', version: null, usedForGeneration: null },
+        growthJournal: { status: 'retrieved', sourceCount: 1, usedForGeneration: true },
+        childResources: {
+          intent: 'toy_progress',
+          status: 'retrieved',
+          sourceCount: 1,
+          eventCount: 2,
+          usedForGeneration: true,
+        },
+        knowledge: { status: 'not_recorded', sourceCount: null, usedForGeneration: null },
+      },
+      stages: [
+        { id: 'context_selection', status: 'completed' },
+        { id: 'knowledge_retrieval', status: 'not_recorded' },
+        { id: 'generation', status: 'completed' },
+        { id: 'persistence', status: 'completed' },
+      ],
+      privacy: {
+        diagnosticProjectionStored: false,
+        sourceRecord: 'existing_encrypted_turn',
+        sensitiveContentIncluded: false,
+        credentialsIncluded: false,
+        providerRawResponseIncluded: false,
+        remoteReceiptProven: false,
+      },
+    };
+    const noRecordedDataScope = {
+      childProfile: { status: 'not_recorded', version: null, usedForGeneration: null },
+      asq3: { status: 'not_recorded', version: null, usedForGeneration: null },
+      healthExam: { status: 'not_recorded', version: null, usedForGeneration: null },
+      growthJournal: { status: 'not_recorded', sourceCount: null, usedForGeneration: null },
+      childResources: {
+        intent: null,
+        status: 'not_recorded',
+        sourceCount: null,
+        eventCount: null,
+        usedForGeneration: null,
+      },
+      knowledge: { status: 'not_recorded', sourceCount: null, usedForGeneration: null },
+    };
+    const noRecordedStages = run.stages.map((stage) =>
+      stage.id === 'context_selection' ? { ...stage, status: 'not_recorded' } : stage,
+    );
+    const localDataScope = {
+      ...run.dataScope,
+      childProfile: noRecordedDataScope.childProfile,
+      growthJournal: { status: 'retrieved', sourceCount: 1, usedForGeneration: false },
+      childResources: { ...run.dataScope.childResources, usedForGeneration: false },
+    };
+    expect(runDecoder.parse(run, requestId)).toBeDefined();
+    expect(
+      runDecoder.parse(
+        { ...run, generation: { ...run.generation, latencyMs: 2_147_483_648 } },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        { ...run, generation: { ...run.generation, providerId: 'unknown-provider' } },
+        requestId,
+      ),
+    ).toBeUndefined();
+    for (const dataScope of [
+      {
+        ...run.dataScope,
+        childProfile: {
+          status: 'retrieved',
+          version: 2_147_483_648,
+          usedForGeneration: true,
+        },
+      },
+      {
+        ...run.dataScope,
+        growthJournal: { status: 'retrieved', sourceCount: 6, usedForGeneration: true },
+      },
+      {
+        ...run.dataScope,
+        childResources: { ...run.dataScope.childResources, sourceCount: 6 },
+      },
+      {
+        ...run.dataScope,
+        childResources: { ...run.dataScope.childResources, eventCount: 6 },
+      },
+    ]) {
+      expect(runDecoder.parse({ ...run, dataScope }, requestId)).toBeUndefined();
+    }
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          generation: { ...run.generation, model: null },
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    const failedGeneration = {
+      ...run.generation,
+      providerPath: 'failed',
+      modelVersion: null,
+      latencyMs: null,
+      inputUnits: null,
+      outputUnits: null,
+    };
+    const fallbackRun = {
+      ...run,
+      outcome: { replySource: 'provider_fallback', providerFailureCode: 'provider_timeout' },
+      generation: failedGeneration,
+      stages: run.stages.map((stage) =>
+        stage.id === 'generation' ? { ...stage, status: 'failed' } : stage,
+      ),
+    };
+    expect(runDecoder.parse(fallbackRun, requestId)).toBeDefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...fallbackRun,
+          outcome: { replySource: 'provider_fallback', providerFailureCode: null },
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    for (const [field, value] of Object.entries({
+      modelVersion: 'residual-version',
+      latencyMs: 1,
+      inputUnits: 1,
+      outputUnits: 1,
+    })) {
+      expect(
+        runDecoder.parse(
+          { ...fallbackRun, generation: { ...failedGeneration, [field]: value } },
+          requestId,
+        ),
+      ).toBeUndefined();
+    }
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          outcome: { replySource: 'local_policy', providerFailureCode: null },
+          dataScope: localDataScope,
+          generation: {
+            ...run.generation,
+            providerPath: 'skipped',
+            modelVersion: null,
+            latencyMs: null,
+            inputUnits: null,
+            outputUnits: null,
+            externalProviderSelected: false,
+          },
+          stages: run.stages.map((stage) =>
+            stage.id === 'generation' ? { ...stage, status: 'skipped' } : stage,
+          ),
+        },
+        requestId,
+      ),
+    ).toBeDefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          outcome: { replySource: 'legacy_unknown', providerFailureCode: null },
+          dataScope: noRecordedDataScope,
+          generation: {
+            providerPath: 'unknown',
+            providerId: null,
+            modelVersion: null,
+            model: null,
+            latencyMs: null,
+            inputUnits: null,
+            outputUnits: null,
+            externalProviderSelected: null,
+          },
+          stages: noRecordedStages.map((stage) =>
+            stage.id === 'generation' ? { ...stage, status: 'not_recorded' } : stage,
+          ),
+        },
+        requestId,
+      ),
+    ).toBeDefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          generation: { ...run.generation, externalProviderSelected: false },
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          dataScope: {
+            ...run.dataScope,
+            childResources: { ...run.dataScope.childResources, usedForGeneration: false },
+          },
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          outcome: { replySource: 'local_policy', providerFailureCode: null },
+          generation: {
+            ...run.generation,
+            providerPath: 'skipped',
+            modelVersion: null,
+            latencyMs: null,
+            inputUnits: null,
+            outputUnits: null,
+            externalProviderSelected: false,
+          },
+          stages: run.stages.map((stage) =>
+            stage.id === 'generation' ? { ...stage, status: 'skipped' } : stage,
+          ),
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        { ...run, dataScope: noRecordedDataScope, stages: noRecordedStages },
+        requestId,
+      ),
+    ).toBeDefined();
+    expect(runDecoder.parse({ ...run, dataScope: noRecordedDataScope }, requestId)).toBeUndefined();
+    expect(runDecoder.parse({ ...run, stages: noRecordedStages }, requestId)).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          stages: run.stages.map((stage) =>
+            stage.id === 'knowledge_retrieval' ? { ...stage, status: 'completed' } : stage,
+          ),
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          stages: run.stages.map((stage) =>
+            stage.id === 'persistence' ? { ...stage, status: 'failed' } : stage,
+          ),
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          dataScope: {
+            ...run.dataScope,
+            childProfile: {
+              status: 'not_recorded',
+              version: 3,
+              usedForGeneration: null,
+            },
+          },
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          dataScope: {
+            ...run.dataScope,
+            growthJournal: { status: 'no_match', sourceCount: null, usedForGeneration: false },
+          },
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          dataScope: {
+            ...run.dataScope,
+            childResources: {
+              intent: null,
+              status: 'retrieved',
+              sourceCount: 1,
+              eventCount: 2,
+              usedForGeneration: true,
+            },
+          },
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          stages: run.stages.map((stage) =>
+            stage.id === 'generation' ? { ...stage, status: 'failed' } : stage,
+          ),
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(runDecoder.parse({ ...run, reply: 'forbidden family text' }, requestId)).toBeUndefined();
+    expect(
+      runDecoder.parse({ ...run, requestId: '018f1234-5678-7abc-8def-0123456789ac' }, requestId),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        { ...run, stages: run.stages.map((stage) => ({ ...stage, status: 'mystery' })) },
+        requestId,
+      ),
+    ).toBeUndefined();
+    expect(
+      runDecoder.parse(
+        {
+          ...run,
+          stages: run.stages.map((stage) =>
+            stage.id === 'knowledge_retrieval' ? { ...stage, id: 'context_selection' } : stage,
+          ),
+        },
+        requestId,
+      ),
+    ).toBeUndefined();
   });
 
   it('binds at most one confirmed ASQ-3 report and shows generation-request use per turn', async () => {

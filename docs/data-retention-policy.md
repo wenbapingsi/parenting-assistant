@@ -348,6 +348,34 @@ OCR, Docling, catalog lookup, AnythingLLM, or RAGFlow. A partial source failure 
 must not be retained or displayed as an authoritative zero. E1.7A does not add imported files, background
 document jobs, assignments, deadlines, notifications, bulk confirmation, or a general workflow engine.
 
+UI-C1 quality diagnostics add no retained category or diagnostic event table. The server can project one
+current member's exact conversation request from the already encrypted turn provenance, but the projection
+itself is not persisted and does not extend or shorten that turn's existing retention. It excludes the
+question, answer, child/resource labels, report values, filename, OCR/RawDocument text, retrieval query/chunk,
+provider body, credential, endpoint and upstream identifier. The exact local request coordinate may be
+echoed only to bind the response to the requested turn; the Web keeps it undisplayed in current page memory.
+Browser-only run entries retain at most the newest 30 items in page memory and are cleared on reload,
+logout, session loss or account switch; they are not written to
+localStorage, IndexedDB, product tables, logs or a knowledge engine. Diagnostic `schemaVersion` describes
+only the projection and cannot substitute for an unrecorded generation/business contract. Provider/fallback
+states prove only that execution entered a provider path, not that a remote service received it. The run's
+provider/model are projected from the existing immutable conversation binding; optional turn metadata adds
+only `modelVersion` and bounded latency/unit metrics after it agrees with that binding. This does not create a
+new retained identifier, adapter-version field or delivery receipt. `local_policy` / `local_safety` expose the
+binding but are marked as a skipped provider path. Document
+diagnostics keep local original-file OCR separate from a later, separately consented semantic-evidence
+disclosure. The snapshot may issue credential-free GETs only to the fixed loopback AnythingLLM `/api/ping`
+and Docling `/ready` readiness paths; those probes carry no family content and their bodies are not retained.
+The knowledge result identifies only a fixed-loopback connector and reports
+`downstreamDisclosure=not_observed`; AnythingLLM configured/readiness cannot establish whether a downstream
+embedding or LLM provider receives content, and the projection does not assert `sourceLeavesDevice=false`.
+Run-detail inspection performs no probe, and neither path runs generation, OCR/parsing, retrieval, catalog
+lookup or a mutation. The UI-C1 browser entries cover only snapshot/runtime refresh, provider synthetic
+connection testing and knowledge retrieval preview; document/OCR preview, resource-photo recognition and
+catalog lookup are not silently retained as diagnostic runs. Future additional operation traces or
+cross-restart traces require a new data-minimization and retention/deletion review and are not authorized by
+this policy.
+
 E1.5 adds correction-lineage metadata to the same retained structured-report category through
 `0017_local_pilot_structured_document_lineage`: `lineage_root_id`, `corrects_id`, `revision_number`, and
 `is_current`. Migration does not decrypt report bodies or infer relationships; every pre-existing row

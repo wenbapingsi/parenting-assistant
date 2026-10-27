@@ -6,15 +6,19 @@
 `productionReady=false`，不包含真实微信外发或生产发布授权。
 
 当前整版预发布的范围、`0018` 升级方式、验证证据与尚未关闭的人工验收见
-[`v0.2.0-alpha.1 预发布说明`](docs/releases/v0.2.0-alpha.1.md)。
+[`v0.2.0-alpha.2 预发布说明`](docs/releases/v0.2.0-alpha.2.md)。
 
-最新的 product-first 切片已在 `packages/local-alpha-core` 接通“任意非医疗文字 → 本地安全检查 →
+最新的 product-first 切片已在 `packages/local-alpha-core` 接通“允许的普通文字（包括仅限受监督本地
+Alpha、受安全策略约束的普通发育/健康问题）→ 本地安全检查 →
 获批 `family_sensitive` provider → 严格只读结构化输出 → PAF2 加密私有 turn”的组合级链路。
 现已提供 fresh-only 数据库初始化、`127.0.0.1:3444` 同源 HTTPS Web UI、本地身份快速登录、
-成员私有持久对话恢复，以及 OpenAI、MiniMax、Qwen、GLM、Kimi 的本地配置、合成连接测试与显式
-选择。Web UI 会列出当前成员最近 20 个对话，并在刷新后恢复最新对话；每个新对话在首轮固定当时的
+成员私有持久对话恢复，以及 MiniMax、Qwen、GLM、Kimi 的本地配置、合成连接测试与显式选择；OpenAI
+可保存、显示和选择，但选择不代表可调用。Web UI 会列出当前成员最近 20 个对话，并在刷新后恢复最新对话；每个新对话在首轮固定当时的
 provider/model，后续最多只把同一对话、同一绑定的 4 个既有 provider turn 作为上下文。两份单次
 proof 仍保留用于高级严格登录测试；快速模式不证明 proof 持有，只适用于受监督的可信单用户机器。
+OpenAI 可保存并显示配置，但 Alpha.2 的本地合成连接测试和家庭资料调用均保持 fail closed；独立的
+protected cloud smoke 不是该测试按钮，当前也未开放。管理端尚不能记录获批 concrete region、凭据版本及
+`openai-responses` transport identity 安全映射，页面“已配置”不得解释为“可调用”。
 最新切片还支持夫妻手工保存宝宝基础资料草稿。首次建档只把昵称和出生日期写入加密的 identity-only
 v3 revision，不再要求同时填写第一条成长日志；它与后续修改一样经过既有草稿、版本冲突和妻子确认边界。
 确认后，后续新问题只使用昵称与按出生日期计算的 UTC 月龄，出生日期本身和未确认草稿不会发送给模型。
@@ -365,8 +369,9 @@ npm run local:smoke
 `alpha:ask` 只作为备用 CLI。它使用独立的
 `parenting_alpha_v1` 空数据库，不会读写开发用
 `parenting` 数据库。`alpha:web` 不再要求启动前设置模型 API Key；打开固定 loopback 页面后可直接
-选择丈夫/admin 或妻子身份，丈夫账号可保存、测试并选择 OpenAI、MiniMax、Qwen、GLM 或 Kimi，妻子
-账号可查看非秘密状态。夫妻都可手工保存或放弃只含昵称/出生日期的宝宝基本档案草稿，妻子确认后才会
+选择丈夫/admin 或妻子身份。丈夫账号可管理全部 catalog 条目；MiniMax、Qwen、GLM、Kimi 可在完成审批后
+测试和调用，OpenAI 虽可保存、显示和选择，但本地测试与家庭资料调用均失败关闭。妻子账号可查看非秘密
+状态。夫妻都可手工保存或放弃只含昵称/出生日期的宝宝基本档案草稿，妻子确认后才会
 用于后续回答，也可停用当前确认版本；首次保存会直接形成加密的 identity-only v3 revision，不要求先写
 成长日志。页面提供最近 10 个版本和“准备资料测试”入口。该入口会准备全新对话，避免把旧
 对话正文误认为当前结构化资料；“基础资料”页签不支持 PDF、图片或 OCR。独立的“ASQ-3 评测”页签
@@ -512,8 +517,8 @@ npm run golden:report --workspace @parenting-assistant/safety
 
 ## 默认关闭的高风险能力
 
-以下能力在默认/生产 composition 中保持关闭；受监督的本地 Alpha 只例外开放手册所述的
-任意非医疗文字生成，以及 ASQ-3 专用 OCR/语义/独立文档解析辅助预填与健康体检临时预览。本地
+以下能力在默认/生产 composition 中保持关闭；受监督的本地 Alpha 只例外开放手册所述的普通文字、
+普通发育/健康实验回答，以及 ASQ-3 和健康体检的识别、人工核对与加密保存。本地
 Docling 只在 exact loopback Alpha 的 ASQ-3 和健康体检预览路由中显式可选，不进入默认/生产或通用
 资料流程：
 
@@ -524,8 +529,8 @@ Docling 只在 exact loopback Alpha 的 ASQ-3 和健康体检预览路由中显�
 - 语音和 ASR
 - 通用 OCR/资料入库（本地 Alpha 仅开放 ASQ-3 与 `child-health-exam/v1` 的显式识别和人工核对后保存；默认 OCR 在本机；语义匹配可逐次同意发送
   有界 OCR 文字；独立选择的 Qwen3.5-OCR 只在逐次同意后接收一张受限 JPG/PNG 或 PDF 原件；
-  Docling 可在本机把受限 PDF/JPG/PNG 转为 RawDocument 并辅助两种已注册 schema 的预填，但不表示
-  通用资料或体检报告入库已开放）
+  Docling 可在本机把受限 PDF/JPG/PNG 转为 RawDocument 并辅助两种已注册 schema 的预填；本地 Alpha
+  已支持 `child-health-exam/v1` 人工核对后加密保存，但不表示通用资料入库或默认/生产体检入库已开放）
 - 权威网络检索
 
 不得通过修改环境默认值、伪造 verification 状态或使用非官方个人微信自动化来绕过门槛。具体规则见 [`docs/release-gates.md`](docs/release-gates.md)。
@@ -536,7 +541,7 @@ Docling 只在 exact loopback Alpha 的 ASQ-3 和健康体检预览路由中显�
 独立本地 Alpha 不关闭这些生产门槛，只能在它自身手册的参与者同意和 provider 复核边界内运行。
 
 1. **真实微信**：确认官方账号/应用类型、权限、签名/加密、回复窗口、媒体限制和回执，并完成官方合成 smoke test。
-2. **外部供应商**：OpenAI Responses 与阿里云 NLS/OCR/Qwen 文档解析候选代码使用 injected transport 测试，但仍须为生成、Embedding、ASR、OCR、文档解析和网络检索批准真实部署区域、数据保留、超时与失败行为；当前 OpenAI 的 `openai-default/provider_default` 仅是 synthetic-only 代码 attestation。隔离的 OpenAI live-key profile 当前被缺失的 private-repository GitHub 保护控制阻断；必须保持 private，通过 Enterprise Cloud 完整保护或另行评审的外部批准机制后才可运行。它不是默认 composition 或真实数据审批，不得直接给现有产品路径填入真实密钥或家庭数据。
+2. **外部供应商**：OpenAI Responses 与阿里云 NLS/OCR/Qwen 文档解析候选代码使用 injected transport 测试，但仍须为生成、Embedding、ASR、OCR、文档解析和网络检索批准真实部署区域、数据保留、超时与失败行为；当前 OpenAI 的 `openai-default/provider_default` 仅是 synthetic-only 代码 attestation。隔离的 OpenAI live-key profile 当前被缺失的 private-repository GitHub 保护控制阻断；必须保持 private，通过 Enterprise Cloud 完整保护或另行评审的外部批准机制后才可运行。不得把该 synthetic-only smoke key/profile 接到产品路径；Alpha.2 的 OpenAI 家庭资料调用还因缺少获批 concrete region、凭据版本和 `openai-responses` transport identity 映射而保持关闭。受监督本地 Alpha 中其他供应商仍须逐项完成手册规定的模型、保留和家庭资料审批。
 3. **家庭保留策略**：家庭确认各类数据的保留时间、删除期限、备份轮转和导出范围。
 4. **儿科安全审核**：指定合格审核人，建立黄金用例和发布阈值，所有紧急与禁止药量场景通过。
 5. **生产数据与异步链路**：在 `0010` inactive policy matrix 之上完成 RLS `ENABLE/FORCE`、grants、外部角色 bootstrap 与 role-separated pools，把剩余 repositories 迁移到 scoped transaction，并为全局 locator/service-wide worker 建立最小投影 capability；接入 managed KMS 并完成重加密/fingerprint migration，建立默认 production composition，并通过真实 non-owner 跨家庭、PostgreSQL/Redis 重启、网络分区、发送结果不确定与 operator repair 演练。
