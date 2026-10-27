@@ -65,8 +65,9 @@ DSN，不改变数据库、proof、PAF2/session/request key、provider vault 或
 
 这条独立入口会创建 `parenting_alpha_v1` 空数据库和两位成年成员，为严格登录测试给每人生成一份
 单次 proof，然后在 `https://127.0.0.1:3444` 提供文字问答。输入先经本地
-safety，普通非医疗文字才会发给后台明确选择的 OpenAI、MiniMax、Qwen、GLM 或 Kimi；
-回复通过严格结构和本地二次 safety 后，以 PAF2 加密形式存入该成员的私有对话。
+safety，普通非医疗文字才会发给后台明确选择且完成审批的 MiniMax、Qwen、GLM 或 Kimi；OpenAI 在
+Alpha.2 中保持失败关闭，不会收到家庭资料。回复通过严格结构和本地二次 safety 后，以 PAF2 加密形式
+存入该成员的私有对话。
 
 当前 Web UI 由同一个 loopback HTTPS 进程在固定地址提供。正常使用 `alpha:web` 时，用户直接选择
 “丈夫 / 管理员”或“妻子”建立十分钟短会话，即可管理或查看供应商并测试聊天；不再要求导入 proof。
@@ -98,6 +99,19 @@ CLI 仍保留为故障排查入口。
 查看和已读都不会调用模型、OCR、Docling 或知识引擎，也没有批量确认。
 ASQ-3、健康体检和知识资料模块仍默认先显示已保存列表，只有显式进入“导入 / 新增”或“上传 / 新增”
 视图后才显示文件和录入表单。
+
+`#/lab` 的 UI-C1 首个质量切片、脱敏证据格式和 Alpha.2 真实数据矩阵单独维护在
+[本地 Alpha.2 真实数据验收与质量实验室手册](local-alpha-quality-lab-attended.md)。该入口的页面内运行
+记录刷新即清除；一条已保存会话只能按当前成员 exact request 坐标读取删减诊断投影。快照允许对固定
+loopback AnythingLLM/Docling 做无凭据 readiness GET，但运行详情不探测，二者均不得执行生成、解析、
+检索或正式资料 mutation。AnythingLLM configured/ready 只证明固定本机连接器可达；页面必须显示下游
+embedding/LLM 外发“未观测”，不能声称资料不会离开设备。浏览器 E2E 与版本化质量评测仍是后续阶段，
+不能从 UI-C1 自动化提前推断。UI-C1 的页面内逐操作记录当前仅覆盖质量快照、手工组件刷新、供应商合成
+连接测试和知识检索预览；OCR/Docling 文档预览、照片识别与目录查询的终态仍以各自业务页为准。每次进入
+实验室都会刷新并显示快照检查时间，组件卡片复用同一快照，不会自动重复调用旧组件状态接口；旧刷新按钮
+仍是显式动作。会话 provider/model 来自不可变会话绑定，匹配的 turn metadata 只补充模型版本和模型调用
+指标；本地 policy/safety 回答显示为跳过模型调用。解析器的配置可用性与运行时 readiness 分开：本机
+pipeline 不需要独立 runtime，Docling 取本次固定 probe，Qwen 云运行时保持“未观测”。
 
 同一宝宝资料区还提供“ASQ-3 评测”页签。每次评测都可以附带一份不超过 8 MiB 的 PDF、JPG 或 PNG
 原件。用户明确点击“识别、理解并预填”后，可以使用默认的 macOS Vision 在本机生成有界 OCR 文字；
@@ -763,16 +777,20 @@ provider-review 环境变量传入服务进程。无需再手工导出 `DATABASE
 拒绝；proof 失败不会自动降级为快速登录。
 
 两位成员都能看到固定 catalog、是否已配置、非秘密 model 和当前选择；页面和接口不会返回完整或部分
-API Key。只有丈夫/admin 可以保存、执行合成连接测试或选择 provider。妻子登录时这些控件为只读；
-浏览器提交的角色或成员 ID 不参与授权。
+API Key。只有丈夫/admin 可以保存或选择 catalog 条目，并对受支持 provider 执行合成连接测试；OpenAI
+的本地测试动作会在外发前失败关闭。妻子登录时这些控件为只读；浏览器提交的角色或成员 ID 不参与授权。
 
 | Provider | 固定 endpoint                                                        | 默认 model                | 额外配置                                                     |
 | -------- | -------------------------------------------------------------------- | ------------------------- | ------------------------------------------------------------ |
-| OpenAI   | `https://api.openai.com/v1/responses`                                | `gpt-5.4-mini-2026-03-17` | 无                                                           |
+| OpenAI   | `https://api.openai.com/v1/responses`                                | `gpt-5.4-mini-2026-03-17` | 当前管理端尚未采集获批 concrete region，家庭资料调用保持关闭 |
 | MiniMax  | `https://api.minimax.cn/v1/chat/completions`                         | `MiniMax-M3`              | 无                                                           |
 | Qwen     | `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions` | `qwen3.7-plus`            | 可选 Beijing Workspace ID；填写后只会使用固定 workspace host |
 | GLM      | `https://open.bigmodel.cn/api/paas/v4/chat/completions`              | `glm-5.2`                 | 无                                                           |
 | Kimi     | `https://api.moonshot.cn/v1/chat/completions`                        | `kimi-k3`                 | 无                                                           |
+
+OpenAI 条目目前可以保存，但不能把“已保存/已选择”当作家庭资料调用已经可用：adapter 会拒绝缺少获批
+concrete region 的配置，且不会发起外部请求。真实数据测试请先使用已完成区域与保留策略绑定的大陆供应商；
+OpenAI region、凭据版本和 public transport identity 的完整管理属于独立修复项，完成前不得绕过该关闭状态。
 
 文档解析器与上表“当前模型”独立选择：
 

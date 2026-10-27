@@ -277,8 +277,14 @@ describe('offline synthetic cold backup collector', () => {
 
     const afterStop = await createFixture();
     const afterStopInput = await createInput(afterStop);
-    await new Promise<void>((resolve) => setTimeout(resolve, 2));
-    await replacePrivate(join(afterStop.pgdataRoot, 'base', '1'), 'changed-after-stop');
+    const afterStopPath = join(afterStop.pgdataRoot, 'base', '1');
+    const stoppedAt = (JSON.parse(afterStopInput.stopEvidence) as { stopped_at: string })
+      .stopped_at;
+    const driftedAt = new Date(Date.parse(stoppedAt) + 1_000);
+    await replacePrivate(afterStopPath, 'changed-after-stop');
+    await utimes(afterStopPath, driftedAt, driftedAt);
+    const driftedStats = await lstat(afterStopPath, { bigint: true });
+    expect(driftedStats.mtimeNs / 1_000_000n).toBeGreaterThan(BigInt(Date.parse(stoppedAt)));
     await expectFailure(afterStopInput);
 
     const futureMetadata = await createFixture();

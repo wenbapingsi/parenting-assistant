@@ -219,6 +219,12 @@ import { LocalPilotOperationCancelledError, beginLocalPilotOperation } from './o
 import { LOCAL_PILOT_FIXED_UNAVAILABLE_REPLY } from './local-reply-policy.js';
 import { probeLocalRuntimeDependencies } from './local-runtime-dependency-status.js';
 import {
+  buildLocalAlphaQualityRun,
+  buildLocalAlphaQualitySnapshot,
+  localAlphaQualityRunResponseSchema,
+  localAlphaQualitySnapshotResponseSchema,
+} from './local-quality-diagnostics.js';
+import {
   LOCAL_ALPHA_KNOWLEDGE_MIME_TYPES,
   LOCAL_ALPHA_KNOWLEDGE_SOURCE_TYPES,
   LocalAlphaKnowledgeSourceCatalogError,
@@ -4516,6 +4522,8 @@ function registerLocalAlphaProviderAdminRoutes(
   providerAdmin: LocalAlphaProviderAdmin,
   rawDocumentProvider?: RawDocumentProvider,
 ): void {
+  const workspace = requireConversationWorkspace(composition.turns);
+
   app.get(
     '/pilot/v1/admin/local-runtime-status',
     {
@@ -4529,6 +4537,108 @@ function registerLocalAlphaProviderAdminRoutes(
         const session = requireSession(request, composition.sessionCodec);
         await requireActiveAlphaMember(composition, session, operation.signal);
         return await probeLocalRuntimeDependencies({ signal: operation.signal });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/admin/quality-diagnostics/snapshot',
+    {
+      schema: {
+        response: { 200: localAlphaQualitySnapshotResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const runtime = await probeLocalRuntimeDependencies({ signal: operation.signal });
+        operation.signal.throwIfAborted();
+        const providerState = providerAdmin.publicState(false);
+        const knowledge = providerAdmin.publicKnowledgeState(false);
+        return buildLocalAlphaQualitySnapshot({
+          runtime,
+          providerState,
+          knowledge: Object.freeze({
+            engineId: knowledge.engineId,
+            configured: knowledge.configured,
+          }),
+        });
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.get(
+    '/pilot/v1/admin/quality-diagnostics/runs/:requestId',
+    {
+      schema: {
+        params: qualityDiagnosticRunParamsSchema,
+        response: { 200: localAlphaQualityRunResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        const requestId = requestParameter(request, 'requestId');
+        if (!UUID_V7_PATTERN.test(requestId)) {
+          throw new PilotApiError(404, 'not_found', 'Resource not found');
+        }
+        let turn: LocalPilotTurn | undefined;
+        try {
+          turn = await workspace.findExact(
+            { principal: session.principal, requestId },
+            operation.signal,
+          );
+        } catch (error) {
+          if (
+            error instanceof LocalPilotTurnValidationError ||
+            error instanceof LocalPilotTurnAuthorityError
+          ) {
+            throw new PilotApiError(404, 'not_found', 'Resource not found');
+          }
+          throw error;
+        }
+        if (turn === undefined) {
+          throw new PilotApiError(404, 'not_found', 'Resource not found');
+        }
+        assertPulledTurn(turn, session.principal, requestId);
+        let conversation: LocalPilotConversation | undefined;
+        try {
+          conversation = await workspace.getConversation(
+            { principal: session.principal, conversationId: turn.conversationId },
+            operation.signal,
+          );
+        } catch (error) {
+          if (
+            error instanceof LocalPilotTurnValidationError ||
+            error instanceof LocalPilotTurnAuthorityError
+          ) {
+            throw new PilotApiError(404, 'not_found', 'Resource not found');
+          }
+          throw error;
+        }
+        if (conversation === undefined) {
+          throw new PilotApiError(404, 'not_found', 'Resource not found');
+        }
+        if (
+          conversation.conversationId !== turn.conversationId ||
+          conversation.householdId !== session.principal.householdId ||
+          conversation.memberId !== session.principal.memberId ||
+          conversation.visibility !== 'member_private'
+        ) {
+          throw new LocalPilotTurnPersistenceError();
+        }
+        return buildLocalAlphaQualityRun(
+          turn,
+          Object.freeze({ providerId: conversation.providerId, model: conversation.model }),
+        );
       } finally {
         operation.dispose();
       }
@@ -11378,6 +11488,12 @@ const reviewInboxResponseSchema = strictObjectSchema(['items', 'incompleteSource
 
 const providerTestResponseSchema = strictObjectSchema(['status'], {
   status: { type: 'string', const: 'ok' },
+});
+
+const qualityDiagnosticRunParamsSchema = strictObjectSchema(['requestId'], {
+  // The handler intentionally maps malformed, absent and cross-member
+  // coordinates to the same non-enumerating response.
+  requestId: { type: 'string' },
 });
 
 const localRuntimeServiceResponseSchema = strictObjectSchema(

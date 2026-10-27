@@ -1,6 +1,6 @@
 {
   "name": "parenting-assistant",
-  "version": "0.2.0-alpha.1",
+  "version": "0.2.0-alpha.2",
   "private": true,
   "description": "Private, safety-first family parenting assistant",
   "license": "UNLICENSED",
@@ -101,7 +101,7 @@
     "fastify-raw-body": "^5.0.0",
     "ioredis": "^5.0.0",
     "pg": "^8.0.0",
-    "zod": "^4.0.0"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@fission-ai/openspec": "^1.7.0",

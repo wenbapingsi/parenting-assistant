@@ -10,7 +10,7 @@ const MAX_STYLESHEET_BYTES = 256 * 1_024;
 // The reviewed, code-owned management console remains one no-build script.
 // Keep a narrow headroom above the current asset while retaining a startup
 // fail-closed bound against accidental bundling or generated payloads.
-const MAX_SCRIPT_BYTES = 832 * 1_024;
+export const LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES = 896 * 1_024;
 
 type LoadedAsset = Readonly<{
   content: string;
@@ -26,7 +26,7 @@ export async function registerLocalPilotRealTextAlphaWeb(app: FastifyInstance): 
   const [document, stylesheet, script] = await Promise.all([
     loadAsset('index.html', 'text/html; charset=utf-8', MAX_DOCUMENT_BYTES),
     loadAsset('styles.css', 'text/css; charset=utf-8', MAX_STYLESHEET_BYTES),
-    loadAsset('app.js', 'text/javascript; charset=utf-8', MAX_SCRIPT_BYTES),
+    loadAsset('app.js', 'text/javascript; charset=utf-8', LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES),
   ]);
 
   app.get(LOCAL_REAL_TEXT_ALPHA_WEB_PATHS.document, async (_request, reply) =>

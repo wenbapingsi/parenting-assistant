@@ -126,6 +126,54 @@ const KNOWLEDGE_METADATA_MODEL_STATUSES = new Set([
   'not_configured',
   'failed',
 ]);
+const QUALITY_DIAGNOSTIC_RUN_LIMIT = 30;
+const QUALITY_DIAGNOSTIC_CONTEXT_COUNT_LIMIT = 5;
+const QUALITY_DIAGNOSTIC_VERSION_LIMIT = 2_147_483_647;
+const QUALITY_DIAGNOSTIC_SERVICE_IDS = new Set(['alpha_web', 'anythingllm', 'docling']);
+const QUALITY_DIAGNOSTIC_SERVICE_STATUSES = new Set(['ready', 'unavailable']);
+const QUALITY_DIAGNOSTIC_GENERATION_STATUSES = new Set(['configured', 'not_configured']);
+const QUALITY_DIAGNOSTIC_DOCUMENT_AVAILABILITIES = new Set(['available', 'unavailable']);
+const QUALITY_DIAGNOSTIC_DOCUMENT_RUNTIME_READINESS = new Set([
+  'ready',
+  'unavailable',
+  'not_observed',
+  'not_applicable',
+]);
+const QUALITY_DIAGNOSTIC_KNOWLEDGE_STATUSES = new Set(['configured', 'not_configured']);
+const QUALITY_DIAGNOSTIC_REPLY_SOURCES = new Set([
+  'legacy_unknown',
+  'local_safety',
+  'local_policy',
+  'provider',
+  'provider_fallback',
+]);
+const QUALITY_DIAGNOSTIC_PROVIDER_PATHS = new Set(['completed', 'failed', 'skipped', 'unknown']);
+const QUALITY_DIAGNOSTIC_CONTEXT_STATUSES = new Set([
+  'retrieved',
+  'no_match',
+  'unavailable',
+  'not_recorded',
+]);
+const QUALITY_DIAGNOSTIC_STAGE_IDS = new Set([
+  'context_selection',
+  'knowledge_retrieval',
+  'generation',
+  'persistence',
+]);
+const QUALITY_DIAGNOSTIC_STAGE_STATUSES = new Set([
+  'completed',
+  'failed',
+  'skipped',
+  'not_recorded',
+]);
+const QUALITY_DIAGNOSTIC_OUTCOMES = new Set([
+  'running',
+  'succeeded',
+  'fallback',
+  'rejected',
+  'failed',
+  'cancelled',
+]);
 const knowledgeEnginePresentations = Object.freeze({
   anythingllm: Object.freeze({
     label: 'AnythingLLM',
@@ -1010,6 +1058,20 @@ const elements = Object.freeze({
   proofForm: requiredElement('proof-form'),
   proofLoginDetails: requiredElement('proof-login-details'),
   providerState: requiredElement('provider-state'),
+  qualityDiagnosticsSection: requiredElement('quality-diagnostics-section'),
+  qualityDiagnosticsState: requiredElement('quality-diagnostics-state'),
+  qualityDiagnosticsCheckedAt: requiredElement('quality-diagnostics-checked-at'),
+  qualityReadinessGeneration: requiredElement('quality-readiness-generation'),
+  qualityReadinessDocument: requiredElement('quality-readiness-document'),
+  qualityReadinessKnowledge: requiredElement('quality-readiness-knowledge'),
+  qualityReadinessPrivacy: requiredElement('quality-readiness-privacy'),
+  qualityRunCount: requiredElement('quality-run-count'),
+  qualityRunFacts: requiredElement('quality-run-facts'),
+  qualityRunInspector: requiredElement('quality-run-inspector'),
+  qualityRunInspectorStatus: requiredElement('quality-run-inspector-status'),
+  qualityRunList: requiredElement('quality-run-list'),
+  qualityRunOutcome: requiredElement('quality-run-outcome'),
+  qualityRunPrivacyNote: requiredElement('quality-run-privacy-note'),
   quickLoginHusband: requiredElement('quick-login-husband'),
   quickLoginHusbandLabel: requiredElement('quick-login-husband-label'),
   quickLoginPanel: requiredElement('quick-login-panel'),
@@ -1018,6 +1080,7 @@ const elements = Object.freeze({
   refreshConversationsButton: requiredElement('refresh-conversations-button'),
   refreshKnowledgeButton: requiredElement('refresh-knowledge-button'),
   refreshProvidersButton: requiredElement('refresh-providers-button'),
+  refreshQualityDiagnosticsButton: requiredElement('refresh-quality-diagnostics-button'),
   refreshRuntimeDependenciesButton: requiredElement('refresh-runtime-dependencies-button'),
   replyState: requiredElement('reply-state'),
   runtimeDependencyList: requiredElement('runtime-dependency-list'),
@@ -1204,6 +1267,18 @@ const clientState = {
   providerLoadState: 'idle',
   providerRequestGeneration: 0,
   providers: Object.freeze([]),
+  qualityDiagnosticRunAbortController: undefined,
+  qualityDiagnosticRunBusy: false,
+  qualityDiagnosticRunGeneration: 0,
+  qualityDiagnosticPendingRunId: null,
+  qualityDiagnosticRuns: Object.freeze([]),
+  qualityDiagnosticSelectedRunId: null,
+  qualityDiagnosticSnapshot: undefined,
+  qualityDiagnosticSnapshotAbortController: undefined,
+  qualityDiagnosticSnapshotBusy: false,
+  qualityDiagnosticSnapshotGeneration: 0,
+  qualityDiagnosticSnapshotLoadState: 'idle',
+  qualityDiagnosticTransientSequence: 0,
   reviewInboxAbortController: undefined,
   reviewInboxIncompleteSources: Object.freeze([]),
   reviewInboxItems: Object.freeze([]),
@@ -4465,8 +4540,7 @@ function loadAdminRouteData(route, options = {}) {
     return;
   }
   if (route.module === 'lab') {
-    if (clientState.runtimeDependencyLoadState !== 'ready') void loadRuntimeDependencyStatus();
-    if (clientState.knowledgeLoadState !== 'ready') void loadKnowledgeSettings();
+    void loadQualityDiagnosticSnapshot();
     return;
   }
   if (route.module === 'settings') {
@@ -11483,6 +11557,15 @@ async function handleProviderTest(providerId, button) {
   const generation = ++clientState.providerRequestGeneration;
   setProviderControlsBusy(true, button, '正在测试…');
   setProviderResult(provider.id, '正在发送固定合成文本，不会读取聊天或家庭资料。');
+  const runId = beginQualityDiagnosticRun({
+    operationKind: 'generation_provider_test',
+    label: `${providerPresentation(provider).label} 合成连接测试`,
+    provider: providerPresentation(provider).label,
+    model: provider.model || provider.defaultModel || '未提供',
+    externalDisclosure: '进入外部供应商测试路径；页面不能单独证明上游是否实际接收',
+    dataScopes: Object.freeze(['固定合成文本（不含聊天或家庭资料）']),
+    select: true,
+  });
   try {
     await requestJson(
       `/pilot/v1/admin/generation-providers/${encodeURIComponent(provider.id)}/test`,
@@ -11500,6 +11583,12 @@ async function handleProviderTest(providerId, button) {
       return;
     }
     setProviderResult(provider.id, '连接测试成功；未发送聊天或家庭资料。', 'success');
+    finishQualityDiagnosticRun(runId, {
+      outcome: 'succeeded',
+      resultSummary: '合成连接测试完成',
+      httpClass: '2xx',
+      errorStage: '未发生错误',
+    });
     showToast(`${providerPresentation(provider).label} 合成连接测试成功。`);
   } catch (error) {
     if (
@@ -11511,6 +11600,12 @@ async function handleProviderTest(providerId, button) {
     }
     const normalized = normalizeError(error);
     setProviderResult(provider.id, normalized.publicMessage, 'error');
+    finishQualityDiagnosticRun(runId, {
+      outcome: 'failed',
+      resultSummary: '合成连接测试未完成',
+      httpClass: qualityDiagnosticHttpClass(normalized),
+      errorStage: qualityDiagnosticErrorStage(normalized),
+    });
     showToast(normalized.publicMessage, true);
   } finally {
     if (
@@ -11539,6 +11634,1180 @@ const runtimeDependencyPresentations = Object.freeze({
     optional: true,
   }),
 });
+
+const qualityDiagnosticOutcomePresentations = Object.freeze({
+  running: Object.freeze({ label: '进行中', className: 'is-running' }),
+  succeeded: Object.freeze({ label: '已完成', className: 'is-success' }),
+  fallback: Object.freeze({ label: '已回退', className: 'is-failure' }),
+  rejected: Object.freeze({ label: '未采用', className: 'is-failure' }),
+  failed: Object.freeze({ label: '失败', className: 'is-failure' }),
+  cancelled: Object.freeze({ label: '已取消', className: 'is-failure' }),
+});
+
+function recordHasExactKeys(value, expectedKeys) {
+  if (!isRecord(value)) return false;
+  const actualKeys = Object.keys(value).sort();
+  const sortedExpectedKeys = [...expectedKeys].sort();
+  return (
+    actualKeys.length === sortedExpectedKeys.length &&
+    actualKeys.every((key, index) => key === sortedExpectedKeys[index])
+  );
+}
+
+function qualityDiagnosticSnapshotFromPayload(payload) {
+  if (
+    !recordHasExactKeys(payload, [
+      'schemaVersion',
+      'checkedAt',
+      'services',
+      'generation',
+      'documentParsing',
+      'knowledge',
+      'dataScope',
+      'privacy',
+    ]) ||
+    payload.schemaVersion !== '1' ||
+    typeof payload.checkedAt !== 'string' ||
+    payload.checkedAt.length < 20 ||
+    payload.checkedAt.length > 64 ||
+    !Number.isFinite(Date.parse(payload.checkedAt)) ||
+    !Array.isArray(payload.services) ||
+    payload.services.length !== QUALITY_DIAGNOSTIC_SERVICE_IDS.size
+  ) {
+    return undefined;
+  }
+  const serviceIds = new Set();
+  const services = [];
+  for (const value of payload.services) {
+    if (
+      !recordHasExactKeys(value, ['id', 'status', 'optional']) ||
+      !QUALITY_DIAGNOSTIC_SERVICE_IDS.has(value.id) ||
+      serviceIds.has(value.id) ||
+      !QUALITY_DIAGNOSTIC_SERVICE_STATUSES.has(value.status) ||
+      value.optional !== (value.id !== 'alpha_web') ||
+      (value.id === 'alpha_web' && value.status !== 'ready')
+    ) {
+      return undefined;
+    }
+    serviceIds.add(value.id);
+    services.push(Object.freeze({ id: value.id, status: value.status, optional: value.optional }));
+  }
+  const generation = payload.generation;
+  if (
+    !recordHasExactKeys(generation, ['status', 'providerId', 'model', 'requestDataLeavesDevice']) ||
+    !QUALITY_DIAGNOSTIC_GENERATION_STATUSES.has(generation.status) ||
+    typeof generation.requestDataLeavesDevice !== 'boolean' ||
+    (generation.providerId !== null &&
+      !Object.hasOwn(providerPresentations, generation.providerId)) ||
+    !qualityDiagnosticNullableText(generation.model)
+  ) {
+    return undefined;
+  }
+  if (
+    (generation.status === 'not_configured' &&
+      (generation.providerId !== null ||
+        generation.model !== null ||
+        generation.requestDataLeavesDevice !== false)) ||
+    (generation.status === 'configured' &&
+      (generation.providerId === null ||
+        generation.model === null ||
+        generation.requestDataLeavesDevice !== true))
+  ) {
+    return undefined;
+  }
+  const documentParsing = payload.documentParsing;
+  if (
+    !recordHasExactKeys(documentParsing, [
+      'parserId',
+      'availability',
+      'runtimeReadiness',
+      'providerId',
+      'model',
+      'execution',
+      'rawSourceLeavesDevice',
+      'semanticAnalysisRequiresSeparateConsent',
+    ]) ||
+    !DOCUMENT_PARSER_IDS.has(documentParsing.parserId) ||
+    !QUALITY_DIAGNOSTIC_DOCUMENT_AVAILABILITIES.has(documentParsing.availability) ||
+    !QUALITY_DIAGNOSTIC_DOCUMENT_RUNTIME_READINESS.has(documentParsing.runtimeReadiness) ||
+    (documentParsing.providerId !== null &&
+      !['docling', 'qwen'].includes(documentParsing.providerId)) ||
+    !qualityDiagnosticNullableText(documentParsing.model) ||
+    !['local', 'cloud'].includes(documentParsing.execution) ||
+    typeof documentParsing.rawSourceLeavesDevice !== 'boolean' ||
+    documentParsing.semanticAnalysisRequiresSeparateConsent !== true
+  ) {
+    return undefined;
+  }
+  const validDocumentParserTuple =
+    (documentParsing.parserId === 'local_pipeline' &&
+      documentParsing.availability === 'available' &&
+      documentParsing.runtimeReadiness === 'not_applicable' &&
+      documentParsing.providerId === null &&
+      documentParsing.model === null &&
+      documentParsing.execution === 'local' &&
+      documentParsing.rawSourceLeavesDevice === false) ||
+    (documentParsing.parserId === 'docling_local' &&
+      documentParsing.availability === 'available' &&
+      ['ready', 'unavailable'].includes(documentParsing.runtimeReadiness) &&
+      documentParsing.providerId === 'docling' &&
+      documentParsing.model !== null &&
+      documentParsing.execution === 'local' &&
+      documentParsing.rawSourceLeavesDevice === false) ||
+    (documentParsing.parserId === 'qwen_ocr' &&
+      ['available', 'unavailable'].includes(documentParsing.availability) &&
+      documentParsing.runtimeReadiness === 'not_observed' &&
+      documentParsing.providerId === 'qwen' &&
+      documentParsing.model !== null &&
+      documentParsing.execution === 'cloud' &&
+      documentParsing.rawSourceLeavesDevice === true);
+  if (!validDocumentParserTuple) return undefined;
+  if (
+    !recordHasExactKeys(payload.knowledge, [
+      'status',
+      'engineId',
+      'connectionScope',
+      'downstreamDisclosure',
+    ]) ||
+    !QUALITY_DIAGNOSTIC_KNOWLEDGE_STATUSES.has(payload.knowledge.status) ||
+    !KNOWLEDGE_ENGINE_IDS.has(payload.knowledge.engineId) ||
+    payload.knowledge.connectionScope !== 'fixed_loopback' ||
+    payload.knowledge.downstreamDisclosure !== 'not_observed' ||
+    !recordHasExactKeys(payload.dataScope, ['mode', 'runLookup']) ||
+    payload.dataScope.mode !== 'metadata_only' ||
+    payload.dataScope.runLookup !== 'member_private_exact_request' ||
+    !recordHasExactKeys(payload.privacy, [
+      'diagnosticProjectionStored',
+      'sourceRecord',
+      'sensitiveContentIncluded',
+      'credentialsIncluded',
+      'providerRawResponseIncluded',
+      'remoteReceiptProven',
+    ]) ||
+    payload.privacy.diagnosticProjectionStored !== false ||
+    payload.privacy.sourceRecord !== 'none' ||
+    payload.privacy.sensitiveContentIncluded !== false ||
+    payload.privacy.credentialsIncluded !== false ||
+    payload.privacy.providerRawResponseIncluded !== false ||
+    payload.privacy.remoteReceiptProven !== false
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    schemaVersion: '1',
+    checkedAt: payload.checkedAt,
+    services: Object.freeze(services),
+    generation: Object.freeze({
+      status: generation.status,
+      providerId: generation.providerId,
+      model: generation.model,
+      requestDataLeavesDevice: generation.requestDataLeavesDevice,
+    }),
+    documentParsing: Object.freeze({
+      availability: documentParsing.availability,
+      runtimeReadiness: documentParsing.runtimeReadiness,
+      parserId: documentParsing.parserId,
+      providerId: documentParsing.providerId,
+      model: documentParsing.model,
+      execution: documentParsing.execution,
+      rawSourceLeavesDevice: documentParsing.rawSourceLeavesDevice,
+      semanticAnalysisRequiresSeparateConsent: true,
+    }),
+    knowledge: Object.freeze({
+      status: payload.knowledge.status,
+      engineId: payload.knowledge.engineId,
+      connectionScope: 'fixed_loopback',
+      downstreamDisclosure: 'not_observed',
+    }),
+    dataScope: Object.freeze({
+      mode: 'metadata_only',
+      runLookup: 'member_private_exact_request',
+    }),
+    privacy: Object.freeze({
+      diagnosticProjectionStored: false,
+      sourceRecord: 'none',
+      sensitiveContentIncluded: false,
+      credentialsIncluded: false,
+      providerRawResponseIncluded: false,
+      remoteReceiptProven: false,
+    }),
+  });
+}
+
+function qualityDiagnosticNullableText(value) {
+  return value === null || (typeof value === 'string' && value.length >= 1 && value.length <= 256);
+}
+
+function qualityDiagnosticNullableNonNegativeInteger(value) {
+  return (
+    value === null ||
+    (Number.isSafeInteger(value) && value >= 0 && value <= QUALITY_DIAGNOSTIC_VERSION_LIMIT)
+  );
+}
+
+function qualityDiagnosticNullableBoundedCount(value) {
+  return (
+    value === null ||
+    (Number.isSafeInteger(value) && value >= 0 && value <= QUALITY_DIAGNOSTIC_CONTEXT_COUNT_LIMIT)
+  );
+}
+
+function qualityDiagnosticVersionedContextFromPayload(value) {
+  if (
+    !recordHasExactKeys(value, ['status', 'version', 'usedForGeneration']) ||
+    !['retrieved', 'not_recorded'].includes(value.status) ||
+    (value.version !== null &&
+      (!Number.isSafeInteger(value.version) ||
+        value.version < 1 ||
+        value.version > QUALITY_DIAGNOSTIC_VERSION_LIMIT)) ||
+    (value.usedForGeneration !== null && typeof value.usedForGeneration !== 'boolean')
+  ) {
+    return undefined;
+  }
+  if (
+    (value.status === 'retrieved' &&
+      (value.version === null || typeof value.usedForGeneration !== 'boolean')) ||
+    (value.status === 'not_recorded' &&
+      (value.version !== null || value.usedForGeneration !== null))
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    status: value.status,
+    version: value.version,
+    usedForGeneration: value.usedForGeneration,
+  });
+}
+
+function qualityDiagnosticCountedContextFromPayload(value) {
+  if (
+    !recordHasExactKeys(value, ['status', 'sourceCount', 'usedForGeneration']) ||
+    !QUALITY_DIAGNOSTIC_CONTEXT_STATUSES.has(value.status) ||
+    !qualityDiagnosticNullableBoundedCount(value.sourceCount) ||
+    (value.usedForGeneration !== null && typeof value.usedForGeneration !== 'boolean')
+  ) {
+    return undefined;
+  }
+  if (
+    (value.status === 'not_recorded' &&
+      (value.sourceCount !== null || value.usedForGeneration !== null)) ||
+    (value.status === 'retrieved' &&
+      (value.sourceCount === null ||
+        value.sourceCount < 1 ||
+        typeof value.usedForGeneration !== 'boolean')) ||
+    (['no_match', 'unavailable'].includes(value.status) &&
+      (value.sourceCount !== 0 || value.usedForGeneration !== false))
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    status: value.status,
+    sourceCount: value.sourceCount,
+    usedForGeneration: value.usedForGeneration,
+  });
+}
+
+function qualityDiagnosticPrivacyFromPayload(value, sourceRecord) {
+  if (
+    !recordHasExactKeys(value, [
+      'diagnosticProjectionStored',
+      'sourceRecord',
+      'sensitiveContentIncluded',
+      'credentialsIncluded',
+      'providerRawResponseIncluded',
+      'remoteReceiptProven',
+    ]) ||
+    value.diagnosticProjectionStored !== false ||
+    value.sourceRecord !== sourceRecord ||
+    value.sensitiveContentIncluded !== false ||
+    value.credentialsIncluded !== false ||
+    value.providerRawResponseIncluded !== false ||
+    value.remoteReceiptProven !== false
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    diagnosticProjectionStored: false,
+    sourceRecord,
+    sensitiveContentIncluded: false,
+    credentialsIncluded: false,
+    providerRawResponseIncluded: false,
+    remoteReceiptProven: false,
+  });
+}
+
+function qualityDiagnosticConversationRunFromPayload(payload, expectedRequestId) {
+  if (
+    !recordHasExactKeys(payload, [
+      'schemaVersion',
+      'kind',
+      'requestId',
+      'createdAt',
+      'outcome',
+      'generation',
+      'dataScope',
+      'stages',
+      'privacy',
+    ]) ||
+    payload.schemaVersion !== '1' ||
+    payload.kind !== 'conversation' ||
+    typeof payload.requestId !== 'string' ||
+    !RESOURCE_ID_PATTERN.test(payload.requestId) ||
+    payload.requestId !== expectedRequestId ||
+    typeof payload.createdAt !== 'string' ||
+    payload.createdAt.length < 20 ||
+    payload.createdAt.length > 64 ||
+    !Number.isFinite(Date.parse(payload.createdAt))
+  ) {
+    return undefined;
+  }
+  const outcome = payload.outcome;
+  const failureCode = isRecord(outcome) ? outcome.providerFailureCode : undefined;
+  if (
+    !recordHasExactKeys(outcome, ['replySource', 'providerFailureCode']) ||
+    !QUALITY_DIAGNOSTIC_REPLY_SOURCES.has(outcome.replySource) ||
+    (failureCode !== null &&
+      (typeof failureCode !== 'string' ||
+        !Object.hasOwn(providerFailurePresentations, failureCode)))
+  ) {
+    return undefined;
+  }
+  const generation = payload.generation;
+  if (
+    !recordHasExactKeys(generation, [
+      'providerPath',
+      'providerId',
+      'modelVersion',
+      'model',
+      'latencyMs',
+      'inputUnits',
+      'outputUnits',
+      'externalProviderSelected',
+    ]) ||
+    !QUALITY_DIAGNOSTIC_PROVIDER_PATHS.has(generation.providerPath) ||
+    !qualityDiagnosticNullableText(generation.providerId) ||
+    (generation.providerId !== null &&
+      !Object.hasOwn(providerPresentations, generation.providerId)) ||
+    !qualityDiagnosticNullableText(generation.modelVersion) ||
+    !qualityDiagnosticNullableText(generation.model) ||
+    !qualityDiagnosticNullableNonNegativeInteger(generation.latencyMs) ||
+    !qualityDiagnosticNullableNonNegativeInteger(generation.inputUnits) ||
+    !qualityDiagnosticNullableNonNegativeInteger(generation.outputUnits) ||
+    (generation.externalProviderSelected !== null &&
+      typeof generation.externalProviderSelected !== 'boolean')
+  ) {
+    return undefined;
+  }
+  if ((generation.providerId === null) !== (generation.model === null)) return undefined;
+  const validGenerationTuple =
+    (generation.providerPath === 'completed' &&
+      generation.providerId !== null &&
+      generation.modelVersion !== null &&
+      generation.model !== null &&
+      generation.latencyMs !== null &&
+      generation.externalProviderSelected === true) ||
+    (generation.providerPath === 'failed' &&
+      generation.providerId !== null &&
+      generation.modelVersion === null &&
+      generation.model !== null &&
+      generation.latencyMs === null &&
+      generation.inputUnits === null &&
+      generation.outputUnits === null &&
+      generation.externalProviderSelected === true) ||
+    (generation.providerPath === 'skipped' &&
+      generation.providerId !== null &&
+      generation.modelVersion === null &&
+      generation.model !== null &&
+      generation.latencyMs === null &&
+      generation.inputUnits === null &&
+      generation.outputUnits === null &&
+      generation.externalProviderSelected === false) ||
+    (generation.providerPath === 'unknown' &&
+      generation.providerId === null &&
+      generation.modelVersion === null &&
+      generation.model === null &&
+      generation.latencyMs === null &&
+      generation.inputUnits === null &&
+      generation.outputUnits === null &&
+      generation.externalProviderSelected === null);
+  if (!validGenerationTuple) return undefined;
+  const dataScope = payload.dataScope;
+  if (
+    !recordHasExactKeys(dataScope, [
+      'childProfile',
+      'asq3',
+      'healthExam',
+      'growthJournal',
+      'childResources',
+      'knowledge',
+    ])
+  ) {
+    return undefined;
+  }
+  const childProfile = qualityDiagnosticVersionedContextFromPayload(dataScope.childProfile);
+  const asq3 = qualityDiagnosticVersionedContextFromPayload(dataScope.asq3);
+  const healthExam = qualityDiagnosticVersionedContextFromPayload(dataScope.healthExam);
+  const growthJournal = qualityDiagnosticCountedContextFromPayload(dataScope.growthJournal);
+  const childResources = dataScope.childResources;
+  if (
+    childProfile === undefined ||
+    asq3 === undefined ||
+    healthExam === undefined ||
+    growthJournal === undefined ||
+    !recordHasExactKeys(childResources, [
+      'intent',
+      'status',
+      'sourceCount',
+      'eventCount',
+      'usedForGeneration',
+    ]) ||
+    (childResources.intent !== null &&
+      !CHILD_RESOURCE_CONTEXT_INTENTS.has(childResources.intent)) ||
+    !QUALITY_DIAGNOSTIC_CONTEXT_STATUSES.has(childResources.status) ||
+    !qualityDiagnosticNullableBoundedCount(childResources.sourceCount) ||
+    !qualityDiagnosticNullableBoundedCount(childResources.eventCount) ||
+    (childResources.usedForGeneration !== null &&
+      typeof childResources.usedForGeneration !== 'boolean') ||
+    !recordHasExactKeys(dataScope.knowledge, ['status', 'sourceCount', 'usedForGeneration']) ||
+    dataScope.knowledge.status !== 'not_recorded' ||
+    dataScope.knowledge.sourceCount !== null ||
+    dataScope.knowledge.usedForGeneration !== null
+  ) {
+    return undefined;
+  }
+  if (
+    (childResources.status === 'not_recorded' &&
+      (childResources.intent !== null ||
+        childResources.sourceCount !== null ||
+        childResources.eventCount !== null ||
+        childResources.usedForGeneration !== null)) ||
+    (childResources.status === 'retrieved' &&
+      (childResources.intent === null ||
+        childResources.sourceCount === null ||
+        childResources.sourceCount < 1 ||
+        childResources.eventCount === null ||
+        typeof childResources.usedForGeneration !== 'boolean')) ||
+    (['no_match', 'unavailable'].includes(childResources.status) &&
+      (childResources.intent === null ||
+        childResources.sourceCount !== 0 ||
+        childResources.eventCount !== 0 ||
+        childResources.usedForGeneration !== false))
+  ) {
+    return undefined;
+  }
+  if (
+    !Array.isArray(payload.stages) ||
+    payload.stages.length !== QUALITY_DIAGNOSTIC_STAGE_IDS.size
+  ) {
+    return undefined;
+  }
+  const stageIds = new Set();
+  const stages = [];
+  for (const stage of payload.stages) {
+    if (
+      !recordHasExactKeys(stage, ['id', 'status']) ||
+      !QUALITY_DIAGNOSTIC_STAGE_IDS.has(stage.id) ||
+      stageIds.has(stage.id) ||
+      !QUALITY_DIAGNOSTIC_STAGE_STATUSES.has(stage.status)
+    ) {
+      return undefined;
+    }
+    stageIds.add(stage.id);
+    stages.push(Object.freeze({ id: stage.id, status: stage.status }));
+  }
+  const generationStage = stages.find((stage) => stage.id === 'generation');
+  const contextSelectionStage = stages.find((stage) => stage.id === 'context_selection');
+  const knowledgeRetrievalStage = stages.find((stage) => stage.id === 'knowledge_retrieval');
+  const persistenceStage = stages.find((stage) => stage.id === 'persistence');
+  const contextRecorded =
+    childProfile.status !== 'not_recorded' ||
+    asq3.status !== 'not_recorded' ||
+    healthExam.status !== 'not_recorded' ||
+    growthJournal.status !== 'not_recorded' ||
+    childResources.status !== 'not_recorded';
+  const expectedGenerationBySource = Object.freeze({
+    provider: Object.freeze({ providerPath: 'completed', external: true, stage: 'completed' }),
+    provider_fallback: Object.freeze({ providerPath: 'failed', external: true, stage: 'failed' }),
+    local_policy: Object.freeze({ providerPath: 'skipped', external: false, stage: 'skipped' }),
+    local_safety: Object.freeze({ providerPath: 'skipped', external: false, stage: 'skipped' }),
+    legacy_unknown: Object.freeze({
+      providerPath: 'unknown',
+      external: null,
+      stage: 'not_recorded',
+    }),
+  });
+  const expectedGeneration = expectedGenerationBySource[outcome.replySource];
+  const providerWasAttempted =
+    outcome.replySource === 'provider' || outcome.replySource === 'provider_fallback';
+  const expectedContextUse = providerWasAttempted;
+  const childProfileUseConsistent =
+    childProfile.status === 'not_recorded' ||
+    (providerWasAttempted && childProfile.usedForGeneration === true);
+  const versionedContextUseConsistent = [asq3, healthExam].every(
+    (context) =>
+      context.status === 'not_recorded' || context.usedForGeneration === expectedContextUse,
+  );
+  const growthJournalUseConsistent =
+    growthJournal.status === 'not_recorded' ||
+    growthJournal.usedForGeneration === expectedContextUse;
+  const inventoryResourceIntent =
+    childResources.intent !== null &&
+    ['toy_inventory', 'book_inventory', 'mixed_inventory'].includes(childResources.intent);
+  const childResourcesUseConsistent =
+    childResources.status === 'not_recorded' ||
+    (inventoryResourceIntent
+      ? outcome.replySource === 'local_policy' && childResources.usedForGeneration === false
+      : childResources.usedForGeneration === expectedContextUse);
+  if (
+    generationStage?.status !== expectedGeneration.stage ||
+    generation.providerPath !== expectedGeneration.providerPath ||
+    generation.externalProviderSelected !== expectedGeneration.external ||
+    (outcome.replySource === 'provider_fallback' ? failureCode === null : failureCode !== null) ||
+    contextSelectionStage?.status !== (contextRecorded ? 'completed' : 'not_recorded') ||
+    knowledgeRetrievalStage?.status !== 'not_recorded' ||
+    persistenceStage?.status !== 'completed' ||
+    !childProfileUseConsistent ||
+    !versionedContextUseConsistent ||
+    !growthJournalUseConsistent ||
+    !childResourcesUseConsistent
+  ) {
+    return undefined;
+  }
+  const privacy = qualityDiagnosticPrivacyFromPayload(payload.privacy, 'existing_encrypted_turn');
+  if (privacy === undefined) return undefined;
+  return Object.freeze({
+    schemaVersion: '1',
+    kind: 'conversation',
+    requestId: payload.requestId,
+    createdAt: payload.createdAt,
+    outcome: Object.freeze({
+      replySource: outcome.replySource,
+      providerFailureCode: failureCode,
+    }),
+    generation: Object.freeze({
+      providerPath: generation.providerPath,
+      providerId: generation.providerId,
+      modelVersion: generation.modelVersion,
+      model: generation.model,
+      latencyMs: generation.latencyMs,
+      inputUnits: generation.inputUnits,
+      outputUnits: generation.outputUnits,
+      externalProviderSelected: generation.externalProviderSelected,
+    }),
+    dataScope: Object.freeze({
+      childProfile,
+      asq3,
+      healthExam,
+      growthJournal,
+      childResources: Object.freeze({
+        intent: childResources.intent,
+        status: childResources.status,
+        sourceCount: childResources.sourceCount,
+        eventCount: childResources.eventCount,
+        usedForGeneration: childResources.usedForGeneration,
+      }),
+      knowledge: Object.freeze({
+        status: 'not_recorded',
+        sourceCount: null,
+        usedForGeneration: null,
+      }),
+    }),
+    stages: Object.freeze(stages),
+    privacy,
+  });
+}
+
+function qualityDiagnosticErrorStage(error) {
+  const code = error instanceof AlphaRequestError ? error.code : '';
+  if (code === 'request_timeout' || code === 'network_failure') return 'HTTP / 本地连接';
+  if (code === 'invalid_response') return '响应契约校验';
+  if (code.startsWith('provider_')) return '模型供应商';
+  if (code.startsWith('knowledge_')) return '知识检索';
+  return '未知阶段';
+}
+
+function qualityDiagnosticHttpClass(error) {
+  const status = error instanceof AlphaRequestError ? error.status : 0;
+  if (!Number.isSafeInteger(status) || status < 100) return '未取得 HTTP 响应';
+  return `${Math.floor(status / 100)}xx`;
+}
+
+function beginQualityDiagnosticRun({
+  operationKind,
+  label,
+  provider = '不涉及供应商',
+  model = '不涉及模型',
+  externalDisclosure = '不会；只读取本机脱敏元数据',
+  dataScopes = Object.freeze([]),
+  resultSummary = '等待操作完成',
+  durationKind = 'page_operation',
+  select = false,
+}) {
+  const sequence = ++clientState.qualityDiagnosticTransientSequence;
+  const run = Object.freeze({
+    id: `page-${sequence}`,
+    schemaVersion: 'web-1',
+    operationKind,
+    label,
+    recordedAt: new Date().toISOString(),
+    startedAtMs: Date.now(),
+    durationMs: null,
+    durationKind,
+    provider,
+    model,
+    externalDisclosure,
+    dataScopes: Object.freeze([...dataScopes]),
+    outcome: 'running',
+    resultSummary,
+    httpClass: '等待响应',
+    errorStage: '未发生错误',
+    privacyNote: '仅保存在当前页面内存；不含家庭正文、内部请求标识或供应商原始响应。',
+  });
+  clientState.qualityDiagnosticRuns = Object.freeze(
+    [run, ...clientState.qualityDiagnosticRuns].slice(0, QUALITY_DIAGNOSTIC_RUN_LIMIT),
+  );
+  if (select || clientState.qualityDiagnosticSelectedRunId === null) {
+    clientState.qualityDiagnosticSelectedRunId = run.id;
+  }
+  renderQualityDiagnosticRuns();
+  return run.id;
+}
+
+function finishQualityDiagnosticRun(id, update) {
+  const existing = clientState.qualityDiagnosticRuns.find((run) => run.id === id);
+  if (existing === undefined) return;
+  const outcome = QUALITY_DIAGNOSTIC_OUTCOMES.has(update.outcome) ? update.outcome : 'failed';
+  const finished = Object.freeze({
+    ...existing,
+    durationMs: Math.max(0, Date.now() - existing.startedAtMs),
+    outcome,
+    resultSummary: update.resultSummary,
+    httpClass: update.httpClass,
+    errorStage: update.errorStage,
+  });
+  clientState.qualityDiagnosticRuns = Object.freeze(
+    clientState.qualityDiagnosticRuns.map((run) => (run.id === id ? finished : run)),
+  );
+  renderQualityDiagnosticRuns();
+}
+
+function qualityDiagnosticDurationLabel(durationMs) {
+  if (!Number.isSafeInteger(durationMs) || durationMs < 0) return '耗时未提供';
+  if (durationMs < 1_000) return `${durationMs} 毫秒`;
+  return `${(durationMs / 1_000).toFixed(durationMs < 10_000 ? 1 : 0)} 秒`;
+}
+
+function qualityDiagnosticDurationFactLabel(durationKind) {
+  if (durationKind === 'model_call') return '结果 / 模型调用耗时';
+  if (durationKind === 'page_operation') return '结果 / 页面操作耗时';
+  return '结果 / 耗时';
+}
+
+function qualityDiagnosticDurationSummary(run) {
+  if (run.durationKind === 'not_recorded') return '耗时未记录';
+  const label = run.durationKind === 'model_call' ? '模型调用耗时' : '页面操作耗时';
+  return `${label} ${qualityDiagnosticDurationLabel(run.durationMs)}`;
+}
+
+function qualityDiagnosticFact(label, value) {
+  const row = createElement('div');
+  row.append(createElement('dt', undefined, label), createElement('dd', undefined, value));
+  return row;
+}
+
+function renderQualityDiagnosticInspector(run) {
+  if (run === undefined) {
+    setText(elements.qualityRunInspectorStatus, '选择一条运行后查看脱敏详情。');
+    setText(elements.qualityRunOutcome, '尚未选择');
+    elements.qualityRunOutcome.className = 'quality-run-outcome';
+    elements.qualityRunFacts.replaceChildren(
+      qualityDiagnosticFact('运行类型', '尚未选择'),
+      qualityDiagnosticFact('供应商 / 模型', '未提供'),
+      qualityDiagnosticFact('生成 / 业务合同版本', '未记录'),
+      qualityDiagnosticFact('数据是否外发', '未提供'),
+      qualityDiagnosticFact('使用的数据范围', '未提供'),
+      qualityDiagnosticFact('结果 / 耗时', '未提供'),
+      qualityDiagnosticFact('链路 / 失败阶段', '未提供'),
+    );
+    setText(elements.qualityRunPrivacyNote, '诊断详情不会显示内部请求标识或家庭内容。');
+    return;
+  }
+  const presentation = qualityDiagnosticOutcomePresentations[run.outcome];
+  setText(
+    elements.qualityRunInspectorStatus,
+    `${formatProfileTimestamp(run.recordedAt)} · 诊断结构 ${run.schemaVersion}`,
+  );
+  setText(elements.qualityRunOutcome, presentation.label);
+  elements.qualityRunOutcome.className = `quality-run-outcome ${presentation.className}`;
+  elements.qualityRunFacts.replaceChildren(
+    qualityDiagnosticFact('运行类型', run.label),
+    qualityDiagnosticFact('供应商 / 模型', `${run.provider} / ${run.model}`),
+    qualityDiagnosticFact('生成 / 业务合同版本', '未记录（诊断结构版本不等同于业务合同版本）'),
+    qualityDiagnosticFact('数据是否外发', run.externalDisclosure),
+    qualityDiagnosticFact(
+      '使用的数据范围',
+      run.dataScopes.length === 0 ? '没有业务数据' : run.dataScopes.join('、'),
+    ),
+    qualityDiagnosticFact(
+      qualityDiagnosticDurationFactLabel(run.durationKind),
+      `${run.resultSummary} · ${run.durationKind === 'not_recorded' ? '耗时未记录' : qualityDiagnosticDurationLabel(run.durationMs)} · ${run.httpClass}`,
+    ),
+    qualityDiagnosticFact('链路 / 失败阶段', run.errorStage),
+  );
+  setText(elements.qualityRunPrivacyNote, run.privacyNote);
+}
+
+function renderQualityDiagnosticRuns() {
+  const selected = clientState.qualityDiagnosticRuns.find(
+    (run) => run.id === clientState.qualityDiagnosticSelectedRunId,
+  );
+  setText(elements.qualityRunCount, `${clientState.qualityDiagnosticRuns.length} 条`);
+  if (clientState.qualityDiagnosticRuns.length === 0) {
+    elements.qualityRunList.replaceChildren(
+      createElement(
+        'p',
+        'quality-run-empty',
+        '还没有可检查的运行。可先刷新链路状态，或在回答下方选择“查看运行诊断”。',
+      ),
+    );
+    renderQualityDiagnosticInspector(undefined);
+    return;
+  }
+  const items = clientState.qualityDiagnosticRuns.map((run) => {
+    const button = createElement('button', 'quality-run-list-item');
+    button.type = 'button';
+    button.setAttribute('role', 'listitem');
+    button.setAttribute(
+      'aria-current',
+      String(run.id === clientState.qualityDiagnosticSelectedRunId),
+    );
+    button.append(
+      createElement('strong', undefined, run.label),
+      createElement('time', undefined, formatTime(run.recordedAt)),
+      createElement(
+        'small',
+        undefined,
+        `${qualityDiagnosticOutcomePresentations[run.outcome].label} · ${qualityDiagnosticDurationSummary(run)}`,
+      ),
+    );
+    button.addEventListener('click', () => {
+      clientState.qualityDiagnosticSelectedRunId = run.id;
+      renderQualityDiagnosticRuns();
+    });
+    return button;
+  });
+  elements.qualityRunList.replaceChildren(...items);
+  renderQualityDiagnosticInspector(selected);
+}
+
+function updateQualityDiagnosticAvailability() {
+  elements.refreshQualityDiagnosticsButton.disabled =
+    !clientState.authenticated ||
+    clientState.busy ||
+    clientState.qualityDiagnosticSnapshotBusy ||
+    clientState.qualityDiagnosticRunBusy;
+}
+
+function syncQualityDiagnosticBusyState() {
+  const busy = clientState.qualityDiagnosticSnapshotBusy || clientState.qualityDiagnosticRunBusy;
+  elements.qualityDiagnosticsSection.setAttribute('aria-busy', String(busy));
+  updateQualityDiagnosticAvailability();
+}
+
+function renderQualityDiagnosticSnapshot(snapshot) {
+  const generation = snapshot.generation;
+  setText(
+    elements.qualityReadinessGeneration,
+    generation.status === 'not_configured'
+      ? '未配置当前模型'
+      : `${generation.providerId === null ? '供应商未提供' : providerLabel(generation.providerId)} · ${generation.model ?? '模型未提供'} · 已配置 · ${generation.requestDataLeavesDevice ? '使用时需外发' : '使用时不需外发'}`,
+  );
+  const parser = documentParserPresentations[snapshot.documentParsing.parserId];
+  const parserAvailability =
+    snapshot.documentParsing.availability === 'available' ? '配置可用' : '配置不可用';
+  const parserRuntimeReadiness =
+    {
+      ready: '运行服务已就绪',
+      unavailable: '运行服务不可用',
+      not_observed: '运行服务未观测',
+      not_applicable: '不依赖独立运行服务',
+    }[snapshot.documentParsing.runtimeReadiness] ?? '运行状态未知';
+  setText(
+    elements.qualityReadinessDocument,
+    `${parser.label} · ${parserAvailability} · ${parserRuntimeReadiness} · ${
+      snapshot.documentParsing.rawSourceLeavesDevice
+        ? '原件解析需单独外发同意'
+        : '原件解析留在本机；语义分析另行同意'
+    }`,
+  );
+  const knowledge = knowledgeEnginePresentations[snapshot.knowledge.engineId];
+  setText(
+    elements.qualityReadinessKnowledge,
+    `${knowledge.label} · ${snapshot.knowledge.status === 'configured' ? '已配置' : '未配置'} · 连接本机引擎；下游外发未观测`,
+  );
+  setText(elements.qualityReadinessPrivacy, '不保存敏感正文 · 不暴露原始响应');
+  setText(
+    elements.qualityDiagnosticsCheckedAt,
+    `快照检查时间：${formatProfileTimestamp(snapshot.checkedAt)}`,
+  );
+  const readyCount = snapshot.services.filter(({ status }) => status === 'ready').length;
+  setText(elements.qualityDiagnosticsState, `${readyCount}/${snapshot.services.length} 项服务就绪`);
+  elements.qualityDiagnosticsState.className = `connection-state ${
+    readyCount === snapshot.services.length ? 'is-ready' : 'is-error'
+  }`;
+  clientState.runtimeDependencyLoadState = 'ready';
+  renderRuntimeDependencyStatus(runtimeDependencyStatusFromQualitySnapshot(snapshot));
+}
+
+function qualityDiagnosticUseLabel(value) {
+  if (value === true) return '已用于生成';
+  if (value === false) return '未用于生成';
+  return '用途未记录';
+}
+
+function qualityDiagnosticVersionedScopeLabel(label, context) {
+  return context.status === 'retrieved'
+    ? `${label}${context.version === null ? '（版本未记录）' : ` v${context.version}`}（${qualityDiagnosticUseLabel(context.usedForGeneration)}）`
+    : `${label}：未记录`;
+}
+
+function qualityDiagnosticCountedScopeLabel(label, context) {
+  if (context.status === 'not_recorded') return `${label}：未记录`;
+  if (context.status === 'unavailable') return `${label}：读取不可用`;
+  if (context.status === 'no_match') return `${label}：未匹配到记录`;
+  return `${label}：${context.sourceCount === null ? '数量未记录' : `${context.sourceCount} 项`}（${qualityDiagnosticUseLabel(context.usedForGeneration)}）`;
+}
+
+function qualityDiagnosticConversationDataScopes(dataScope) {
+  const resource = dataScope.childResources;
+  const resourceLabel =
+    resource.status === 'not_recorded'
+      ? '玩具 / 图书：未记录'
+      : resource.status === 'unavailable'
+        ? `玩具 / 图书（${resource.intent === null ? '意图未记录' : childResourceIntentLabel(resource.intent)}）：读取不可用`
+        : resource.status === 'no_match'
+          ? `玩具 / 图书（${resource.intent === null ? '意图未记录' : childResourceIntentLabel(resource.intent)}）：未匹配到记录`
+          : `玩具 / 图书（${resource.intent === null ? '意图未记录' : childResourceIntentLabel(resource.intent)}）：${resource.sourceCount === null ? '资源数量未记录' : `${resource.sourceCount} 项资源`}、${resource.eventCount === null ? '事件数量未记录' : `${resource.eventCount} 项事件`}（${qualityDiagnosticUseLabel(resource.usedForGeneration)}）`;
+  return Object.freeze([
+    qualityDiagnosticVersionedScopeLabel('宝宝基础资料', dataScope.childProfile),
+    qualityDiagnosticVersionedScopeLabel('ASQ-3 报告', dataScope.asq3),
+    qualityDiagnosticVersionedScopeLabel('健康体检', dataScope.healthExam),
+    qualityDiagnosticCountedScopeLabel('成长日志', dataScope.growthJournal),
+    resourceLabel,
+    '知识检索：本轮未持久化该诊断字段，无法判断',
+  ]);
+}
+
+function qualityDiagnosticStageSummary(stages) {
+  const labels = Object.freeze({
+    context_selection: '上下文选择',
+    knowledge_retrieval: '知识检索',
+    generation: '模型生成',
+    persistence: '本地保存',
+  });
+  const statuses = Object.freeze({
+    completed: '完成',
+    failed: '失败',
+    skipped: '跳过',
+    not_recorded: '未记录',
+  });
+  return stages.map((stage) => `${labels[stage.id]}：${statuses[stage.status]}`).join('；');
+}
+
+function qualityDiagnosticProviderFailureLabel(code) {
+  return (
+    {
+      provider_authentication_failed: '供应商认证失败',
+      provider_rate_limited: '供应商限流或额度不足',
+      provider_timeout: '供应商响应超时',
+      provider_configuration_invalid: '供应商配置无效',
+      provider_request_rejected: '供应商拒绝请求',
+      provider_response_invalid: '供应商返回内容未通过结构校验',
+      provider_upstream_error: '供应商服务异常',
+      intent_mismatch: '回答与请求意图不匹配',
+      post_safety_rejected: '回答未通过本地输出安全检查',
+    }[code] ?? '未提供失败原因'
+  );
+}
+
+function qualityDiagnosticConversationDisplayRun(diagnostic) {
+  const generation = diagnostic.generation;
+  const provider = generation.providerId === null ? '未提供' : providerLabel(generation.providerId);
+  const providerWithVersion =
+    generation.modelVersion === null
+      ? provider
+      : `${provider}（模型版本 ${generation.modelVersion}）`;
+  const externalDisclosure =
+    generation.externalProviderSelected === true
+      ? '本轮已进入外部供应商路径；诊断不能证明上游已实际接收'
+      : generation.externalProviderSelected === false
+        ? '本轮未进入外部供应商路径'
+        : '历史字段未记录，无法判断';
+  const sourceLabel = sourcePresentations[diagnostic.outcome.replySource].label;
+  const failureLabel =
+    diagnostic.outcome.providerFailureCode === null
+      ? ''
+      : ` · ${qualityDiagnosticProviderFailureLabel(diagnostic.outcome.providerFailureCode)}`;
+  const unitLabels = [];
+  if (generation.inputUnits !== null) unitLabels.push(`输入 ${generation.inputUnits} 单位`);
+  if (generation.outputUnits !== null) unitLabels.push(`输出 ${generation.outputUnits} 单位`);
+  const providerPathLabel = generation.providerPath === 'skipped' ? ' · 跳过模型调用' : '';
+  const resultSummary = `${sourceLabel}${failureLabel}${providerPathLabel}${
+    unitLabels.length === 0 ? '' : ` · ${unitLabels.join('、')}`
+  }`;
+  const outcome =
+    diagnostic.outcome.replySource === 'provider_fallback'
+      ? 'fallback'
+      : diagnostic.outcome.providerFailureCode === null
+        ? 'succeeded'
+        : 'rejected';
+  return Object.freeze({
+    id: `conversation:${diagnostic.requestId}`,
+    schemaVersion: diagnostic.schemaVersion,
+    operationKind: 'conversation',
+    label: '会话回答运行诊断',
+    recordedAt: diagnostic.createdAt,
+    startedAtMs: Date.parse(diagnostic.createdAt),
+    durationMs: generation.latencyMs,
+    durationKind:
+      generation.providerPath === 'completed' && generation.latencyMs !== null
+        ? 'model_call'
+        : 'not_recorded',
+    provider: providerWithVersion,
+    model: generation.model ?? '未提供',
+    externalDisclosure,
+    dataScopes: qualityDiagnosticConversationDataScopes(diagnostic.dataScope),
+    outcome,
+    resultSummary,
+    httpClass: '诊断读取 2xx',
+    errorStage: qualityDiagnosticStageSummary(diagnostic.stages),
+    privacyNote:
+      '只读投影来自当前成员已有的加密会话轮次；不含提问、回复、宝宝或资源名称、资料正文、凭据、检索片段和供应商原始响应。',
+  });
+}
+
+function beginConversationQualityDiagnosticRun(requestId) {
+  const id = `conversation:${requestId}`;
+  const run = Object.freeze({
+    id,
+    schemaVersion: '读取中',
+    operationKind: 'conversation',
+    label: '会话回答运行诊断',
+    recordedAt: new Date().toISOString(),
+    startedAtMs: Date.now(),
+    durationMs: null,
+    durationKind: 'page_operation',
+    provider: '正在读取',
+    model: '正在读取',
+    externalDisclosure: '正在读取已有脱敏元数据',
+    dataScopes: Object.freeze(['当前成员的指定会话轮次元数据']),
+    outcome: 'running',
+    resultSummary: '正在读取只读诊断',
+    httpClass: '等待响应',
+    errorStage: '未发生错误',
+    privacyNote: '内部请求标识只保存在当前页面内存，不显示在页面、地址或浏览器持久化存储中。',
+  });
+  clientState.qualityDiagnosticRuns = Object.freeze(
+    [run, ...clientState.qualityDiagnosticRuns.filter((item) => item.id !== id)].slice(
+      0,
+      QUALITY_DIAGNOSTIC_RUN_LIMIT,
+    ),
+  );
+  clientState.qualityDiagnosticSelectedRunId = id;
+  clientState.qualityDiagnosticPendingRunId = id;
+  renderQualityDiagnosticRuns();
+  return id;
+}
+
+async function loadConversationQualityDiagnostic(requestId) {
+  if (
+    !clientState.authenticated ||
+    typeof requestId !== 'string' ||
+    !RESOURCE_ID_PATTERN.test(requestId)
+  ) {
+    showToast('这条回答没有可用的运行诊断坐标。', true);
+    return;
+  }
+  navigateAdminRoute('lab');
+  if (clientState.qualityDiagnosticRunAbortController !== undefined) {
+    clientState.qualityDiagnosticRunAbortController.abort();
+    if (clientState.qualityDiagnosticPendingRunId !== null) {
+      finishQualityDiagnosticRun(clientState.qualityDiagnosticPendingRunId, {
+        outcome: 'cancelled',
+        resultSummary: '已取消上一次诊断读取',
+        httpClass: '未取得 HTTP 响应',
+        errorStage: '诊断读取已取消',
+      });
+    }
+  }
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.qualityDiagnosticRunGeneration;
+  const controller = new globalThis.AbortController();
+  const runId = beginConversationQualityDiagnosticRun(requestId);
+  clientState.qualityDiagnosticRunAbortController = controller;
+  clientState.qualityDiagnosticRunBusy = true;
+  syncQualityDiagnosticBusyState();
+  revealAdminRouteTarget('quality-run-inspector', false);
+  try {
+    const payload = await requestJson(
+      `/pilot/v1/admin/quality-diagnostics/runs/${encodeURIComponent(requestId)}`,
+      { method: 'GET', signal: controller.signal },
+    );
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.qualityDiagnosticRunGeneration ||
+      clientState.qualityDiagnosticRunAbortController !== controller
+    ) {
+      return;
+    }
+    const diagnostic = qualityDiagnosticConversationRunFromPayload(payload, requestId);
+    if (diagnostic === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '运行诊断响应缺少必要字段。');
+    }
+    const displayRun = qualityDiagnosticConversationDisplayRun(diagnostic);
+    clientState.qualityDiagnosticRuns = Object.freeze(
+      clientState.qualityDiagnosticRuns.map((run) => (run.id === runId ? displayRun : run)),
+    );
+    clientState.qualityDiagnosticSelectedRunId = displayRun.id;
+    renderQualityDiagnosticRuns();
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.qualityDiagnosticRunGeneration ||
+      clientState.qualityDiagnosticRunAbortController !== controller
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    finishQualityDiagnosticRun(runId, {
+      outcome: 'failed',
+      resultSummary:
+        normalized.status === 404 ? '该诊断不存在或不属于当前成员' : '运行诊断读取未完成',
+      httpClass: qualityDiagnosticHttpClass(normalized),
+      errorStage: normalized.status === 404 ? '诊断读取' : qualityDiagnosticErrorStage(normalized),
+    });
+    if (normalized.status === 401) clearSession(true);
+    else showToast(normalized.publicMessage, true);
+  } finally {
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.qualityDiagnosticRunGeneration &&
+      clientState.qualityDiagnosticRunAbortController === controller
+    ) {
+      clientState.qualityDiagnosticRunAbortController = undefined;
+      clientState.qualityDiagnosticPendingRunId = null;
+      clientState.qualityDiagnosticRunBusy = false;
+      syncQualityDiagnosticBusyState();
+    }
+  }
+}
+
+function clearQualityDiagnostics() {
+  clientState.qualityDiagnosticSnapshotGeneration += 1;
+  clientState.qualityDiagnosticRunGeneration += 1;
+  clientState.qualityDiagnosticSnapshotAbortController?.abort();
+  clientState.qualityDiagnosticRunAbortController?.abort();
+  clientState.qualityDiagnosticSnapshotAbortController = undefined;
+  clientState.qualityDiagnosticRunAbortController = undefined;
+  clientState.qualityDiagnosticPendingRunId = null;
+  clientState.qualityDiagnosticSnapshot = undefined;
+  clientState.qualityDiagnosticSnapshotBusy = false;
+  clientState.qualityDiagnosticSnapshotLoadState = 'idle';
+  clientState.qualityDiagnosticRunBusy = false;
+  clientState.qualityDiagnosticRuns = Object.freeze([]);
+  clientState.qualityDiagnosticSelectedRunId = null;
+  clientState.qualityDiagnosticTransientSequence = 0;
+  syncQualityDiagnosticBusyState();
+  setText(elements.qualityDiagnosticsState, '等待登录');
+  elements.qualityDiagnosticsState.className = 'connection-state';
+  setText(elements.qualityDiagnosticsCheckedAt, '尚未检查');
+  setText(elements.qualityReadinessGeneration, '尚未读取');
+  setText(elements.qualityReadinessDocument, '尚未读取');
+  setText(elements.qualityReadinessKnowledge, '尚未读取');
+  setText(elements.qualityReadinessPrivacy, '不保存敏感正文');
+  renderQualityDiagnosticRuns();
+}
+
+async function loadQualityDiagnosticSnapshot(announce = false) {
+  if (!clientState.authenticated || clientState.qualityDiagnosticSnapshotBusy) return;
+  const sessionGeneration = clientState.sessionGeneration;
+  const generation = ++clientState.qualityDiagnosticSnapshotGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.qualityDiagnosticSnapshotAbortController = controller;
+  clientState.qualityDiagnosticSnapshotBusy = true;
+  clientState.qualityDiagnosticSnapshotLoadState = 'loading';
+  syncQualityDiagnosticBusyState();
+  setText(elements.qualityDiagnosticsState, '正在读取');
+  elements.qualityDiagnosticsState.className = 'connection-state';
+  const runId = beginQualityDiagnosticRun({
+    operationKind: 'readiness_snapshot',
+    label: '刷新链路就绪快照',
+    externalDisclosure: '不会；仅调用固定 loopback 就绪 GET',
+    dataScopes: Object.freeze(['固定服务状态', '当前模型标识', '当前解析方式', '知识引擎配置状态']),
+  });
+  try {
+    const payload = await requestJson('/pilot/v1/admin/quality-diagnostics/snapshot', {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.qualityDiagnosticSnapshotGeneration ||
+      clientState.qualityDiagnosticSnapshotAbortController !== controller
+    ) {
+      return;
+    }
+    const snapshot = qualityDiagnosticSnapshotFromPayload(payload);
+    if (snapshot === undefined) {
+      throw new AlphaRequestError(500, 'invalid_response', '质量诊断快照响应缺少必要字段。');
+    }
+    clientState.qualityDiagnosticSnapshot = snapshot;
+    clientState.qualityDiagnosticSnapshotLoadState = 'ready';
+    renderQualityDiagnosticSnapshot(snapshot);
+    const readyCount = snapshot.services.filter(({ status }) => status === 'ready').length;
+    finishQualityDiagnosticRun(runId, {
+      outcome: 'succeeded',
+      resultSummary: `已读取，${readyCount}/${snapshot.services.length} 项服务就绪`,
+      httpClass: '2xx',
+      errorStage: '未发生错误',
+    });
+    if (announce) showToast('质量诊断就绪快照已刷新。');
+  } catch (error) {
+    if (
+      !clientState.authenticated ||
+      sessionGeneration !== clientState.sessionGeneration ||
+      generation !== clientState.qualityDiagnosticSnapshotGeneration ||
+      clientState.qualityDiagnosticSnapshotAbortController !== controller
+    ) {
+      return;
+    }
+    const normalized = normalizeError(error);
+    clientState.qualityDiagnosticSnapshotLoadState = 'error';
+    setText(elements.qualityDiagnosticsState, '诊断快照不可用');
+    elements.qualityDiagnosticsState.className = 'connection-state is-error';
+    finishQualityDiagnosticRun(runId, {
+      outcome: 'failed',
+      resultSummary: '就绪快照未完成',
+      httpClass: qualityDiagnosticHttpClass(normalized),
+      errorStage: qualityDiagnosticErrorStage(normalized),
+    });
+    if (normalized.status === 401) clearSession(true);
+    else if (announce) showToast(normalized.publicMessage, true);
+  } finally {
+    if (
+      sessionGeneration === clientState.sessionGeneration &&
+      generation === clientState.qualityDiagnosticSnapshotGeneration &&
+      clientState.qualityDiagnosticSnapshotAbortController === controller
+    ) {
+      clientState.qualityDiagnosticSnapshotAbortController = undefined;
+      clientState.qualityDiagnosticSnapshotBusy = false;
+      syncQualityDiagnosticBusyState();
+    }
+  }
+}
 
 function runtimeDependencyStatusFromPayload(payload) {
   if (
@@ -11580,6 +12849,24 @@ function runtimeDependencyStatusFromPayload(payload) {
     );
   }
   return Object.freeze({ checkedAt: payload.checkedAt, services: Object.freeze(services) });
+}
+
+function runtimeDependencyStatusFromQualitySnapshot(snapshot) {
+  return Object.freeze({
+    checkedAt: snapshot.checkedAt,
+    services: Object.freeze(
+      snapshot.services.map((service) => {
+        const presentation = runtimeDependencyPresentations[service.id];
+        return Object.freeze({
+          id: service.id,
+          label: presentation.label,
+          status: service.status,
+          endpoint: presentation.endpoint,
+          optional: service.optional,
+        });
+      }),
+    ),
+  });
 }
 
 function updateRuntimeDependencyAvailability() {
@@ -11647,6 +12934,12 @@ async function loadRuntimeDependencyStatus(announce = false) {
   elements.runtimeDependencySection.setAttribute('aria-busy', 'true');
   setText(elements.runtimeDependencyState, '正在检查');
   elements.runtimeDependencyState.className = 'connection-state';
+  const runId = beginQualityDiagnosticRun({
+    operationKind: 'local_runtime_status',
+    label: '检查本地链路组件',
+    externalDisclosure: '不会；仅调用固定 loopback 状态 GET',
+    dataScopes: Object.freeze(['固定本机服务可达状态']),
+  });
   updateRuntimeDependencyAvailability();
   try {
     const payload = await requestJson('/pilot/v1/admin/local-runtime-status', { method: 'GET' });
@@ -11663,6 +12956,13 @@ async function loadRuntimeDependencyStatus(announce = false) {
     }
     clientState.runtimeDependencyLoadState = 'ready';
     renderRuntimeDependencyStatus(status);
+    const readyCount = status.services.filter(({ status: value }) => value === 'ready').length;
+    finishQualityDiagnosticRun(runId, {
+      outcome: 'succeeded',
+      resultSummary: `已检查，${readyCount}/${status.services.length} 项服务就绪`,
+      httpClass: '2xx',
+      errorStage: '未发生错误',
+    });
     if (announce) showToast('本地组件状态已刷新。');
   } catch (error) {
     if (
@@ -11676,6 +12976,12 @@ async function loadRuntimeDependencyStatus(announce = false) {
     clientState.runtimeDependencyLoadState = 'error';
     setText(elements.runtimeDependencyState, '状态检查失败');
     elements.runtimeDependencyState.className = 'connection-state is-error';
+    finishQualityDiagnosticRun(runId, {
+      outcome: 'failed',
+      resultSummary: '本地链路组件检查未完成',
+      httpClass: qualityDiagnosticHttpClass(normalized),
+      errorStage: qualityDiagnosticErrorStage(normalized),
+    });
     if (announce) showToast(normalized.publicMessage, true);
   } finally {
     if (
@@ -13359,6 +14665,16 @@ async function handleKnowledgePreview() {
       `正在检索本地 ${knowledgeEnginePresentations[clientState.knowledgeEngineId].label}…`,
     ),
   );
+  const runId = beginQualityDiagnosticRun({
+    operationKind: 'knowledge_retrieval_preview',
+    label: '预览知识检索结果',
+    provider: knowledgeEnginePresentations[clientState.knowledgeEngineId].label,
+    model: '知识引擎未向页面提供',
+    externalDisclosure:
+      '已选择本机知识检索路径；页面不能证明知识引擎或其下游实际接收，该引擎也可能另行使用云端组件',
+    dataScopes: Object.freeze(['当前测试问题', '已发布公共知识范围']),
+    select: true,
+  });
   updateKnowledgeAvailability();
   try {
     const payload = await requestJson('/pilot/v1/admin/knowledge-retrieval-preview', {
@@ -13378,6 +14694,12 @@ async function handleKnowledgePreview() {
       throw new AlphaRequestError(500, 'invalid_response', '知识库检索响应缺少必要字段。');
     }
     renderKnowledgePreview(result);
+    finishQualityDiagnosticRun(runId, {
+      outcome: 'succeeded',
+      resultSummary: `检索完成，返回 ${result.chunks.length} 个脱敏计数项`,
+      httpClass: '2xx',
+      errorStage: '未发生错误',
+    });
     showToast(`知识库检索完成，显示 ${result.chunks.length} 个片段。`);
   } catch (error) {
     if (
@@ -13389,6 +14711,12 @@ async function handleKnowledgePreview() {
       elements.knowledgePreviewResults.replaceChildren(
         createElement('p', undefined, normalized.publicMessage),
       );
+      finishQualityDiagnosticRun(runId, {
+        outcome: 'failed',
+        resultSummary: '知识检索预览未完成',
+        httpClass: qualityDiagnosticHttpClass(normalized),
+        errorStage: qualityDiagnosticErrorStage(normalized),
+      });
       showToast(normalized.publicMessage, true);
     }
   } finally {
@@ -13558,6 +14886,7 @@ function activateSession(session, source) {
   const persisted = persistSession(session);
   clearConversationWorkspace('loading');
   clearProviderSettings();
+  clearQualityDiagnostics();
   clearRuntimeDependencyStatus();
   clearKnowledgeSettings();
   clearReviewInbox();
@@ -13595,7 +14924,7 @@ function activateSession(session, source) {
   if (clientState.timer !== undefined) globalThis.clearInterval(clientState.timer);
   clientState.timer = globalThis.setInterval(updateCountdown, 1_000);
   void loadProviderSettings();
-  void loadRuntimeDependencyStatus();
+  if (clientState.adminRoutePath === 'lab') void loadQualityDiagnosticSnapshot();
   void loadKnowledgeSettings();
   void loadKnowledgeSources();
   if (clientState.adminRoutePath === 'overview') void loadReviewInbox();
@@ -13623,6 +14952,7 @@ function clearSession(showExpired) {
   clearStoredSession();
   clearConversationWorkspace('idle');
   clearProviderSettings();
+  clearQualityDiagnostics();
   clearRuntimeDependencyStatus();
   clearKnowledgeSettings();
   clearReviewInbox();
@@ -13744,6 +15074,7 @@ function setBusy(busy, scope) {
   if (scope === 'login') updateConversationAvailability();
   updateLoginMethodAvailability();
   updateProviderControlAvailability();
+  updateQualityDiagnosticAvailability();
   updateRuntimeDependencyAvailability();
   updateKnowledgeAvailability();
   updateChildProfileControlAvailability();
@@ -15581,7 +16912,13 @@ function appendFeedbackControls(article, turn, conversation) {
     reasons.hidden = !reasons.hidden;
     notHelpful.setAttribute('aria-expanded', String(!reasons.hidden));
   });
-  actions.append(helpful, notHelpful);
+  const inspectRun = createElement('button', 'quality-diagnostic-button', '查看运行诊断');
+  inspectRun.type = 'button';
+  inspectRun.disabled = busy;
+  inspectRun.addEventListener('click', () => {
+    void loadConversationQualityDiagnostic(turn.requestId);
+  });
+  actions.append(helpful, notHelpful, inspectRun);
 
   if (turn.feedback !== null) {
     const clear = createElement('button', 'feedback-clear', busy ? '正在保存…' : '撤回反馈');
@@ -21073,6 +22410,10 @@ elements.documentParserSaveButton.addEventListener(
   () => void handleDocumentParserSelection(),
 );
 elements.refreshProvidersButton.addEventListener('click', () => void loadProviderSettings(true));
+elements.refreshQualityDiagnosticsButton.addEventListener(
+  'click',
+  () => void loadQualityDiagnosticSnapshot(true),
+);
 elements.refreshRuntimeDependenciesButton.addEventListener(
   'click',
   () => void loadRuntimeDependencyStatus(true),
