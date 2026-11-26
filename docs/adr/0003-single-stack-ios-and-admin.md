@@ -23,3 +23,5 @@
 ## 后续顺序
 
 先拆分 API 路由，再梳理配置、日志、健康检查、API 版本和数据库角色。云端认证、文件存储和数据迁移各自经过设计确认后实施。客户端开发排在底层架构之后。
+
+API 拆分期间，`apps/pilot-api/src/app.ts` 仍负责组装 Fastify，保留原有插件、钩子和路由的注册顺序。各路由共用的请求校验、会话与 CSRF、来源检查、错误映射和响应格式位于 [http/](../../apps/pilot-api/src/http/)。后续移动路由时，用拆分前的[路由快照](../../apps/pilot-api/src/fixtures/pilot-kernel-routes.json)核对各运行模式下的请求方法、路径和注册顺序。
