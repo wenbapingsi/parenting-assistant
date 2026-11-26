@@ -1,62 +1,20 @@
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { TextDecoder } from 'node:util';
-import Fastify, {
-  LogController,
-  type FastifyInstance,
-  type FastifyReply,
-  type FastifyRequest,
-} from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
 
 import {
   LOCAL_PILOT_ASQ3_INTERVAL_MONTHS,
   LOCAL_PILOT_CHILD_PROFILE_HISTORY_LIMIT,
   LOCAL_PILOT_CHILD_PROFILE_RETIREMENT_REASONS,
-  LocalPilotAsq3ReportAuthorityError,
-  LocalPilotAsq3ReportCapacityError,
-  LocalPilotAsq3ReportLineageError,
-  LocalPilotAsq3ReportNotFoundError,
   LocalPilotAsq3ReportPersistenceError,
-  LocalPilotAsq3ReportValidationError,
-  LocalPilotAsq3ReportVersionConflictError,
-  LocalPilotChildProfileAuthorityError,
   LocalPilotChildProfilePersistenceError,
-  LocalPilotChildProfileValidationError,
   LocalPilotChildProfileVersionConflictError,
-  LocalPilotChildGrowthJournalAuthorityError,
-  LocalPilotChildGrowthJournalCapacityError,
   LocalPilotChildGrowthJournalNotFoundError,
-  LocalPilotChildGrowthJournalPersistenceError,
-  LocalPilotChildGrowthJournalProfileRequiredError,
-  LocalPilotChildGrowthJournalValidationError,
-  LocalPilotChildGrowthJournalVersionConflictError,
-  LocalPilotHealthExamAuthorityError,
-  LocalPilotHealthExamCapacityError,
-  LocalPilotHealthExamLineageError,
-  LocalPilotHealthExamNotFoundError,
   LocalPilotHealthExamPersistenceError,
-  LocalPilotHealthExamValidationError,
-  LocalPilotHealthExamVersionConflictError,
-  LocalPilotToyAuthorityError,
-  LocalPilotToyCapacityError,
   LocalPilotToyNotFoundError,
-  LocalPilotToyPersistenceError,
-  LocalPilotToyProfileRequiredError,
-  LocalPilotToyReferencedError,
-  LocalPilotToyValidationError,
-  LocalPilotToyVersionConflictError,
-  LocalPilotBookAuthorityError,
-  LocalPilotBookCapacityError,
   LocalPilotBookNotFoundError,
-  LocalPilotBookPersistenceError,
-  LocalPilotBookProfileRequiredError,
-  LocalPilotBookReferencedError,
-  LocalPilotBookValidationError,
-  LocalPilotBookVersionConflictError,
-  LocalPilotDeletionAuthorityError,
-  LocalPilotDeletionConflictError,
   LocalPilotDeletionPersistenceError,
-  LocalPilotDeletionValidationError,
   LocalPilotRuntimeDatabaseBundle,
   LocalPilotReviewWorkItemAuthorityError,
   LocalPilotReviewWorkItemNotFoundError,
@@ -66,7 +24,6 @@ import {
   LocalPilotTurnPersistenceError,
   LocalPilotTurnReplayConflictError,
   LocalPilotTurnValidationError,
-  LocalPilotConversationBindingError,
   LocalPilotConversationReplayConflictError,
   type DeleteLocalPilotConversationInput,
   type LocalPilotAsq3Report,
@@ -116,8 +73,6 @@ import {
   classifyLocalRealTextAlphaChildResourceSelection,
   effectiveLocalRealTextAlphaChildResourceTarget,
   isLocalRealTextAlphaTopicFreeContextualFollowUp,
-  LocalRealTextAlphaAsq3ReportBindingError,
-  LocalRealTextAlphaChildResourceTargetBindingError,
 } from '@parenting-assistant/local-alpha-core';
 import {
   MAX_QWEN_DOCUMENT_INLINE_BYTES,
@@ -243,17 +198,12 @@ import {
   type LocalAlphaReviewInboxRequiredRole,
   type LocalAlphaReviewInboxSubjectKind,
 } from './local-review-inbox.js';
-import {
-  isExactLocalRealTextAlphaWebFetch,
-  localRealTextAlphaWebResource,
-  type LocalRealTextAlphaWebResource,
-} from './browser-shell-boundary.js';
+
 import {
   HmacLocalPilotSessionCodec,
   type LocalPilotAuthenticatedSession,
   type LocalPilotIssuedSession,
   type LocalPilotPrincipal,
-  type LocalPilotSessionCodec,
 } from './session-codec.js';
 import {
   claimExactLocalPilotHttpsHost,
@@ -269,8 +219,36 @@ import {
   LOCAL_PILOT_SYNTHETIC_READINESS_RESPONSE,
   LOCAL_PILOT_SYNTHETIC_TURN_CORPUS_TEXT,
 } from './synthetic-admission.js';
+import { PilotApiError, mapError } from './http/errors.js';
+import { errorResponseSchemas, strictObjectSchema } from './http/schema.js';
+import { hasExactSingleRawHeader, requireExactTransportBoundary } from './http/transport.js';
+import {
+  UUID_V7_PATTERN,
+  exactPlainDataRecord,
+  isCanonicalIsoInstant,
+  optionalBodyString,
+  optionalRecordString,
+  requestParameter,
+  requiredBodyBoolean,
+  requiredBodyInteger,
+  requiredBodyString,
+  requiredBodyTrue,
+  requiredCanonicalIdempotencyKey,
+  requiredExactBody,
+  requiredMatchingBodyIdempotencyKey,
+  requiredRecordString,
+  requiredResourceId,
+} from './http/request.js';
+import {
+  clearSessionCookie,
+  requireCsrf,
+  requireSession,
+  requireSyntheticPrincipal,
+  setSessionCookie,
+  validIssuedSession,
+  validPrincipal,
+} from './http/session.js';
 
-const SESSION_COOKIE_NAME = '__Host-pa_pilot_session';
 const HOUSEHOLD_DELETION_CONFIRMATION = 'DELETE_HOUSEHOLD' as const;
 const LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES = 8 * 1_024 * 1_024;
 const LOCAL_PILOT_ASQ3_UPLOAD_BODY_LIMIT = 12 * 1_024 * 1_024;
@@ -294,8 +272,6 @@ const LOCAL_PILOT_ASQ3_OCR_SOURCE_MIME_TYPES = Object.freeze([
   'image/jpeg',
   'image/png',
 ] as const satisfies readonly OcrMimeType[]);
-const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
-const UUID_V7_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const REAL_TEXT_ALPHA_REPLY_SOURCES = new Set([
   'legacy',
   'legacy_unknown',
@@ -6564,52 +6540,6 @@ function requiredBookCatalogLookup(
   });
 }
 
-function requiredRecordString(
-  record: Record<string, unknown>,
-  key: string,
-  minimum: number,
-  maximum: number,
-): string {
-  const value = record[key];
-  if (
-    typeof value !== 'string' ||
-    value.trim() !== value ||
-    value.length < minimum ||
-    value.length > maximum
-  ) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  return value;
-}
-
-function optionalRecordString(
-  record: Record<string, unknown>,
-  key: string,
-  minimum: number,
-  maximum: number,
-): string | undefined {
-  if (!Object.hasOwn(record, key)) return undefined;
-  return requiredRecordString(record, key, minimum, maximum);
-}
-
-function requiredBodyTrue(request: FastifyRequest, key: string): true {
-  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  if ((request.body as Record<string, unknown>)[key] !== true) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  return true;
-}
-
-function requiredResourceId(request: FastifyRequest, key: string): string {
-  const id = requestParameter(request, key);
-  if (!UUID_V7_PATTERN.test(id)) {
-    throw new PilotApiError(404, 'not_found', 'Resource not found');
-  }
-  return id;
-}
-
 function requiredReviewInboxQuery(
   request: FastifyRequest,
 ): Readonly<{ cursor?: string; limit: number }> {
@@ -6803,46 +6733,6 @@ function requiredNestedUpdate<T>(
     expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
     data: body[dataKey] as T,
   });
-}
-
-function requiredExactBody(
-  request: FastifyRequest,
-  keys: readonly string[],
-): Record<string, unknown> {
-  try {
-    return exactPlainDataRecord(request.body, keys);
-  } catch {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-}
-
-function requiredMatchingBodyIdempotencyKey(
-  request: FastifyRequest,
-  body: Record<string, unknown>,
-): string {
-  const headerKey = requiredCanonicalIdempotencyKey(request);
-  if (body['idempotencyKey'] !== headerKey) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  return headerKey;
-}
-
-function optionalBodyString(
-  request: FastifyRequest,
-  key: string,
-  minimum: number,
-  maximum: number,
-): string | undefined {
-  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  const body = request.body as Record<string, unknown>;
-  if (!Object.hasOwn(body, key)) return undefined;
-  const value = body[key];
-  if (typeof value !== 'string' || value.length < minimum || value.length > maximum) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  return value;
 }
 
 function requiredKnowledgeSourceVersionId(request: FastifyRequest): string {
@@ -7501,487 +7391,6 @@ function mapAsq3OcrError(
   }
 }
 
-class PilotApiError extends Error {
-  constructor(
-    readonly statusCode: 400 | 401 | 403 | 404 | 409 | 429 | 502 | 503 | 504,
-    readonly code: string,
-    readonly safeMessage: string,
-  ) {
-    super(code);
-    this.name = 'PilotApiError';
-  }
-}
-
-function mapError(error: unknown): Readonly<{
-  statusCode: 400 | 401 | 403 | 404 | 409 | 429 | 500 | 502 | 503 | 504;
-  payload: Readonly<{ code: string; message: string }>;
-}> {
-  if (error instanceof PilotApiError) {
-    return {
-      statusCode: error.statusCode,
-      payload: { code: error.code, message: error.safeMessage },
-    };
-  }
-  if (error instanceof LocalPilotTurnReplayConflictError) {
-    return { statusCode: 409, payload: { code: 'conflict', message: 'Request conflicts' } };
-  }
-  if (error instanceof LocalPilotConversationReplayConflictError) {
-    return { statusCode: 409, payload: { code: 'conflict', message: 'Request conflicts' } };
-  }
-  if (error instanceof LocalPilotConversationBindingError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'conversation_provider_unavailable',
-        message: 'Conversation provider configuration is unavailable',
-      },
-    };
-  }
-  if (error instanceof LocalRealTextAlphaChildResourceTargetBindingError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'child_resource_target_unavailable',
-        message: 'Selected toy or book is unavailable; reopen the current resource',
-      },
-    };
-  }
-  if (error instanceof LocalRealTextAlphaAsq3ReportBindingError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'asq3_report_binding_unavailable',
-        message: 'Bound ASQ-3 report is unavailable; start a new conversation',
-      },
-    };
-  }
-  if (error instanceof LocalPilotAsq3ReportVersionConflictError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'asq3_report_version_conflict',
-        message: 'ASQ-3 report changed; reload before saving',
-      },
-    };
-  }
-  if (error instanceof LocalPilotAsq3ReportCapacityError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'asq3_report_capacity_reached',
-        message: 'ASQ-3 report capacity reached',
-      },
-    };
-  }
-  if (error instanceof LocalPilotAsq3ReportLineageError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'report_lineage_conflict',
-        message: 'Report correction lineage changed; reload before continuing',
-      },
-    };
-  }
-  if (error instanceof LocalPilotAsq3ReportValidationError) {
-    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
-  }
-  if (error instanceof LocalPilotAsq3ReportNotFoundError) {
-    return { statusCode: 404, payload: { code: 'not_found', message: 'Resource not found' } };
-  }
-  if (error instanceof LocalPilotAsq3ReportAuthorityError) {
-    return {
-      statusCode: 401,
-      payload: { code: 'unauthenticated', message: 'Authentication required' },
-    };
-  }
-  if (error instanceof LocalPilotAsq3ReportPersistenceError) {
-    return {
-      statusCode: 503,
-      payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
-    };
-  }
-  if (
-    error instanceof LocalPilotToyValidationError ||
-    error instanceof LocalPilotBookValidationError
-  ) {
-    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
-  }
-  if (error instanceof LocalPilotToyNotFoundError || error instanceof LocalPilotBookNotFoundError) {
-    return { statusCode: 404, payload: { code: 'not_found', message: 'Resource not found' } };
-  }
-  if (error instanceof LocalPilotToyVersionConflictError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'toy_version_conflict',
-        message: 'Toy record changed; reload before saving',
-      },
-    };
-  }
-  if (error instanceof LocalPilotBookVersionConflictError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'book_version_conflict',
-        message: 'Book record changed; reload before saving',
-      },
-    };
-  }
-  if (error instanceof LocalPilotToyCapacityError || error instanceof LocalPilotBookCapacityError) {
-    return {
-      statusCode: 409,
-      payload: { code: 'resource_capacity_reached', message: 'Resource capacity reached' },
-    };
-  }
-  if (
-    error instanceof LocalPilotToyReferencedError ||
-    error instanceof LocalPilotBookReferencedError
-  ) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'resource_referenced',
-        message: 'Referenced records must be retired instead of deleted',
-      },
-    };
-  }
-  if (
-    error instanceof LocalPilotToyProfileRequiredError ||
-    error instanceof LocalPilotBookProfileRequiredError
-  ) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'child_profile_required',
-        message: 'Confirm the child profile before recording timeline events',
-      },
-    };
-  }
-  if (
-    error instanceof LocalPilotToyAuthorityError ||
-    error instanceof LocalPilotBookAuthorityError
-  ) {
-    return { statusCode: 403, payload: { code: 'forbidden', message: 'Request forbidden' } };
-  }
-  if (
-    error instanceof LocalPilotToyPersistenceError ||
-    error instanceof LocalPilotBookPersistenceError
-  ) {
-    return {
-      statusCode: 503,
-      payload: {
-        code: 'child_resource_unavailable',
-        message: 'Child resource store is unavailable',
-      },
-    };
-  }
-  if (error instanceof LocalPilotHealthExamVersionConflictError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'health_exam_version_conflict',
-        message: 'Health exam changed; reload before saving',
-      },
-    };
-  }
-  if (error instanceof LocalPilotHealthExamCapacityError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'health_exam_capacity_reached',
-        message: 'Health exam capacity reached',
-      },
-    };
-  }
-  if (error instanceof LocalPilotHealthExamLineageError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'report_lineage_conflict',
-        message: 'Report correction lineage changed; reload before continuing',
-      },
-    };
-  }
-  if (error instanceof LocalPilotHealthExamValidationError) {
-    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
-  }
-  if (error instanceof LocalPilotHealthExamNotFoundError) {
-    return { statusCode: 404, payload: { code: 'not_found', message: 'Resource not found' } };
-  }
-  if (error instanceof LocalPilotHealthExamAuthorityError) {
-    return { statusCode: 403, payload: { code: 'forbidden', message: 'Request forbidden' } };
-  }
-  if (error instanceof LocalPilotHealthExamPersistenceError) {
-    return {
-      statusCode: 503,
-      payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
-    };
-  }
-  if (error instanceof LocalPilotChildGrowthJournalVersionConflictError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'child_growth_journal_version_conflict',
-        message: 'Growth journal changed; reload before saving',
-      },
-    };
-  }
-  if (error instanceof LocalPilotChildGrowthJournalCapacityError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'child_growth_journal_capacity_reached',
-        message: 'Growth journal capacity reached',
-      },
-    };
-  }
-  if (error instanceof LocalPilotChildGrowthJournalProfileRequiredError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'child_profile_required',
-        message: 'Confirm the child profile before recording growth journals',
-      },
-    };
-  }
-  if (error instanceof LocalPilotChildGrowthJournalValidationError) {
-    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
-  }
-  if (error instanceof LocalPilotChildGrowthJournalNotFoundError) {
-    return { statusCode: 404, payload: { code: 'not_found', message: 'Resource not found' } };
-  }
-  if (error instanceof LocalPilotChildGrowthJournalAuthorityError) {
-    return { statusCode: 403, payload: { code: 'forbidden', message: 'Request forbidden' } };
-  }
-  if (error instanceof LocalPilotChildGrowthJournalPersistenceError) {
-    return {
-      statusCode: 503,
-      payload: {
-        code: 'child_growth_journal_unavailable',
-        message: 'Growth journal store is unavailable',
-      },
-    };
-  }
-  if (error instanceof LocalPilotChildProfileVersionConflictError) {
-    return {
-      statusCode: 409,
-      payload: {
-        code: 'child_profile_version_conflict',
-        message: 'Child profile changed; reload before saving',
-      },
-    };
-  }
-  if (error instanceof LocalPilotChildProfileValidationError) {
-    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
-  }
-  if (error instanceof LocalPilotChildProfileAuthorityError) {
-    return {
-      statusCode: 401,
-      payload: { code: 'unauthenticated', message: 'Authentication required' },
-    };
-  }
-  if (error instanceof LocalPilotChildProfilePersistenceError) {
-    return {
-      statusCode: 503,
-      payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
-    };
-  }
-  if (error instanceof LocalPilotDeletionConflictError) {
-    return { statusCode: 409, payload: { code: 'conflict', message: 'Request conflicts' } };
-  }
-  if (error instanceof LocalPilotDeletionValidationError) {
-    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
-  }
-  if (error instanceof LocalPilotDeletionAuthorityError) {
-    return { statusCode: 403, payload: { code: 'forbidden', message: 'Request forbidden' } };
-  }
-  if (error instanceof LocalPilotDeletionPersistenceError) {
-    return {
-      statusCode: 503,
-      payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
-    };
-  }
-  if (error instanceof LocalPilotTurnValidationError) {
-    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
-  }
-  if (error instanceof LocalPilotTurnAuthorityError) {
-    return {
-      statusCode: 401,
-      payload: { code: 'unauthenticated', message: 'Authentication required' },
-    };
-  }
-  if (error instanceof LocalPilotTurnPersistenceError) {
-    return {
-      statusCode: 503,
-      payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
-    };
-  }
-  if (error instanceof LocalPilotOperationCancelledError) {
-    return {
-      statusCode: 503,
-      payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
-    };
-  }
-  if (isFastifyStatus(error, 429)) {
-    return { statusCode: 429, payload: { code: 'rate_limited', message: 'Request rejected' } };
-  }
-  if (isFastifyBadRequest(error)) {
-    return { statusCode: 400, payload: { code: 'invalid_request', message: 'Request rejected' } };
-  }
-  return { statusCode: 500, payload: { code: 'internal_error', message: 'Request failed' } };
-}
-
-function requireExactTransportBoundary(
-  request: FastifyRequest,
-  expectedHost: string,
-  expectedOrigin: string,
-  realTextAlpha: boolean,
-): void {
-  if (!hasExactSingleRawHeader(request, 'host', expectedHost)) {
-    throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-  }
-  const webResource = realTextAlpha
-    ? localRealTextAlphaWebResource(request.method, request.url)
-    : undefined;
-  if (webResource !== undefined) {
-    requireExactWebTransportBoundary(request, webResource);
-    return;
-  }
-  if (
-    !hasExactSingleRawHeader(request, 'sec-fetch-site', 'same-origin') ||
-    !hasExactSingleRawHeader(request, 'sec-fetch-mode', 'cors') ||
-    !hasExactSingleRawHeader(request, 'sec-fetch-dest', 'empty')
-  ) {
-    throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-  }
-  const origins = rawHeaderValues(request, 'origin');
-  if (
-    request.method === 'POST' ||
-    request.method === 'PUT' ||
-    request.method === 'PATCH' ||
-    request.method === 'DELETE'
-  ) {
-    if (origins.length !== 1 || origins[0] !== expectedOrigin) {
-      throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-    }
-  } else if (origins.length > 1 || (origins.length === 1 && origins[0] !== expectedOrigin)) {
-    throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-  }
-}
-
-function requireExactWebTransportBoundary(
-  request: FastifyRequest,
-  resource: LocalRealTextAlphaWebResource,
-): void {
-  if (
-    !isExactLocalRealTextAlphaWebFetch(resource, {
-      origins: rawHeaderValues(request, 'origin'),
-      sites: rawHeaderValues(request, 'sec-fetch-site'),
-      modes: rawHeaderValues(request, 'sec-fetch-mode'),
-      destinations: rawHeaderValues(request, 'sec-fetch-dest'),
-    })
-  ) {
-    throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-  }
-}
-
-function setSessionCookie(reply: FastifyReply, issued: LocalPilotIssuedSession): void {
-  reply.header(
-    'set-cookie',
-    `${SESSION_COOKIE_NAME}=${issued.sessionToken}; Path=/; Expires=${new Date(issued.expiresAt).toUTCString()}; HttpOnly; Secure; SameSite=Strict`,
-  );
-}
-
-function clearSessionCookie(reply: FastifyReply): void {
-  reply.header(
-    'set-cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; HttpOnly; Secure; SameSite=Strict`,
-  );
-}
-
-function hasExactSingleRawHeader(request: FastifyRequest, name: string, value: string): boolean {
-  const values = rawHeaderValues(request, name);
-  return values.length === 1 && values[0] === value;
-}
-
-function rawHeaderValues(request: FastifyRequest, name: string): string[] {
-  const values: string[] = [];
-  const raw = request.raw.rawHeaders;
-  for (let index = 0; index < raw.length; index += 2) {
-    if (raw[index]?.toLowerCase() === name) values.push(raw[index + 1] ?? '');
-  }
-  return values;
-}
-
-function requireSession(
-  request: FastifyRequest,
-  codec: LocalPilotSessionCodec,
-): LocalPilotAuthenticatedSession {
-  const cookieHeaders = rawHeaderValues(request, 'cookie');
-  if (cookieHeaders.length !== 1 || (cookieHeaders[0]?.length ?? 0) > 8_192) {
-    throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
-  }
-  const matches = (cookieHeaders[0] ?? '')
-    .split(';')
-    .map((part) => part.trim())
-    .filter((part) => part.startsWith(`${SESSION_COOKIE_NAME}=`));
-  if (matches.length !== 1) {
-    throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
-  }
-  const token = matches[0]?.slice(SESSION_COOKIE_NAME.length + 1) ?? '';
-  let session: LocalPilotAuthenticatedSession | undefined;
-  try {
-    session = codec.authenticate(token);
-  } catch {
-    throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
-  }
-  if (session === undefined) {
-    throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
-  }
-  return validAuthenticatedSession(session);
-}
-
-function requireCsrf(
-  request: FastifyRequest,
-  codec: LocalPilotSessionCodec,
-  session: LocalPilotAuthenticatedSession,
-): void {
-  const values = rawHeaderValues(request, 'x-csrf-token');
-  if (values.length !== 1) {
-    throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-  }
-  let valid = false;
-  try {
-    valid = codec.matchesCsrf(session, values[0] ?? '');
-  } catch {
-    throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
-  }
-  if (!valid) throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-}
-
-function requireSyntheticPrincipal(principal: LocalPilotPrincipal, syntheticHttps: boolean): void {
-  if (syntheticHttps && !isExactLocalPilotSyntheticPrincipal(principal)) {
-    throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
-  }
-}
-
-function requiredCanonicalIdempotencyKey(request: FastifyRequest): string {
-  const values = rawHeaderValues(request, 'idempotency-key');
-  const value = values[0];
-  if (values.length !== 1 || value === undefined || !IDEMPOTENCY_KEY_PATTERN.test(value)) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  const decoded = Buffer.from(value, 'base64url');
-  try {
-    if (decoded.byteLength !== 32 || decoded.toString('base64url') !== value) {
-      throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-    }
-  } finally {
-    decoded.fill(0);
-  }
-  return value;
-}
-
 async function deriveLocalPilotRequestId(
   composition: ValidLocalPilotAppComposition,
   principal: LocalPilotPrincipal,
@@ -8000,22 +7409,6 @@ async function deriveLocalPilotRequestId(
     throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
   }
   return requestId;
-}
-
-function requiredBodyString(
-  request: FastifyRequest,
-  key: string,
-  minimum: number,
-  maximum: number,
-): string {
-  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  const value = (request.body as Record<string, unknown>)[key];
-  if (typeof value !== 'string' || value.length < minimum || value.length > maximum) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  return value;
 }
 
 function requiredConversationText(request: FastifyRequest): string {
@@ -8077,31 +7470,6 @@ function optionalConversationChildResourceTarget(
     throw new PilotApiError(400, 'invalid_request', 'Request rejected');
   }
   return Object.freeze({ kind, resourceId, version: version as number });
-}
-
-function requiredBodyInteger(
-  request: FastifyRequest,
-  key: string,
-  minimum: number,
-  maximum: number,
-): number {
-  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  const value = (request.body as Record<string, unknown>)[key];
-  if (!Number.isSafeInteger(value) || (value as number) < minimum || (value as number) > maximum) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  return value as number;
-}
-
-function requiredBodyBoolean(request: FastifyRequest, key: string, expected: boolean): boolean {
-  if (typeof request.body !== 'object' || request.body === null || Array.isArray(request.body)) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  const value = (request.body as Record<string, unknown>)[key];
-  if (value !== expected) throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  return value;
 }
 
 function requiredChildProfileDraft(
@@ -9542,12 +8910,6 @@ function isExactHouseholdDeletionBody(value: unknown): boolean {
   }
 }
 
-function requestParameter(request: FastifyRequest, name: string): string {
-  if (typeof request.params !== 'object' || request.params === null) return '';
-  const value = (request.params as Record<string, unknown>)[name];
-  return typeof value === 'string' ? value : '';
-}
-
 function validComposition(
   options: BuildLocalPilotAppOptions,
   turnHandler?: LocalPilotTurnRepositoryPort,
@@ -9928,139 +9290,12 @@ function isAudience(value: string): boolean {
   return Number.isSafeInteger(port) && port <= 65_535;
 }
 
-function validPrincipal(value: LocalPilotPrincipal): LocalPilotPrincipal {
-  try {
-    const candidate = exactPlainDataRecord(value, ['householdId', 'memberId']);
-    const householdId = candidate['householdId'];
-    const memberId = candidate['memberId'];
-    if (
-      !Object.hasOwn(candidate, 'householdId') ||
-      !Object.hasOwn(candidate, 'memberId') ||
-      typeof householdId !== 'string' ||
-      typeof memberId !== 'string' ||
-      !UUID_V7_PATTERN.test(householdId) ||
-      !UUID_V7_PATTERN.test(memberId)
-    ) {
-      throw new TypeError('invalid principal');
-    }
-    return Object.freeze({ householdId, memberId });
-  } catch {
-    throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
-  }
-}
-
-function validIssuedSession(
-  value: LocalPilotIssuedSession,
-  principal: LocalPilotPrincipal,
-  codec: LocalPilotSessionCodec,
-): LocalPilotIssuedSession {
-  try {
-    const candidate = exactPlainDataRecord(value, ['sessionToken', 'csrfToken', 'expiresAt']);
-    const sessionToken = candidate['sessionToken'];
-    const csrfToken = candidate['csrfToken'];
-    const expiresAt = candidate['expiresAt'];
-    if (
-      !Object.hasOwn(candidate, 'sessionToken') ||
-      !Object.hasOwn(candidate, 'csrfToken') ||
-      !Object.hasOwn(candidate, 'expiresAt') ||
-      typeof sessionToken !== 'string' ||
-      !/^pa1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/u.test(sessionToken) ||
-      sessionToken.length > 768 ||
-      typeof csrfToken !== 'string' ||
-      !/^[A-Za-z0-9_-]{43}$/u.test(csrfToken) ||
-      typeof expiresAt !== 'string' ||
-      !isCanonicalIsoInstant(expiresAt)
-    ) {
-      throw new TypeError('invalid issued session');
-    }
-    const authenticated = codec.authenticate(sessionToken);
-    if (authenticated === undefined) throw new TypeError('invalid issued session');
-    const normalized = validAuthenticatedSession(authenticated);
-    if (
-      normalized.principal.householdId !== principal.householdId ||
-      normalized.principal.memberId !== principal.memberId ||
-      normalized.expiresAt !== expiresAt ||
-      !codec.matchesCsrf(normalized, csrfToken)
-    ) {
-      throw new TypeError('invalid issued session');
-    }
-    return Object.freeze({ sessionToken, csrfToken, expiresAt });
-  } catch {
-    throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
-  }
-}
-
-function validAuthenticatedSession(
-  value: LocalPilotAuthenticatedSession,
-): LocalPilotAuthenticatedSession {
-  try {
-    const candidate = exactPlainDataRecord(value, [
-      'principal',
-      'sessionId',
-      'csrfDigest',
-      'expiresAt',
-    ]);
-    const principal = validPrincipal(candidate['principal'] as LocalPilotPrincipal);
-    const sessionId = candidate['sessionId'];
-    const csrfDigest = candidate['csrfDigest'];
-    const expiresAt = candidate['expiresAt'];
-    if (
-      !Object.hasOwn(candidate, 'principal') ||
-      !Object.hasOwn(candidate, 'sessionId') ||
-      !Object.hasOwn(candidate, 'csrfDigest') ||
-      !Object.hasOwn(candidate, 'expiresAt') ||
-      typeof sessionId !== 'string' ||
-      !/^[A-Za-z0-9_-]{22}$/u.test(sessionId) ||
-      typeof csrfDigest !== 'string' ||
-      !/^[A-Za-z0-9_-]{43}$/u.test(csrfDigest) ||
-      typeof expiresAt !== 'string' ||
-      !isCanonicalIsoInstant(expiresAt)
-    ) {
-      throw new TypeError('invalid authenticated session');
-    }
-    return Object.freeze({ principal, sessionId, csrfDigest, expiresAt });
-  } catch {
-    throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
-  }
-}
-
-function isCanonicalIsoInstant(value: string): boolean {
-  const milliseconds = Date.parse(value);
-  return Number.isSafeInteger(milliseconds) && new Date(milliseconds).toISOString() === value;
-}
-
 function isExactProofConsumer(value: unknown): value is DbBackedLocalPilotProofConsumer {
   return DbBackedLocalPilotProofConsumer.isRuntimeInstance(value);
 }
 
 function isExactRequestIdDeriver(value: unknown): value is LocalPilotRequestIdDeriver {
   return HmacLocalPilotRequestIdDeriver.isRuntimeInstance(value);
-}
-
-function exactPlainDataRecord(
-  value: unknown,
-  allowedKeys: readonly string[],
-): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('Local pilot API input is invalid');
-  }
-  const prototype = Object.getPrototypeOf(value) as unknown;
-  const keys = Reflect.ownKeys(value);
-  if (
-    (prototype !== Object.prototype && prototype !== null) ||
-    keys.some(
-      (key) =>
-        typeof key !== 'string' || !allowedKeys.includes(key) || !hasOwnDataProperty(value, key),
-    )
-  ) {
-    throw new TypeError('Local pilot API input is invalid');
-  }
-  return value as Record<string, unknown>;
-}
-
-function hasOwnDataProperty(value: object, key: PropertyKey): boolean {
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  return descriptor !== undefined && Object.hasOwn(descriptor, 'value');
 }
 
 function assertStoredTurn(
@@ -10157,52 +9392,6 @@ function assertDeletionReceipt(
     throw new LocalPilotDeletionPersistenceError();
   }
 }
-
-function isFastifyBadRequest(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const candidate = error as { statusCode?: unknown; validation?: unknown };
-  return (
-    candidate.statusCode === 400 ||
-    candidate.statusCode === 413 ||
-    candidate.statusCode === 415 ||
-    candidate.validation !== undefined
-  );
-}
-
-function isFastifyStatus(error: unknown, statusCode: number): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { statusCode?: unknown }).statusCode === statusCode
-  );
-}
-
-function strictObjectSchema(
-  required: readonly string[],
-  properties: Readonly<Record<string, unknown>>,
-) {
-  return { type: 'object', additionalProperties: false, required, properties } as const;
-}
-
-const errorResponseSchema = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['code', 'message'],
-  properties: { code: { type: 'string' }, message: { type: 'string' } },
-} as const;
-
-const errorResponseSchemas = {
-  400: errorResponseSchema,
-  401: errorResponseSchema,
-  403: errorResponseSchema,
-  404: errorResponseSchema,
-  409: errorResponseSchema,
-  429: errorResponseSchema,
-  500: errorResponseSchema,
-  502: errorResponseSchema,
-  503: errorResponseSchema,
-  504: errorResponseSchema,
-} as const;
 
 const sessionResponseSchema = strictObjectSchema(['csrfToken', 'expiresAt'], {
   csrfToken: { type: 'string' },
