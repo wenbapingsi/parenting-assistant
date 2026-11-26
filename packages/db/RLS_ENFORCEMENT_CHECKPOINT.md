@@ -30,10 +30,10 @@ PA_DB_MIGRATION_TEST_URL='postgresql://…/isolated-test' \
   src/rls-enforcement-checkpoint.live.test.ts
 ```
 
-## Why this is not an enforce migration
+## Historical mainline migration
 
-Migration `0010_runtime_roles_and_rls_expand` intentionally installs policies without enabling or
-forcing RLS. A generic activation remains unsafe until all of the following are reviewed and proven:
+The [archived mainline migration](../../legacy/db-migrations-mainline/0010_runtime_roles_and_rls_expand.up.sql)
+installed policies without enabling or forcing RLS. Its proposed activation required the following checks:
 
 - production API, ingress, worker, security-recorder, and operator identities use separate pools and
   exact table/command grants;
@@ -45,9 +45,6 @@ forcing RLS. A generic activation remains unsafe until all of the following are 
 - all active policies pass the same non-owner, non-superuser, non-`BYPASSRLS` negative matrix on the
   real schema.
 
-Until those conditions are met, no script or application entrypoint in this checkpoint activates the
-inactive application policies, and its result does not permit real family data.
-
-This one-table proof is not an application-wide grant matrix and must not be reported as the
-`active_rls_roles` release gate. It proves only the canonical direct-tenant policy and role mechanics
-that the later full-schema gate must reuse.
+The independent one-table proof above exercises PostgreSQL policy and role mechanics.
+For the active schema, see the [pilot migrations](pilot-migrations/) and
+[live pilot RLS tests](src/local-pilot-rls-contract.live.test.ts).

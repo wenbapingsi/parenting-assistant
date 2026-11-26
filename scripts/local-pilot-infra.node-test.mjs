@@ -13,6 +13,7 @@ const runtimePackage = JSON.parse(await readFile('infra/local-pilot/runtime-pack
 const runtimeDatabasePackage = JSON.parse(
   await readFile('infra/local-pilot/runtime-db-package.json', 'utf8'),
 );
+const sourceDatabasePackage = JSON.parse(await readFile('packages/db/package.json', 'utf8'));
 const repositoryPackage = JSON.parse(await readFile('package.json', 'utf8'));
 const pgHba = await readFile('infra/local-pilot/pg_hba.conf', 'utf8');
 const postgresqlConfig = await readFile('infra/local-pilot/postgresql.conf', 'utf8');
@@ -332,6 +333,9 @@ test('dedicated image is pinned, production-only and non-root', () => {
     /cp infra\/local-pilot\/runtime-db-package\.json \/runtime\/workspace\/packages\/db\/package\.json/u,
   );
   assert.deepEqual(runtimeDatabasePackage.exports, { '.': { default: './dist/index.js' } });
+  for (const [name, version] of Object.entries(runtimeDatabasePackage.dependencies)) {
+    assert.equal(sourceDatabasePackage.dependencies[name], version);
+  }
   assert.equal(JSON.stringify(runtimeDatabasePackage).includes('local-pilot-purge'), false);
   assert.doesNotMatch(dockerfile, /cp -R node_modules/u);
   assert.doesNotMatch(dockerfile, /cp -R .*\/dist/u);

@@ -47,18 +47,6 @@ const knownPackageRules = new Map([
     },
   ],
   [
-    'channels',
-    {
-      allowedPackages: new Set([
-        ...foundationPackages,
-        // These are independent ports, not higher-level business orchestration.
-        'safety',
-        'providers',
-      ]),
-      reason: 'channels may not depend on agent, domain, db, apps, or testkit',
-    },
-  ],
-  [
     'providers',
     {
       allowedPackages: new Set(),
@@ -74,24 +62,10 @@ const knownPackageRules = new Map([
     },
   ],
   [
-    'queue',
-    {
-      allowedPackages: new Set([...foundationPackages, 'db']),
-      reason: 'queue may adapt db outbox ports but may not depend on domain orchestration or apps',
-    },
-  ],
-  [
     'agent',
     {
-      allowedPackages: new Set([
-        ...foundationPackages,
-        'domain',
-        'safety',
-        'providers',
-        'channels',
-      ]),
-      reason:
-        'agent may depend on contracts/domain/safety/providers/channels, not db, apps, or testkit',
+      allowedPackages: new Set([...foundationPackages, 'domain', 'safety', 'providers']),
+      reason: 'agent may depend only on foundation packages, domain, safety, and providers',
     },
   ],
   [
@@ -109,10 +83,8 @@ const knownPackageRules = new Map([
         ...foundationPackages,
         'domain',
         'safety',
-        'channels',
         'providers',
         'db',
-        'queue',
         'agent',
       ]),
       reason: 'testkit may compose packages but may not depend on deployable apps',
@@ -468,7 +440,7 @@ function evaluateDependency(source, target) {
 function runSelfTest(options = {}) {
   const workspace = {
     packages: new Set(knownPackageRules.keys()),
-    apps: new Set(['api', 'worker']),
+    apps: new Set(['pilot-api']),
   };
   const cases = [
     {
@@ -508,7 +480,7 @@ function runSelfTest(options = {}) {
     },
     {
       name: 'comments and strings do not create imports',
-      source: 'packages/channels/src/example.ts',
+      source: 'packages/providers/src/example.ts',
       content:
         "// import { agent } from '@parenting-assistant/agent';\n" +
         'const example = "import(\'@parenting-assistant/db\')";',
@@ -524,14 +496,14 @@ function runSelfTest(options = {}) {
     },
     {
       name: 'relative cross-package imports are checked',
-      source: 'packages/channels/src/example.ts',
+      source: 'packages/providers/src/example.ts',
       content: "export { run } from '../../agent/src/index.js';",
       expectedViolations: 1,
       expectedTypeOnly: false,
     },
     {
       name: 'apps may compose packages',
-      source: 'apps/api/src/example.ts',
+      source: 'apps/pilot-api/src/example.ts',
       content: "import { run } from '@parenting-assistant/agent';",
       expectedViolations: 0,
       expectedTypeOnly: false,

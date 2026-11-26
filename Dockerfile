@@ -5,7 +5,7 @@ WORKDIR /workspace
 COPY . .
 
 RUN npm ci --ignore-scripts \
-  && npm run build \
+  && npm run build --workspace @parenting-assistant/pilot-api \
   && npm prune --omit=dev --ignore-scripts
 
 FROM node:24.18.0-bookworm-slim AS runtime
@@ -17,8 +17,11 @@ WORKDIR /workspace
 
 COPY --from=build --chown=node:node /workspace /workspace
 
+RUN install -d -o node -g node -m 0700 /run/parenting-pilot/secrets
+
 USER node
 
 STOPSIGNAL SIGTERM
 
-CMD ["node", "apps/api/dist/index.js"]
+# Local development with the synthetic pilot profile; the cloud image is planned for B8.
+CMD ["node", "apps/pilot-api/dist/synthetic-https-index.js"]

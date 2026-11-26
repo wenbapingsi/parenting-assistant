@@ -25,9 +25,11 @@ afterEach(async () => {
 });
 
 describe('managed SQL migrations', () => {
-  it('accepts every reviewed repository migration with procedural SQL intact', async () => {
+  it('accepts every archived mainline migration with procedural SQL intact', async () => {
     const provider = new FakeMigrationProvider();
-    const directory = fileURLToPath(new URL('../migrations', import.meta.url));
+    const directory = fileURLToPath(
+      new URL('../../../legacy/db-migrations-mainline', import.meta.url),
+    );
 
     const applied = await applySqlMigrations(provider, directory);
 

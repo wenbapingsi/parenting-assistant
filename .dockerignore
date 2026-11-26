@@ -16,6 +16,7 @@ coverage
 .env
 .env.*
 !.env.example
+.local
 .npmrc
 *.pem
 *.key
@@ -55,7 +56,5 @@ coverage
 __pycache__
 data
 
-# The retained Python prototype is not part of the TypeScript runtime image.
-app
-main.py
-requirements.txt
+# Historical sources and migrations are outside the pilot runtime.
+legacy

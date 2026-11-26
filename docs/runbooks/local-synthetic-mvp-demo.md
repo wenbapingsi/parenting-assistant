@@ -1,5 +1,7 @@
 # 本地合成 MVP 体验台
 
+> 历史手册，仅适用于 `pre-unification` 标签中的旧栈。现行后端见 [ADR-0003](../adr/0003-single-stack-ios-and-admin.md)。
+
 ## 目的与边界
 
 本手册用于在浏览器中人工走查 M0 已实现的合成文字能力。体验台只监听本机 loopback，使用固定合成身份、进程内状态、deterministic Mock generation provider 和 Mock channel。

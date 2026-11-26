@@ -15,9 +15,8 @@ import {
 } from './local-docling.mjs';
 
 const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
-const PRODUCTION_COMPOSITION_ROOTS = Object.freeze([
-  'apps/api/src',
-  'apps/worker/src',
+const RESTRICTED_COMPOSITION_ROOTS = Object.freeze([
+  'apps/local-ops/src',
   'packages/config/src',
   'packages/db/src',
   'packages/local-alpha-core/src',
@@ -320,15 +319,20 @@ test('inspect rejects unsupported file names without reading the source', async 
   assert.equal(read, false);
 });
 
-test('keeps Docling and the RawDocument bridge outside production compositions', async () => {
+test('keeps Docling and the RawDocument bridge outside shared packages and synthetic entry points', async () => {
+  const pilotSource = resolve(REPOSITORY_ROOT, 'apps/pilot-api/src');
+  const syntheticSources = (await readdir(pilotSource))
+    .filter((name) => /^(?:synthetic-.*|exact-composition)\.ts$/u.test(name))
+    .map((name) => resolve(pilotSource, name));
   const discovered = (
     await Promise.all(
-      PRODUCTION_COMPOSITION_ROOTS.map(async (root) =>
+      RESTRICTED_COMPOSITION_ROOTS.map(async (root) =>
         collectCompositionSources(resolve(REPOSITORY_ROOT, root)),
       ),
     )
   )
     .flat()
+    .concat(syntheticSources)
     .sort();
   const violations = [];
 
