@@ -92,3 +92,42 @@ export function encodeRfc5987FileName(value: string): string {
     (character) => `%${character.codePointAt(0)?.toString(16).toUpperCase() ?? ''}`,
   );
 }
+
+export const LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES = 8 * 1_024 * 1_024;
+
+export const LOCAL_PILOT_ASQ3_BASE64_MAX_LENGTH =
+  Math.ceil(LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES / 3) * 4;
+
+export function isAsq3SourceMimeType(
+  value: unknown,
+): value is 'application/pdf' | 'image/jpeg' | 'image/png' {
+  return value === 'application/pdf' || value === 'image/jpeg' || value === 'image/png';
+}
+
+export function isValidAsq3SourceFileName(value: string): boolean {
+  const hasForbiddenCharacter = [...value].some((character) => {
+    const codePoint = character.codePointAt(0) ?? 0;
+    return codePoint <= 0x1f || codePoint === 0x7f || character === '/' || character === '\\';
+  });
+  if (
+    value.length < 1 ||
+    value.length > 255 ||
+    value !== value.trim() ||
+    value === '.' ||
+    value === '..' ||
+    hasForbiddenCharacter ||
+    Buffer.byteLength(value, 'utf8') > 255
+  ) {
+    return false;
+  }
+  try {
+    return decodeURIComponent(encodeURIComponent(value)) === value;
+  } catch {
+    return false;
+  }
+}
+
+export const asq3SourceMimeTypeSchema = {
+  type: 'string',
+  enum: ['application/pdf', 'image/jpeg', 'image/png'],
+} as const;

@@ -27,3 +27,5 @@
 API 拆分期间，`apps/pilot-api/src/app.ts` 仍负责组装 Fastify，保留原有插件、钩子和路由的注册顺序。各路由共用的请求校验、会话与 CSRF、来源检查、错误映射和响应格式位于 [http/](../../apps/pilot-api/src/http/)。后续移动路由时，用拆分前的[路由快照](../../apps/pilot-api/src/fixtures/pilot-kernel-routes.json)核对各运行模式下的请求方法、路径和注册顺序。
 
 供应商管理组件启用时，[后台路由入口](../../apps/pilot-api/src/routes/admin/index.ts)在同一 Fastify 实例上依次注册运行状态、质量诊断、模型设置、成长资源查询和知识资料接口。成长资源查询与照片预填沿用现有面向成员的路径。每个接口继续独立检查成员或管理员身份。
+
+本地真实文字 Alpha 的待办收件箱、宝宝档案与成长日志、ASQ-3、健康体检、文档导入、玩具和图书由各自的[资料路由模块](../../apps/pilot-api/src/routes/)管理。入口按原顺序向同一 Fastify 实例注册这些接口并传入依赖。配置 OCR 时才注册 ASQ-3 识别、体检解析和文档导入的状态或预览接口，报告本身的增删改查独立于 OCR。

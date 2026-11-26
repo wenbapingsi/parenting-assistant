@@ -1,0 +1,82 @@
+import type { FastifyRequest } from 'fastify';
+import { PilotApiError } from '../http/errors.js';
+import {
+  requiredBodyInteger,
+  requiredExactBody,
+  requiredMatchingBodyIdempotencyKey,
+} from '../http/request.js';
+
+export function requiredResourceListQuery(
+  request: FastifyRequest,
+): Readonly<{ status?: 'active' | 'archived'; cursor?: string; limit?: number }> {
+  if (typeof request.query !== 'object' || request.query === null || Array.isArray(request.query)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  // Fastify/Ajv has already enforced the route's closed query schema. Its
+  // query parser may expose validated values through a parser-specific
+  // prototype, so read only the three schema-owned names instead of applying
+  // the stricter plain-body object identity check.
+  const query = request.query as Record<string, unknown>;
+  const status = query['status'];
+  const cursor = query['cursor'];
+  const limit = query['limit'];
+  if (
+    (status !== undefined && status !== 'active' && status !== 'archived') ||
+    (cursor !== undefined &&
+      (typeof cursor !== 'string' || cursor.length < 1 || cursor.length > 512)) ||
+    (limit !== undefined &&
+      (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > 50))
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    ...(status === undefined ? {} : { status }),
+    ...(cursor === undefined ? {} : { cursor }),
+    ...(limit === undefined ? {} : { limit: limit as number }),
+  });
+}
+
+export function requiredEventListQuery(
+  request: FastifyRequest,
+): Readonly<{ cursor?: string; limit?: number }> {
+  if (typeof request.query !== 'object' || request.query === null || Array.isArray(request.query)) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  const query = request.query as Record<string, unknown>;
+  const cursor = query['cursor'];
+  const limit = query['limit'];
+  if (
+    (cursor !== undefined &&
+      (typeof cursor !== 'string' || cursor.length < 1 || cursor.length > 512)) ||
+    (limit !== undefined &&
+      (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > 50))
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    ...(cursor === undefined ? {} : { cursor }),
+    ...(limit === undefined ? {} : { limit: limit as number }),
+  });
+}
+
+export function requiredNestedCreate<T>(
+  request: FastifyRequest,
+  dataKey: string,
+): Readonly<{ idempotencyKey: string; data: T }> {
+  const body = requiredExactBody(request, ['idempotencyKey', dataKey]);
+  return Object.freeze({
+    idempotencyKey: requiredMatchingBodyIdempotencyKey(request, body),
+    data: body[dataKey] as T,
+  });
+}
+
+export function requiredNestedUpdate<T>(
+  request: FastifyRequest,
+  dataKey: string,
+): Readonly<{ expectedVersion: number; data: T }> {
+  const body = requiredExactBody(request, ['expectedVersion', dataKey]);
+  return Object.freeze({
+    expectedVersion: requiredBodyInteger(request, 'expectedVersion', 1, 2_147_483_647),
+    data: body[dataKey] as T,
+  });
+}
