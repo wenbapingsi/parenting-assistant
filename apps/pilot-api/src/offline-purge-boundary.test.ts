@@ -1,4 +1,4 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { glob, readFile } from 'node:fs/promises';
 
 import { describe, expect, it } from 'vitest';
 
@@ -28,7 +28,7 @@ const SERVING_SOURCE_PATHS = [
   new URL('./synthetic-https-host.ts', import.meta.url),
   new URL('./synthetic-https-service.ts', import.meta.url),
 ] as const;
-const HTTP_SOURCE_DIRECTORY = new URL('./http/', import.meta.url);
+const SOURCE_DIRECTORY = new URL('./', import.meta.url);
 
 describe('offline purge/restore serving boundary', () => {
   it('keeps every real-data and external capability closed', () => {
@@ -46,14 +46,19 @@ describe('offline purge/restore serving boundary', () => {
   });
 
   it('does not add purge, archive, watermark, or recovery authority to serving code', async () => {
-    const httpFiles = (await readdir(HTTP_SOURCE_DIRECTORY, { withFileTypes: true })).filter(
-      (file) => file.isFile() && file.name.endsWith('.ts') && !/\.(?:test|d)\.ts$/u.test(file.name),
+    const modulePaths: string[] = [];
+    for await (const path of glob(['http/**/*.ts', 'routes/**/*.ts'], {
+      cwd: SOURCE_DIRECTORY,
+      exclude: ['**/*.test.ts', '**/*.spec.ts', '**/*.d.ts'],
+    })) {
+      modulePaths.push(path);
+    }
+    expect(modulePaths).toContainEqual(expect.stringMatching(/^http[/\\]/u));
+    expect(modulePaths).toContainEqual(expect.stringMatching(/^routes[/\\]admin[/\\]/u));
+    const moduleSources = await Promise.all(
+      modulePaths.map((path) => readFile(new URL(path, SOURCE_DIRECTORY), 'utf8')),
     );
-    expect(httpFiles.length).toBeGreaterThan(0);
-    const httpSources = await Promise.all(
-      httpFiles.map((file) => readFile(new URL(file.name, HTTP_SOURCE_DIRECTORY), 'utf8')),
-    );
-    for (const source of httpSources) {
+    for (const source of moduleSources) {
       expect(source).not.toMatch(
         /@parenting-assistant\/(agent|channels|config|queue|testkit)|node:(http|https|net|tls)|\bfetch\s*\(|\.listen\s*\(|process\.env|loadLocalRealTextPilotSecretFiles|outbox|worker|redis|bullmq/iu,
       );
@@ -66,7 +71,7 @@ describe('offline purge/restore serving boundary', () => {
       readFile(IMAGE_POLICY_PATH, 'utf8'),
       readFile(SERVING_DB_MANIFEST_PATH, 'utf8'),
     ]);
-    for (const source of [...sources, ...httpSources]) {
+    for (const source of [...sources, ...moduleSources]) {
       expect(source).not.toMatch(
         /offline-purge|purge-watermark|apply_purge_watermark|recovery-secrets|archive-key/iu,
       );
