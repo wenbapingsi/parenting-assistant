@@ -24,3 +24,5 @@ export const errorResponseSchemas = {
   503: errorResponseSchema,
   504: errorResponseSchema,
 } as const;
+
+export const emptyBodySchema = strictObjectSchema([], {});
