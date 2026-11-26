@@ -1,0 +1,4 @@
+[agents]
+enabled = true
+# 只限制单个会话可并发委派的子 Agent；不会创建或限制五个独立顶层会话。
+max_concurrent_threads_per_session = 3
