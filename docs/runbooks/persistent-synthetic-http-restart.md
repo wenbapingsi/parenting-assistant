@@ -1,5 +1,7 @@
 # 本地持久合成 HTTP、webhook 安全审计与整服务重启验收手册
 
+> 历史手册，仅适用于 `pre-unification` 标签中的旧栈。现行后端见 [ADR-0003](../adr/0003-single-stack-ios-and-admin.md)。
+
 更新日期：2026-08-20
 
 适用范围：P1.3/P1.4 合成数据、Mock 文字渠道、PostgreSQL/Redis 持久链路验收

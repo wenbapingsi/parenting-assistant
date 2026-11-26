@@ -1,5 +1,7 @@
 # OpenAI 固定合成语料云端烟测手册
 
+> 历史手册，仅适用于 `pre-unification` 标签中的旧栈。现行后端见 [ADR-0003](../adr/0003-single-stack-ios-and-admin.md)。
+
 更新日期：2026-08-25
 
 适用范围：OpenAI Responses `gpt-5.4-mini-2026-03-17` 的单请求、固定公开合成语料

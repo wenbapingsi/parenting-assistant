@@ -6,18 +6,12 @@
     { "path": "packages/observability" },
     { "path": "packages/domain" },
     { "path": "packages/safety" },
-    { "path": "packages/channels" },
     { "path": "packages/providers" },
     { "path": "packages/db" },
-    { "path": "packages/queue" },
     { "path": "packages/agent" },
     { "path": "packages/local-alpha-core" },
     { "path": "packages/testkit" },
-    { "path": "apps/demo" },
     { "path": "apps/local-ops" },
-    { "path": "apps/mock-channel" },
-    { "path": "apps/pilot-api" },
-    { "path": "apps/api" },
-    { "path": "apps/worker" }
+    { "path": "apps/pilot-api" }
   ]
 }

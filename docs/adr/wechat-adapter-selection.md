@@ -1,5 +1,7 @@
 # ADR: WeChat adapter selection
 
+> 状态：已废弃（superseded by ADR-0003，2026-11-26）
+
 - Status: blocked — external account capability verification required
 - Last reviewed: 2026-08-14
 - Owner: unassigned

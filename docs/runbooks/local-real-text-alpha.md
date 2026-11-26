@@ -508,26 +508,13 @@ Qwen3.5-OCR 文档解析复用已配置批准的 Qwen 条目，但只有在独�
 PostgreSQL 17 必须只在 `127.0.0.1:5432` 可达；bootstrap、版本升级和 proof 补发要求一个仅供离线
 管理操作使用的本地 PostgreSQL superuser。
 
-以下两种 PostgreSQL 方式只能选择一种：
+已有 Alpha 安装继续使用原 PostgreSQL 实例、原端口和数据卷。此前如通过旧 Compose 提供数据库，保留原项目：单独运行 PostgreSQL 使用 `parenting-assistant-local`，经 gateway 访问则使用 `parenting-assistant-local-durable`。可用 `docker compose ls` 或 `docker ps -a` 只读核对；需要查阅原配置和运维命令时，可在独立目录检出 `pre-unification`（见 [ADR-0003](../adr/0003-single-stack-ios-and-admin.md)）。切换代码版本无需重建数据库或启动第二个 PostgreSQL。
 
-- 如果此前的 `npm run local:up` 仍在运行，先用 `npm run local:status` 确认其中的 `postgres` 和
-  loopback `gateway` healthy，然后直接复用该 `127.0.0.1:5432`；不要再启动第二个 PostgreSQL。
-- 如果 local-durable 没有运行，且没有其他进程占用 `127.0.0.1:5432`，只启动仓库的本地
-  PostgreSQL，并等待 healthcheck 完成：
+全新安装可以使用独立的本机 PostgreSQL 17。先用 `pg_isready -h 127.0.0.1 -p 5432` 检查监听状态。离线管理员 DSN 必须使用 `postgresql://`、字面量 `127.0.0.1:5432` 和 `/postgres` maintenance database，且不得带 query 或 fragment。用户名必须是小写 PostgreSQL identifier，密码中的 URL 保留字符必须百分号编码。该角色必须是本地 superuser，并具有 `CREATEDB` 和 `CREATEROLE` 属性。下例的用户名和密码需替换为本机 PostgreSQL 的实际值。
 
 ```bash
-docker compose -f infra/compose/docker-compose.yml up -d --wait postgres
+export PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL='postgresql://<admin>:<encoded-password>@127.0.0.1:5432/postgres'
 ```
-
-两种方式都使用仓库固定的本地管理员账户；对应的精确 bootstrap DSN 是：
-
-```bash
-export PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL='postgresql://parenting:parenting-local-only@127.0.0.1:5432/postgres'
-```
-
-若改用自己的 PostgreSQL，DSN 仍必须是 `postgresql://`、字面量 `127.0.0.1:5432`、`/postgres`
-maintenance database，且不得带 query 或 fragment；用户名必须是小写 PostgreSQL identifier，密码中的
-URL 保留字符必须百分号编码。该角色必须是本地 superuser，并具有 `CREATEDB` 和 `CREATEROLE` 属性。
 
 接下来先创建一个新的、专用的 `0700` 私有父目录。把下例中的 macOS 用户名替换为当前用户名；
 不要在引号中写 `~`，也不要使用 macOS 上会解析到 `/private/tmp` 的 `/tmp` symlink。`pwd -P` 会把
@@ -583,7 +570,7 @@ unset PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL
 根目录的 Node.js 24 终端中执行：
 
 ```bash
-export PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL='postgresql://parenting:parenting-local-only@127.0.0.1:5432/postgres'
+export PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL='postgresql://<admin>:<encoded-password>@127.0.0.1:5432/postgres'
 export PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT='/Users/<your-macos-user>/.parenting-assistant-alpha-private/alpha-secrets'
 npm run alpha:upgrade
 unset PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL
@@ -646,7 +633,7 @@ ASQ-3、玩具、图书、知识资料和审核收件箱，所有入口均返回
 仓库根目录的 Node.js 24 终端中重新设置三个离线输入，并只补发需要登录的成员：
 
 ```bash
-export PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL='postgresql://parenting:parenting-local-only@127.0.0.1:5432/postgres'
+export PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL='postgresql://<admin>:<encoded-password>@127.0.0.1:5432/postgres'
 export PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT='/Users/<your-macos-user>/.parenting-assistant-alpha-private/alpha-secrets'
 export PA_LOCAL_REAL_TEXT_ALPHA_PROOF_ROOT='/Users/<your-macos-user>/.parenting-assistant-alpha-private/alpha-proofs'
 npm run alpha:proof:reissue -- husband

@@ -54,7 +54,7 @@ describe('local real-text pilot preflight', () => {
     ]);
 
     for (const forbidden of [
-      '@parenting-assistant/channels',
+      'channels',
       '@parenting-assistant/db',
       '@parenting-assistant/testkit',
       'createPool',
@@ -67,10 +67,9 @@ describe('local real-text pilot preflight', () => {
       'node:net',
     ]) {
       expect(source).not.toContain(forbidden);
+      expect(entrySource).not.toContain(forbidden);
     }
-    expect(entrySource).not.toContain("from './operations.js'");
-    expect(entrySource).not.toContain("from './smoke.js'");
-    expect(entrySource).toContain("await import('./operations.js')");
-    expect(entrySource).toContain("await import('./smoke.js')");
+    expect(entrySource).not.toContain('./operations.js');
+    expect(entrySource).not.toContain('./smoke.js');
   });
 });

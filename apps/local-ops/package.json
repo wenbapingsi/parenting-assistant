@@ -9,9 +9,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@parenting-assistant/channels": "0.1.0",
-    "@parenting-assistant/config": "0.1.0",
-    "@parenting-assistant/db": "0.1.0",
-    "@parenting-assistant/testkit": "0.1.0"
+    "@parenting-assistant/config": "0.1.0"
   }
 }

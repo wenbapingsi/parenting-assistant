@@ -311,22 +311,17 @@ describe.skipIf(liveDatabaseUrl === undefined)(
       } finally {
         if (runtimePool !== undefined) await runtimePool.end().catch(() => undefined);
         if (adminConnected) {
-          if (databaseCreated) {
-            await admin.query(`DROP DATABASE ${databaseName} WITH (FORCE)`).catch(() => undefined);
+          try {
+            // A released client can still be closing its PostgreSQL session. Ordinary DROP
+            // waits for it to exit and reports a leak instead of terminating the client.
+            if (databaseCreated) await admin.query(`DROP DATABASE ${databaseName}`);
+            if (runtimeCreated) await admin.query(`DROP ROLE ${runtimeRole}`);
+            if (maintenanceCreated) await admin.query(`DROP ROLE ${maintenanceRole}`);
+            if (issuerCreated) await admin.query(`DROP ROLE ${issuerRole}`);
+            if (migratorCreated) await admin.query(`DROP ROLE ${migratorRole}`);
+          } finally {
+            await admin.end();
           }
-          if (runtimeCreated) {
-            await admin.query(`DROP ROLE ${runtimeRole}`).catch(() => undefined);
-          }
-          if (maintenanceCreated) {
-            await admin.query(`DROP ROLE ${maintenanceRole}`).catch(() => undefined);
-          }
-          if (issuerCreated) {
-            await admin.query(`DROP ROLE ${issuerRole}`).catch(() => undefined);
-          }
-          if (migratorCreated) {
-            await admin.query(`DROP ROLE ${migratorRole}`).catch(() => undefined);
-          }
-          await admin.end().catch(() => undefined);
         }
       }
     }, 120_000);

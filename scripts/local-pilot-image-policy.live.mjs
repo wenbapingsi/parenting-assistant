@@ -164,7 +164,8 @@ function imageProofSource() {
     if (JSON.stringify(directNames) !== JSON.stringify(['@fastify/helmet','@fastify/rate-limit','fastify','pg','zod'])) fail();
     const inventory = JSON.parse(readFileSync('/workspace/production-dependency-inventory.json', 'utf8'));
     if (!Array.isArray(inventory) || inventory.length < directNames.length) fail();
-    const prohibited = ['@alicloud','bullmq','ioredis','pg-cloudflare','@parenting-assistant/agent','@parenting-assistant/channels','@parenting-assistant/local-alpha-core','@parenting-assistant/providers','@parenting-assistant/queue'];
+    const retiredWorkspaces = ['channels', 'queue'].map(name => '@parenting-assistant/' + name);
+    const prohibited = ['@alicloud','bullmq','ioredis','pg-cloudflare','@parenting-assistant/agent','@parenting-assistant/local-alpha-core','@parenting-assistant/providers', ...retiredWorkspaces];
     if (inventory.some(entry => typeof entry !== 'string' || prohibited.some(name => entry === name || entry.startsWith(name + '@')))) fail();
     const require = createRequire('/workspace/package.json');
     try { require.resolve('@parenting-assistant/db/local-pilot-purge'); fail(); }

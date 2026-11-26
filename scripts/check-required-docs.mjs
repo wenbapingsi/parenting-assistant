@@ -3,7 +3,7 @@ import process from 'node:process';
 
 const requiredFiles = [
   'docs/adr/0001-typescript-monorepo-and-prototype-status.md',
-  'docs/adr/wechat-adapter-selection.md',
+  'docs/adr/0003-single-stack-ios-and-admin.md',
   'docs/data-retention-policy.md',
   'docs/implementation-traceability.md',
   'docs/product-architecture-roadmap.html',

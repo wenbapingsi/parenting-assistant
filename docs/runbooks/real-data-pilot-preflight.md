@@ -211,10 +211,9 @@ exactly six business relations: `local_pilot_households`, `local_pilot_members`,
 `local_pilot_login_proofs`, `local_pilot_turns`, `local_pilot_deletion_requests`, and
 `local_pilot_purge_receipts`, plus the migration ledger. Its exact ordered history is
 `0001_local_pilot_rls_contract`, `0002_local_pilot_deletion_stop_use`, then
-`0003_local_pilot_purge_restore`. This directory is a
-sibling of ordinary `packages/db/migrations`, so the default API/worker/local-durable migration
-runner does not discover or execute it. It does not enable the inactive `0010`/`0011`
-application-wide policies.
+`0003_local_pilot_purge_restore`. The pilot uses its dedicated migration directory.
+The former mainline SQL, including its `0010` and `0011` policies, is archived in
+`legacy/db-migrations-mainline` and falls outside the pilot migration set.
 
 The boundary uses four externally bootstrapped, role-separated direct `LOGIN` credentials. The
 migrator owns and installs the exact database/schema/routines; issuer, runtime, and maintenance are non-owner
@@ -268,8 +267,7 @@ or ledger SQL, and preflights the direct migrator plus safe non-owner issuer/run
 database/schema ACLs, and one of three exact schema states: empty, ledger-only, or fully installed.
 Startup attestation verifies issuer and runtime identities plus the complete fixed relation/column/
 default/constraint/index/policy/function/rule/ACL inventory. It fails closed on catalog drift. This
-code is imported only by the fixed-synthetic local-pilot root; it remains absent from the default
-API, worker, local-durable composition, and default migration runner.
+checkpoint is verified by the fixed-synthetic local-pilot composition.
 
 The direct-credential PostgreSQL 17 live files use random passwords and separate databases to prove
 wrong-password/role/path rejection, no-ledger failure before installation, idempotent full-state

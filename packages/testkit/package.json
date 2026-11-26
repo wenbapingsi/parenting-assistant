@@ -15,7 +15,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@parenting-assistant/channels": "0.1.0",
     "@parenting-assistant/contracts": "0.1.0",
     "@parenting-assistant/domain": "0.1.0"
   }

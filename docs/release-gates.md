@@ -8,18 +8,15 @@ stop-use, provider-vault and `productionReady=false` boundaries; it is not a pro
 does not close any production-family gate below. Its current scope and operating requirements are
 defined in the [local real-text Alpha runbook](runbooks/local-real-text-alpha.md).
 
-Outside that Alpha, the sole planned external-provider exception is a separately protected,
-manual, one-request OpenAI cloud-smoke campaign using one public synthetic fixture; its required
-GitHub protection controls are not yet available, so the live exception is currently closed.
+The Alpha backend is the active product stack under [ADR-0003](adr/0003-single-stack-ios-and-admin.md).
+WeChat, its synthetic delivery stack and the protected OpenAI smoke workflow are archived at
+`pre-unification`. Their historical verification records below apply to that revision.
 
 ## Executable checks
 
 - `npm run check` is the development/CI gate. It validates repository safety, formatting, architecture boundaries, types, lint, tests, build output, and the OpenSpec change.
 - `npm run golden:report --workspace @parenting-assistant/safety` produces the privacy-minimized synthetic safety report without opening a release gate.
 - `npm run release:check` is the production-family release gate. It intentionally fails while the pediatric golden dataset is marked `pending` or any safety expectation fails.
-- `npm run smoke:openai` is not a local or ordinary CI gate. It may run only inside the protected
-  `openai-synthetic-smoke` manual workflow after Environment review; invoking the script elsewhere
-  does not create authorization or evidence.
 - `npm run pilot:preflight` is a read-only inventory, not a release gate. Exit zero means the fixed
   JSON was produced; the result remains not ready, not runnable, and unable to accept family data.
 
@@ -27,7 +24,9 @@ Passing the development gate never authorizes real family data by itself. Real f
 admitted only by the supervised local Alpha's separate runtime and human prerequisites; production
 family data and production outbound messaging remain prohibited.
 
-`npm run demo` is an explicitly enabled M0 synthetic, in-memory walkthrough bound to
+### Historical verification on the retired stack
+
+`npm run demo` was an explicitly enabled M0 synthetic, in-memory walkthrough bound to
 `127.0.0.1`. It clears state on reset/restart and has no official WeChat, cloud provider,
 PostgreSQL, Redis, object-storage, production-worker, or ordinary-health-answer capability. Passing
 its manual scenarios is not evidence for the management center, P1 durability, task 5.8, or any
@@ -232,7 +231,7 @@ remains synthetic-only. No gate may become green from an environment value; any 
 reviewed implementation, bound evidence, and a later OpenSpec release change. See the
 [preflight runbook](runbooks/real-data-pilot-preflight.md).
 
-## OpenAI fixed-synthetic cloud-smoke gate
+## Historical OpenAI fixed-synthetic cloud-smoke gate
 
 The repository now defines a separate test-only provider-conformance profile with no database,
 Redis, API, default worker, channel, object store, or user-input port. It can send only the one

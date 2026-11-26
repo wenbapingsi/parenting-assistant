@@ -1,0 +1,25 @@
+# ADR-0003 以本地 Alpha 作为唯一产品后端
+
+2026-11-26 已采纳。
+
+## 背景与决策
+
+宝宝档案、成长记录、报告、玩具、图书、知识库和家庭会话都已在本地 Alpha 使用。原有微信服务只验证过合成数据。继续维护两套入口和数据库会让新功能需要重复接入，也容易误用迁移或启动命令。
+
+保留 `apps/pilot-api`、`packages/local-alpha-core` 和 PostgreSQL 的 pilot 数据库，作为以后部署到云服务器的同一套后端。现有网页管理和本机测试继续使用它。将来的网页后台和家庭自用的 TestFlight iOS 客户端都通过服务端 API 访问资料。
+
+## 这次移除什么
+
+- 微信回调 API、异步 worker、模拟渠道、演示应用、BullMQ 队列和专用的本地运维命令。
+- 上述服务独占的数据库代码、合成测试、Compose 环境和云端冒烟工作流。
+- 原主线 0001–0012 SQL 移入 `legacy/db-migrations-mainline/`。FastAPI 原型移入 `legacy/python-prototype/`。两者仅供查阅。
+
+保留只读命令 `pilot:preflight`、本地 Alpha 和隔离合成测试所需的基础设施、Docling 与 AnythingLLM。已有 pilot 迁移、家庭数据、字段加密、家庭行级隔离及每次外发前的同意规则沿用现有实现。
+
+## 如何找回旧实现
+
+标签 `pre-unification` 指向重构前的 `a88a388`。运行 `git ls-tree pre-unification:apps` 可查看旧应用目录。需要浏览整套源码时，运行 `git worktree add --detach ../parenting-assistant-before-unification pre-unification` 可创建独立目录。回退本次代码改动可撤销对应 PR，无需处理家庭数据库。
+
+## 后续顺序
+
+先拆分 API 路由，再梳理配置、日志、健康检查、API 版本和数据库角色。云端认证、文件存储和数据迁移各自经过设计确认后实施。客户端开发排在底层架构之后。

@@ -1,8 +1,6 @@
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import { OPAQUE_ID_PATTERN } from '@parenting-assistant/contracts';
 
-import { requireHouseholdScope } from './scope.js';
-
 export { MissingHouseholdScopeError, requireHouseholdScope } from './scope.js';
 
 export {
@@ -946,41 +944,6 @@ export class PgIsolatedPrincipalTransactionPort implements IsolatedPrincipalTran
   }
 }
 
-export type MembershipRow = Readonly<{
-  id: string;
-  household_id: string;
-  user_id: string;
-  roles: string[];
-  status: 'active' | 'revoked';
-  version: number;
-}>;
-
-export class MembershipRepository {
-  constructor(private readonly db: Queryable) {}
-
-  async findActive(householdId: string, userId: string): Promise<MembershipRow | undefined> {
-    const scope = requireHouseholdScope(householdId);
-    const result = await this.db.query<MembershipRow>(
-      `SELECT id, household_id, user_id, roles, status, version
-       FROM household_memberships
-       WHERE household_id = $1 AND user_id = $2 AND status = 'active'`,
-      [scope, userId],
-    );
-    return result.rows[0];
-  }
-
-  async revoke(householdId: string, userId: string, expectedVersion: number): Promise<boolean> {
-    const scope = requireHouseholdScope(householdId);
-    const result = await this.db.query(
-      `UPDATE household_memberships
-       SET status = 'revoked', revoked_at = now(), updated_at = now(), version = version + 1
-       WHERE household_id = $1 AND user_id = $2 AND status = 'active' AND version = $3`,
-      [scope, userId, expectedVersion],
-    );
-    return result.rowCount === 1;
-  }
-}
-
 export function createPool(connectionString: string): Pool {
   return new Pool({
     connectionString,
@@ -996,22 +959,9 @@ export function createPool(connectionString: string): Pool {
   });
 }
 
-export * from './outbox.js';
-export * from './outbox-consumer-failures.js';
 export * from './node-field-protector.js';
 export * from './field-protection.js';
-export * from './channel-identity-address-lock.js';
-export * from './household-governance.js';
-export * from './channel-ingress.js';
-export * from './channel-webhook-security-events.js';
-export * from './outbound-delivery.js';
-export * from './outbox-maintenance.js';
-export * from './outbox-repair.js';
 export * from './sql-migrations.js';
-export * from './local-durable-seed.js';
-export * from './runtime-role-preflight.js';
-export * from './generation-runs.js';
-export * from './household-deletion.js';
 export * from './local-pilot-database.js';
 export * from './local-pilot-deletion.js';
 export * from './local-pilot-proofs.js';

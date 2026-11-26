@@ -1,5 +1,7 @@
 # 异步恢复与发送结果不确定处置手册
 
+> 历史手册，仅适用于 `pre-unification` 标签中的微信异步投递链路。现行后端见 [ADR-0003](../adr/0003-single-stack-ios-and-admin.md)。
+
 更新日期：2026-08-17
 
 适用范围：P1.2 合成数据 PostgreSQL/Redis/Mock 渠道演练
