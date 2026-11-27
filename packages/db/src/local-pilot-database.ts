@@ -42,6 +42,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0016_local_pilot_child_growth_journals.up.sql',
   '0017_local_pilot_structured_document_lineage.up.sql',
   '0018_local_pilot_review_work_items.up.sql',
+  '0019_local_pilot_member_authority.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -2476,6 +2477,64 @@ const REVIEW_WORK_ITEM_EXPECTED_INDEXES = Object.freeze(
   ].sort(compareNamedCatalogEntries),
 );
 
+const MEMBER_AUTHORITY_COLUMNS = Object.freeze(
+  [
+    ...REVIEW_WORK_ITEM_EXPECTED_COLUMNS.map((entry) =>
+      entry[0] === 'local_pilot_members' && entry[2] === 'relationship'
+        ? ['local_pilot_members', '3', 'relationship', 'text', 'false', null, '', '']
+        : entry,
+    ),
+    ['local_pilot_members', '9', 'role', 'text', 'true', null, '', ''],
+    ['local_pilot_members', '10', 'system_admin', 'boolean', 'true', 'false', '', ''],
+  ].sort(compareColumnCatalogEntries),
+);
+
+const MEMBER_AUTHORITY_CONSTRAINTS = Object.freeze(
+  [
+    ...REVIEW_WORK_ITEM_EXPECTED_CONSTRAINTS,
+    [
+      'local_pilot_members',
+      'local_pilot_members_admin_check',
+      'c',
+      'false',
+      'false',
+      'true',
+      "CHECK (NOT system_admin OR role <> 'caregiver'::text)",
+    ],
+    [
+      'local_pilot_members',
+      'local_pilot_members_role_check',
+      'c',
+      'false',
+      'false',
+      'true',
+      "CHECK (role = ANY (ARRAY['primary_guardian'::text, 'co_guardian'::text, 'caregiver'::text]))",
+    ],
+  ].sort(compareNamedCatalogEntries),
+);
+
+const MEMBER_AUTHORITY_INDEXES = Object.freeze(
+  [
+    ...REVIEW_WORK_ITEM_EXPECTED_INDEXES,
+    [
+      'local_pilot_members',
+      'local_pilot_members_active_primary_idx',
+      'p',
+      'false',
+      'true',
+      'true',
+      'true',
+      'true',
+      'false',
+      'true',
+      'false',
+      'false',
+      'false',
+      "CREATE UNIQUE INDEX local_pilot_members_active_primary_idx ON <schema>.local_pilot_members USING btree (household_id) WHERE ((status = 'active'::text) AND (role = 'primary_guardian'::text))",
+    ],
+  ].sort(compareNamedCatalogEntries),
+);
+
 function compareColumnCatalogEntries(left: readonly unknown[], right: readonly unknown[]): number {
   const relation = String(left[0]).localeCompare(String(right[0]));
   return relation === 0 ? Number(left[1]) - Number(right[1]) : relation;
@@ -2892,10 +2951,10 @@ export async function provisionLocalPilotHousehold(
       throw UNSAFE_CONNECTION;
     }
     const memberInsert = await client.query(
-      `INSERT INTO local_pilot_members (id, household_id, relationship)
+      `INSERT INTO local_pilot_members (id, household_id, relationship, role, system_admin)
        VALUES
-         ($1, $2, 'husband'),
-         ($3, $2, 'wife')`,
+         ($1, $2, 'husband', 'co_guardian', true),
+         ($3, $2, 'wife', 'primary_guardian', false)`,
       [
         normalizedDescriptor.husbandMemberId,
         normalizedDescriptor.householdId,
@@ -3341,12 +3400,12 @@ async function assertExactProvisionedAuthority(
                 AND count(*) FILTER (
                       WHERE member.id = $2
                         AND member.household_id = $1
-                        AND member.relationship = 'husband'
+                        AND member.relationship = 'husband' AND member.role = 'co_guardian' AND member.system_admin
                     ) = 1
                 AND count(*) FILTER (
                       WHERE member.id = $3
                         AND member.household_id = $1
-                        AND member.relationship = 'wife'
+                        AND member.relationship = 'wife' AND member.role = 'primary_guardian' AND NOT member.system_admin
                     ) = 1
                 AND bool_and(member.status = 'active')
                 AND bool_and(member.version = 1)
@@ -3492,6 +3551,15 @@ async function bindMigrationSession(
   );
   if (current.rows.length === 1 && current.rows[0]?.contract_ok === true) {
     await assertExactPilotMigrationLedger(client);
+    return;
+  }
+
+  const reviewWorkItemsV18 = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'review-work-items'),
+  );
+  if (reviewWorkItemsV18.rows.length === 1 && reviewWorkItemsV18.rows[0]?.contract_ok === true) {
+    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 18));
     return;
   }
 
@@ -4270,9 +4338,11 @@ function runtimeAttestationValues(
     | 'presentation-failure-code'
     | 'child-growth-journals'
     | 'structured-document-lineage'
-    | 'review-work-items' = 'review-work-items',
+    | 'review-work-items'
+    | 'member-authority' = 'member-authority',
 ): readonly unknown[] {
-  const hasReviewWorkItems = contractVersion === 'review-work-items';
+  const hasMemberAuthority = contractVersion === 'member-authority';
+  const hasReviewWorkItems = contractVersion === 'review-work-items' || hasMemberAuthority;
   const hasStructuredDocumentLineage =
     contractVersion === 'structured-document-lineage' || hasReviewWorkItems;
   const hasChildGrowthJournals =
@@ -4356,73 +4426,79 @@ function runtimeAttestationValues(
     contractVersion === 'asq3-deletion' ||
     hasChildResources;
   const hasAsq3Deletion = contractVersion === 'asq3-deletion' || hasChildResources;
-  const expectedColumns = hasReviewWorkItems
-    ? REVIEW_WORK_ITEM_EXPECTED_COLUMNS
-    : hasStructuredDocumentLineage
-      ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_COLUMNS
-      : hasChildGrowthJournals
-        ? CHILD_GROWTH_JOURNAL_EXPECTED_COLUMNS
-        : hasChildResources
-          ? CHILD_RESOURCE_EXPECTED_COLUMNS
-          : hasStructuredDocuments
-            ? STRUCTURED_DOCUMENT_EXPECTED_COLUMNS
-            : hasAsq3
-              ? ASQ3_EXPECTED_COLUMNS
-              : hasLifecycle
-                ? EXPECTED_COLUMNS
-                : hasConversations
-                  ? CONVERSATION_EXPECTED_COLUMNS
-                  : hasProfiles
-                    ? PROFILE_EXPECTED_COLUMNS
-                    : hasPurge
-                      ? PURGE_EXPECTED_COLUMNS
-                      : hasStopUse
-                        ? STOP_USE_EXPECTED_COLUMNS
-                        : LEGACY_EXPECTED_COLUMNS;
-  const expectedConstraints = hasReviewWorkItems
-    ? REVIEW_WORK_ITEM_EXPECTED_CONSTRAINTS
-    : hasStructuredDocumentLineage
-      ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_CONSTRAINTS
-      : hasChildGrowthJournals
-        ? CHILD_GROWTH_JOURNAL_EXPECTED_CONSTRAINTS
-        : hasPresentationFailureCode
-          ? PRESENTATION_FAILURE_EXPECTED_CONSTRAINTS
+  const expectedColumns = hasMemberAuthority
+    ? MEMBER_AUTHORITY_COLUMNS
+    : hasReviewWorkItems
+      ? REVIEW_WORK_ITEM_EXPECTED_COLUMNS
+      : hasStructuredDocumentLineage
+        ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_COLUMNS
+        : hasChildGrowthJournals
+          ? CHILD_GROWTH_JOURNAL_EXPECTED_COLUMNS
           : hasChildResources
-            ? CHILD_RESOURCE_EXPECTED_CONSTRAINTS
+            ? CHILD_RESOURCE_EXPECTED_COLUMNS
             : hasStructuredDocuments
-              ? STRUCTURED_DOCUMENT_EXPECTED_CONSTRAINTS
+              ? STRUCTURED_DOCUMENT_EXPECTED_COLUMNS
               : hasAsq3
-                ? ASQ3_EXPECTED_CONSTRAINTS
+                ? ASQ3_EXPECTED_COLUMNS
                 : hasLifecycle
-                  ? EXPECTED_CONSTRAINTS
+                  ? EXPECTED_COLUMNS
                   : hasConversations
-                    ? CONVERSATION_EXPECTED_CONSTRAINTS
+                    ? CONVERSATION_EXPECTED_COLUMNS
                     : hasProfiles
-                      ? PROFILE_EXPECTED_CONSTRAINTS
+                      ? PROFILE_EXPECTED_COLUMNS
                       : hasPurge
-                        ? PURGE_EXPECTED_CONSTRAINTS
+                        ? PURGE_EXPECTED_COLUMNS
                         : hasStopUse
-                          ? STOP_USE_EXPECTED_CONSTRAINTS
-                          : LEGACY_EXPECTED_CONSTRAINTS;
-  const expectedIndexes = hasReviewWorkItems
-    ? REVIEW_WORK_ITEM_EXPECTED_INDEXES
-    : hasStructuredDocumentLineage
-      ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_INDEXES
-      : hasChildGrowthJournals
-        ? CHILD_GROWTH_JOURNAL_EXPECTED_INDEXES
-        : hasChildResources
-          ? CHILD_RESOURCE_EXPECTED_INDEXES
-          : hasAsq3
-            ? ASQ3_EXPECTED_INDEXES
-            : hasConversations
-              ? EXPECTED_INDEXES
-              : hasProfiles
-                ? PROFILE_EXPECTED_INDEXES
-                : hasPurge
-                  ? PURGE_EXPECTED_INDEXES
-                  : hasStopUse
-                    ? STOP_USE_EXPECTED_INDEXES
-                    : LEGACY_EXPECTED_INDEXES;
+                          ? STOP_USE_EXPECTED_COLUMNS
+                          : LEGACY_EXPECTED_COLUMNS;
+  const expectedConstraints = hasMemberAuthority
+    ? MEMBER_AUTHORITY_CONSTRAINTS
+    : hasReviewWorkItems
+      ? REVIEW_WORK_ITEM_EXPECTED_CONSTRAINTS
+      : hasStructuredDocumentLineage
+        ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_CONSTRAINTS
+        : hasChildGrowthJournals
+          ? CHILD_GROWTH_JOURNAL_EXPECTED_CONSTRAINTS
+          : hasPresentationFailureCode
+            ? PRESENTATION_FAILURE_EXPECTED_CONSTRAINTS
+            : hasChildResources
+              ? CHILD_RESOURCE_EXPECTED_CONSTRAINTS
+              : hasStructuredDocuments
+                ? STRUCTURED_DOCUMENT_EXPECTED_CONSTRAINTS
+                : hasAsq3
+                  ? ASQ3_EXPECTED_CONSTRAINTS
+                  : hasLifecycle
+                    ? EXPECTED_CONSTRAINTS
+                    : hasConversations
+                      ? CONVERSATION_EXPECTED_CONSTRAINTS
+                      : hasProfiles
+                        ? PROFILE_EXPECTED_CONSTRAINTS
+                        : hasPurge
+                          ? PURGE_EXPECTED_CONSTRAINTS
+                          : hasStopUse
+                            ? STOP_USE_EXPECTED_CONSTRAINTS
+                            : LEGACY_EXPECTED_CONSTRAINTS;
+  const expectedIndexes = hasMemberAuthority
+    ? MEMBER_AUTHORITY_INDEXES
+    : hasReviewWorkItems
+      ? REVIEW_WORK_ITEM_EXPECTED_INDEXES
+      : hasStructuredDocumentLineage
+        ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_INDEXES
+        : hasChildGrowthJournals
+          ? CHILD_GROWTH_JOURNAL_EXPECTED_INDEXES
+          : hasChildResources
+            ? CHILD_RESOURCE_EXPECTED_INDEXES
+            : hasAsq3
+              ? ASQ3_EXPECTED_INDEXES
+              : hasConversations
+                ? EXPECTED_INDEXES
+                : hasProfiles
+                  ? PROFILE_EXPECTED_INDEXES
+                  : hasPurge
+                    ? PURGE_EXPECTED_INDEXES
+                    : hasStopUse
+                      ? STOP_USE_EXPECTED_INDEXES
+                      : LEGACY_EXPECTED_INDEXES;
   return [
     coordinates.runtimeRole,
     coordinates.schemaName,
@@ -4441,7 +4517,11 @@ function runtimeAttestationValues(
     expectedIssueProofFunctionBody(coordinates.schemaName, coordinates.issuerRole),
     expectedConsumeProofFunctionBody(coordinates.schemaName, coordinates.runtimeRole),
     hasStopUse,
-    expectedRequestDeletionFunctionBody(coordinates.schemaName, coordinates.runtimeRole),
+    expectedRequestDeletionFunctionBody(
+      coordinates.schemaName,
+      coordinates.runtimeRole,
+      hasMemberAuthority,
+    ),
     expectedRejectDeletionReceiptMutationBody(),
     expectedValidateStopUseTransitionBody(),
     coordinates.maintenanceRole,
@@ -4462,6 +4542,7 @@ function runtimeAttestationValues(
       hasChildGrowthJournals,
       hasStructuredDocumentLineage,
       hasReviewWorkItems,
+      hasMemberAuthority,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -4469,15 +4550,19 @@ function runtimeAttestationValues(
     expectedChildProfileInsertPolicyExpression(coordinates.runtimeRole, hasLifecycle),
     expectedChildProfileDraftSupersedeUsingExpression(coordinates.runtimeRole),
     expectedChildProfileDraftSupersedeCheckExpression(coordinates.runtimeRole, hasLifecycle),
-    expectedChildProfileWifeConfirmUsingExpression(coordinates.runtimeRole),
-    expectedChildProfileWifeConfirmCheckExpression(coordinates.runtimeRole, hasLifecycle),
+    expectedChildProfileWifeConfirmUsingExpression(coordinates.runtimeRole, hasMemberAuthority),
+    expectedChildProfileWifeConfirmCheckExpression(
+      coordinates.runtimeRole,
+      hasLifecycle,
+      hasMemberAuthority,
+    ),
     hasConversations,
     expectedTurnInsertPolicyExpression(coordinates.runtimeRole),
     expectedConversationPolicyExpression(coordinates.runtimeRole),
     expectedConversationInsertPolicyExpression(coordinates.runtimeRole),
     expectedTurnFeedbackPolicyExpression(coordinates.runtimeRole),
     hasLifecycle,
-    expectedChildProfileTransitionGuardBody(),
+    expectedChildProfileTransitionGuardBody(hasMemberAuthority),
     hasConversationRowLock,
     hasAsq3,
     expectedAsq3TransitionGuardBody(
@@ -4510,6 +4595,10 @@ function runtimeAttestationValues(
     expectedAsq3LineageLockUsingExpression(coordinates.runtimeRole),
     hasReviewWorkItems,
     JSON.stringify(expectedReviewWorkItemPolicies()),
+    hasMemberAuthority,
+    hasMemberAuthority
+      ? 'local_pilot_child_profiles_guardian_confirm'
+      : 'local_pilot_child_profiles_wife_confirm',
   ];
 }
 
@@ -4574,7 +4663,11 @@ function expectedConsumeProofFunctionBody(schemaName: string, runtimeRole: strin
   `);
 }
 
-function expectedRequestDeletionFunctionBody(schemaName: string, runtimeRole: string): string {
+function expectedRequestDeletionFunctionBody(
+  schemaName: string,
+  runtimeRole: string,
+  hasMemberAuthority: boolean,
+): string {
   return compactExpectedSql(`
     DECLARE
       household_scope uuid := ${schemaName}.pa_local_pilot_current_household_id();
@@ -4649,11 +4742,11 @@ function expectedRequestDeletionFunctionBody(schemaName: string, runtimeRole: st
         count(*) FILTER (WHERE locked.relationship = 'husband')::integer,
         count(*) FILTER (WHERE locked.relationship = 'wife')::integer,
         count(*) FILTER (
-          WHERE locked.id = member_scope AND locked.relationship = 'husband'
+          WHERE locked.id = member_scope AND locked.relationship = 'husband'${hasMemberAuthority ? ' AND locked.system_admin' : ''}
         )::integer
       INTO locked_member_count, locked_husband_count, locked_wife_count, actor_husband_count
       FROM (
-        SELECT member.id, member.relationship
+        SELECT member.id, member.relationship${hasMemberAuthority ? ', member.system_admin' : ''}
         FROM ${schemaName}.local_pilot_members AS member
         WHERE member.household_id = household_scope AND member.status = 'active'
         ORDER BY member.id FOR UPDATE
@@ -4716,7 +4809,11 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasChildGrowthJournals = false,
   hasStructuredDocumentLineage = false,
   hasReviewWorkItems = false,
+  hasMemberAuthority = false,
 ): string {
+  if (hasMemberAuthority) {
+    return '8cddebf4bb3e13c58e8cf1e0770887aa99eba0260f0b1fd9ab6b4c1b3d6012d0';
+  }
   if (hasReviewWorkItems) {
     return '08540d639bba355492bfd32a19461a8d79037d72ba78e5b1bf2b1e6df8fe6248';
   }
@@ -4847,25 +4944,29 @@ function expectedChildProfileDraftSupersedeCheckExpression(
   return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (status = 'superseded'::text) AND (confirmed_by_member_id IS NULL) AND (confirmed_at IS NULL) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))))`;
 }
 
-function expectedChildProfileWifeConfirmUsingExpression(runtimeRole: string): string {
-  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (status = ANY (ARRAY['draft'::text, 'confirmed'::text])) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.relationship = 'wife'::text) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))))`;
+function expectedChildProfileWifeConfirmUsingExpression(
+  runtimeRole: string,
+  memberAuthority: boolean,
+): string {
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (status = ANY (ARRAY['draft'::text, 'confirmed'::text])) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND ${memberAuthority ? "(member.role = ANY (ARRAY['primary_guardian'::text, 'co_guardian'::text]))" : "(member.relationship = 'wife'::text)"} AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))))`;
 }
 
 function expectedChildProfileWifeConfirmCheckExpression(
   runtimeRole: string,
   hasLifecycle: boolean,
+  memberAuthority: boolean,
 ): string {
   if (hasLifecycle) {
-    return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.relationship = 'wife'::text) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))) AND (((status = 'confirmed'::text) AND (confirmed_by_member_id = pa_local_pilot_current_member_id()) AND (confirmed_at IS NOT NULL) AND (retirement_reason IS NULL) AND (retired_at IS NULL) AND (retired_by_member_id IS NULL)) OR ((status = 'superseded'::text) AND (confirmed_by_member_id IS NOT NULL) AND (confirmed_at IS NOT NULL) AND (retirement_reason = ANY (ARRAY['replaced_confirmed'::text, 'deactivated_confirmed'::text])) AND (retired_at IS NOT NULL) AND (retired_by_member_id = pa_local_pilot_current_member_id()))))`;
+    return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND ${memberAuthority ? "(member.role = ANY (ARRAY['primary_guardian'::text, 'co_guardian'::text]))" : "(member.relationship = 'wife'::text)"} AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))) AND (((status = 'confirmed'::text) AND (confirmed_by_member_id = pa_local_pilot_current_member_id()) AND (confirmed_at IS NOT NULL) AND (retirement_reason IS NULL) AND (retired_at IS NULL) AND (retired_by_member_id IS NULL)) OR ((status = 'superseded'::text) AND (confirmed_by_member_id IS NOT NULL) AND (confirmed_at IS NOT NULL) AND (retirement_reason = ANY (ARRAY['replaced_confirmed'::text, 'deactivated_confirmed'::text])) AND (retired_at IS NOT NULL) AND (retired_by_member_id = pa_local_pilot_current_member_id()))))`;
   }
-  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.relationship = 'wife'::text) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))) AND (((status = 'superseded'::text) AND (confirmed_by_member_id IS NULL) AND (confirmed_at IS NULL)) OR ((status = 'confirmed'::text) AND (confirmed_by_member_id = pa_local_pilot_current_member_id()) AND (confirmed_at IS NOT NULL))))`;
+  return `((CURRENT_USER = '${runtimeRole}'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = local_pilot_child_profile_revisions.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = local_pilot_child_profile_revisions.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND ${memberAuthority ? "(member.role = ANY (ARRAY['primary_guardian'::text, 'co_guardian'::text]))" : "(member.relationship = 'wife'::text)"} AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))) AND (((status = 'superseded'::text) AND (confirmed_by_member_id IS NULL) AND (confirmed_at IS NULL)) OR ((status = 'confirmed'::text) AND (confirmed_by_member_id = pa_local_pilot_current_member_id()) AND (confirmed_at IS NOT NULL))))`;
 }
 
-function expectedChildProfileTransitionGuardBody(): string {
+function expectedChildProfileTransitionGuardBody(memberAuthority: boolean): string {
   return compactExpectedSql(`
     DECLARE
       actor_member_id uuid := pa_local_pilot_current_member_id();
-      actor_is_wife boolean;
+      ${memberAuthority ? 'actor_role text;' : 'actor_is_wife boolean;'}
     BEGIN
       IF NEW.household_id IS DISTINCT FROM OLD.household_id
         OR NEW.version IS DISTINCT FROM OLD.version
@@ -4876,8 +4977,8 @@ function expectedChildProfileTransitionGuardBody(): string {
         RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'invalid child profile transition';
       END IF;
 
-      SELECT member.relationship = 'wife'
-      INTO actor_is_wife
+      SELECT ${memberAuthority ? 'member.role' : "member.relationship = 'wife'"}
+      INTO ${memberAuthority ? 'actor_role' : 'actor_is_wife'}
       FROM local_pilot_members AS member
       WHERE member.household_id = OLD.household_id
         AND member.id = actor_member_id
@@ -4885,7 +4986,7 @@ function expectedChildProfileTransitionGuardBody(): string {
         AND member.revoked_at IS NULL;
 
       IF OLD.status = 'draft' AND NEW.status = 'confirmed' THEN
-        IF actor_is_wife IS DISTINCT FROM true
+        IF ${memberAuthority ? "(actor_role IS NULL OR actor_role NOT IN ('primary_guardian', 'co_guardian'))" : 'actor_is_wife IS DISTINCT FROM true'}
           OR NEW.confirmed_by_member_id IS DISTINCT FROM actor_member_id
           OR NEW.confirmed_at IS NULL
           OR NEW.retirement_reason IS NOT NULL
@@ -4900,6 +5001,7 @@ function expectedChildProfileTransitionGuardBody(): string {
         IF NEW.confirmed_by_member_id IS NOT NULL
           OR NEW.confirmed_at IS NOT NULL
           OR NEW.retirement_reason NOT IN ('replaced_draft', 'discarded_draft')
+          ${memberAuthority ? "OR (NEW.retirement_reason = 'discarded_draft' AND actor_role IS DISTINCT FROM 'primary_guardian')" : ''}
           OR NEW.retired_at IS NULL
           OR NEW.retired_by_member_id IS DISTINCT FROM actor_member_id THEN
           RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'invalid child profile transition';
@@ -4908,7 +5010,7 @@ function expectedChildProfileTransitionGuardBody(): string {
       END IF;
 
       IF OLD.status = 'confirmed' AND NEW.status = 'superseded' THEN
-        IF actor_is_wife IS DISTINCT FROM true
+        IF ${memberAuthority ? "(actor_role IS NULL OR actor_role NOT IN ('primary_guardian', 'co_guardian'))" : 'actor_is_wife IS DISTINCT FROM true'}
           OR NEW.confirmed_by_member_id IS DISTINCT FROM OLD.confirmed_by_member_id
           OR NEW.confirmed_at IS DISTINCT FROM OLD.confirmed_at
           OR NEW.retirement_reason NOT IN ('replaced_confirmed', 'deactivated_confirmed')
@@ -5874,7 +5976,7 @@ function runtimeAttestationSql(): string {
               WHERE type_row.typowner = maintenance.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $65::boolean THEN 75 WHEN $61::boolean THEN 67 WHEN $59::boolean THEN 64 WHEN $54::boolean THEN 60 WHEN $40::boolean THEN 32 WHEN $32::boolean THEN 29 WHEN $25::boolean THEN 24 WHEN $22::boolean THEN 20 WHEN $17::boolean THEN 17 ELSE 14 END
+              SELECT count(*) = CASE WHEN $67::boolean THEN 76 WHEN $65::boolean THEN 75 WHEN $61::boolean THEN 67 WHEN $59::boolean THEN 64 WHEN $54::boolean THEN 60 WHEN $40::boolean THEN 32 WHEN $32::boolean THEN 29 WHEN $25::boolean THEN 24 WHEN $22::boolean THEN 20 WHEN $17::boolean THEN 17 ELSE 14 END
                      AND bool_and(relation.relowner = schema.nspowner)
                      AND bool_and(relation.relpersistence = 'p')
                      AND count(*) FILTER (
@@ -5938,7 +6040,7 @@ function runtimeAttestationSql(): string {
                                SELECT 1 FROM child_resource_relations AS child_table
                                WHERE child_table.name = resource.name
                              )
-                         )) OR ($65::boolean AND EXISTS (
+                         )) OR ($67::boolean AND relation.relname = 'local_pilot_members_active_primary_idx') OR ($65::boolean AND EXISTS (
                            SELECT 1 FROM review_objects AS review
                            WHERE review.name = relation.relname
                              AND NOT EXISTS (
@@ -5984,7 +6086,7 @@ function runtimeAttestationSql(): string {
                              'local_pilot_asq3_reports_household_created_idx'
                            )
                          )
-                     ) = CASE WHEN $65::boolean THEN 54 WHEN $61::boolean THEN 49 WHEN $59::boolean THEN 46 WHEN $54::boolean THEN 43 WHEN $40::boolean THEN 22 WHEN $32::boolean THEN 20 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 13 WHEN $17::boolean THEN 11 ELSE 9 END
+                     ) = CASE WHEN $67::boolean THEN 55 WHEN $65::boolean THEN 54 WHEN $61::boolean THEN 49 WHEN $59::boolean THEN 46 WHEN $54::boolean THEN 43 WHEN $40::boolean THEN 22 WHEN $32::boolean THEN 20 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 13 WHEN $17::boolean THEN 11 ELSE 9 END
               FROM pg_catalog.pg_class AS relation
               WHERE relation.relnamespace = schema.oid
             )
@@ -7168,7 +7270,7 @@ function runtimeAttestationSql(): string {
                            'local_pilot_child_profiles_household_select',
                            'local_pilot_child_profiles_household_insert',
                            'local_pilot_child_profiles_draft_supersede',
-                           'local_pilot_child_profiles_wife_confirm',
+                           $68::text,
                            'local_pilot_child_profiles_purge_function_select',
                            'local_pilot_child_profiles_purge_function_delete'
                          )
@@ -7183,7 +7285,7 @@ function runtimeAttestationSql(): string {
                                    AND policy.polcmd = 'a')
                                  OR (policy.polname IN (
                                        'local_pilot_child_profiles_draft_supersede',
-                                       'local_pilot_child_profiles_wife_confirm'
+                                       $68::text
                                      ) AND policy.polcmd = 'w')
                                )
                              )
@@ -7252,7 +7354,7 @@ function runtimeAttestationSql(): string {
                      AND (
                        NOT $25::boolean
                        OR count(*) FILTER (
-                         WHERE policy.polname = 'local_pilot_child_profiles_wife_confirm'
+                         WHERE policy.polname = $68::text
                            AND policy.polcmd = 'w'
                            AND relation.relname = 'local_pilot_child_profile_revisions'
                            AND policy.polroles = ARRAY[role.oid]::oid[]

@@ -7023,10 +7023,19 @@ describe('local Alpha child profile', () => {
     const wifeCredentials = credentialsFrom(await login(wife.app));
     const identity = Object.freeze({ nickname: '小树', birthDate: '2025-11-03' });
 
-    const saved = await husband.app.inject({
+    const denied = await husband.app.inject({
+      method: 'PUT',
+      url: '/v1/child-profile/identity-draft',
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 0, identity },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(profiles.state.version).toBe(0);
+
+    const saved = await wife.app.inject({
       method: 'PUT',
       url: '/pilot/v1/child-profile/identity-draft',
-      headers: providerMutationHeaders(husbandCredentials),
+      headers: providerMutationHeaders(wifeCredentials),
       payload: { expectedVersion: 0, identity },
     });
     expect(saved.statusCode).toBe(200);
@@ -7051,10 +7060,10 @@ describe('local Alpha child profile', () => {
     });
     expect(rejectedObservation.statusCode).toBe(409);
 
-    const confirmed = await wife.app.inject({
+    const confirmed = await husband.app.inject({
       method: 'POST',
-      url: '/pilot/v1/child-profile/confirm',
-      headers: providerMutationHeaders(wifeCredentials),
+      url: '/v1/child-profile/confirm',
+      headers: providerMutationHeaders(husbandCredentials),
       payload: { expectedVersion: 1 },
     });
     expect(confirmed.statusCode).toBe(200);
@@ -7067,7 +7076,7 @@ describe('local Alpha child profile', () => {
     await wife.app.close();
   });
 
-  it('supports shared draft lifecycle, wife-only activation controls, CAS, and bounded history', async () => {
+  it('enforces distinct guardian write actions, CAS, and bounded profile history', async () => {
     const profiles = new MemoryChildProfiles();
     const husband = await createChildProfileHarness(alphaPrincipal('husband'), profiles);
     const wife = await createChildProfileHarness(alphaPrincipal('wife'), profiles);
@@ -7083,7 +7092,8 @@ describe('local Alpha child profile', () => {
     expect(empty.json()).toEqual({
       version: 0,
       canEdit: true,
-      canConfirm: false,
+      canEditIdentity: false,
+      canConfirm: true,
       canDiscardDraft: false,
       canDeactivateConfirmed: false,
       draft: null,
@@ -7091,17 +7101,26 @@ describe('local Alpha child profile', () => {
       history: [],
     });
 
-    const saved = await husband.app.inject({
+    const denied = await husband.app.inject({
+      method: 'PUT',
+      url: '/v1/child-profile/draft',
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 0, profile },
+    });
+    expect(denied.statusCode).toBe(403);
+
+    const saved = await wife.app.inject({
       method: 'PUT',
       url: '/pilot/v1/child-profile/draft',
-      headers: providerMutationHeaders(husbandCredentials),
+      headers: providerMutationHeaders(wifeCredentials),
       payload: { expectedVersion: 0, profile },
     });
     expect(saved.statusCode).toBe(200);
     expect(saved.json()).toMatchObject({
       version: 1,
       canEdit: true,
-      canConfirm: false,
+      canEditIdentity: true,
+      canConfirm: true,
       canDiscardDraft: true,
       canDeactivateConfirmed: false,
       draft: { version: 1, status: 'draft', profile, confirmedAt: null },
@@ -7118,13 +7137,13 @@ describe('local Alpha child profile', () => {
       ],
     });
 
-    const husbandConfirm = await husband.app.inject({
+    const invalidConfirm = await husband.app.inject({
       method: 'POST',
-      url: '/pilot/v1/child-profile/confirm',
+      url: '/v1/child-profile/confirm',
       headers: providerMutationHeaders(husbandCredentials),
-      payload: { expectedVersion: 1 },
+      payload: { expectedVersion: 1, nickname: '不可夹带字段' },
     });
-    expect(husbandConfirm.statusCode).toBe(403);
+    expect(invalidConfirm.statusCode).toBe(400);
 
     const wifeView = await wife.app.inject({
       method: 'GET',
@@ -7150,18 +7169,10 @@ describe('local Alpha child profile', () => {
       confirmed: { version: 1, status: 'confirmed', profile },
     });
 
-    const husbandDeactivate = await husband.app.inject({
-      method: 'POST',
-      url: '/pilot/v1/child-profile/deactivate',
-      headers: providerMutationHeaders(husbandCredentials),
-      payload: { expectedVersion: 1 },
-    });
-    expect(husbandDeactivate.statusCode).toBe(403);
-
-    const secondDraft = await husband.app.inject({
+    const secondDraft = await wife.app.inject({
       method: 'PUT',
       url: '/pilot/v1/child-profile/identity-draft',
-      headers: providerMutationHeaders(husbandCredentials),
+      headers: providerMutationHeaders(wifeCredentials),
       payload: {
         expectedVersion: 1,
         identity: { nickname: '未采用的新草稿', birthDate: profile.birthDate },
@@ -7175,18 +7186,26 @@ describe('local Alpha child profile', () => {
       draft: { version: 2, profile: { nickname: '未采用的新草稿' } },
     });
 
-    const staleDiscard = await husband.app.inject({
+    const deniedDiscard = await husband.app.inject({
       method: 'DELETE',
       url: '/pilot/v1/child-profile/draft',
       headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 2 },
+    });
+    expect(deniedDiscard.statusCode).toBe(403);
+
+    const staleDiscard = await wife.app.inject({
+      method: 'DELETE',
+      url: '/pilot/v1/child-profile/draft',
+      headers: providerMutationHeaders(wifeCredentials),
       payload: { expectedVersion: 1 },
     });
     expect(staleDiscard.statusCode).toBe(409);
 
-    const discarded = await husband.app.inject({
+    const discarded = await wife.app.inject({
       method: 'DELETE',
       url: '/pilot/v1/child-profile/draft',
-      headers: providerMutationHeaders(husbandCredentials),
+      headers: providerMutationHeaders(wifeCredentials),
       payload: { expectedVersion: 2 },
     });
     expect(discarded.statusCode).toBe(200);
@@ -7213,10 +7232,10 @@ describe('local Alpha child profile', () => {
     });
     expect(staleDeactivate.statusCode).toBe(409);
 
-    const deactivated = await wife.app.inject({
+    const deactivated = await husband.app.inject({
       method: 'POST',
-      url: '/pilot/v1/child-profile/deactivate',
-      headers: providerMutationHeaders(wifeCredentials),
+      url: '/v1/child-profile/deactivate',
+      headers: providerMutationHeaders(husbandCredentials),
       payload: { expectedVersion: 1 },
     });
     expect(deactivated.statusCode).toBe(200);
@@ -7234,10 +7253,10 @@ describe('local Alpha child profile', () => {
         },
       ],
     });
-    const staleIdentityRebuild = await husband.app.inject({
+    const staleIdentityRebuild = await wife.app.inject({
       method: 'PUT',
       url: '/pilot/v1/child-profile/identity-draft',
-      headers: providerMutationHeaders(husbandCredentials),
+      headers: providerMutationHeaders(wifeCredentials),
       payload: {
         expectedVersion: 1,
         identity: { nickname: '不得复用旧版本', birthDate: profile.birthDate },
@@ -7245,10 +7264,10 @@ describe('local Alpha child profile', () => {
     });
     expect(staleIdentityRebuild.statusCode).toBe(409);
 
-    const rebuiltIdentity = await husband.app.inject({
+    const rebuiltIdentity = await wife.app.inject({
       method: 'PUT',
       url: '/pilot/v1/child-profile/identity-draft',
-      headers: providerMutationHeaders(husbandCredentials),
+      headers: providerMutationHeaders(wifeCredentials),
       payload: {
         expectedVersion: 2,
         identity: { nickname: '重建基础资料', birthDate: profile.birthDate },
@@ -7279,6 +7298,42 @@ describe('local Alpha child profile', () => {
 
     await husband.app.close();
     await wife.app.close();
+  });
+
+  it('rechecks the persisted family role on each request from an existing session', async () => {
+    const profiles = new MemoryChildProfiles();
+    const harness = await createChildProfileHarness(alphaPrincipal('wife'), profiles);
+    const credentials = credentialsFrom(await login(harness.app));
+    const authority = vi.spyOn(harness.repository, 'getActiveMemberAuthority');
+    const headers = providerMutationHeaders(credentials);
+    authority.mockResolvedValue({ role: 'co_guardian', systemAdmin: false });
+
+    const state = await harness.app.inject({ method: 'GET', url: '/v1/child-profile', headers });
+    expect(state.statusCode).toBe(200);
+    expect(state.json()).toMatchObject({ canEdit: true, canEditIdentity: false, canConfirm: true });
+    const edit = await harness.app.inject({
+      method: 'PUT',
+      url: '/v1/child-profile/identity-draft',
+      headers,
+      payload: {
+        expectedVersion: 0,
+        identity: { nickname: profile.nickname, birthDate: profile.birthDate },
+      },
+    });
+    expect(edit.statusCode).toBe(403);
+
+    authority.mockResolvedValueOnce(undefined);
+    const revoked = await harness.app.inject({ method: 'GET', url: '/v1/child-profile', headers });
+    expect(revoked.statusCode).toBe(401);
+    authority.mockRejectedValueOnce(new Error('synthetic authority lookup failure'));
+    const unavailable = await harness.app.inject({
+      method: 'GET',
+      url: '/v1/child-profile',
+      headers,
+    });
+    expect(unavailable.statusCode).toBe(503);
+    expect(profiles.state.version).toBe(0);
+    await harness.app.close();
   });
 
   it('recreates a complete profile only from an empty active state at the history high-water mark', async () => {
@@ -7378,6 +7433,8 @@ describe('local Alpha child profile', () => {
     const credentials = credentialsFrom(await login(harness.app));
     const headers = providerMutationHeaders(credentials);
 
+    const husband = await createChildProfileHarness(alphaPrincipal('husband'), profiles);
+    const husbandHeaders = providerMutationHeaders(credentialsFrom(await login(husband.app)));
     const initial = await harness.app.inject({
       method: 'PUT',
       url: '/pilot/v1/child-profile/draft',
@@ -7391,10 +7448,10 @@ describe('local Alpha child profile', () => {
       interests: ['音乐'],
       routineNotes: '晚上 20:30 入睡。',
     });
-    const observationSave = await harness.app.inject({
+    const observationSave = await husband.app.inject({
       method: 'PUT',
       url: '/pilot/v1/child-profile/observation-draft',
-      headers,
+      headers: husbandHeaders,
       payload: { expectedVersion: 1, observation },
     });
     expect(observationSave.statusCode).toBe(200);
@@ -7426,10 +7483,10 @@ describe('local Alpha child profile', () => {
     });
     expect(identitySaveBody.draft.profile).toEqual(identity);
 
-    const crossFieldObservation = await harness.app.inject({
+    const crossFieldObservation = await husband.app.inject({
       method: 'PUT',
       url: '/pilot/v1/child-profile/observation-draft',
-      headers,
+      headers: husbandHeaders,
       payload: {
         expectedVersion: 3,
         observation: { ...observation, nickname: '不得顺带修改' },
@@ -7459,6 +7516,7 @@ describe('local Alpha child profile', () => {
     expect(profiles.state.draft?.profile).toEqual(identity);
     expect(harness.providerCalls).toHaveLength(0);
     await harness.app.close();
+    await husband.app.close();
   });
 
   it('requires session, CSRF, strict input, and the current optimistic version', async () => {
@@ -10787,8 +10845,8 @@ function expectNoReviewInboxExternalEffects(
 }
 
 describe('local Alpha review inbox', () => {
-  it('reconciles all available authoritative sources and returns a strict open-item page', async () => {
-    const principal = alphaPrincipal('wife');
+  it.each(['husband', 'wife'] as const)('reconciles profile work for %s', async (identity) => {
+    const principal = alphaPrincipal(identity);
     const ocrProvider = new TestOcrProvider({
       execution: 'cloud',
       supportedMimeTypes: ['image/jpeg', 'image/png'],
@@ -11178,6 +11236,7 @@ describe('pilot API structural boundary', () => {
       '@parenting-assistant/config',
       '@parenting-assistant/contracts',
       '@parenting-assistant/db',
+      '@parenting-assistant/domain',
       '@parenting-assistant/local-alpha-core',
       '@parenting-assistant/providers',
       '@parenting-assistant/safety',
@@ -11347,7 +11406,7 @@ async function createChildProfileHarness(
     conversation,
   );
   APP_PROOFS.set(app, proof.proof);
-  return { app, profiles, providerCalls: provider.calls };
+  return { app, profiles, repository, providerCalls: provider.calls };
 }
 
 async function createChildGrowthJournalHarness(
@@ -13438,7 +13497,10 @@ class MemoryChildProfiles {
     signal?: AbortSignal,
   ): Promise<LocalPilotChildProfileState> {
     signal?.throwIfAborted();
-    if (input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {
+    if (
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId &&
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
+    ) {
       throw new LocalPilotChildProfileAuthorityError();
     }
     const draft = this.state.draft;
@@ -13512,7 +13574,10 @@ class MemoryChildProfiles {
     signal?: AbortSignal,
   ): Promise<LocalPilotChildProfileState> {
     signal?.throwIfAborted();
-    if (input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {
+    if (
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId &&
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
+    ) {
       throw new LocalPilotChildProfileAuthorityError();
     }
     const confirmed = this.state.confirmed;
@@ -13641,6 +13706,18 @@ class MemoryTurns implements LocalPilotTurnRepositoryPort {
     );
     this.#turns.set(key, stored);
     return stored;
+  }
+
+  async getActiveMemberAuthority(principal: LocalPilotPrincipal, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (!this.#active) return undefined;
+    if (principal.memberId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {
+      return { role: 'primary_guardian' as const, systemAdmin: false };
+    }
+    if (principal.memberId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId) {
+      return { role: 'co_guardian' as const, systemAdmin: true };
+    }
+    return undefined;
   }
 
   async hasActiveAuthority(

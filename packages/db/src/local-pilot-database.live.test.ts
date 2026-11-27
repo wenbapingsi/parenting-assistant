@@ -20,6 +20,7 @@ import {
   LocalPilotRuntimeAttestationError,
   type LocalPilotDatabaseCoordinates,
 } from './local-pilot-database.js';
+import { rollbackMemberAuthority } from './local-pilot-member-authority.test-support.js';
 
 const configuredLiveDatabaseUrl = process.env['PA_DB_MIGRATION_TEST_URL']?.trim();
 const liveDatabaseUrl = configuredLiveDatabaseUrl === '' ? undefined : configuredLiveDatabaseUrl;
@@ -29,6 +30,8 @@ const HOUSEHOLD_B = '00000000-0000-7000-8000-000000000002';
 const MEMBER_A = '00000000-0000-7000-8000-000000000011';
 const MEMBER_A_OTHER = '00000000-0000-7000-8000-000000000012';
 const MEMBER_B = '00000000-0000-7000-8000-000000000013';
+const MIGRATION_HOUSEHOLD = '00000000-0000-7000-8000-0000000000a1';
+const MIGRATION_MEMBER = '00000000-0000-7000-8000-0000000000a2';
 const TURN_A = '00000000-0000-7000-8000-000000000101';
 const TURN_A_OTHER = '00000000-0000-7000-8000-000000000102';
 const TURN_OWN_INSERT = '00000000-0000-7000-8000-000000000103';
@@ -333,6 +336,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0016_local_pilot_child_growth_journals.up.sql',
             '0017_local_pilot_structured_document_lineage.up.sql',
             '0018_local_pilot_review_work_items.up.sql',
+            '0019_local_pilot_member_authority.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -388,7 +392,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: '08540d639bba355492bfd32a19461a8d79037d72ba78e5b1bf2b1e6df8fe6248',
+            normalized_sha256: '8cddebf4bb3e13c58e8cf1e0770887aa99eba0260f0b1fd9ab6b4c1b3d6012d0',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -417,6 +421,18 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         });
         await fixtureAdmin.connect();
         await seedPilotData(fixtureAdmin);
+        for (const [role, systemAdmin, code] of [
+          ['primary_guardian', false, '23505'],
+          ['caregiver', true, '23514'],
+          ['unknown', false, '23514'],
+        ] as const) {
+          await expect(
+            fixtureAdmin.query(
+              'INSERT INTO local_pilot_members (id, household_id, role, system_admin) VALUES ($1,$2,$3,$4)',
+              [MIGRATION_MEMBER, HOUSEHOLD_A, role, systemAdmin],
+            ),
+          ).rejects.toMatchObject({ code });
+        }
 
         await expectDirectRuntimeContract(
           liveDatabaseUrl,
@@ -489,6 +505,17 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             }),
           });
           try {
+            const own = { householdId: HOUSEHOLD_A, memberId: MEMBER_A };
+            await expect(runtimeBundle.turns.getActiveMemberAuthority(own)).resolves.toEqual({
+              role: 'co_guardian',
+              systemAdmin: true,
+            });
+            await expect(
+              runtimeBundle.turns.getActiveMemberAuthority({
+                householdId: HOUSEHOLD_B,
+                memberId: MEMBER_A,
+              }),
+            ).resolves.toBeUndefined();
             const asqSource = Buffer.concat([
               Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
               Buffer.from('postgresql-17-live-asq3-source'),
@@ -685,7 +712,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             }
 
             const profileDraft = await runtimeBundle.childProfiles.saveDraft({
-              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
               expectedVersion: 0,
               profile: {
                 nickname: '小满',
@@ -714,7 +741,17 @@ describe.skipIf(liveDatabaseUrl === undefined)(
                 new PgIsolatedPrincipalTransactionPort(directProfilePool),
                 coordinates,
               );
-              const directHusbandConfirmFailure = await captureFailure(
+              await expect(
+                directProfileTransactions.withPrincipalTransaction(
+                  { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+                  async (transaction) =>
+                    await transaction.query(
+                      'UPDATE local_pilot_members SET role = $2, system_admin = true WHERE id = $1',
+                      [MEMBER_A, 'primary_guardian'],
+                    ),
+                ),
+              ).rejects.toMatchObject({ code: '42501' });
+              const forgedConfirmationFailure = await captureFailure(
                 directProfileTransactions.withPrincipalTransaction(
                   { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
                   async (transaction) =>
@@ -724,11 +761,11 @@ describe.skipIf(liveDatabaseUrl === undefined)(
                            confirmed_at = statement_timestamp(),
                            updated_at = statement_timestamp()
                        WHERE household_id = $1 AND version = $2 AND status = 'draft'`,
-                      [HOUSEHOLD_A, 1, MEMBER_A],
+                      [HOUSEHOLD_A, 1, MEMBER_A_OTHER],
                     ),
                 ),
               );
-              expect(directHusbandConfirmFailure).toMatchObject({ code: '23514' });
+              expect(forgedConfirmationFailure).toMatchObject({ code: '23514' });
             } finally {
               await directProfilePool.end();
             }
@@ -737,14 +774,8 @@ describe.skipIf(liveDatabaseUrl === undefined)(
                 principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
               }),
             ).resolves.toMatchObject({ version: 1, draft: { status: 'draft' } });
-            await expect(
-              runtimeBundle.childProfiles.confirmDraft({
-                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
-                expectedVersion: 1,
-              }),
-            ).rejects.toMatchObject({ code: 'LOCAL_PILOT_CHILD_PROFILE_AUTHORITY_UNAVAILABLE' });
             const profileConfirmed = await runtimeBundle.childProfiles.confirmDraft({
-              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
               expectedVersion: 1,
             });
             expect(profileConfirmed).toMatchObject({
@@ -759,7 +790,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             ).resolves.toEqual(profileConfirmed.confirmed);
 
             const replacementDraft = await runtimeBundle.childProfiles.saveDraft({
-              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
               expectedVersion: 1,
               profile: {
                 nickname: '小满',
@@ -778,14 +809,8 @@ describe.skipIf(liveDatabaseUrl === undefined)(
                 { version: 1, status: 'confirmed' },
               ],
             });
-            await expect(
-              runtimeBundle.childProfiles.deactivateConfirmed({
-                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
-                expectedVersion: 1,
-              }),
-            ).rejects.toMatchObject({ code: 'LOCAL_PILOT_CHILD_PROFILE_AUTHORITY_UNAVAILABLE' });
             const deactivated = await runtimeBundle.childProfiles.deactivateConfirmed({
-              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
               expectedVersion: 1,
             });
             expect(deactivated).toMatchObject({
@@ -808,7 +833,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               }),
             ).resolves.toEqual(deactivated);
             const discarded = await runtimeBundle.childProfiles.discardDraft({
-              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
               expectedVersion: 2,
             });
             expect(discarded).toMatchObject({
@@ -826,7 +851,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             expect(discarded).not.toHaveProperty('confirmed');
 
             await runtimeBundle.childProfiles.saveDraft({
-              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
               expectedVersion: 2,
               profile: {
                 nickname: '小满',
@@ -1289,6 +1314,83 @@ describe.skipIf(liveDatabaseUrl === undefined)(
              pg_catalog.set_config('app.local_pilot_maintenance_role', $4, false)`,
           [schemaName, runtimeRole, issuerRole, maintenanceRole],
         );
+        // Only a lossless projection may restore the former two-member schema.
+        await fixtureAdmin.query(
+          'UPDATE local_pilot_members SET system_admin = true WHERE id = $1',
+          [MEMBER_A_OTHER],
+        );
+        await expect(rollbackMemberAuthority(migrator)).rejects.toMatchObject({ code: '55000' });
+        await migrator.query('ROLLBACK');
+        await fixtureAdmin.query(
+          'UPDATE local_pilot_members SET system_admin = false WHERE id = $1',
+          [MEMBER_A_OTHER],
+        );
+        await rollbackMemberAuthority(migrator);
+        // An active but incomplete legacy household aborts all of 0019. A stopped family
+        // keeps its member coordinate, revocation timestamp and version through backfill.
+        await fixtureAdmin.query('INSERT INTO local_pilot_households (id) VALUES ($1)', [
+          MIGRATION_HOUSEHOLD,
+        ]);
+        const upgradeFrom18Pool = new Pool({
+          connectionString: credentialDatabaseUrl(
+            liveDatabaseUrl,
+            databaseName,
+            migratorRole,
+            migratorPassword,
+            schemaName,
+          ),
+          max: 1,
+        });
+        try {
+          await expect(
+            applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
+          ).rejects.toBeInstanceOf(LocalPilotMigrationError);
+          await expect(
+            migrator.query(`SELECT EXISTS (
+            SELECT FROM schema_migrations WHERE name LIKE '0019%') AS applied,
+            EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'local_pilot_members'::regclass AND attname = 'role') AS column_added,
+            (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'local_pilot_members'::regclass) AS forced`),
+          ).resolves.toMatchObject({
+            rows: [{ applied: false, column_added: false, forced: true }],
+          });
+          await fixtureAdmin.query(
+            "UPDATE local_pilot_households SET status = 'deleting', stop_use_epoch = 1 WHERE id = $1",
+            [MIGRATION_HOUSEHOLD],
+          );
+          await fixtureAdmin.query(
+            `INSERT INTO local_pilot_members
+            (id, household_id, relationship, status, version, created_at, updated_at, revoked_at)
+            VALUES ($1,$2,'husband','revoked',2,'2025-01-01','2025-01-02','2025-01-02')`,
+            [MIGRATION_MEMBER, MIGRATION_HOUSEHOLD],
+          );
+          await expect(
+            applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
+          ).resolves.toEqual(['0019_local_pilot_member_authority.up.sql']);
+          await expect(
+            applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
+          ).resolves.toEqual([]);
+          await expect(
+            fixtureAdmin.query(
+              `SELECT household_id, role, system_admin, status, version,
+            revoked_at = '2025-01-02'::timestamptz AS preserved FROM local_pilot_members WHERE id = $1`,
+              [MIGRATION_MEMBER],
+            ),
+          ).resolves.toMatchObject({
+            rows: [
+              {
+                household_id: MIGRATION_HOUSEHOLD,
+                role: 'co_guardian',
+                system_admin: true,
+                status: 'revoked',
+                version: 2,
+                preserved: true,
+              },
+            ],
+          });
+        } finally {
+          await upgradeFrom18Pool.end();
+        }
+        await rollbackMemberAuthority(migrator);
         await migrator.query(reviewWorkItemsDownSql);
         await migrator.query(
           `DELETE FROM schema_migrations
@@ -1307,10 +1409,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         try {
           await expect(
             applyLocalPilotSqlMigrations(upgradeFrom17Pool, coordinates),
-          ).resolves.toEqual(['0018_local_pilot_review_work_items.up.sql']);
+          ).resolves.toEqual([
+            '0018_local_pilot_review_work_items.up.sql',
+            '0019_local_pilot_member_authority.up.sql',
+          ]);
         } finally {
           await upgradeFrom17Pool.end();
         }
+        await rollbackMemberAuthority(migrator);
         await migrator.query(reviewWorkItemsDownSql);
         await migrator.query(
           `DELETE FROM schema_migrations
@@ -1459,6 +1565,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0016_local_pilot_child_growth_journals.up.sql',
             '0017_local_pilot_structured_document_lineage.up.sql',
             '0018_local_pilot_review_work_items.up.sql',
+            '0019_local_pilot_member_authority.up.sql',
           ]);
         } finally {
           await restoreCurrentPool.end();
@@ -1797,11 +1904,11 @@ describe.skipIf(liveDatabaseUrl === undefined)(
            FROM pg_catalog.pg_policy AS policy
            JOIN pg_catalog.pg_class AS relation ON relation.oid = policy.polrelid
            WHERE relation.relnamespace = $1::pg_catalog.regnamespace
-             AND policy.polname = 'local_pilot_child_profiles_wife_confirm'`,
+             AND policy.polname = 'local_pilot_child_profiles_guardian_confirm'`,
           [schemaName],
         );
         await migrator.query(
-          `ALTER POLICY local_pilot_child_profiles_wife_confirm
+          `ALTER POLICY local_pilot_child_profiles_guardian_confirm
            ON local_pilot_child_profile_revisions
            USING (${profilePolicy.rows[0]!.using_expression})
            WITH CHECK (false)`,
@@ -1818,7 +1925,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         );
         expectFixedRuntimeFailure(profilePolicyDriftFailure, secrets);
         await migrator.query(
-          `ALTER POLICY local_pilot_child_profiles_wife_confirm
+          `ALTER POLICY local_pilot_child_profiles_guardian_confirm
            ON local_pilot_child_profile_revisions
            USING (${profilePolicy.rows[0]!.using_expression})
            WITH CHECK (${profilePolicy.rows[0]!.check_expression})`,
@@ -2165,11 +2272,12 @@ async function seedPilotData(migrator: Client): Promise<void> {
     [HOUSEHOLD_A, HOUSEHOLD_B],
   );
   await migrator.query(
-    `INSERT INTO local_pilot_members (id, household_id, relationship)
+    `INSERT INTO local_pilot_members (id, household_id, relationship, role, system_admin)
      VALUES
-       ($1, $2, 'husband'),
-       ($3, $2, 'wife'),
-       ($4, $5, 'husband')`,
+       ($1, $2, 'husband', 'co_guardian', true),
+       ($3, $2, 'wife', 'primary_guardian', false),
+       ($4, $5, 'husband', 'co_guardian', true),
+       ('00000000-0000-7000-8000-00000000001e', $5, 'wife', 'primary_guardian', false)`,
     [MEMBER_A, HOUSEHOLD_A, MEMBER_A_OTHER, MEMBER_B, HOUSEHOLD_B],
   );
   await migrator.query(

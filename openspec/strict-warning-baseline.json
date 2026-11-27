@@ -26,6 +26,7 @@
     "add-local-child-profile-alpha",
     "add-pilot-http-observability",
     "add-pilot-versioned-api",
+    "apply-family-authority-to-child-profiles",
     "build-family-parenting-agent-mvp",
     "build-local-alpha-real-data-loop",
     "build-local-pilot-auth-kernel",

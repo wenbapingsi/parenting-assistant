@@ -55,7 +55,9 @@ const RECEIPT =
   '{"name":"0017_local_pilot_structured_document_lineage.up.sql",' +
   '"sha256":"3ca14b7cfa9c4fa4eef8c4da4dc1d80d64109e313dc6fe425a67d94ce7805033"},' +
   '{"name":"0018_local_pilot_review_work_items.up.sql",' +
-  '"sha256":"e556de01a918ed67608dad741bf36f7338e4419fd2bf811ea631bb2cd3b15c51"}],' +
+  '"sha256":"e556de01a918ed67608dad741bf36f7338e4419fd2bf811ea631bb2cd3b15c51"},' +
+  '{"name":"0019_local_pilot_member_authority.up.sql",' +
+  '"sha256":"7cffebd0ccbe994ba634960ad170d9f5b5f40d89111cd91c8a4661f44787e5b3"}],' +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -78,7 +80,7 @@ describe('offline synthetic initialization contract', () => {
     expect(receipt).toBe(RECEIPT);
     expect(parseLocalPilotOfflineReceipt(receipt, IMAGE_ID, NONCE)).toEqual(JSON.parse(RECEIPT));
     expect(localPilotReceiptSha256(receipt)).toBe(
-      '7cc09742838e0357ec190af9d4a9bb59c2ef9420b650000bd83fe9ab24ad7684',
+      'a850938cac214978880ab857c37e65e87175dbd9b140dbc3d4ea360174420c24',
     );
   });
 
@@ -126,7 +128,9 @@ describe('offline synthetic initialization contract', () => {
         '{"name":"0017_local_pilot_structured_document_lineage.up.sql",' +
         '"sha256":"3ca14b7cfa9c4fa4eef8c4da4dc1d80d64109e313dc6fe425a67d94ce7805033"},' +
         '{"name":"0018_local_pilot_review_work_items.up.sql",' +
-        '"sha256":"e556de01a918ed67608dad741bf36f7338e4419fd2bf811ea631bb2cd3b15c51"}],' +
+        '"sha256":"e556de01a918ed67608dad741bf36f7338e4419fd2bf811ea631bb2cd3b15c51"},' +
+        '{"name":"0019_local_pilot_member_authority.up.sql",' +
+        '"sha256":"7cffebd0ccbe994ba634960ad170d9f5b5f40d89111cd91c8a4661f44787e5b3"}],' +
         `"receiptSha256":"${DIGEST}",` +
         '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
         '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +

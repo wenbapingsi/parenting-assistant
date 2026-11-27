@@ -31,6 +31,10 @@ const WIFE = Object.freeze({
   householdId: HOUSEHOLD_ID,
   memberId: '00000000-0000-7000-8000-000000000012',
 });
+const CAREGIVER = Object.freeze({
+  householdId: HOUSEHOLD_ID,
+  memberId: '00000000-0000-7000-8000-000000000013',
+});
 const PROFILE = Object.freeze({
   nickname: ' 小满 ',
   birthDate: '2024-05-20',
@@ -40,10 +44,45 @@ const PROFILE = Object.freeze({
 });
 
 describe('PgLocalPilotChildProfileRepository', () => {
+  it('locks identity edits and draft discard to the primary guardian while permitting observation updates', async () => {
+    const { repository } = repositoryHarness();
+    await expect(
+      repository.saveDraft({ principal: HUSBAND, expectedVersion: 0, profile: PROFILE }),
+    ).rejects.toBeInstanceOf(LocalPilotChildProfileAuthorityError);
+    await repository.saveDraft({ principal: WIFE, expectedVersion: 0, profile: PROFILE });
+    await expect(
+      repository.saveDraft({
+        principal: CAREGIVER,
+        action: 'edit_observations',
+        expectedVersion: 1,
+        profile: { ...PROFILE, birthDate: '2024-05-21' },
+      }),
+    ).rejects.toBeInstanceOf(LocalPilotChildProfileAuthorityError);
+    await expect(
+      repository.saveDraft({
+        principal: HUSBAND,
+        action: 'edit_observations',
+        expectedVersion: 1,
+        profile: { ...PROFILE, nickname: '改变' },
+      }),
+    ).rejects.toBeInstanceOf(LocalPilotChildProfileAuthorityError);
+    await expect(
+      repository.saveDraft({
+        principal: CAREGIVER,
+        action: 'edit_observations',
+        expectedVersion: 1,
+        profile: { ...PROFILE, interests: ['积木'] },
+      }),
+    ).resolves.toMatchObject({ version: 2 });
+    await expect(
+      repository.discardDraft({ principal: HUSBAND, expectedVersion: 2 }),
+    ).rejects.toBeInstanceOf(LocalPilotChildProfileAuthorityError);
+  });
+
   it('writes and confirms an identity-only v3 envelope without manufacturing an observation', async () => {
     const harness = repositoryHarness();
     const saved = await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 0,
       profile: { nickname: ' 小满 ', birthDate: '2024-05-20' },
     });
@@ -67,7 +106,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
     ).resolves.toBe(JSON.stringify([3, { birthDate: '2024-05-20', nickname: '小满' }]));
 
     const confirmed = await harness.repository.confirmDraft({
-      principal: WIFE,
+      principal: HUSBAND,
       expectedVersion: 1,
     });
     expect(confirmed.confirmed?.profile).toEqual({ nickname: '小满', birthDate: '2024-05-20' });
@@ -76,7 +115,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
   it('saves one encrypted shared draft and reveals normalized data to either active parent', async () => {
     const harness = repositoryHarness();
     const saved = await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 0,
       profile: PROFILE,
     });
@@ -183,7 +222,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
   it('uses expectedVersion as a household-scoped compare-and-swap boundary', async () => {
     const harness = repositoryHarness();
     await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 0,
       profile: PROFILE,
     });
@@ -194,20 +233,20 @@ describe('PgLocalPilotChildProfileRepository', () => {
     expect(harness.database.rows).toHaveLength(1);
   });
 
-  it('allows only the active wife to confirm and makes a lost-response retry idempotent', async () => {
+  it('allows either guardian to confirm and makes a lost-response retry idempotent', async () => {
     const harness = repositoryHarness();
     await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 0,
       profile: PROFILE,
     });
 
     await expect(
-      harness.repository.confirmDraft({ principal: HUSBAND, expectedVersion: 1 }),
+      harness.repository.confirmDraft({ principal: CAREGIVER, expectedVersion: 1 }),
     ).rejects.toEqual(new LocalPilotChildProfileAuthorityError());
 
     const confirmed = await harness.repository.confirmDraft({
-      principal: WIFE,
+      principal: HUSBAND,
       expectedVersion: 1,
     });
     expect(confirmed).toMatchObject({ version: 1, confirmed: { version: 1, status: 'confirmed' } });
@@ -221,13 +260,13 @@ describe('PgLocalPilotChildProfileRepository', () => {
   it('keeps the prior confirmation active while a newer draft awaits confirmation', async () => {
     const harness = repositoryHarness();
     await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 0,
       profile: PROFILE,
     });
     const first = await harness.repository.confirmDraft({ principal: WIFE, expectedVersion: 1 });
     const next = await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 1,
       profile: { ...PROFILE, nickname: '豆豆' },
     });
@@ -254,7 +293,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
   it('discards a draft with global high-water CAS and continues version allocation monotonically', async () => {
     const harness = repositoryHarness();
     await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 0,
       profile: PROFILE,
     });
@@ -269,11 +308,11 @@ describe('PgLocalPilotChildProfileRepository', () => {
     });
     expect(discarded).not.toHaveProperty('draft');
     await expect(
-      harness.repository.discardDraft({ principal: HUSBAND, expectedVersion: 1 }),
+      harness.repository.discardDraft({ principal: WIFE, expectedVersion: 1 }),
     ).resolves.toEqual(discarded);
 
     const next = await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 1,
       profile: { ...PROFILE, nickname: '豆豆' },
     });
@@ -283,7 +322,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
   it('allocates the next version after the only confirmed profile is deactivated', async () => {
     const harness = repositoryHarness();
     await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 0,
       profile: PROFILE,
     });
@@ -297,7 +336,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
     expect(empty).not.toHaveProperty('confirmed');
 
     const recreated = await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 1,
       profile: { ...PROFILE, nickname: '重新建档' },
     });
@@ -310,22 +349,22 @@ describe('PgLocalPilotChildProfileRepository', () => {
   it('deactivates the exact confirmed revision while preserving a newer draft and retries precisely', async () => {
     const harness = repositoryHarness();
     await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 0,
       profile: PROFILE,
     });
     await harness.repository.confirmDraft({ principal: WIFE, expectedVersion: 1 });
     await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 1,
       profile: { ...PROFILE, nickname: '豆豆' },
     });
 
     await expect(
-      harness.repository.deactivateConfirmed({ principal: HUSBAND, expectedVersion: 1 }),
+      harness.repository.deactivateConfirmed({ principal: CAREGIVER, expectedVersion: 1 }),
     ).rejects.toEqual(new LocalPilotChildProfileAuthorityError());
     const deactivated = await harness.repository.deactivateConfirmed({
-      principal: WIFE,
+      principal: HUSBAND,
       expectedVersion: 1,
     });
     expect(deactivated).toMatchObject({
@@ -345,7 +384,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
       harness.repository.deactivateConfirmed({ principal: WIFE, expectedVersion: 1 }),
     ).resolves.toEqual(deactivated);
 
-    await harness.repository.discardDraft({ principal: HUSBAND, expectedVersion: 2 });
+    await harness.repository.discardDraft({ principal: WIFE, expectedVersion: 2 });
     await expect(
       harness.repository.deactivateConfirmed({ principal: WIFE, expectedVersion: 2 }),
     ).rejects.toEqual(new LocalPilotChildProfileVersionConflictError());
@@ -355,7 +394,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
     const harness = repositoryHarness();
     for (let version = 0; version < 12; version += 1) {
       await harness.repository.saveDraft({
-        principal: HUSBAND,
+        principal: WIFE,
         expectedVersion: version,
         profile: { ...PROFILE, nickname: `宝宝${String(version + 1)}` },
       });
@@ -370,21 +409,21 @@ describe('PgLocalPilotChildProfileRepository', () => {
   it('retries an exact deactivation after its target ages out of the ten-row history window', async () => {
     const harness = repositoryHarness();
     await harness.repository.saveDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       expectedVersion: 0,
       profile: PROFILE,
     });
     await harness.repository.confirmDraft({ principal: WIFE, expectedVersion: 1 });
     for (let version = 1; version < 12; version += 1) {
       await harness.repository.saveDraft({
-        principal: HUSBAND,
+        principal: WIFE,
         expectedVersion: version,
         profile: { ...PROFILE, nickname: `宝宝${String(version + 1)}` },
       });
     }
 
     const deactivated = await harness.repository.deactivateConfirmed({
-      principal: WIFE,
+      principal: HUSBAND,
       expectedVersion: 1,
     });
     expect(deactivated.version).toBe(12);
@@ -403,28 +442,28 @@ describe('PgLocalPilotChildProfileRepository', () => {
     const futureYear = new Date().getFullYear() + 1;
     await expect(
       harness.repository.saveDraft({
-        principal: HUSBAND,
+        principal: WIFE,
         expectedVersion: 0,
         profile: { ...PROFILE, birthDate: `${futureYear}-01-01` },
       }),
     ).rejects.toEqual(new LocalPilotChildProfileValidationError());
     await expect(
       harness.repository.saveDraft({
-        principal: HUSBAND,
+        principal: WIFE,
         expectedVersion: 0,
         profile: { ...PROFILE, interests: ['积木', ' 积木 '] },
       }),
     ).rejects.toEqual(new LocalPilotChildProfileValidationError());
     await expect(
       harness.repository.saveDraft({
-        principal: HUSBAND,
+        principal: WIFE,
         expectedVersion: 0,
         profile: { ...PROFILE, observedAt: '2024-05-19' },
       }),
     ).rejects.toEqual(new LocalPilotChildProfileValidationError());
     await expect(
       harness.repository.saveDraft({
-        principal: HUSBAND,
+        principal: WIFE,
         expectedVersion: 0,
         profile: { ...PROFILE, observedAt: `${futureYear}-01-01` },
       }),
@@ -441,7 +480,7 @@ describe('PgLocalPilotChildProfileRepository', () => {
       const harness = repositoryHarness();
 
       const saved = await harness.repository.saveDraft({
-        principal: HUSBAND,
+        principal: WIFE,
         expectedVersion: 0,
         profile: {
           ...PROFILE,
@@ -514,7 +553,14 @@ class MemoryProfileDatabase implements Queryable {
     }
     if (text.includes('FROM local_pilot_members')) {
       return result([
-        { relationship: values?.[1] === WIFE.memberId ? 'wife' : 'husband' },
+        {
+          role:
+            values?.[1] === WIFE.memberId
+              ? 'primary_guardian'
+              : values?.[1] === HUSBAND.memberId
+                ? 'co_guardian'
+                : 'caregiver',
+        },
       ]) as unknown as QueryResult<R>;
     }
     if (text.includes('WITH revisions AS')) {

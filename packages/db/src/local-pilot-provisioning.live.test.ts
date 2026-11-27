@@ -144,6 +144,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0016_local_pilot_child_growth_journals.up.sql',
             '0017_local_pilot_structured_document_lineage.up.sql',
             '0018_local_pilot_review_work_items.up.sql',
+            '0019_local_pilot_member_authority.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -294,8 +295,13 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             principals.withPrincipalTransaction(
               { householdId: DESCRIPTOR.householdId, memberId },
               async (transaction) => {
-                const members = await transaction.query<{ id: string; relationship: string }>(
-                  `SELECT id, relationship FROM local_pilot_members ORDER BY id`,
+                const members = await transaction.query<{
+                  id: string;
+                  relationship: string;
+                  role: string;
+                  system_admin: boolean;
+                }>(
+                  `SELECT id, relationship, role, system_admin FROM local_pilot_members ORDER BY id`,
                 );
                 return members.rows;
               },
@@ -304,6 +310,8 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             {
               id: memberId,
               relationship: memberId === DESCRIPTOR.husbandMemberId ? 'husband' : 'wife',
+              role: memberId === DESCRIPTOR.husbandMemberId ? 'co_guardian' : 'primary_guardian',
+              system_admin: memberId === DESCRIPTOR.husbandMemberId,
             },
           ]);
           expect(runtimePool.totalCount).toBe(0);

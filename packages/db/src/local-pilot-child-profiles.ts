@@ -8,6 +8,7 @@ import {
 } from './field-protection.js';
 import type { PrincipalTransactionScope, Queryable } from './index.js';
 import { LocalPilotPrincipalTransactionPort } from './local-pilot-database.js';
+import type { LocalPilotMemberAuthority } from './local-pilot-turns.js';
 
 const MAX_CIPHERTEXT_BYTES = 16 * 1024;
 const PAF2_MAGIC = Buffer.from('PAF2', 'ascii');
@@ -77,6 +78,7 @@ export type GetLocalPilotChildProfileStateInput = Readonly<{
 }>;
 
 export type SaveLocalPilotChildProfileDraftInput = Readonly<{
+  action?: 'edit_observations';
   principal: PrincipalTransactionScope;
   expectedVersion: number;
   profile: LocalPilotChildProfileData;
@@ -165,8 +167,6 @@ type ValidLocalPilotChildProfileRow = Readonly<{
   history_rank?: number;
 }>;
 
-type ActiveAuthority = Readonly<{ relationship: 'husband' | 'wife' }>;
-
 /** Shared, encrypted child-profile revisions for the standalone local alpha. */
 export class PgLocalPilotChildProfileRepository {
   readonly #transactions: LocalPilotPrincipalTransactionPort;
@@ -225,7 +225,10 @@ export class PgLocalPilotChildProfileRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true);
+        const role = await requireActiveAuthority(transaction, normalized.principal, true);
+        if (!normalized.observationsOnly && role !== 'primary_guardian') {
+          throw new LocalPilotChildProfileAuthorityError();
+        }
         signal?.throwIfAborted();
         const currentRows = await selectStateRows(transaction, normalized.principal);
         const currentVersion = stateVersion(currentRows);
@@ -234,6 +237,21 @@ export class PgLocalPilotChildProfileRepository {
           currentVersion >= MAX_PROFILE_VERSION
         ) {
           throw new LocalPilotChildProfileVersionConflictError();
+        }
+        if (normalized.observationsOnly) {
+          const source =
+            currentRows.find((row) => row.status === 'draft') ??
+            currentRows.find((row) => row.status === 'confirmed');
+          if (source === undefined || !('observedAt' in normalized.profile)) {
+            throw new LocalPilotChildProfileAuthorityError();
+          }
+          const { profile } = await this.#reveal(source, signal);
+          if (
+            normalized.profile.nickname !== profile.nickname ||
+            normalized.profile.birthDate !== profile.birthDate
+          ) {
+            throw new LocalPilotChildProfileAuthorityError();
+          }
         }
         const nextVersion = currentVersion + 1;
         const ciphertext = await this.#protect(
@@ -295,7 +313,7 @@ export class PgLocalPilotChildProfileRepository {
       normalized.principal,
       async (transaction) => {
         const authority = await requireActiveAuthority(transaction, normalized.principal, true);
-        if (authority.relationship !== 'wife') throw new LocalPilotChildProfileAuthorityError();
+        if (authority === 'caregiver') throw new LocalPilotChildProfileAuthorityError();
         signal?.throwIfAborted();
         const currentRows = await selectStateRows(transaction, normalized.principal);
         const draft = currentRows.find(({ status }) => status === 'draft');
@@ -363,7 +381,12 @@ export class PgLocalPilotChildProfileRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true);
+        if (
+          (await requireActiveAuthority(transaction, normalized.principal, true)) !==
+          'primary_guardian'
+        ) {
+          throw new LocalPilotChildProfileAuthorityError();
+        }
         signal?.throwIfAborted();
         const rows = await selectStateRows(transaction, normalized.principal);
         if (stateVersion(rows) !== normalized.expectedVersion) {
@@ -406,7 +429,7 @@ export class PgLocalPilotChildProfileRepository {
       normalized.principal,
       async (transaction) => {
         const authority = await requireActiveAuthority(transaction, normalized.principal, true);
-        if (authority.relationship !== 'wife') throw new LocalPilotChildProfileAuthorityError();
+        if (authority === 'caregiver') throw new LocalPilotChildProfileAuthorityError();
         signal?.throwIfAborted();
         const rows = await selectStateRows(transaction, normalized.principal);
         const confirmed = rows.find(({ status }) => status === 'confirmed');
@@ -550,7 +573,7 @@ async function requireActiveAuthority(
   transaction: Queryable,
   principal: PrincipalTransactionScope,
   exclusiveHouseholdLock: boolean,
-): Promise<ActiveAuthority> {
+): Promise<LocalPilotMemberAuthority['role']> {
   try {
     const household = await transaction.query<{ id: string }>(
       `SELECT household.id
@@ -564,8 +587,8 @@ async function requireActiveAuthority(
     if (household.rowCount !== 1 || household.rows.length !== 1) {
       throw new LocalPilotChildProfileAuthorityError();
     }
-    const member = await transaction.query<{ relationship: unknown }>(
-      `SELECT member.relationship
+    const member = await transaction.query<{ role: unknown }>(
+      `SELECT member.role
        FROM local_pilot_members AS member
        WHERE member.household_id = $1
          AND member.id = $2
@@ -574,15 +597,15 @@ async function requireActiveAuthority(
        FOR SHARE OF member`,
       [principal.householdId, principal.memberId],
     );
-    const relationship = member.rows[0]?.relationship;
+    const role = member.rows[0]?.role;
     if (
       member.rowCount !== 1 ||
       member.rows.length !== 1 ||
-      (relationship !== 'husband' && relationship !== 'wife')
+      (role !== 'primary_guardian' && role !== 'co_guardian' && role !== 'caregiver')
     ) {
       throw new LocalPilotChildProfileAuthorityError();
     }
-    return Object.freeze({ relationship });
+    return role;
   } catch (error) {
     if (error instanceof LocalPilotChildProfileAuthorityError) throw error;
     throw new LocalPilotChildProfilePersistenceError();
@@ -746,11 +769,19 @@ function normalizeStateInput(
 
 function normalizeSaveInput(input: SaveLocalPilotChildProfileDraftInput): Readonly<{
   principal: PrincipalTransactionScope;
+  observationsOnly: boolean;
   expectedVersion: number;
   profile: LocalPilotChildProfileData;
 }> {
-  const candidate = exactRecord(input, ['expectedVersion', 'principal', 'profile']);
+  const hasAction = input !== null && typeof input === 'object' && Object.hasOwn(input, 'action');
+  const keys = ['expectedVersion', 'principal', 'profile'];
+  if (hasAction) keys.push('action');
+  const candidate = exactRecord(input, keys);
+  if (hasAction && candidate['action'] !== 'edit_observations') {
+    throw new LocalPilotChildProfileValidationError();
+  }
   return Object.freeze({
+    observationsOnly: hasAction,
     principal: validPrincipal(candidate['principal']),
     expectedVersion: validExpectedVersion(candidate['expectedVersion']),
     profile: normalizeProfile(candidate['profile']),

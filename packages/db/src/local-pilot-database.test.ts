@@ -60,6 +60,7 @@ describe('standalone local-pilot database primitives', () => {
       '0016_local_pilot_child_growth_journals.up.sql',
       '0017_local_pilot_structured_document_lineage.up.sql',
       '0018_local_pilot_review_work_items.up.sql',
+      '0019_local_pilot_member_authority.up.sql',
     ]);
 
     expect(connect).toHaveBeenCalledOnce();
@@ -242,8 +243,12 @@ describe('standalone local-pilot database primitives', () => {
         expect.stringContaining('created_by_member_id = pa_local_pilot_current_member_id()'),
         expect.stringContaining("status = 'draft'::text"),
         expect.stringContaining("status = 'superseded'::text"),
-        expect.stringContaining("member.relationship = 'wife'::text"),
-        expect.stringContaining("member.relationship = 'wife'::text"),
+        expect.stringContaining(
+          "member.role = ANY (ARRAY['primary_guardian'::text, 'co_guardian'::text])",
+        ),
+        expect.stringContaining(
+          "member.role = ANY (ARRAY['primary_guardian'::text, 'co_guardian'::text])",
+        ),
         true,
         expect.stringContaining('local_pilot_conversations conversation'),
         expect.stringContaining('local_pilot_conversations.household_id'),
@@ -279,6 +284,8 @@ describe('standalone local-pilot database primitives', () => {
         expect.stringContaining("retirement_reason = 'discarded_draft'::text"),
         true,
         expect.stringContaining('local_pilot_review_work_items_runtime_insert'),
+        true,
+        'local_pilot_child_profiles_guardian_confirm',
       ],
     );
     const attestationCall = passing.query.mock.calls[0] as unknown as readonly [
@@ -306,7 +313,7 @@ describe('standalone local-pilot database primitives', () => {
     expect(attestationSql).toContain('local_pilot_households_proof_authority_select');
     expect(attestationSql).toContain('local_pilot_login_proofs_consume_update');
     expect(attestationSql).toContain('local_pilot_child_profiles_household_select');
-    expect(attestationSql).toContain('local_pilot_child_profiles_wife_confirm');
+    expect(attestationSql).toContain('$68::text');
     expect(attestationSql).toContain('local_pilot_conversations_self_insert');
     expect(attestationSql).toContain('local_pilot_conversations_self_lock');
     expect(attestationSql).toContain('local_pilot_turns_self_feedback');
@@ -468,6 +475,7 @@ describe('standalone local-pilot database primitives', () => {
       '0016_local_pilot_child_growth_journals.up.sql',
       '0017_local_pilot_structured_document_lineage.up.sql',
       '0018_local_pilot_review_work_items.up.sql',
+      '0019_local_pilot_member_authority.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('pg_advisory_lock');
   });
@@ -495,6 +503,7 @@ describe('standalone local-pilot database primitives', () => {
       '0016_local_pilot_child_growth_journals.up.sql',
       '0017_local_pilot_structured_document_lineage.up.sql',
       '0018_local_pilot_review_work_items.up.sql',
+      '0019_local_pilot_member_authority.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('AS contract_ok');
     expect(client.commands[3]?.text).toContain('AS ledger_ok');
@@ -521,6 +530,7 @@ describe('standalone local-pilot database primitives', () => {
       false,
       false,
       false,
+      false,
       true,
     );
 
@@ -529,8 +539,9 @@ describe('standalone local-pilot database primitives', () => {
     ).resolves.toEqual({ state: 'created', ...PROVISIONING });
 
     const catalogCalls = client.commands.filter(({ text }) => text.includes('AS contract_ok'));
+    expect(catalogCalls.slice(0, 2).map(({ values }) => values?.[66])).toEqual([true, false]);
     const catalogFeatureVectors = catalogCalls
-      .slice(0, 17)
+      .slice(1, 18)
       .map(({ values }) =>
         [16, 21, 24, 31, 36, 38, 39, 47, 50, 51, 53, 55, 56, 58, 60].map(
           (index) => values?.[index],

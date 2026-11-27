@@ -34,7 +34,7 @@ import {
   isAsq3SourceMimeType,
   isValidAsq3SourceFileName,
 } from './document-input.js';
-import { requireActiveAlphaMember, isChildProfileConfirmer } from './member-access.js';
+import { requireActiveAlphaMember, isLegacyReportConfirmer } from './member-access.js';
 
 import { registerLocalAlphaAsq3OcrRoutes } from './asq3-ocr.js';
 
@@ -277,7 +277,7 @@ export function registerLocalAlphaAsq3ReportRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         await requireActiveAlphaMember(composition, session, operation.signal);
-        if (!isChildProfileConfirmer(session.principal)) {
+        if (!isLegacyReportConfirmer(session.principal)) {
           throw new PilotApiError(403, 'forbidden', 'Request forbidden');
         }
         const reportId = requiredAsq3ReportId(request);
@@ -359,7 +359,7 @@ export function registerLocalAlphaAsq3ReportRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         await requireActiveAlphaMember(composition, session, operation.signal);
-        if (!isChildProfileConfirmer(session.principal)) {
+        if (!isLegacyReportConfirmer(session.principal)) {
           throw new PilotApiError(403, 'forbidden', 'Request forbidden');
         }
         await composition.runtimeDatabase.asq3Reports.deactivateConfirmed(
@@ -396,7 +396,7 @@ export function registerLocalAlphaAsq3ReportRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         await requireActiveAlphaMember(composition, session, operation.signal);
-        if (!isChildProfileConfirmer(session.principal)) {
+        if (!isLegacyReportConfirmer(session.principal)) {
           throw new PilotApiError(403, 'forbidden', 'Request forbidden');
         }
         requiredBodyBoolean(request, 'confirmPermanentDeletion', true);
@@ -646,7 +646,7 @@ function publicAsq3ReportCollection(
   ) {
     throw new LocalPilotAsq3ReportPersistenceError();
   }
-  const canManageLifecycle = isChildProfileConfirmer(principal);
+  const canManageLifecycle = isLegacyReportConfirmer(principal);
   const referencedIds = new Set(
     snapshots.flatMap(({ correctedFromId }) => (correctedFromId === null ? [] : [correctedFromId])),
   );

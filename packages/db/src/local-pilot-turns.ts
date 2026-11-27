@@ -12,6 +12,11 @@ import {
 import type { PrincipalTransactionScope, Queryable } from './index.js';
 import { LocalPilotPrincipalTransactionPort } from './local-pilot-database.js';
 
+export type LocalPilotMemberAuthority = Readonly<{
+  role: 'primary_guardian' | 'co_guardian' | 'caregiver';
+  systemAdmin: boolean;
+}>;
+
 const MAX_CIPHERTEXT_BYTES = 16 * 1024;
 // A PAF2 envelope consumes at most 64 bytes: magic, key-ID length, the
 // bounded key ID, nonce, and authentication tag. Request limits apply to the
@@ -855,11 +860,18 @@ export class PgLocalPilotTurnRepository {
     principal: LocalPilotTurnPrincipal,
     signal?: AbortSignal,
   ): Promise<boolean> {
+    return (await this.getActiveMemberAuthority(principal, signal)) !== undefined;
+  }
+
+  async getActiveMemberAuthority(
+    principal: LocalPilotTurnPrincipal,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotMemberAuthority | undefined> {
     const normalized = validPrincipal(principal);
     return this.#transactions.withPrincipalTransaction(
       normalized,
       async (transaction) => {
-        const active = await lockActiveAuthority(transaction, normalized);
+        const active = await readActiveMemberAuthority(transaction, normalized);
         signal?.throwIfAborted();
         return active;
       },
@@ -1264,6 +1276,13 @@ async function lockActiveAuthority(
   transaction: Queryable,
   principal: LocalPilotTurnPrincipal,
 ): Promise<boolean> {
+  return (await readActiveMemberAuthority(transaction, principal)) !== undefined;
+}
+
+async function readActiveMemberAuthority(
+  transaction: Queryable,
+  principal: LocalPilotTurnPrincipal,
+): Promise<LocalPilotMemberAuthority | undefined> {
   let household;
   try {
     // Contractual first business query and lock order: household, then member.
@@ -1279,12 +1298,12 @@ async function lockActiveAuthority(
   } catch {
     throw new LocalPilotTurnPersistenceError();
   }
-  if (household.rowCount !== 1 || household.rows.length !== 1) return false;
+  if (household.rowCount !== 1 || household.rows.length !== 1) return undefined;
 
   let member;
   try {
-    member = await transaction.query<{ id: string }>(
-      `SELECT member.id
+    member = await transaction.query<{ id: string; role: unknown; system_admin: unknown }>(
+      `SELECT member.id, member.role, member.system_admin
        FROM local_pilot_members AS member
        WHERE member.household_id = $1
          AND member.id = $2
@@ -1296,7 +1315,17 @@ async function lockActiveAuthority(
   } catch {
     throw new LocalPilotTurnPersistenceError();
   }
-  return member.rowCount === 1 && member.rows.length === 1;
+  if (member.rowCount !== 1 || member.rows.length !== 1) return undefined;
+  const row = member.rows[0];
+  if (
+    !row ||
+    (row.role !== 'primary_guardian' && row.role !== 'co_guardian' && row.role !== 'caregiver') ||
+    typeof row.system_admin !== 'boolean' ||
+    (row.role === 'caregiver' && row.system_admin)
+  ) {
+    throw new LocalPilotTurnPersistenceError();
+  }
+  return Object.freeze({ role: row.role, systemAdmin: row.system_admin });
 }
 
 async function ensureConversation(

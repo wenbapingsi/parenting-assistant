@@ -11,7 +11,7 @@ import {
   type LocalPilotChildProfileState,
 } from '@parenting-assistant/db';
 import { beginLocalPilotOperation } from '../operation-signal.js';
-import type { LocalPilotPrincipal } from '../session-codec.js';
+import { can, type FamilyMemberAuthority } from '@parenting-assistant/domain';
 import { PilotApiError } from '../http/errors.js';
 import { errorResponseSchemas, strictObjectSchema } from '../http/schema.js';
 import {
@@ -21,7 +21,7 @@ import {
 } from '../http/request.js';
 import { requireCsrf, requireSession } from '../http/session.js';
 import type { ValidLocalPilotAppComposition } from './composition.js';
-import { requireActiveAlphaMember, isChildProfileConfirmer } from './member-access.js';
+import { requireFamilyMemberAction } from './member-access.js';
 
 export function registerLocalAlphaChildProfileRoutes(
   app: FastifyInstance,
@@ -38,12 +38,17 @@ export function registerLocalAlphaChildProfileRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'child_profile:read',
+          operation.signal,
+        );
         const state = await composition.runtimeDatabase.childProfiles.getState(
           { principal: session.principal },
           operation.signal,
         );
-        return publicChildProfileState(state, session.principal);
+        return publicChildProfileState(state, member);
       } finally {
         operation.dispose();
       }
@@ -63,7 +68,12 @@ export function registerLocalAlphaChildProfileRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'child_profile:edit_identity',
+          operation.signal,
+        );
         const input = requiredChildProfileDraft(request);
         const current = await composition.runtimeDatabase.childProfiles.getState(
           { principal: session.principal },
@@ -79,7 +89,7 @@ export function registerLocalAlphaChildProfileRoutes(
           { principal: session.principal, ...input },
           operation.signal,
         );
-        return publicChildProfileState(state, session.principal);
+        return publicChildProfileState(state, member);
       } finally {
         operation.dispose();
       }
@@ -99,7 +109,12 @@ export function registerLocalAlphaChildProfileRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'child_profile:edit_identity',
+          operation.signal,
+        );
         const input = requiredChildProfileIdentityDraft(request);
         const current = await composition.runtimeDatabase.childProfiles.getState(
           { principal: session.principal },
@@ -116,7 +131,7 @@ export function registerLocalAlphaChildProfileRoutes(
           },
           operation.signal,
         );
-        return publicChildProfileState(state, session.principal);
+        return publicChildProfileState(state, member);
       } finally {
         operation.dispose();
       }
@@ -136,7 +151,12 @@ export function registerLocalAlphaChildProfileRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'child_profile:edit_observations',
+          operation.signal,
+        );
         const input = requiredChildProfileObservationDraft(request);
         const current = await composition.runtimeDatabase.childProfiles.getState(
           { principal: session.principal },
@@ -154,11 +174,12 @@ export function registerLocalAlphaChildProfileRoutes(
           {
             principal: session.principal,
             expectedVersion: input.expectedVersion,
+            action: 'edit_observations',
             profile: Object.freeze({ ...source, ...input.observation }),
           },
           operation.signal,
         );
-        return publicChildProfileState(state, session.principal);
+        return publicChildProfileState(state, member);
       } finally {
         operation.dispose();
       }
@@ -178,7 +199,12 @@ export function registerLocalAlphaChildProfileRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'child_profile:discard_draft',
+          operation.signal,
+        );
         const state = await composition.runtimeDatabase.childProfiles.discardDraft(
           {
             principal: session.principal,
@@ -186,7 +212,7 @@ export function registerLocalAlphaChildProfileRoutes(
           },
           operation.signal,
         );
-        return publicChildProfileState(state, session.principal);
+        return publicChildProfileState(state, member);
       } finally {
         operation.dispose();
       }
@@ -206,10 +232,12 @@ export function registerLocalAlphaChildProfileRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        if (!isChildProfileConfirmer(session.principal)) {
-          throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-        }
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'child_profile:confirm',
+          operation.signal,
+        );
         const state = await composition.runtimeDatabase.childProfiles.confirmDraft(
           {
             principal: session.principal,
@@ -217,7 +245,7 @@ export function registerLocalAlphaChildProfileRoutes(
           },
           operation.signal,
         );
-        return publicChildProfileState(state, session.principal);
+        return publicChildProfileState(state, member);
       } finally {
         operation.dispose();
       }
@@ -237,10 +265,12 @@ export function registerLocalAlphaChildProfileRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        if (!isChildProfileConfirmer(session.principal)) {
-          throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-        }
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'child_profile:deactivate',
+          operation.signal,
+        );
         const state = await composition.runtimeDatabase.childProfiles.deactivateConfirmed(
           {
             principal: session.principal,
@@ -248,7 +278,7 @@ export function registerLocalAlphaChildProfileRoutes(
           },
           operation.signal,
         );
-        return publicChildProfileState(state, session.principal);
+        return publicChildProfileState(state, member);
       } finally {
         operation.dispose();
       }
@@ -376,10 +406,11 @@ function requiredChildProfileObservationDraft(request: FastifyRequest): Readonly
 
 function publicChildProfileState(
   state: LocalPilotChildProfileState,
-  principal: LocalPilotPrincipal,
+  member: FamilyMemberAuthority,
 ): Readonly<{
   version: number;
-  canEdit: true;
+  canEdit: boolean;
+  canEditIdentity: boolean;
   canConfirm: boolean;
   canDiscardDraft: boolean;
   canDeactivateConfirmed: boolean;
@@ -415,10 +446,13 @@ function publicChildProfileState(
   }
   return Object.freeze({
     version: state.version,
-    canEdit: true as const,
-    canConfirm: isChildProfileConfirmer(principal),
-    canDiscardDraft: state.draft !== undefined,
-    canDeactivateConfirmed: state.confirmed !== undefined && isChildProfileConfirmer(principal),
+    canEdit: can(member, 'child_profile:edit_observations', member),
+    canEditIdentity: can(member, 'child_profile:edit_identity', member),
+    canConfirm: can(member, 'child_profile:confirm', member),
+    canDiscardDraft:
+      state.draft !== undefined && can(member, 'child_profile:discard_draft', member),
+    canDeactivateConfirmed:
+      state.confirmed !== undefined && can(member, 'child_profile:deactivate', member),
     draft,
     confirmed,
     history: Object.freeze(history),
@@ -658,6 +692,7 @@ const childProfileStateResponseSchema = strictObjectSchema(
   [
     'version',
     'canEdit',
+    'canEditIdentity',
     'canConfirm',
     'canDiscardDraft',
     'canDeactivateConfirmed',
@@ -668,6 +703,7 @@ const childProfileStateResponseSchema = strictObjectSchema(
   {
     version: { type: 'integer', minimum: 0 },
     canEdit: { type: 'boolean' },
+    canEditIdentity: { type: 'boolean' },
     canConfirm: { type: 'boolean' },
     canDiscardDraft: { type: 'boolean' },
     canDeactivateConfirmed: { type: 'boolean' },

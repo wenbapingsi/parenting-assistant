@@ -1,0 +1,14 @@
+import { readFile } from 'node:fs/promises';
+import type { Client } from 'pg';
+
+export async function rollbackMemberAuthority(client: Client): Promise<void> {
+  const sql = await readFile(
+    new URL('../pilot-migrations/0019_local_pilot_member_authority.down.sql', import.meta.url),
+    'utf8',
+  );
+  await client.query(sql);
+  const ledger = await client.query(
+    "DELETE FROM schema_migrations WHERE name = '0019_local_pilot_member_authority.up.sql'",
+  );
+  if (ledger.rowCount !== 1) throw new Error('member authority test ledger drift');
+}

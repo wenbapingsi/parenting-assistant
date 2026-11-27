@@ -1,3 +1,4 @@
+import { can, type FamilyMemberAuthority } from '@parenting-assistant/domain';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   LocalPilotReviewWorkItemAuthorityError,
@@ -16,7 +17,6 @@ import {
   type LocalAlphaReviewInboxRequiredRole,
   type LocalAlphaReviewInboxSubjectKind,
 } from '../local-review-inbox.js';
-import type { LocalPilotPrincipal } from '../session-codec.js';
 import { PilotApiError } from '../http/errors.js';
 import { emptyBodySchema, errorResponseSchemas, strictObjectSchema } from '../http/schema.js';
 import { requiredExactBody, requiredResourceId } from '../http/request.js';
@@ -24,9 +24,10 @@ import { requireCsrf, requireSession } from '../http/session.js';
 import { providerTestResponseSchema } from './admin/provider-schemas.js';
 import type { ValidLocalPilotAppComposition } from './composition.js';
 import {
+  requireFamilyMemberAction,
   isProviderAdministrator,
   requireActiveAlphaMember,
-  isChildProfileConfirmer,
+  isLegacyReportConfirmer,
 } from './member-access.js';
 
 export function registerLocalAlphaReviewInboxRoutes(
@@ -46,7 +47,12 @@ export function registerLocalAlphaReviewInboxRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'review_inbox:read',
+          operation.signal,
+        );
         const query = requiredReviewInboxQuery(request);
         let leaseId: number;
         try {
@@ -161,7 +167,7 @@ export function registerLocalAlphaReviewInboxRoutes(
                 requiredRole: item.requiredRole,
                 status: item.status,
                 read: item.isRead,
-                canAct: canActOnReviewInboxItem(item.requiredRole, session.principal),
+                canAct: canActOnReviewInboxItem(item.subjectKind, member),
                 createdAt: item.createdAt,
                 updatedAt: item.updatedAt,
               };
@@ -214,12 +220,18 @@ export function registerLocalAlphaReviewInboxRoutes(
 }
 
 function canActOnReviewInboxItem(
-  requiredRole: LocalAlphaReviewInboxRequiredRole,
-  principal: LocalPilotPrincipal,
+  subjectKind: LocalAlphaReviewInboxSubjectKind,
+  member: FamilyMemberAuthority,
 ): boolean {
-  return requiredRole === 'family_steward'
-    ? isChildProfileConfirmer(principal)
-    : isProviderAdministrator(principal);
+  switch (subjectKind) {
+    case 'child_profile':
+      return can(member, 'child_profile:confirm', member);
+    case 'asq3_report':
+    case 'health_exam':
+      return isLegacyReportConfirmer(member);
+    case 'knowledge_source':
+      return isProviderAdministrator(member);
+  }
 }
 
 function hasExactReviewInboxRouting(

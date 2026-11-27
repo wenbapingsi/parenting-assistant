@@ -97,8 +97,8 @@ describe('offline synthetic cold archive', () => {
     expect(Object.isFrozen(publication)).toBe(true);
     expect(Object.isFrozen(publication.manifest)).toBe(true);
     expect(Object.isFrozen(publication.manifest.migrations)).toBe(true);
-    expect(publication.manifest.migrations).toHaveLength(18);
-    expect(publication.manifest.migrations[17]).toEqual(LOCAL_PILOT_MIGRATIONS[17]);
+    expect(publication.manifest.migrations).toHaveLength(19);
+    expect(publication.manifest.migrations[18]).toEqual(LOCAL_PILOT_MIGRATIONS[18]);
     expect(Object.isFrozen(publication.completion)).toBe(true);
     expect(manifestSource).toBe(JSON.stringify(manifest));
     expect(manifestSource).not.toMatch(/[\r\n]/u);

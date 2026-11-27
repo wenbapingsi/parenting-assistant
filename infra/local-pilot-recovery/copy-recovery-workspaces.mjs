@@ -46,11 +46,15 @@ async function writeSyntheticPilotApiManifest(sourcePath, destinationPath) {
     '@fastify/helmet',
     '@fastify/rate-limit',
     '@parenting-assistant/config',
+    '@parenting-assistant/contracts',
     '@parenting-assistant/db',
+    '@parenting-assistant/domain',
     '@parenting-assistant/local-alpha-core',
+    '@parenting-assistant/providers',
     '@parenting-assistant/safety',
     'fastify',
     'pg',
+    'zod',
   ]);
   if (
     source?.name !== '@parenting-assistant/pilot-api' ||

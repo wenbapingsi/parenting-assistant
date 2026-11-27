@@ -248,7 +248,7 @@ describe('local real-text Alpha browser assets', () => {
     ]) {
       expect(html).toContain(`id="${id}"`);
     }
-    expect(html).toContain('夫妻双方都可以保存基础资料和 ASQ-3 报告草稿；只有妻子确认后');
+    expect(html).toContain('昵称和出生日期由主监护人维护。两位监护人都可以确认或停用宝宝档案。');
     expect(html).toContain('只有这里显示的确认版本会提供给育儿助手');
     expect(html).toContain('本页不会把内容写入 localStorage 或 sessionStorage');
     expect(html).toMatch(/ASQ-3\s+数据仍需对照原报告人工核对/u);
@@ -479,6 +479,48 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain(
       "elements.childProfileCancelStageButton.addEventListener('click', cancelChildProfileStage)",
     );
+  });
+
+  it('accepts a confirmable draft when the signed-in guardian cannot edit identity or discard it', async () => {
+    const script = await asset('app.js');
+    const decode = new Script(
+      sourceSection(
+        script,
+        'function childProfileSnapshotFromPayload(',
+        'function emptyChildProfile(',
+      ) + '\nchildProfileStateFromPayload',
+    ).runInNewContext({
+      isRecord: (value: unknown) => value !== null && typeof value === 'object',
+      childProfileFromPayload: (value: unknown) => value,
+      stringValue: String,
+      validProfileTimestamp: (value: string) => Number.isFinite(Date.parse(value)),
+    }) as (value: object) => unknown;
+    const draft = {
+      version: 1,
+      status: 'draft',
+      profile: { nickname: '示例', birthDate: '2025-01-01' },
+      updatedAt: '2026-01-02T00:00:00.000Z',
+      confirmedAt: null,
+    };
+    const payload = {
+      version: 1,
+      draft,
+      confirmed: null,
+      history: [draft],
+      canEdit: true,
+      canEditIdentity: false,
+      canConfirm: true,
+      canDiscardDraft: false,
+      canDeactivateConfirmed: false,
+    };
+    expect(decode(payload)).toMatchObject({
+      canEditIdentity: false,
+      canConfirm: true,
+      canDiscardDraft: false,
+      draft: { version: 1 },
+    });
+    expect(decode({ ...payload, canEditIdentity: undefined })).toBeUndefined();
+    expect(decode({ ...payload, draft: null, canDiscardDraft: true })).toBeUndefined();
   });
 
   it('keeps native growth-journal editing independent after identity-only profile confirmation', async () => {

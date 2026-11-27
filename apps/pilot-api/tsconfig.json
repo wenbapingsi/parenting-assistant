@@ -10,6 +10,7 @@
     { "path": "../../packages/config" },
     { "path": "../../packages/contracts" },
     { "path": "../../packages/db" },
+    { "path": "../../packages/domain" },
     { "path": "../../packages/local-alpha-core" },
     { "path": "../../packages/providers" },
     { "path": "../../packages/safety" }
