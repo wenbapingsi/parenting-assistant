@@ -1001,6 +1001,64 @@ h1 {
   margin-top: 20px;
 }
 
+.passkey-panel,
+.passkey-recovery-dialog {
+  padding: 16px;
+  color: var(--ink);
+  background: var(--surface-solid);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-medium);
+}
+
+.passkey-panel,
+.passkey-controls,
+.passkey-claim-form {
+  display: grid;
+  gap: 10px;
+}
+
+.passkey-panel h3,
+.passkey-panel p,
+.passkey-recovery-dialog h2 {
+  margin: 0;
+}
+
+.passkey-claim-form {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.passkey-panel label,
+.passkey-recovery-dialog label {
+  font-size: 0.85rem;
+  font-weight: 650;
+}
+
+.passkey-panel input,
+.passkey-recovery-dialog input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.passkey-recovery-dialog {
+  width: min(92vw, 28rem);
+  box-shadow: var(--shadow);
+}
+
+.passkey-recovery-dialog::backdrop {
+  background: rgb(32 51 45 / 48%);
+}
+
+.passkey-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .quick-login-panel {
   display: grid;
   gap: 12px;

@@ -219,6 +219,30 @@ export class LocalPilotRuntimeDatabaseBundle {
     }
   }
 
+  async webPasskey(action: string, args: Readonly<Record<string, unknown>>): Promise<unknown> {
+    const state = activeBundleState(this);
+    const deadline = AbortSignal.timeout(5_000);
+    const schema = stateCoordinates(state).schemaName;
+    let client: OneShotRuntimeClient | undefined;
+    try {
+      client = await connectRuntimeClient(state.provider, deadline);
+      const result = await raceRuntimeOperation(
+        client.query<{ result: unknown }>(
+          `SELECT "${schema}".pa_local_pilot_web_passkey($1::text,$2::jsonb) AS result`,
+          [action, JSON.stringify(args)],
+        ),
+        deadline,
+        () => client?.destroy(ABORTED_RUNTIME_CONNECTION),
+      );
+      if (!state.core.active) throw new LocalPilotRuntimeDatabaseError();
+      return result.rows[0]?.result;
+    } catch {
+      throw new LocalPilotRuntimeDatabaseError();
+    } finally {
+      client?.destroy(ONE_SHOT_RUNTIME_CONNECTION);
+    }
+  }
+
   async requestHouseholdDeletion(
     input: RequestLocalPilotHouseholdDeletionInput,
     signal?: AbortSignal,

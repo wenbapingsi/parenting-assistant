@@ -32,6 +32,10 @@ import {
 } from './login-proof.js';
 import { HmacLocalPilotRequestIdDeriver } from './request-id-deriver.js';
 import { HmacLocalPilotSessionCodec } from './session-codec.js';
+import {
+  createExactLocalPilotHttpsHost,
+  claimExactLocalPilotSyntheticHttpsHost,
+} from './synthetic-https-host.js';
 import { buildExactLocalPilotSyntheticHttpsApp } from './synthetic-https-composition.js';
 
 type RuntimeFactoryOptions = Readonly<{
@@ -358,6 +362,18 @@ describe(SYNTHETIC_SOCKET_SUITE, { concurrent: false }, () => {
       ca.fill(0);
     }
   }, 15_000);
+
+  it('accepts a dual localhost/IP certificate only for the real-text Alpha host', async () => {
+    const secretRoot = await exactSecretRoot('localhost-passkey', false);
+    const secrets = await loadLocalRealTextPilotSecretFiles({ secretRoot });
+    try {
+      const host = createExactLocalPilotHttpsHost(secrets);
+      expect(claimExactLocalPilotSyntheticHttpsHost(host)).toBeUndefined();
+      await host.dispose();
+    } finally {
+      secrets.dispose();
+    }
+  });
 
   it('rejects a certificate with any SAN outside the exact loopback IP', async () => {
     const turns = new SyntheticTurns();

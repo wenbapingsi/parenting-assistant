@@ -351,6 +351,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0022_local_pilot_member_governance.up.sql',
             '0023_local_pilot_member_accounts.up.sql',
             '0024_local_pilot_account_claims.up.sql',
+            '0025_local_pilot_web_passkeys.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -406,7 +407,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: 'acec0173925e776c5a81c287c7820e15c6a271fa4c33f0679fe5fcb4d1f39ad8',
+            normalized_sha256: '2e23da7e78913c0a959910b5289d0f5dd855e9c9e343e899e70408628b69a655',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -1568,6 +1569,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0022_local_pilot_member_governance.up.sql',
             '0023_local_pilot_member_accounts.up.sql',
             '0024_local_pilot_account_claims.up.sql',
+            '0025_local_pilot_web_passkeys.up.sql',
           ]);
           await expect(
             applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
@@ -1624,6 +1626,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0022_local_pilot_member_governance.up.sql',
             '0023_local_pilot_member_accounts.up.sql',
             '0024_local_pilot_account_claims.up.sql',
+            '0025_local_pilot_web_passkeys.up.sql',
           ]);
         } finally {
           await upgradeFrom17Pool.end();
@@ -1787,6 +1790,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0022_local_pilot_member_governance.up.sql',
             '0023_local_pilot_member_accounts.up.sql',
             '0024_local_pilot_account_claims.up.sql',
+            '0025_local_pilot_web_passkeys.up.sql',
           ]);
         } finally {
           await restoreCurrentPool.end();

@@ -15,7 +15,12 @@ import {
 export type LocalPilotSyntheticHttpsHost = Readonly<{ dispose(): Promise<void> }>;
 export type LocalPilotHttpsHost = LocalPilotSyntheticHttpsHost;
 
-type HostState = { active: boolean; composed: boolean; readonly app: FastifyInstance };
+type HostState = {
+  readonly realTextAlpha: boolean;
+  active: boolean;
+  composed: boolean;
+  readonly app: FastifyInstance;
+};
 
 const HOST_STATES = new WeakMap<LocalPilotSyntheticHttpsHost, HostState>();
 const SERVER_AUTH_OID = '1.3.6.1.5.5.7.3.1';
@@ -47,6 +52,13 @@ export class LocalPilotSyntheticHttpsHostError extends Error {
 export function createExactLocalPilotSyntheticHttpsHost(
   secrets: LocalRealTextPilotSecretFiles,
 ): LocalPilotSyntheticHttpsHost {
+  return createLoopbackHttpsHost(secrets, false);
+}
+
+function createLoopbackHttpsHost(
+  secrets: LocalRealTextPilotSecretFiles,
+  allowLocalhost: boolean,
+): LocalPilotSyntheticHttpsHost {
   if (!isLocalRealTextPilotSecretFiles(secrets)) fail();
   let certificate: Buffer | undefined;
   let privateKey: Buffer | undefined;
@@ -54,7 +66,7 @@ export function createExactLocalPilotSyntheticHttpsHost(
   try {
     certificate = Buffer.from(secrets.tlsCertificate);
     privateKey = Buffer.from(secrets.tlsPrivateKey);
-    attestCertificate(certificate);
+    attestCertificate(certificate, allowLocalhost);
     app = Fastify({
       ...createRequestLoggingOptions(),
       rewriteUrl: rewritePilotApiUrl,
@@ -75,7 +87,7 @@ export function createExactLocalPilotSyntheticHttpsHost(
       },
     });
     const host = {} as LocalPilotSyntheticHttpsHost;
-    const state: HostState = { active: true, composed: false, app };
+    const state: HostState = { realTextAlpha: allowLocalhost, active: true, composed: false, app };
     Object.defineProperty(host, 'dispose', {
       configurable: false,
       enumerable: false,
@@ -108,10 +120,18 @@ export function createExactLocalPilotSyntheticHttpsHost(
 export function claimExactLocalPilotSyntheticHttpsHost(
   value: unknown,
 ): FastifyInstance | undefined {
+  return claimLoopbackHttpsHost(value, false);
+}
+
+function claimLoopbackHttpsHost(
+  value: unknown,
+  realTextAlpha: boolean,
+): FastifyInstance | undefined {
   try {
     if (typeof value !== 'object' || value === null) return undefined;
     const state = HOST_STATES.get(value as LocalPilotSyntheticHttpsHost);
-    if (state?.active !== true || state.composed) return undefined;
+    if (state?.active !== true || state.realTextAlpha !== realTextAlpha || state.composed)
+      return undefined;
     state.composed = true;
     return state.app;
   } catch {
@@ -123,11 +143,11 @@ export function claimExactLocalPilotSyntheticHttpsHost(
 export function createExactLocalPilotHttpsHost(
   secrets: LocalRealTextPilotSecretFiles,
 ): LocalPilotHttpsHost {
-  return createExactLocalPilotSyntheticHttpsHost(secrets);
+  return createLoopbackHttpsHost(secrets, true);
 }
 
 export function claimExactLocalPilotHttpsHost(value: unknown): FastifyInstance | undefined {
-  return claimExactLocalPilotSyntheticHttpsHost(value);
+  return claimLoopbackHttpsHost(value, true);
 }
 
 export function isExactLocalPilotTlsSocket(value: unknown, port: number): boolean {
@@ -145,7 +165,7 @@ export function isExactLocalPilotSyntheticTlsSocket(value: unknown): boolean {
   return isExactLocalPilotTlsSocket(value, LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE.listen.port);
 }
 
-function attestCertificate(certificateBytes: Buffer): void {
+function attestCertificate(certificateBytes: Buffer, allowLocalhost: boolean): void {
   const certificate = new X509Certificate(certificateBytes);
   const validFrom = certificate.validFromDate.getTime();
   const validTo = certificate.validToDate.getTime();
@@ -160,7 +180,12 @@ function attestCertificate(certificateBytes: Buffer): void {
     lifetime > MAX_CERTIFICATE_LIFETIME_MS ||
     validTo - now < MIN_REMAINING_VALIDITY_MS ||
     certificate.ca ||
-    certificate.subjectAltName !== 'IP Address:127.0.0.1' ||
+    !(
+      certificate.subjectAltName === 'IP Address:127.0.0.1' ||
+      (allowLocalhost &&
+        certificate.subjectAltName === 'IP Address:127.0.0.1, DNS:localhost' &&
+        certificate.checkHost('localhost', { subject: 'never' }) === 'localhost')
+    ) ||
     certificate.checkIP('127.0.0.1') !== '127.0.0.1' ||
     certificate.keyUsage.length !== 1 ||
     certificate.keyUsage[0] !== SERVER_AUTH_OID ||

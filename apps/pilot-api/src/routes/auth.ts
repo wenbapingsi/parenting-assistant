@@ -9,12 +9,14 @@ import { errorResponseSchemas, strictObjectSchema } from '../http/schema.js';
 import { requiredBodyString } from '../http/request.js';
 import {
   clearSessionCookie,
+  isAccountSession,
   requireCsrf,
   requireSession,
   setSessionCookie,
   validIssuedSession,
   validPrincipal,
 } from '../http/session.js';
+import { isPasskeyHost, rotateWebSession, revokeWebSession } from './web-passkeys.js';
 import type { ValidLocalPilotAppComposition } from './composition.js';
 import { requireActiveAlphaPrincipal } from './member-access.js';
 
@@ -62,10 +64,11 @@ const sessionResponseSchema = strictObjectSchema(['csrfToken', 'expiresAt'], {
 });
 
 const loginOptionsResponseSchema = strictObjectSchema(
-  ['quickLogin', 'proofLogin', 'healthAnswers'],
+  ['quickLogin', 'proofLogin', 'passkeyLogin', 'healthAnswers'],
   {
     quickLogin: { type: 'boolean' },
-    proofLogin: { type: 'boolean', const: true },
+    proofLogin: { type: 'boolean' },
+    passkeyLogin: { type: 'boolean' },
     healthAnswers: { type: 'boolean' },
   },
 );
@@ -130,6 +133,7 @@ export function registerLocalAlphaSessionRoutes(
   composition: ValidLocalPilotAppComposition,
   quickLoginEnabled: boolean,
   healthAnswersEnabled: boolean,
+  passkeyHost: string,
 ): void {
   app.get(
     '/pilot/v1/auth/login-options',
@@ -141,11 +145,15 @@ export function registerLocalAlphaSessionRoutes(
         },
       },
     },
-    async () => ({
-      quickLogin: quickLoginEnabled,
-      proofLogin: true as const,
-      healthAnswers: healthAnswersEnabled,
-    }),
+    async (request) => {
+      const passkeyLogin = isPasskeyHost(request, passkeyHost);
+      return {
+        quickLogin: !passkeyLogin && quickLoginEnabled,
+        proofLogin: !passkeyLogin,
+        passkeyLogin,
+        healthAnswers: healthAnswersEnabled,
+      };
+    },
   );
 
   if (quickLoginEnabled) {
@@ -197,13 +205,16 @@ export function registerLocalAlphaSessionRoutes(
         let issued: LocalPilotIssuedSession;
         try {
           operation.signal.throwIfAborted();
-          issued = validIssuedSession(
-            composition.sessionCodec.rotate(session),
-            session.principal,
-            composition.sessionCodec,
-          );
+          issued = isAccountSession(session)
+            ? await rotateWebSession(request, composition.runtimeDatabase, session.expiresAt)
+            : validIssuedSession(
+                composition.sessionCodec.rotate(session),
+                session.principal,
+                composition.sessionCodec,
+              );
           operation.signal.throwIfAborted();
-        } catch {
+        } catch (error) {
+          if (error instanceof PilotApiError) throw error;
           throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
         }
         setSessionCookie(reply, issued);
@@ -230,6 +241,7 @@ export function registerLocalAlphaSessionRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         operation.signal.throwIfAborted();
+        if (isAccountSession(session)) await revokeWebSession(request, composition.runtimeDatabase);
         clearSessionCookie(reply);
         return { status: 'cookie_cleared' as const };
       } finally {

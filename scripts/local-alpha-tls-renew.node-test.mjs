@@ -44,6 +44,26 @@ test('keeps a certificate with at least seven days remaining without touching th
   assert.match(output.value(), /无需续签/u);
 });
 
+test('upgrades a current IP-only certificate for passkey sign-in on localhost', async () => {
+  const calls = [];
+  const now = new Date('2026-10-09T00:00:00.000Z');
+  await runLocalAlphaTlsRenewCommand(
+    [],
+    {},
+    {
+      now: () => now,
+      inspect: async () => ({ validToMs: now.getTime() + 30 * 86_400_000, coversLocalhost: false }),
+      assertPortFree: async () => void calls.push('port'),
+      renew: async () => {
+        calls.push('renew');
+        return { validToMs: now.getTime() + 365 * 86_400_000 };
+      },
+    },
+    outputBuffer().output,
+  );
+  assert.deepEqual(calls, ['port', 'renew']);
+});
+
 test('renews an expired certificate only after confirming the Alpha port is free', async () => {
   const calls = [];
   const now = new Date('2026-10-09T00:00:00.000Z');
@@ -102,7 +122,7 @@ test('does not renew while the Alpha service is using the certificate', async ()
 test('implementation generates a bounded loopback certificate and keeps explicit rollback copies', async () => {
   const source = await readFile('scripts/local-alpha-tls-renew.mjs', 'utf8');
   assert.match(source, /'-days',\s*'365'/u);
-  assert.match(source, /'subjectAltName=IP:127\.0\.0\.1'/u);
+  assert.match(source, /'subjectAltName=IP:127\.0\.0\.1,DNS:localhost'/u);
   assert.match(source, /'basicConstraints=critical,CA:FALSE'/u);
   assert.match(source, /copyFile\(certificatePath, backupCertificate/u);
   assert.match(source, /restoreTlsPair/u);

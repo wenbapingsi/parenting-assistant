@@ -14,6 +14,10 @@ import { TextDecoder } from 'node:util';
 
 import { LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE } from '@parenting-assistant/config';
 
+import {
+  LOCAL_PILOT_MIGRATION_NAMES,
+  type LocalPilotMigrationTuple,
+} from './local-pilot-migration-manifest.js';
 import { LOCAL_PILOT_MIGRATIONS } from './offline-synthetic-contract.js';
 
 export const LOCAL_PILOT_OFFLINE_COLD_ARCHIVE_CONTRACT =
@@ -45,32 +49,6 @@ const BASE64URL_PATTERN = /^[A-Za-z0-9_-]{16}$/u;
 const ISO_INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
 const INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom');
-const EXACT_MIGRATION_NAMES = [
-  '0001_local_pilot_rls_contract.up.sql',
-  '0002_local_pilot_deletion_stop_use.up.sql',
-  '0003_local_pilot_purge_restore.up.sql',
-  '0004_local_pilot_child_profiles.up.sql',
-  '0005_local_pilot_conversations.up.sql',
-  '0006_local_pilot_child_profile_lifecycle.up.sql',
-  '0007_local_pilot_conversation_row_lock_privilege.up.sql',
-  '0008_local_pilot_asq3_reports.up.sql',
-  '0009_local_pilot_asq3_guided_workflow.up.sql',
-  '0010_local_pilot_structured_document_kinds.up.sql',
-  '0011_local_pilot_asq3_report_deletion.up.sql',
-  '0012_local_pilot_child_toys_and_books.up.sql',
-  '0013_local_pilot_child_resource_owner_privileges.up.sql',
-  '0014_local_pilot_health_exam_deletion.up.sql',
-  '0015_local_pilot_presentation_failure_code.up.sql',
-  '0016_local_pilot_child_growth_journals.up.sql',
-  '0017_local_pilot_structured_document_lineage.up.sql',
-  '0018_local_pilot_review_work_items.up.sql',
-  '0019_local_pilot_member_authority.up.sql',
-  '0020_local_pilot_report_authority.up.sql',
-  '0021_local_pilot_growth_authority.up.sql',
-  '0022_local_pilot_member_governance.up.sql',
-  '0023_local_pilot_member_accounts.up.sql',
-  '0024_local_pilot_account_claims.up.sql',
-] as const;
 const MIGRATION_KEYS = ['name', 'sha256'] as const;
 const MANIFEST_KEYS = [
   'contract',
@@ -121,32 +99,8 @@ export type LocalPilotColdArchiveMigration = Readonly<{
   sha256: string;
 }>;
 
-export type LocalPilotColdArchiveMigrations = readonly [
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-  LocalPilotColdArchiveMigration,
-];
+export type LocalPilotColdArchiveMigrations =
+  LocalPilotMigrationTuple<LocalPilotColdArchiveMigration>;
 
 export type LocalPilotColdArchiveManifest = Readonly<{
   contract: typeof LOCAL_PILOT_OFFLINE_COLD_ARCHIVE_CONTRACT;
@@ -1000,9 +954,12 @@ function parseExactMigrations(value: unknown): LocalPilotColdArchiveMigrations {
 }
 
 function exactMigrations(): LocalPilotColdArchiveMigrations {
-  if (LOCAL_PILOT_MIGRATIONS.length !== EXACT_MIGRATION_NAMES.length) return coldFail();
+  if (LOCAL_PILOT_MIGRATIONS.length !== LOCAL_PILOT_MIGRATION_NAMES.length) return coldFail();
   for (const [index, entry] of LOCAL_PILOT_MIGRATIONS.entries()) {
-    if (entry.name !== EXACT_MIGRATION_NAMES[index] || !matchesEntire(SHA256_PATTERN, entry.sha256))
+    if (
+      entry.name !== LOCAL_PILOT_MIGRATION_NAMES[index] ||
+      !matchesEntire(SHA256_PATTERN, entry.sha256)
+    )
       return coldFail();
   }
   return LOCAL_PILOT_MIGRATIONS;

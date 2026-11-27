@@ -27,36 +27,12 @@ import {
   issueRegisteredLocalPilotLoginProof,
 } from './login-proof.js';
 
+import { LOCAL_PILOT_MIGRATION_NAMES } from './local-pilot-migration-manifest.js';
+
 const execFileAsync = promisify(execFile);
 const PROFILE = LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE;
 const MIGRATOR_ROLE = 'parenting_alpha_migrator_v1';
 const INPUT_KEYS = ['adminDatabaseUrl', 'proofRoot', 'secretRoot'] as const;
-const EXPECTED_MIGRATIONS = Object.freeze([
-  '0001_local_pilot_rls_contract.up.sql',
-  '0002_local_pilot_deletion_stop_use.up.sql',
-  '0003_local_pilot_purge_restore.up.sql',
-  '0004_local_pilot_child_profiles.up.sql',
-  '0005_local_pilot_conversations.up.sql',
-  '0006_local_pilot_child_profile_lifecycle.up.sql',
-  '0007_local_pilot_conversation_row_lock_privilege.up.sql',
-  '0008_local_pilot_asq3_reports.up.sql',
-  '0009_local_pilot_asq3_guided_workflow.up.sql',
-  '0010_local_pilot_structured_document_kinds.up.sql',
-  '0011_local_pilot_asq3_report_deletion.up.sql',
-  '0012_local_pilot_child_toys_and_books.up.sql',
-  '0013_local_pilot_child_resource_owner_privileges.up.sql',
-  '0014_local_pilot_health_exam_deletion.up.sql',
-  '0015_local_pilot_presentation_failure_code.up.sql',
-  '0016_local_pilot_child_growth_journals.up.sql',
-  '0017_local_pilot_structured_document_lineage.up.sql',
-  '0018_local_pilot_review_work_items.up.sql',
-  '0019_local_pilot_member_authority.up.sql',
-  '0020_local_pilot_report_authority.up.sql',
-  '0021_local_pilot_growth_authority.up.sql',
-  '0022_local_pilot_member_governance.up.sql',
-  '0023_local_pilot_member_accounts.up.sql',
-  '0024_local_pilot_account_claims.up.sql',
-] as const);
 const PROOF_FILES = Object.freeze(['husband.proof', 'wife.proof'] as const);
 const TARGET_BASENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u;
 const DATABASE_IDENTIFIER = /^[a-z][a-z0-9_]{0,62}$/u;
@@ -514,8 +490,8 @@ async function migrateAndProvision(
   try {
     const applied = await applyLocalPilotSqlMigrations(migrationPool, coordinates);
     if (
-      applied.length !== EXPECTED_MIGRATIONS.length ||
-      applied.some((name, index) => name !== EXPECTED_MIGRATIONS[index])
+      applied.length !== LOCAL_PILOT_MIGRATION_NAMES.length ||
+      applied.some((name, index) => name !== LOCAL_PILOT_MIGRATION_NAMES[index])
     ) {
       invalid();
     }
@@ -650,7 +626,7 @@ async function writeTlsPair(root: string): Promise<void> {
       '-days',
       '30',
       '-addext',
-      'subjectAltName=IP:127.0.0.1',
+      'subjectAltName=IP:127.0.0.1,DNS:localhost',
       '-addext',
       'basicConstraints=critical,CA:FALSE',
       '-addext',
