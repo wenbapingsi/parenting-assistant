@@ -1904,11 +1904,11 @@ describe.skipIf(liveDatabaseUrl === undefined)(
            FROM pg_catalog.pg_policy AS policy
            JOIN pg_catalog.pg_class AS relation ON relation.oid = policy.polrelid
            WHERE relation.relnamespace = $1::pg_catalog.regnamespace
-             AND policy.polname = 'local_pilot_child_profiles_wife_confirm'`,
+             AND policy.polname = 'local_pilot_child_profiles_guardian_confirm'`,
           [schemaName],
         );
         await migrator.query(
-          `ALTER POLICY local_pilot_child_profiles_wife_confirm
+          `ALTER POLICY local_pilot_child_profiles_guardian_confirm
            ON local_pilot_child_profile_revisions
            USING (${profilePolicy.rows[0]!.using_expression})
            WITH CHECK (false)`,
@@ -1925,7 +1925,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         );
         expectFixedRuntimeFailure(profilePolicyDriftFailure, secrets);
         await migrator.query(
-          `ALTER POLICY local_pilot_child_profiles_wife_confirm
+          `ALTER POLICY local_pilot_child_profiles_guardian_confirm
            ON local_pilot_child_profile_revisions
            USING (${profilePolicy.rows[0]!.using_expression})
            WITH CHECK (${profilePolicy.rows[0]!.check_expression})`,
