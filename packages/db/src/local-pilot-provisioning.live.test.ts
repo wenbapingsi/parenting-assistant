@@ -151,6 +151,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0021_local_pilot_growth_authority.up.sql',
             '0022_local_pilot_member_governance.up.sql',
             '0023_local_pilot_member_accounts.up.sql',
+            '0024_local_pilot_account_claims.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -317,6 +318,18 @@ describe.skipIf(liveDatabaseUrl === undefined)(
                 import.meta.url,
               ),
               'utf8',
+            );
+            // Test the 0023 rollback against its exact catalog without committing the fixture rewind.
+            const claimDown = await readFile(
+              new URL(
+                '../pilot-migrations/0024_local_pilot_account_claims.down.sql',
+                import.meta.url,
+              ),
+              'utf8',
+            );
+            await owner.query(claimDown.replace(/COMMIT;\s*$/u, ''));
+            await owner.query(
+              "DELETE FROM schema_migrations WHERE name = '0024_local_pilot_account_claims.up.sql'",
             );
             await expect(owner.query(accountRollback)).rejects.toMatchObject({
               code: '55000',

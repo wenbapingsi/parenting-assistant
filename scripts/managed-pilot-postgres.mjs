@@ -19,7 +19,15 @@ function invalidConfiguration() {
   throw new CommandFailure('configuration', 'MANAGED_PILOT_INVALID_CONFIGURATION');
 }
 
-export async function readManagedPilotSettings(env) {
+export function readManagedPilotSettings(env) {
+  return readSettings(env, accounts);
+}
+
+export function readManagedPilotIssuerSettings(env) {
+  return readSettings(env, ['issuer']);
+}
+
+async function readSettings(env, requestedAccounts) {
   const host = env.PA_MANAGED_PG_HOST;
   const port = env.PA_MANAGED_PG_PORT;
   const database = env.PA_MANAGED_PG_DATABASE;
@@ -46,7 +54,7 @@ export async function readManagedPilotSettings(env) {
     invalidConfiguration();
 
   const users = {};
-  for (const account of accounts) {
+  for (const account of requestedAccounts) {
     const prefix = 'PA_MANAGED_PG_' + account.toUpperCase();
     const user = env[prefix + '_ROLE'];
     const password = env[prefix + '_PASSWORD'];
@@ -54,7 +62,10 @@ export async function readManagedPilotSettings(env) {
       invalidConfiguration();
     users[account] = { user, password };
   }
-  if (new Set(accounts.map((account) => users[account].user)).size !== accounts.length) {
+  if (
+    new Set(requestedAccounts.map((account) => users[account].user)).size !==
+    requestedAccounts.length
+  ) {
     invalidConfiguration();
   }
 
@@ -153,7 +164,7 @@ async function run(args, env) {
       `SELECT count(*)::integer AS committed FROM "${schemaName}".schema_migrations`,
     );
     const committed = ledger.rows[0].committed;
-    if (committed !== 23) throw new CommandFailure(stage, 'MANAGED_PILOT_LEDGER_INVALID');
+    if (committed !== 24) throw new CommandFailure(stage, 'MANAGED_PILOT_LEDGER_INVALID');
 
     stage = 'verify-runtime';
     await db.assertLocalPilotRuntimeContract(pools.runtime, coordinates);
