@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { Script } from 'node:vm';
 
 import { isLocalRealTextAlphaTopicFreeContextualFollowUp } from '@parenting-assistant/local-alpha-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES } from './real-text-alpha-web.js';
 
@@ -35,9 +35,59 @@ describe('local real-text Alpha browser assets', () => {
     const script = await asset('app.js');
     const bytes = Buffer.byteLength(script, 'utf8');
 
-    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(896 * 1_024);
+    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(904 * 1_024);
     expect(bytes).toBeLessThanOrEqual(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES);
     expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES - bytes).toBeLessThan(64 * 1_024);
+  });
+
+  it('limits member management choices to the selected member and shows handoff confirmation separately', async () => {
+    const script = await asset('app.js');
+    const choices = new Script(
+      sourceSection(
+        script,
+        'function availableGovernanceActions(',
+        'function clearMemberGovernance(',
+      ) + 'availableGovernanceActions',
+    ).runInNewContext() as (state: object, member: object) => string[];
+    const admin = { canManage: true, actorMemberId: 'admin' };
+    const self = { status: 'active', memberId: 'admin', role: 'co_guardian', systemAdmin: true };
+    const primary = { ...self, memberId: 'wife', role: 'primary_guardian', systemAdmin: false };
+    const caregiver = { ...primary, memberId: 'other', role: 'caregiver' };
+    expect(choices(admin, self)).toEqual(['propose_primary']);
+    expect(choices(admin, primary)).toEqual(['grant_admin']);
+    expect(choices(admin, caregiver)).toEqual(['set_co_guardian', 'revoke', 'propose_primary']);
+    expect(choices(admin, { ...self, status: 'revoked' })).toEqual([]);
+    expect(choices({ ...admin, canManage: false }, caregiver)).toEqual([]);
+    expect(choices({ ...admin, pending: { targetMemberId: 'admin' } }, self)).toEqual([]);
+  });
+
+  it('discards a late administrator roster after the account changes', async () => {
+    const script = await asset('app.js');
+    let finish!: (value: object) => void;
+    const pending = new Promise<object>((done) => {
+      finish = done;
+    });
+    const state = { authenticated: true, adminRoutePath: 'settings', governanceGeneration: 7 };
+    const render = vi.fn();
+    const load = new Script(
+      sourceSection(
+        script,
+        'async function loadMemberGovernance(',
+        'async function submitMemberGovernance(',
+      ) + 'loadMemberGovernance',
+    ).runInNewContext({
+      document: { hidden: false },
+      clientState: state,
+      elements: { governancePanel: {}, governanceBody: { replaceChildren() {} } },
+      setText() {},
+      requestJson: () => pending,
+      renderMemberGovernance: render,
+    }) as () => Promise<void>;
+    const first = load();
+    state.governanceGeneration++;
+    finish({ members: [{ memberId: 'old-account' }] });
+    await first;
+    expect(render).not.toHaveBeenCalled();
   });
 
   it('provides a self-contained same-origin page with every required DOM coordinate', async () => {
@@ -190,7 +240,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('id="health-answer-state"');
     expect(html).toContain('<details class="proof-login-details" id="proof-login-details" open>');
     expect(html).toContain('高级：使用一次性成员 proof');
-    expect(html).toContain('任何能访问本机服务的进程都可能选择丈夫管理员或妻子身份');
+    expect(html).toContain('任何能访问本机服务的进程都可能选择丈夫或妻子身份');
     expect(script).toContain("'/pilot/v1/auth/login-options'");
     expect(script).toContain("'/pilot/v1/auth/local-identity-sessions'");
     expect(script).toContain('body: JSON.stringify({ identity })');

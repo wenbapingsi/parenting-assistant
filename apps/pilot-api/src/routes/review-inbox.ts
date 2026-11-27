@@ -23,11 +23,7 @@ import { requiredExactBody, requiredResourceId } from '../http/request.js';
 import { requireCsrf, requireSession } from '../http/session.js';
 import { providerTestResponseSchema } from './admin/provider-schemas.js';
 import type { ValidLocalPilotAppComposition } from './composition.js';
-import {
-  requireFamilyMemberAction,
-  isProviderAdministrator,
-  requireActiveAlphaMember,
-} from './member-access.js';
+import { requireFamilyMemberAction, requireActiveAlphaMember } from './member-access.js';
 
 export function registerLocalAlphaReviewInboxRoutes(
   app: FastifyInstance,
@@ -229,7 +225,7 @@ function canActOnReviewInboxItem(
     case 'health_exam':
       return can(member, 'report:confirm', member);
     case 'knowledge_source':
-      return isProviderAdministrator(member);
+      return can(member, 'reference_knowledge:publish', member);
   }
 }
 

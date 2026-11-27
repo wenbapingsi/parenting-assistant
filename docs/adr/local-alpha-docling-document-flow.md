@@ -20,7 +20,7 @@ fallback.
 
 ## Decision
 
-Add fixed parser ID `docling_local` beside `local_pipeline` and `qwen_ocr`. The husband/admin may apply
+Add fixed parser ID `docling_local` beside `local_pipeline` and `qwen_ocr`. A current system administrator may apply
 the selection in the ASQ-3 form and the wife may view it. Selection persists in the existing owner-only
 provider vault but invokes no service, reads no source, and does not change the chat provider.
 

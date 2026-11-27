@@ -67,6 +67,7 @@ const EXACT_MIGRATION_NAMES = [
   '0019_local_pilot_member_authority.up.sql',
   '0020_local_pilot_report_authority.up.sql',
   '0021_local_pilot_growth_authority.up.sql',
+  '0022_local_pilot_member_governance.up.sql',
 ] as const;
 const MIGRATION_KEYS = ['name', 'sha256'] as const;
 const MANIFEST_KEYS = [
@@ -119,6 +120,7 @@ export type LocalPilotColdArchiveMigration = Readonly<{
 }>;
 
 export type LocalPilotColdArchiveMigrations = readonly [
+  LocalPilotColdArchiveMigration,
   LocalPilotColdArchiveMigration,
   LocalPilotColdArchiveMigration,
   LocalPilotColdArchiveMigration,

@@ -294,7 +294,7 @@
                     <span aria-hidden="true">本</span>
                     <p>
                       仅用于当前 127.0.0.1 本机
-                      Alpha。任何能访问本机服务的进程都可能选择丈夫管理员或妻子身份；需要验证身份凭据时请改用下方
+                      Alpha。任何能访问本机服务的进程都可能选择丈夫或妻子身份；需要验证身份凭据时请改用下方
                       proof 登录。
                     </p>
                   </div>
@@ -308,7 +308,6 @@
                       <span class="quick-login-button__mark" aria-hidden="true">夫</span>
                       <span class="quick-login-button__copy">
                         <strong id="quick-login-husband-label">以丈夫身份进入</strong>
-                        <small>本地管理员 · 可配置模型</small>
                       </span>
                       <span aria-hidden="true">→</span>
                     </button>
@@ -321,7 +320,6 @@
                       <span class="quick-login-button__mark" aria-hidden="true">妻</span>
                       <span class="quick-login-button__copy">
                         <strong id="quick-login-wife-label">以妻子身份进入</strong>
-                        <small>家庭成员 · 查看模型状态</small>
                       </span>
                       <span aria-hidden="true">→</span>
                     </button>
@@ -3538,6 +3536,24 @@
                   <strong>运行状态尚未载入</strong><small>登录后会检查固定本机端点。</small>
                 </div>
               </article>
+            </div>
+          </section>
+
+          <section
+            data-admin-module="settings"
+            data-admin-area="settings"
+            aria-label="家庭成员与权限"
+            hidden
+          >
+            <div id="member-governance-panel" class="surface" hidden>
+              <div class="section-heading section-heading--wide">
+                <h2>家庭成员与权限</h2>
+                <button id="member-governance-reload" type="button" class="secondary-button">
+                  重新载入
+                </button>
+              </div>
+              <p id="member-governance-status" role="status"></p>
+              <div id="member-governance-body" class="resource-detail-list"></div>
             </div>
           </section>
 

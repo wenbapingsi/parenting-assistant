@@ -63,6 +63,7 @@ describe('standalone local-pilot database primitives', () => {
       '0019_local_pilot_member_authority.up.sql',
       '0020_local_pilot_report_authority.up.sql',
       '0021_local_pilot_growth_authority.up.sql',
+      '0022_local_pilot_member_governance.up.sql',
     ]);
 
     expect(connect).toHaveBeenCalledOnce();
@@ -294,6 +295,7 @@ describe('standalone local-pilot database primitives', () => {
         expect.stringContaining('SELECT report.source_ciphertext'),
         true,
         expect.stringContaining('growth record lifecycle requires primary guardian'),
+        true,
       ],
     );
     const attestationCall = passing.query.mock.calls[0] as unknown as readonly [
@@ -486,6 +488,7 @@ describe('standalone local-pilot database primitives', () => {
       '0019_local_pilot_member_authority.up.sql',
       '0020_local_pilot_report_authority.up.sql',
       '0021_local_pilot_growth_authority.up.sql',
+      '0022_local_pilot_member_governance.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('pg_advisory_lock');
   });
@@ -516,6 +519,7 @@ describe('standalone local-pilot database primitives', () => {
       '0019_local_pilot_member_authority.up.sql',
       '0020_local_pilot_report_authority.up.sql',
       '0021_local_pilot_growth_authority.up.sql',
+      '0022_local_pilot_member_governance.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('AS contract_ok');
     expect(client.commands[3]?.text).toContain('AS ledger_ok');
@@ -525,8 +529,8 @@ describe('standalone local-pilot database primitives', () => {
   it('admits only the exact stop-use predecessor plus its two-row ledger for an upgrade bind', async () => {
     const client = new RecordingMigrationClient();
     client.emptySchema = false;
-    // v21 through v3 are refused before the exact v2 contract is recognized.
-    client.installedContractResults.push(...Array.from({ length: 19 }, () => false), true);
+    // v22 through v3 are refused before the exact v2 contract is recognized.
+    client.installedContractResults.push(...Array.from({ length: 20 }, () => false), true);
 
     await expect(
       provisionLocalPilotHousehold(providerFor(client), COORDINATES, PROVISIONING),
@@ -534,15 +538,18 @@ describe('standalone local-pilot database primitives', () => {
 
     const catalogCalls = client.commands.filter(({ text }) => text.includes('AS contract_ok'));
     expect(
-      catalogCalls.slice(0, 4).map(({ values }) => [values?.[66], values?.[68], values?.[70]]),
+      catalogCalls
+        .slice(0, 5)
+        .map(({ values }) => [values?.[66], values?.[68], values?.[70], values?.[72]]),
     ).toEqual([
-      [true, true, true],
-      [true, true, false],
-      [true, false, false],
-      [false, false, false],
+      [true, true, true, true],
+      [true, true, true, false],
+      [true, true, false, false],
+      [true, false, false, false],
+      [false, false, false, false],
     ]);
     const catalogFeatureVectors = catalogCalls
-      .slice(3, 20)
+      .slice(4, 21)
       .map(({ values }) =>
         [16, 21, 24, 31, 36, 38, 39, 47, 50, 51, 53, 55, 56, 58, 60].map(
           (index) => values?.[index],
@@ -684,7 +691,7 @@ describe('standalone local-pilot database primitives', () => {
         ]),
       ].toSorted((left, right) => left - right),
     );
-    expect(statements.filter((text) => text.startsWith('ALTER TABLE'))).toHaveLength(80);
+    expect(statements.filter((text) => text.startsWith('ALTER TABLE'))).toHaveLength(84);
     expect(statements.some((text) => text.startsWith('INSERT INTO local_pilot_turns'))).toBe(false);
     expect(client.releases).toEqual([expect.any(Error)]);
   });

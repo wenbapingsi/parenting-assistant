@@ -30,11 +30,7 @@ import {
   providerTestResponseSchema,
 } from './provider-schemas.js';
 import type { ValidLocalPilotAppComposition } from '../composition.js';
-import {
-  isProviderAdministrator,
-  requireActiveAlphaMember,
-  requireProviderAdministrator,
-} from '../member-access.js';
+import { requireFamilyMemberAuthority, requireProviderAdministrator } from '../member-access.js';
 
 export function registerLocalAlphaGenerationProviderRoutes(
   app: FastifyInstance,
@@ -52,8 +48,8 @@ export function registerLocalAlphaGenerationProviderRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        return providerAdmin.publicState(isProviderAdministrator(session.principal));
+        const member = await requireFamilyMemberAuthority(composition, session, operation.signal);
+        return providerAdmin.publicState(member.systemAdmin);
       } finally {
         operation.dispose();
       }

@@ -6,13 +6,15 @@
 
 ## 1. 范围与状态口径
 
-D1 首批交付成员角色的迁移与宝宝档案授权。由同一套动作表驱动档案 API、审核待办及 Web 能力提示。仅主监护人可填写身份字段或丢弃草稿，两位监护人都可按版本确认或停用档案。角色管理及管理员人工查阅另行接入。[权限矩阵](adr/0004-member-roles-and-permissions.md) · [本批规格](../openspec/changes/apply-family-authority-to-child-profiles/specs/family-member-authority/spec.md)
+D1 首批交付成员角色的迁移与宝宝档案授权。由同一套动作表驱动档案 API、审核待办及 Web 能力提示。仅主监护人可填写身份字段或丢弃草稿，两位监护人都可按版本确认或停用档案。管理员人工查阅私聊另行接入。[权限矩阵](adr/0004-member-roles-and-permissions.md) · [本批规格](../openspec/changes/apply-family-authority-to-child-profiles/specs/family-member-authority/spec.md)
 
 D1 第二批将体检与 ASQ-3 接入家庭角色。两位监护人均可确认、停用和沿用原件更正。照护者可录入或上传新文件更正。丢弃已存草稿和永久删除符合条件的记录仅限主监护人。下文有日期的 Alpha 切片和发行记录保留当时的账号分工。[报告规格](../openspec/changes/apply-family-authority-to-reports/specs/report-authority/spec.md) · [数据库迁移](../packages/db/pilot-migrations/0020_local_pilot_report_authority.up.sql)
 
 D1 第三批接入成长日志、玩具、图书、挑战、目标、能力关联及活动事件。三类成员可修订共享记录，两位监护人可删除指定资料，归档、恢复、目标停用和单独移除能力关联仅限主监护人。列表与详情返回操作权限；数据库仓储和数据库写入分别核验角色。[权限规格](../openspec/changes/apply-family-authority-to-growth-records/specs/growth-record-authority/spec.md) · [迁移 0021](../packages/db/pilot-migrations/0021_local_pilot_growth_authority.up.sql)
 
-J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 21 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
+D1 第四批交付现有成员的角色管理。数据库按家庭版本串行写入角色、管理员职责、撤销和主监护人交接事件。系统设置按当前职责展示成员和分页审计记录，主监护人可独立确认提案。供应商、知识库和待办按已保存的管理员职责授权。[治理规格](../openspec/changes/manage-family-member-roles/specs/member-governance/spec.md) · [数据库迁移](../packages/db/pilot-migrations/0022_local_pilot_member_governance.up.sql)
+
+J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 22 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
 
 F2/F3 为现有 API 提供 `/v1/*` 入口。验收覆盖新旧前缀的认证、读写、跨前缀幂等重试、限流与关闭的功能，以及使用错误响应的 `requestId` 定位同一条日志。公共错误码由 `@parenting-assistant/contracts` 导出。[需求与验收场景](../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)
 

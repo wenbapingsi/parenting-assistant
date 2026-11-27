@@ -23,6 +23,7 @@ import {
 import {
   rollbackMemberAuthority,
   rollbackGrowthAuthority,
+  rollbackMemberGovernance,
   rollbackReportAuthority,
 } from './local-pilot-member-authority.test-support.js';
 
@@ -346,6 +347,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0019_local_pilot_member_authority.up.sql',
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
+            '0022_local_pilot_member_governance.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -401,7 +403,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: '8e51ea5748fd0e65d450bdd5e74da5572b776e6616e71c1c55c1aebc4eddf9ef',
+            normalized_sha256: 'bab797067640e9b16249c966dd16f06724356d0f3a6511dcacd39d75554d3896',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -1501,6 +1503,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
              pg_catalog.set_config('app.local_pilot_maintenance_role', $4, false)`,
           [schemaName, runtimeRole, issuerRole, maintenanceRole],
         );
+        await rollbackMemberGovernance(migrator);
         await rollbackGrowthAuthority(migrator);
         await rollbackReportAuthority(migrator);
         // Only a lossless projection may restore the former two-member schema.
@@ -1558,6 +1561,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0019_local_pilot_member_authority.up.sql',
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
+            '0022_local_pilot_member_governance.up.sql',
           ]);
           await expect(
             applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
@@ -1583,6 +1587,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         } finally {
           await upgradeFrom18Pool.end();
         }
+        await rollbackMemberGovernance(migrator);
         await rollbackGrowthAuthority(migrator);
         await rollbackReportAuthority(migrator);
         await rollbackMemberAuthority(migrator);
@@ -1609,10 +1614,12 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0019_local_pilot_member_authority.up.sql',
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
+            '0022_local_pilot_member_governance.up.sql',
           ]);
         } finally {
           await upgradeFrom17Pool.end();
         }
+        await rollbackMemberGovernance(migrator);
         await rollbackGrowthAuthority(migrator);
         await rollbackReportAuthority(migrator);
         await rollbackMemberAuthority(migrator);
@@ -1767,6 +1774,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0019_local_pilot_member_authority.up.sql',
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
+            '0022_local_pilot_member_governance.up.sql',
           ]);
         } finally {
           await restoreCurrentPool.end();

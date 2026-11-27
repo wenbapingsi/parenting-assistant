@@ -213,7 +213,7 @@ E1.7A 再增加 exact ordered successor `0018_local_pilot_review_work_items`：�
 item 与逐成员 read marker，纳入家庭 RLS、stop-use/purge 和 exact migration attestation；它不解密、
 复制或迁移任何来源正文、OCR、原件或知识引擎坐标。
 
-`0019_local_pilot_member_authority` 为已有成员登记家庭角色和独立的系统管理员标志。`0020_local_pilot_report_authority` 将体检和 ASQ-3 的原件读取、沿用及生命周期操作接入持久角色。`0021_local_pilot_growth_authority` 为成长日志、玩具、图书和日常事件区分编辑、归档、停用和删除权限。升级步骤见[本地 Alpha 手册](docs/runbooks/local-real-text-alpha.md)。
+`0019_local_pilot_member_authority` 为已有成员登记家庭角色和独立的系统管理员标志。`0020_local_pilot_report_authority` 将体检和 ASQ-3 的原件读取、沿用及生命周期操作接入持久角色。`0021_local_pilot_growth_authority` 为成长日志、玩具、图书和日常事件区分编辑、归档、停用和删除权限。升级至 0022 后，管理员可在 Web“系统设置 → 家庭成员与权限”管理既有成员、发起主监护人交接和查阅授权记录。现任主监护人在自己的会话确认指定接任人。升级步骤见[本地 Alpha 手册](docs/runbooks/local-real-text-alpha.md)。
 
 本阶段在该未监听 factory 之外新增了一个**只允许固定公开合成语料**的本地 HTTPS candidate。它以参数为零、坐标全部 code-owned 的 `synthetic-https-index` 启动 TLS 1.3 Fastify listener；Host/Origin/Fetch Metadata、`__Host-` session、CSRF、idempotency、两个固定 synthetic principal、唯一 corpus 和固定本地回复均 fail closed。非 allowlist body 会先被 Fastify 有界接收/解析，再在 session、request-ID、reply policy、字段保护和 PostgreSQL 之前拒绝；不得声称进程从未收到这些字节。固定 HTTPS 路由现还包含 `POST /pilot/v1/household/deletion-requests`：由 PostgreSQL 以成员关系权威判定丈夫权限，成功时在同一事务将 household 设为 `deleting`/`stop_use_epoch=1`、撤销夫妻两个 member，并写入不可变、无正文的最小回执。该 authority fence 使未使用 proof、旧 session 和旧 turn 读写都失效；同一 principal-bound request ID 可在 API 重启后持久重放同一回执。
 
@@ -274,7 +274,7 @@ npm ci
 `alpha:ask` 只作为备用 CLI。它使用独立的
 `parenting_alpha_v1` 空数据库，不会读写开发用
 `parenting` 数据库。`alpha:web` 不再要求启动前设置模型 API Key；打开固定 loopback 页面后可直接
-选择丈夫/admin 或妻子身份。丈夫账号可管理全部 catalog 条目；MiniMax、Qwen、GLM、Kimi 可在完成审批后
+选择丈夫或妻子身份。具有当前系统管理员职责的账号可管理全部 catalog 条目；MiniMax、Qwen、GLM、Kimi 可在完成审批后
 测试和调用，OpenAI 虽可保存、显示和选择，但本地测试与家庭资料调用均失败关闭。妻子账号可查看非秘密
 状态。主监护人可保存或放弃只含昵称/出生日期的宝宝基本档案草稿。两位监护人均可确认草稿或停用当前版本。确认后的资料才会
 用于后续回答。首次保存会直接形成加密的 identity-only v3 revision，不要求先写

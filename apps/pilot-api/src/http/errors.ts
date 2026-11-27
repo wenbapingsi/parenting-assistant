@@ -41,6 +41,7 @@ import {
   LocalPilotBookReferencedError,
   LocalPilotBookValidationError,
   LocalPilotBookVersionConflictError,
+  LocalPilotGovernanceError,
   LocalPilotDeletionAuthorityError,
   LocalPilotDeletionConflictError,
   LocalPilotDeletionPersistenceError,
@@ -82,6 +83,27 @@ export function mapError(error: unknown): Readonly<{
         ? { code: error.code, message: error.safeMessage }
         : { code: 'internal_error', message: 'Request failed' },
     };
+  }
+  if (error instanceof LocalPilotGovernanceError) {
+    switch (error.reason) {
+      case 'denied':
+        return { statusCode: 403, payload: { code: 'forbidden', message: 'Request forbidden' } };
+      case 'conflict':
+        return {
+          statusCode: 409,
+          payload: { code: 'conflict', message: 'Member governance state changed' },
+        };
+      case 'invalid':
+        return {
+          statusCode: 400,
+          payload: { code: 'invalid_request', message: 'Request rejected' },
+        };
+      case 'unavailable':
+        return {
+          statusCode: 503,
+          payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
+        };
+    }
   }
   if (error instanceof LocalPilotTurnReplayConflictError) {
     return { statusCode: 409, payload: { code: 'conflict', message: 'Request conflicts' } };

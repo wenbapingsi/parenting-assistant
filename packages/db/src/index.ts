@@ -1,3 +1,9 @@
+export {
+  LOCAL_PILOT_GOVERNANCE_ACTIONS,
+  LocalPilotGovernanceError,
+  PgLocalPilotMemberGovernanceRepository,
+  type LocalPilotGovernanceAction,
+} from './local-pilot-member-governance.js';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import { OPAQUE_ID_PATTERN } from '@parenting-assistant/contracts';
 

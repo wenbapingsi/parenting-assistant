@@ -15,6 +15,7 @@ import {
   LocalPilotPrincipalTransactionPort,
 } from './local-pilot-database.js';
 import { PgLocalPilotAsq3ReportRepository } from './local-pilot-asq3-reports.js';
+import { PgLocalPilotMemberGovernanceRepository } from './local-pilot-member-governance.js';
 import { PgLocalPilotBookRepository } from './local-pilot-books.js';
 import { PgLocalPilotChildGrowthJournalRepository } from './local-pilot-child-growth-journals.js';
 import { PgLocalPilotChildProfileRepository } from './local-pilot-child-profiles.js';
@@ -141,6 +142,7 @@ type RuntimeBundleState = {
   readonly deletions: PgLocalPilotHouseholdDeletionRepository;
   readonly provider: RuntimeProofConnectionProvider;
   readonly protector: NodeAes256GcmKeyringFieldProtector;
+  readonly memberGovernance: PgLocalPilotMemberGovernanceRepository;
   readonly reviewWorkItems: PgLocalPilotReviewWorkItemRepository;
   readonly toys: PgLocalPilotToyRepository;
   readonly turns: PgLocalPilotTurnRepository;
@@ -190,6 +192,10 @@ export class LocalPilotRuntimeDatabaseBundle {
 
   get books(): PgLocalPilotBookRepository {
     return activeBundleState(this).books;
+  }
+
+  get memberGovernance(): PgLocalPilotMemberGovernanceRepository {
+    return activeBundleState(this).memberGovernance;
   }
 
   get reviewWorkItems(): PgLocalPilotReviewWorkItemRepository {
@@ -363,6 +369,7 @@ export async function createLocalPilotRuntimeDatabaseBundle(
       deletions,
       provider,
       protector: normalized.fieldProtector,
+      memberGovernance: new PgLocalPilotMemberGovernanceRepository(transactions),
       reviewWorkItems,
       toys,
       turns,
