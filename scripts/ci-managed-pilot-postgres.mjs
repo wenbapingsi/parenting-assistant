@@ -70,6 +70,32 @@ try {
     process.stdout.write('J1 diagnostic database prepared; temporary SET grant revoked.\n');
   }
 
+  // The local installer applies the database ACL as the bootstrap login.
+  // PostgreSQL can warn without raising an error when a grant has no effect.
+  stage = 'configure database privileges as the bootstrap login';
+  const revokePublic = 'REVOKE CONNECT, TEMPORARY ON DATABASE j1_pilot FROM PUBLIC';
+  const grantConnect = `GRANT CONNECT ON DATABASE j1_pilot TO ${roles.join(', ')}`;
+  try {
+    await bootstrap.query(revokePublic);
+    await bootstrap.query(grantConnect);
+    const acl = await bootstrap.query(`
+      SELECT NOT EXISTS (
+        SELECT FROM aclexplode(COALESCE(datacl, acldefault('d', datdba))) AS acl
+        WHERE acl.grantee = 0 AND acl.privilege_type IN ('CONNECT', 'TEMPORARY')
+      ) AND has_database_privilege('j1_runtime', oid, 'CONNECT')
+        AND has_database_privilege('j1_issuer', oid, 'CONNECT')
+        AND has_database_privilege('j1_maintenance', oid, 'CONNECT') AS ok
+      FROM pg_database WHERE datname = 'j1_pilot'`);
+    if (!acl.rows[0]?.ok) {
+      process.stderr.write('J1 incompatible: bootstrap database ACL did not take effect.\n');
+      process.exitCode = 1;
+    }
+  } catch (error) {
+    if (error.code !== '42501') throw error;
+    process.stderr.write('J1 incompatible: bootstrap database ACL was denied (42501).\n');
+    process.exitCode = 1;
+  }
+
   stage = 'inspect automatic creator memberships';
   const memberships = await bootstrap.query(
     `SELECT role.rolname FROM pg_catalog.pg_auth_members AS edge
@@ -99,8 +125,9 @@ try {
       AND oid = (SELECT datdba FROM pg_database WHERE datname = current_database()) AS ok
     FROM pg_catalog.pg_roles WHERE rolname = current_user`);
   assert.equal(owner.rows[0]?.ok, true);
-  await migrator.query('REVOKE CONNECT, TEMPORARY ON DATABASE j1_pilot FROM PUBLIC');
-  await migrator.query(`GRANT CONNECT ON DATABASE j1_pilot TO ${roles.join(', ')}`);
+  await migrator.query(revokePublic);
+  await migrator.query(grantConnect);
+  process.stdout.write('J1 migration fixture: database owner applied the required ACL.\n');
   await migrator.query('CREATE SCHEMA j1_pilot_schema AUTHORIZATION j1_migrator');
   await migrator.query('REVOKE ALL ON SCHEMA public FROM PUBLIC');
 
