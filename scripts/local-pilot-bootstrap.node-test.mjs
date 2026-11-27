@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -57,6 +58,13 @@ test('published bundle, volume labels and completion marker share one exact nonc
     initializationNonce: NONCE,
     receiptSha256: parsedReceipt.receiptSha256,
   });
+  const sizeGuard = /"\$\(stat -c '%s' "\$\{completion_marker\}"\)" -ne (\d+)/u.exec(
+    postgresqlStart,
+  );
+  assert.equal(Number(sizeGuard?.[1]), Buffer.byteLength(marker));
+  const markerPattern = /grep -Eq '([^']+)' "\$\{completion_marker\}"/u.exec(postgresqlStart);
+  assert.ok(markerPattern);
+  assert.match(marker, new RegExp(markerPattern[1], 'u'));
   assert.equal(localPilotVolumeLabels(NONCE)[LOCAL_PILOT_VOLUME_NONCE_LABEL], NONCE);
   assert.throws(() => parseLocalPilotVolumeMarker(`${marker}\n`), TypeError);
   assert.throws(

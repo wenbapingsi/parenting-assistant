@@ -29,7 +29,13 @@ function client(role, target = database) {
   });
 }
 
-function runCli({ target = database, logins = roles, preflight = false, rejection } = {}) {
+function runCli({
+  target = database,
+  logins = roles,
+  preflight = false,
+  rejection,
+  rejectionStage = 'preflight',
+} = {}) {
   const env = {
     PA_MANAGED_PG_HOST: '127.0.0.1',
     PA_MANAGED_PG_PORT: port,
@@ -57,7 +63,7 @@ function runCli({ target = database, logins = roles, preflight = false, rejectio
     assert.equal(child.stdout, '');
     assert.deepEqual(JSON.parse(child.stderr), {
       status: 'failed',
-      stage: 'preflight',
+      stage: rejectionStage,
       code: rejection,
     });
     return;
@@ -72,6 +78,17 @@ const ledgerExists = async (connection) => {
   );
   return rows[0].present;
 };
+const active = {
+  household: '00000000-0000-7000-8000-000000000001',
+  husband: '00000000-0000-7000-8000-000000000011',
+  wife: '00000000-0000-7000-8000-000000000012',
+};
+const stopped = {
+  household: '00000000-0000-7000-8000-000000000002',
+  husband: '00000000-0000-7000-8000-000000000021',
+  wife: '00000000-0000-7000-8000-000000000022',
+};
+const stopRequest = '00000000-0000-7000-8000-000000000030';
 const owner = client(roles.MIGRATOR);
 await owner.connect();
 try {
@@ -124,35 +141,106 @@ try {
     'J1: wrong owner, both membership directions, database/schema ACLs and unknown object rejected before the ledger.\n',
   );
 
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 18, committed: 18 });
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 19, committed: 19 });
   const ledger = 'SELECT name, checksum, applied_at FROM schema_migrations ORDER BY name';
   const first = (await owner.query(ledger)).rows;
-  assert.equal(first.length, 18);
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 0, committed: 18 });
+  assert.equal(first.length, 19);
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 0, committed: 19 });
   assert.deepEqual((await owner.query(ledger)).rows, first);
-  process.stdout.write('J1: platform handoff, 18 migrations committed; second run applied zero.\n');
+  process.stdout.write('J1: platform handoff, 19 migrations committed; second run applied zero.\n');
 
-  // Recreate the recognized V17 catalog and ledger using the existing V18 down migration.
-  await owner.query("SELECT set_config('app.local_pilot_schema', $1, false)", [schema]);
-  const down = await readFile(
-    new URL(
-      '../packages/db/pilot-migrations/0018_local_pilot_review_work_items.down.sql',
-      import.meta.url,
-    ),
-    'utf8',
+  await owner.query(
+    `SELECT set_config('app.local_pilot_schema', $1, false),
+            set_config('app.local_pilot_runtime_role', $2, false),
+            set_config('app.local_pilot_issuer_role', $3, false),
+            set_config('app.local_pilot_maintenance_role', $4, false)`,
+    [schema, roles.RUNTIME, roles.ISSUER, roles.MAINTENANCE],
   );
-  await owner.query(down);
+  await revertFixtureMigration(owner, first[18].name);
+  await revertFixtureMigration(owner, first[17].name);
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 2, committed: 19 });
+  const fromV17 = (await owner.query(ledger)).rows;
+  assert.deepEqual(fromV17.slice(0, 17), first.slice(0, 17));
+  assert.deepEqual(
+    fromV17.map((row) => row.checksum),
+    first.map((row) => row.checksum),
+  );
+  process.stdout.write('J1: checked V17 state resumed with two migrations.\n');
+
+  await revertFixtureMigration(owner, fromV17[18].name);
+  await owner.query('INSERT INTO local_pilot_households (id) VALUES ($1), ($2)', [
+    active.household,
+    stopped.household,
+  ]);
+  const insertMember =
+    'INSERT INTO local_pilot_members (household_id,id,relationship) VALUES ($1,$2,$3)';
+  for (const family of [active, stopped]) {
+    await owner.query(insertMember, [family.household, family.husband, 'husband']);
+  }
+  await owner.query(insertMember, [stopped.household, stopped.wife, 'wife']);
+  // An incomplete live family cannot map to a valid authority. No partial schema or ledger entry.
+  runCli({ rejection: 'MANAGED_PILOT_OPERATION_FAILED', rejectionStage: 'migrate' });
+  assert.deepEqual((await owner.query(ledger)).rows, fromV17.slice(0, 18));
   assert.equal(
-    (await owner.query('DELETE FROM schema_migrations WHERE name = $1', [first[17].name])).rowCount,
-    1,
+    (
+      await owner.query(
+        "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'local_pilot_members' AND column_name IN ('role','system_admin')",
+        [schema],
+      )
+    ).rows[0].n,
+    0,
   );
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 1, committed: 18 });
-  const recovered = (await owner.query(ledger)).rows;
-  assert.deepEqual(recovered.slice(0, 17), first.slice(0, 17));
-  assert.equal(recovered[17].checksum, first[17].checksum);
-  process.stdout.write('J1: checked V17 state resumed with one migration.\n');
+  await owner.query(insertMember, [active.household, active.wife, 'wife']);
 
-  await checkRuntimeVisibility(owner);
+  const runtime = client(roles.RUNTIME);
+  await runtime.connect();
+  try {
+    const stopUse = () =>
+      withScope(runtime, stopped.household, stopped.husband, () =>
+        runtime.query(
+          'SELECT result_status, result_replayed FROM pa_local_pilot_request_household_deletion($1)',
+          [stopRequest],
+        ),
+      );
+    assert.deepEqual((await stopUse()).rows, [
+      { result_status: 'stop_use_committed', result_replayed: false },
+    ]);
+    const before = await authoritySnapshot(owner);
+    assert.equal(before.members.length, 4);
+    assert.deepEqual(
+      before.members.map((row) => [row.status, row.version]),
+      [
+        ['active', 1],
+        ['active', 1],
+        ['revoked', 2],
+        ['revoked', 2],
+      ],
+    );
+    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 1, committed: 19 });
+    const after = await authoritySnapshot(owner);
+    assert.deepEqual(after.households, before.households);
+    assert.deepEqual(
+      after.members,
+      before.members.map((member) => ({
+        ...member,
+        role: member.relationship === 'wife' ? 'primary_guardian' : 'co_guardian',
+        system_admin: member.relationship === 'husband',
+      })),
+    );
+    assert.deepEqual((await stopUse()).rows, [
+      { result_status: 'stop_use_committed', result_replayed: true },
+    ]);
+    await checkRuntimeVisibility(runtime);
+  } finally {
+    await runtime.end();
+  }
+  const recovered = (await owner.query(ledger)).rows;
+  assert.deepEqual(recovered.slice(0, 18), fromV17.slice(0, 18));
+  assert.equal(recovered[18].checksum, first[18].checksum);
+  process.stdout.write(
+    'J1: populated V18, including stopped members, migrated without changing prior state.\n',
+  );
+
   const invalid = '0'.repeat(64);
   await owner.query('UPDATE schema_migrations SET checksum = $1 WHERE name = $2', [
     invalid,
@@ -166,39 +254,90 @@ try {
   await owner.end();
 }
 
-async function checkRuntimeVisibility(migrator) {
-  const households = [
-    '00000000-0000-7000-8000-000000000001',
-    '00000000-0000-7000-8000-000000000002',
-  ];
-  const members = ['00000000-0000-7000-8000-000000000011', '00000000-0000-7000-8000-000000000012'];
-  await migrator.query('INSERT INTO local_pilot_households (id) VALUES ($1), ($2)', households);
-  await migrator.query(
-    "INSERT INTO local_pilot_members (id, household_id, relationship) VALUES ($1, $2, 'husband'), ($3, $4, 'wife')",
-    [members[0], households[0], members[1], households[1]],
+// Only on the disposable CI database, reconstruct the exact catalog and matching ledger prefix.
+async function revertFixtureMigration(migrator, name) {
+  assert.match(name, /^00(?:18|19)_[a-z_]+\.up\.sql$/u);
+  const file = name.replace('.up.sql', '.down.sql');
+  const down = await readFile(
+    new URL('../packages/db/pilot-migrations/' + file, import.meta.url),
+    'utf8',
   );
+  await migrator.query(down);
+  assert.equal(
+    (await migrator.query('DELETE FROM schema_migrations WHERE name = $1', [name])).rowCount,
+    1,
+  );
+}
 
-  const runtime = client(roles.RUNTIME);
-  await runtime.connect();
+async function withScope(runtime, householdId, memberId, operation) {
+  await runtime.query('BEGIN');
   try {
-    const membersQuery = 'SELECT id FROM local_pilot_members ORDER BY id';
-    assert.deepEqual((await runtime.query(membersQuery)).rows, []);
-    for (const [index, member] of members.entries()) {
-      await runtime.query('BEGIN');
-      await runtime.query(
-        "SELECT set_config('app.household_id', $1, true), set_config('app.member_id', $2, true)",
-        [households[index], member],
-      );
-      assert.deepEqual((await runtime.query(membersQuery)).rows, [{ id: member }]);
-      await runtime.query('ROLLBACK');
-    }
-    await assert.rejects(runtime.query('SELECT checksum FROM schema_migrations'), {
-      code: '42501',
-    });
-    process.stdout.write(
-      'J1: runtime RLS restricted each scoped session to its own records and denied ledger access.\n',
+    await runtime.query(
+      "SELECT set_config('app.household_id', $1, true), set_config('app.member_id', $2, true)",
+      [householdId, memberId],
     );
-  } finally {
-    await runtime.end();
+    const result = await operation();
+    await runtime.query('COMMIT');
+    return result;
+  } catch (error) {
+    await runtime.query('ROLLBACK');
+    throw error;
   }
+}
+
+// Compare all pre-existing columns, including historical timestamps invisible to runtime after stop-use.
+async function authoritySnapshot(migrator) {
+  await migrator.query('BEGIN');
+  try {
+    await migrator.query(
+      'LOCK TABLE local_pilot_households, local_pilot_members IN ACCESS EXCLUSIVE MODE',
+    );
+    await migrator.query('ALTER TABLE local_pilot_households NO FORCE ROW LEVEL SECURITY');
+    await migrator.query('ALTER TABLE local_pilot_members NO FORCE ROW LEVEL SECURITY');
+    const households = (
+      await migrator.query('SELECT to_jsonb(h) AS row FROM local_pilot_households h ORDER BY h.id')
+    ).rows.map((entry) => entry.row);
+    const members = (
+      await migrator.query('SELECT to_jsonb(m) AS row FROM local_pilot_members m ORDER BY m.id')
+    ).rows.map((entry) => entry.row);
+    return { households, members };
+  } finally {
+    await migrator.query('ROLLBACK');
+  }
+}
+
+async function checkRuntimeVisibility(runtime) {
+  const membersQuery = 'SELECT id, role, system_admin FROM local_pilot_members ORDER BY id';
+  assert.deepEqual((await runtime.query(membersQuery)).rows, []);
+  for (const [member, role, admin] of [
+    [active.husband, 'co_guardian', true],
+    [active.wife, 'primary_guardian', false],
+  ]) {
+    const result = await withScope(runtime, active.household, member, () =>
+      runtime.query(membersQuery),
+    );
+    assert.deepEqual(result.rows, [{ id: member, role, system_admin: admin }]);
+  }
+  for (const [household, member] of [
+    [stopped.household, stopped.husband],
+    [stopped.household, active.wife],
+  ]) {
+    assert.deepEqual(
+      (await withScope(runtime, household, member, () => runtime.query(membersQuery))).rows,
+      [],
+    );
+  }
+  for (const [member, statement] of [
+    [active.husband, "UPDATE local_pilot_members SET role = 'primary_guardian' WHERE id = $1"],
+    [active.wife, 'UPDATE local_pilot_members SET system_admin = true WHERE id = $1'],
+  ]) {
+    await assert.rejects(
+      withScope(runtime, active.household, member, () => runtime.query(statement, [member])),
+      { code: '42501' },
+    );
+  }
+  await assert.rejects(runtime.query('SELECT checksum FROM schema_migrations'), { code: '42501' });
+  process.stdout.write(
+    'J1: runtime RLS restricted each scope, refused role or admin writes, and denied ledger access.\n',
+  );
 }

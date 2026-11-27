@@ -6,6 +6,8 @@
 
 ## 1. 范围与状态口径
 
+D1 首批交付成员角色的迁移与宝宝档案授权。由同一套动作表驱动档案 API、审核待办及 Web 能力提示。仅主监护人可填写身份字段或丢弃草稿，两位监护人都可按版本确认或停用档案。后续切片接入体检与 ASQ-3、成长资源、角色管理及管理员人工查阅。[权限矩阵](adr/0004-member-roles-and-permissions.md) · [本批规格](../openspec/changes/apply-family-authority-to-child-profiles/specs/family-member-authority/spec.md)
+
 J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 18 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
 
 F2/F3 为现有 API 提供 `/v1/*` 入口。验收覆盖新旧前缀的认证、读写、跨前缀幂等重试、限流与关闭的功能，以及使用错误响应的 `requestId` 定位同一条日志。公共错误码由 `@parenting-assistant/contracts` 导出。[需求与验收场景](../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)

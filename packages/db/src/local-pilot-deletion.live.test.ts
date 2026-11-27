@@ -1,3 +1,4 @@
+import { rollbackMemberAuthority } from './local-pilot-member-authority.test-support.js';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
@@ -178,6 +179,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0016_local_pilot_child_growth_journals.up.sql',
             '0017_local_pilot_structured_document_lineage.up.sql',
             '0018_local_pilot_review_work_items.up.sql',
+            '0019_local_pilot_member_authority.up.sql',
           ]);
         } finally {
           await migrationPool.end();
@@ -405,6 +407,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0016_local_pilot_child_growth_journals.up.sql',
             '0017_local_pilot_structured_document_lineage.up.sql',
             '0018_local_pilot_review_work_items.up.sql',
+            '0019_local_pilot_member_authority.up.sql',
           ]);
         } finally {
           await purgeMigrationPool.end();
@@ -457,7 +460,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         });
         await expect(
           profileRepository.saveDraft({
-            principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+            principal: { householdId: HOUSEHOLD, memberId: WIFE },
             expectedVersion: 0,
             profile: {
               nickname: '小满',
@@ -476,6 +479,30 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           }),
         ).rejects.toEqual(new LocalPilotDeletionAuthorityError());
 
+        const grantFixture = new Client({
+          connectionString: databaseUrlWithSearchPath(liveDatabaseUrl, databaseName, schemaName),
+        });
+        await grantFixture.connect();
+        try {
+          await grantFixture.query(
+            'UPDATE local_pilot_members SET system_admin = (id = $2) WHERE household_id = $1',
+            [HOUSEHOLD, WIFE],
+          );
+          for (const memberId of [HUSBAND, WIFE]) {
+            await expect(
+              repository.requestHouseholdDeletion({
+                principal: { householdId: HOUSEHOLD, memberId },
+                requestId: REQUEST_ID,
+              }),
+            ).rejects.toEqual(new LocalPilotDeletionAuthorityError());
+          }
+          await grantFixture.query(
+            'UPDATE local_pilot_members SET system_admin = (id = $2) WHERE household_id = $1',
+            [HOUSEHOLD, HUSBAND],
+          );
+        } finally {
+          await grantFixture.end();
+        }
         const created = await repository.requestHouseholdDeletion({
           principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
           requestId: REQUEST_ID,
@@ -496,7 +523,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         ).rejects.toMatchObject({ code: 'LOCAL_PILOT_CHILD_PROFILE_AUTHORITY_UNAVAILABLE' });
         await expect(
           profileRepository.saveDraft({
-            principal: { householdId: HOUSEHOLD, memberId: HUSBAND },
+            principal: { householdId: HOUSEHOLD, memberId: WIFE },
             expectedVersion: 1,
             profile: {
               nickname: '小满',
@@ -736,16 +763,16 @@ async function proveConcurrentStopUseLinearization(
       [PROOF_FIRST_HOUSEHOLD, TURN_FIRST_HOUSEHOLD, RACING_HOUSEHOLD, PROGRESS_HOUSEHOLD],
     );
     await observer.query(
-      `INSERT INTO local_pilot_members (id, household_id, relationship)
+      `INSERT INTO local_pilot_members (id, household_id, relationship, role, system_admin)
        VALUES
-         ($1, $2, 'husband'),
-         ($3, $2, 'wife'),
-         ($4, $5, 'husband'),
-         ($6, $5, 'wife'),
-         ($7, $8, 'husband'),
-         ($9, $8, 'wife'),
-         ($10, $11, 'husband'),
-         ($12, $11, 'wife')`,
+         ($1, $2, 'husband', 'co_guardian', true),
+         ($3, $2, 'wife', 'primary_guardian', false),
+         ($4, $5, 'husband', 'co_guardian', true),
+         ($6, $5, 'wife', 'primary_guardian', false),
+         ($7, $8, 'husband', 'co_guardian', true),
+         ($9, $8, 'wife', 'primary_guardian', false),
+         ($10, $11, 'husband', 'co_guardian', true),
+         ($12, $11, 'wife', 'primary_guardian', false)`,
       [
         PROOF_FIRST_HUSBAND,
         PROOF_FIRST_HOUSEHOLD,
@@ -1428,6 +1455,7 @@ async function provePristineDownAndReinstall(
       '0016_local_pilot_child_growth_journals.up.sql',
       '0017_local_pilot_structured_document_lineage.up.sql',
       '0018_local_pilot_review_work_items.up.sql',
+      '0019_local_pilot_member_authority.up.sql',
     ]);
   } finally {
     await pool.end();
@@ -1542,6 +1570,7 @@ async function removeLatestGrowthJournalMigrations(
   presentationFailureCodeDownSql: string,
   healthExamDeletionDownSql: string,
 ): Promise<void> {
+  await rollbackMemberAuthority(client);
   const reviewWorkItemsDownSql = await readFile(
     new URL('../pilot-migrations/0018_local_pilot_review_work_items.down.sql', import.meta.url),
     'utf8',

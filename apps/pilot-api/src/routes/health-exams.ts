@@ -31,7 +31,7 @@ import {
   isAsq3SourceMimeType,
   isValidAsq3SourceFileName,
 } from './document-input.js';
-import { requireActiveAlphaMember, isChildProfileConfirmer } from './member-access.js';
+import { requireActiveAlphaMember, isLegacyReportConfirmer } from './member-access.js';
 
 import { hasValidPublicReportLineages, publicReportLineage } from './report-lineage.js';
 import { deriveLocalPilotRequestId } from './request-id.js';
@@ -232,7 +232,7 @@ export function registerLocalAlphaHealthExamRoutes(
           const session = requireSession(request, composition.sessionCodec);
           requireCsrf(request, composition.sessionCodec, session);
           await requireActiveAlphaMember(composition, session, operation.signal);
-          if (!isChildProfileConfirmer(session.principal)) {
+          if (!isLegacyReportConfirmer(session.principal)) {
             throw new PilotApiError(403, 'forbidden', 'Request forbidden');
           }
           const examId = requiredHealthExamId(request);
@@ -316,7 +316,7 @@ export function registerLocalAlphaHealthExamRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         await requireActiveAlphaMember(composition, session, operation.signal);
-        if (!isChildProfileConfirmer(session.principal)) {
+        if (!isLegacyReportConfirmer(session.principal)) {
           throw new PilotApiError(403, 'forbidden', 'Request forbidden');
         }
         requiredBodyBoolean(request, 'confirmPermanentDeletion', true);
@@ -552,7 +552,7 @@ function publicHealthExamCollection(
   ) {
     throw new LocalPilotHealthExamPersistenceError();
   }
-  const canManageLifecycle = isChildProfileConfirmer(principal);
+  const canManageLifecycle = isLegacyReportConfirmer(principal);
   const referencedIds = new Set(
     snapshots.flatMap(({ correctedFromId }) => (correctedFromId === null ? [] : [correctedFromId])),
   );

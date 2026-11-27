@@ -1305,79 +1305,16 @@ function assertArchivePathInventory(path: string, type: 'directory' | 'file'): v
 }
 
 function parseMigrations(value: unknown): LocalPilotColdArchiveMigrations {
-  if (!Array.isArray(value) || value.length !== 18 || LOCAL_PILOT_MIGRATIONS.length !== 18) {
-    return restoreFail();
-  }
-  const result = value.map((candidate, index) => {
-    const record = exactOrderedRecord(candidate, MIGRATION_KEYS);
-    const expected = LOCAL_PILOT_MIGRATIONS[index];
-    const name = exactString(record['name']);
-    const digest = exactSha256(record['sha256']);
-    if (expected === undefined || name !== expected.name || digest !== expected.sha256) {
+  if (!Array.isArray(value) || value.length !== LOCAL_PILOT_MIGRATIONS.length) return restoreFail();
+  for (const [index, expected] of LOCAL_PILOT_MIGRATIONS.entries()) {
+    const entry = exactOrderedRecord(value[index], MIGRATION_KEYS);
+    if (
+      exactString(entry['name']) !== expected.name ||
+      exactSha256(entry['sha256']) !== expected.sha256
+    )
       return restoreFail();
-    }
-    return Object.freeze({ name, sha256: digest });
-  });
-  const first = result[0];
-  const second = result[1];
-  const third = result[2];
-  const fourth = result[3];
-  const fifth = result[4];
-  const sixth = result[5];
-  const seventh = result[6];
-  const eighth = result[7];
-  const ninth = result[8];
-  const tenth = result[9];
-  const eleventh = result[10];
-  const twelfth = result[11];
-  const thirteenth = result[12];
-  const fourteenth = result[13];
-  const fifteenth = result[14];
-  const sixteenth = result[15];
-  const seventeenth = result[16];
-  const eighteenth = result[17];
-  if (
-    first === undefined ||
-    second === undefined ||
-    third === undefined ||
-    fourth === undefined ||
-    fifth === undefined ||
-    sixth === undefined ||
-    seventh === undefined ||
-    eighth === undefined ||
-    ninth === undefined ||
-    tenth === undefined ||
-    eleventh === undefined ||
-    twelfth === undefined ||
-    thirteenth === undefined ||
-    fourteenth === undefined ||
-    fifteenth === undefined ||
-    sixteenth === undefined ||
-    seventeenth === undefined ||
-    eighteenth === undefined
-  ) {
-    return restoreFail();
   }
-  return Object.freeze([
-    first,
-    second,
-    third,
-    fourth,
-    fifth,
-    sixth,
-    seventh,
-    eighth,
-    ninth,
-    tenth,
-    eleventh,
-    twelfth,
-    thirteenth,
-    fourteenth,
-    fifteenth,
-    sixteenth,
-    seventeenth,
-    eighteenth,
-  ]);
+  return LOCAL_PILOT_MIGRATIONS;
 }
 
 function exactArchivePath(value: unknown, root: boolean): string {

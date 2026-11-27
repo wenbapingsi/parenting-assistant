@@ -202,6 +202,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0016_local_pilot_child_growth_journals.up.sql',
             '0017_local_pilot_structured_document_lineage.up.sql',
             '0018_local_pilot_review_work_items.up.sql',
+            '0019_local_pilot_member_authority.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -217,13 +218,13 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           [HOUSEHOLD, OTHER_HOUSEHOLD, DELETE_REPOSITORY_FIRST_HOUSEHOLD, DELETE_BLOCKED_HOUSEHOLD],
         );
         await fixtureAdmin.query(
-          `INSERT INTO local_pilot_members (id, household_id, relationship)
+          `INSERT INTO local_pilot_members (id, household_id, relationship, role, system_admin)
            VALUES
-             ($1, $2, 'husband'),
-             ($3, $2, 'wife'),
-             ($4, $5, 'husband'),
-             ($6, $7, 'husband'),
-             ($8, $9, 'husband')`,
+             ($1, $2, 'husband', 'co_guardian', true),
+             ($3, $2, 'wife', 'primary_guardian', false),
+             ($4, $5, 'husband', 'co_guardian', true),
+             ($6, $7, 'husband', 'co_guardian', true),
+             ($8, $9, 'husband', 'co_guardian', true)`,
           [
             HUSBAND,
             HOUSEHOLD,

@@ -214,6 +214,7 @@ async function writeSyntheticPilotApiManifest() {
     '@parenting-assistant/config',
     '@parenting-assistant/contracts',
     '@parenting-assistant/db',
+    '@parenting-assistant/domain',
     '@parenting-assistant/local-alpha-core',
     '@parenting-assistant/providers',
     '@parenting-assistant/safety',

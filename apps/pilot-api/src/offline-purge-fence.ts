@@ -75,6 +75,7 @@ export type LocalPilotPurgeFenceMigrations = readonly [
   LocalPilotPurgeFenceMigration,
   LocalPilotPurgeFenceMigration,
   LocalPilotPurgeFenceMigration,
+  LocalPilotPurgeFenceMigration,
 ];
 
 export type LocalPilotOfflinePurgeFenceInput = Readonly<{
@@ -281,147 +282,21 @@ function normalizeInput(input: unknown): NormalizedInput {
 }
 
 function normalizeMigrations(value: unknown): LocalPilotPurgeFenceMigrations {
-  if (!Array.isArray(value) || value.length !== 18) return fail();
-  const entries = value.map((entry) => {
-    const candidate = exactRecord(entry, ['name', 'sha256'] as const);
-    return Object.freeze({
-      name: exactString(candidate['name']),
-      sha256: exactString(candidate['sha256']),
-    });
-  });
-  const first = entries[0];
-  const second = entries[1];
-  const third = entries[2];
-  const fourth = entries[3];
-  const fifth = entries[4];
-  const sixth = entries[5];
-  const seventh = entries[6];
-  const eighth = entries[7];
-  const ninth = entries[8];
-  const tenth = entries[9];
-  const eleventh = entries[10];
-  const twelfth = entries[11];
-  const thirteenth = entries[12];
-  const fourteenth = entries[13];
-  const fifteenth = entries[14];
-  const sixteenth = entries[15];
-  const seventeenth = entries[16];
-  const eighteenth = entries[17];
-  const expectedFirst = LOCAL_PILOT_MIGRATIONS[0];
-  const expectedSecond = LOCAL_PILOT_MIGRATIONS[1];
-  const expectedThird = LOCAL_PILOT_MIGRATIONS[2];
-  const expectedFourth = LOCAL_PILOT_MIGRATIONS[3];
-  const expectedFifth = LOCAL_PILOT_MIGRATIONS[4];
-  const expectedSixth = LOCAL_PILOT_MIGRATIONS[5];
-  const expectedSeventh = LOCAL_PILOT_MIGRATIONS[6];
-  const expectedEighth = LOCAL_PILOT_MIGRATIONS[7];
-  const expectedNinth = LOCAL_PILOT_MIGRATIONS[8];
-  const expectedTenth = LOCAL_PILOT_MIGRATIONS[9];
-  const expectedEleventh = LOCAL_PILOT_MIGRATIONS[10];
-  const expectedTwelfth = LOCAL_PILOT_MIGRATIONS[11];
-  const expectedThirteenth = LOCAL_PILOT_MIGRATIONS[12];
-  const expectedFourteenth = LOCAL_PILOT_MIGRATIONS[13];
-  const expectedFifteenth = LOCAL_PILOT_MIGRATIONS[14];
-  const expectedSixteenth = LOCAL_PILOT_MIGRATIONS[15];
-  const expectedSeventeenth = LOCAL_PILOT_MIGRATIONS[16];
-  const expectedEighteenth = LOCAL_PILOT_MIGRATIONS[17];
   if (
-    first === undefined ||
-    second === undefined ||
-    third === undefined ||
-    fourth === undefined ||
-    fifth === undefined ||
-    sixth === undefined ||
-    seventh === undefined ||
-    eighth === undefined ||
-    ninth === undefined ||
-    tenth === undefined ||
-    eleventh === undefined ||
-    twelfth === undefined ||
-    thirteenth === undefined ||
-    fourteenth === undefined ||
-    fifteenth === undefined ||
-    sixteenth === undefined ||
-    seventeenth === undefined ||
-    eighteenth === undefined ||
-    expectedFirst === undefined ||
-    expectedSecond === undefined ||
-    expectedThird === undefined ||
-    expectedFourth === undefined ||
-    expectedFifth === undefined ||
-    expectedSixth === undefined ||
-    expectedSeventh === undefined ||
-    expectedEighth === undefined ||
-    expectedNinth === undefined ||
-    expectedTenth === undefined ||
-    expectedEleventh === undefined ||
-    expectedTwelfth === undefined ||
-    expectedThirteenth === undefined ||
-    expectedFourteenth === undefined ||
-    expectedFifteenth === undefined ||
-    expectedSixteenth === undefined ||
-    expectedSeventeenth === undefined ||
-    expectedEighteenth === undefined ||
-    first.name !== expectedFirst.name ||
-    first.sha256 !== expectedFirst.sha256 ||
-    second.name !== expectedSecond.name ||
-    second.sha256 !== expectedSecond.sha256 ||
-    third.name !== LOCAL_PILOT_PURGE_FENCE_MIGRATION_NAME ||
-    third.name !== expectedThird.name ||
-    third.sha256 !== expectedThird.sha256 ||
-    fourth.name !== expectedFourth.name ||
-    fourth.sha256 !== expectedFourth.sha256 ||
-    fifth.name !== expectedFifth.name ||
-    fifth.sha256 !== expectedFifth.sha256 ||
-    sixth.name !== expectedSixth.name ||
-    sixth.sha256 !== expectedSixth.sha256 ||
-    seventh.name !== expectedSeventh.name ||
-    seventh.sha256 !== expectedSeventh.sha256 ||
-    eighth.name !== expectedEighth.name ||
-    eighth.sha256 !== expectedEighth.sha256 ||
-    ninth.name !== expectedNinth.name ||
-    ninth.sha256 !== expectedNinth.sha256 ||
-    tenth.name !== expectedTenth.name ||
-    tenth.sha256 !== expectedTenth.sha256 ||
-    eleventh.name !== expectedEleventh.name ||
-    eleventh.sha256 !== expectedEleventh.sha256 ||
-    twelfth.name !== expectedTwelfth.name ||
-    twelfth.sha256 !== expectedTwelfth.sha256 ||
-    thirteenth.name !== expectedThirteenth.name ||
-    thirteenth.sha256 !== expectedThirteenth.sha256 ||
-    fourteenth.name !== expectedFourteenth.name ||
-    fourteenth.sha256 !== expectedFourteenth.sha256 ||
-    fifteenth.name !== expectedFifteenth.name ||
-    fifteenth.sha256 !== expectedFifteenth.sha256 ||
-    sixteenth.name !== expectedSixteenth.name ||
-    sixteenth.sha256 !== expectedSixteenth.sha256 ||
-    seventeenth.name !== expectedSeventeenth.name ||
-    seventeenth.sha256 !== expectedSeventeenth.sha256 ||
-    eighteenth.name !== expectedEighteenth.name ||
-    eighteenth.sha256 !== expectedEighteenth.sha256
-  ) {
+    !Array.isArray(value) ||
+    value.length !== LOCAL_PILOT_MIGRATIONS.length ||
+    LOCAL_PILOT_MIGRATIONS[2].name !== LOCAL_PILOT_PURGE_FENCE_MIGRATION_NAME
+  )
     return fail();
+  for (const [index, expected] of LOCAL_PILOT_MIGRATIONS.entries()) {
+    const entry = exactRecord(value[index], ['name', 'sha256'] as const);
+    if (
+      exactString(entry['name']) !== expected.name ||
+      exactString(entry['sha256']) !== expected.sha256
+    )
+      return fail();
   }
-  return Object.freeze([
-    first,
-    second,
-    third,
-    fourth,
-    fifth,
-    sixth,
-    seventh,
-    eighth,
-    ninth,
-    tenth,
-    eleventh,
-    twelfth,
-    thirteenth,
-    fourteenth,
-    fifteenth,
-    sixteenth,
-    seventeenth,
-    eighteenth,
-  ]);
+  return LOCAL_PILOT_MIGRATIONS;
 }
 
 function createFence(input: NormalizedInput): LocalPilotOfflinePurgeFence {

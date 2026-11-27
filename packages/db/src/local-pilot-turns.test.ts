@@ -1747,7 +1747,7 @@ class InMemoryPilotDatabase implements Queryable {
     if (text.includes('FROM local_pilot_members')) {
       this.events.push('lock-member');
       return queryResult(
-        this.memberActive ? [{ id: values?.[1] }] : [],
+        this.memberActive ? [{ id: values?.[1], role: 'co_guardian', system_admin: true }] : [],
       ) as unknown as QueryResult<R>;
     }
     if (text.includes('INSERT INTO local_pilot_conversations')) {

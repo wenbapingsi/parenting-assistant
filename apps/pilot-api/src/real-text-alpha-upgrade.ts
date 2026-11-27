@@ -46,6 +46,7 @@ const CHILD_GROWTH_JOURNALS_MIGRATION = '0016_local_pilot_child_growth_journals.
 const STRUCTURED_DOCUMENT_LINEAGE_MIGRATION =
   '0017_local_pilot_structured_document_lineage.up.sql' as const;
 const REVIEW_WORK_ITEMS_MIGRATION = '0018_local_pilot_review_work_items.up.sql' as const;
+const MEMBER_AUTHORITY_MIGRATION = '0019_local_pilot_member_authority.up.sql' as const;
 const UPGRADEABLE_MIGRATIONS = Object.freeze([
   CHILD_PROFILE_MIGRATION,
   CONVERSATION_MIGRATION,
@@ -62,6 +63,7 @@ const UPGRADEABLE_MIGRATIONS = Object.freeze([
   CHILD_GROWTH_JOURNALS_MIGRATION,
   STRUCTURED_DOCUMENT_LINEAGE_MIGRATION,
   REVIEW_WORK_ITEMS_MIGRATION,
+  MEMBER_AUTHORITY_MIGRATION,
 ] as const);
 const CURRENT_MIGRATIONS = Object.freeze([...BASE_MIGRATIONS, ...UPGRADEABLE_MIGRATIONS] as const);
 const COORDINATES = Object.freeze({
@@ -82,7 +84,7 @@ export type LocalRealTextAlphaUpgradeInput = Readonly<{
 export type LocalRealTextAlphaUpgradeResult = Readonly<{
   status: 'ok';
   state: 'upgraded' | 'current';
-  appliedCount: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15;
+  appliedCount: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16;
 }>;
 
 type OwnedRuntimeConnection = Readonly<{
@@ -115,8 +117,8 @@ const DEFAULT_DEPENDENCIES = Object.freeze({
 }) satisfies LocalRealTextAlphaUpgradeDependencies;
 
 /**
- * Advances an existing fixed local Alpha installation from migration 0003 through 0017 to 0018.
- * Re-running against the exact 0018 contract is an attested no-op. The result contains no database
+ * Advances an existing fixed local Alpha installation from migration 0003 through 0018 to 0019.
+ * Re-running against the exact 0019 contract is an attested no-op. The result contains no database
  * URL, credential, secret-root path, or family profile data.
  */
 export async function upgradeLocalRealTextAlpha(
@@ -138,8 +140,7 @@ export async function upgradeLocalRealTextAlpha(
       return Object.freeze({
         status: 'ok' as const,
         state: applied.length === 0 ? ('current' as const) : ('upgraded' as const),
-        appliedCount: applied.length as
-          0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15,
+        appliedCount: applied.length as LocalRealTextAlphaUpgradeResult['appliedCount'],
       });
     } finally {
       runtime.dispose();
@@ -403,23 +404,7 @@ function normalizeRuntimeDatabaseUrl(value: unknown): string {
 
 function normalizeAppliedMigrations(
   value: readonly string[],
-): readonly (
-  | typeof CHILD_PROFILE_MIGRATION
-  | typeof CONVERSATION_MIGRATION
-  | typeof CHILD_PROFILE_LIFECYCLE_MIGRATION
-  | typeof CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION
-  | typeof ASQ3_REPORTS_MIGRATION
-  | typeof ASQ3_GUIDED_WORKFLOW_MIGRATION
-  | typeof STRUCTURED_DOCUMENT_KINDS_MIGRATION
-  | typeof ASQ3_REPORT_DELETION_MIGRATION
-  | typeof CHILD_TOYS_AND_BOOKS_MIGRATION
-  | typeof CHILD_RESOURCE_OWNER_PRIVILEGES_MIGRATION
-  | typeof HEALTH_EXAM_DELETION_MIGRATION
-  | typeof PRESENTATION_FAILURE_CODE_MIGRATION
-  | typeof CHILD_GROWTH_JOURNALS_MIGRATION
-  | typeof STRUCTURED_DOCUMENT_LINEAGE_MIGRATION
-  | typeof REVIEW_WORK_ITEMS_MIGRATION
-)[] {
+): readonly (typeof UPGRADEABLE_MIGRATIONS)[number][] {
   if (!Array.isArray(value)) invalid();
   if (value.length === 0) return Object.freeze([]);
   if (value.length > UPGRADEABLE_MIGRATIONS.length) invalid();

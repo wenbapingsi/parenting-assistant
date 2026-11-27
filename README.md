@@ -19,8 +19,8 @@ proof 仍保留用于高级严格登录测试；快速模式不证明 proof 持�
 OpenAI 可保存并显示配置，但 Alpha.2 的本地合成连接测试和家庭资料调用均保持 fail closed；独立的
 protected cloud smoke 不是该测试按钮，当前也未开放。管理端尚不能记录获批 concrete region、凭据版本及
 `openai-responses` transport identity 安全映射，页面“已配置”不得解释为“可调用”。
-最新切片还支持夫妻手工保存宝宝基础资料草稿。首次建档只把昵称和出生日期写入加密的 identity-only
-v3 revision，不再要求同时填写第一条成长日志；它与后续修改一样经过既有草稿、版本冲突和妻子确认边界。
+主监护人可填写或修改宝宝昵称、出生日期。首次建档只把这两项写入加密的 identity-only
+v3 revision。主监护人和辅助监护人均可复核当前草稿并确认，也可停用已确认版本。
 确认后，后续新问题只使用昵称与按出生日期计算的 UTC 月龄，出生日期本身和未确认草稿不会发送给模型。
 Web 把稳定的昵称/出生日期放在独立“基础资料”模块，把观察日期/兴趣/作息放在独立
 `#/child/journal`“成长日志”模块；两者默认查询并通过显式动作进入编辑或新增。成长日志只能在基础资料
@@ -213,6 +213,8 @@ E1.7A 再增加 exact ordered successor `0018_local_pilot_review_work_items`：�
 item 与逐成员 read marker，纳入家庭 RLS、stop-use/purge 和 exact migration attestation；它不解密、
 复制或迁移任何来源正文、OCR、原件或知识引擎坐标。
 
+`0019_local_pilot_member_authority` 为已有成员登记家庭角色和独立的系统管理员标志。宝宝档案接口按持久角色判断权限，升级步骤见[本地 Alpha 手册](docs/runbooks/local-real-text-alpha.md)。
+
 本阶段在该未监听 factory 之外新增了一个**只允许固定公开合成语料**的本地 HTTPS candidate。它以参数为零、坐标全部 code-owned 的 `synthetic-https-index` 启动 TLS 1.3 Fastify listener；Host/Origin/Fetch Metadata、`__Host-` session、CSRF、idempotency、两个固定 synthetic principal、唯一 corpus 和固定本地回复均 fail closed。非 allowlist body 会先被 Fastify 有界接收/解析，再在 session、request-ID、reply policy、字段保护和 PostgreSQL 之前拒绝；不得声称进程从未收到这些字节。固定 HTTPS 路由现还包含 `POST /pilot/v1/household/deletion-requests`：由 PostgreSQL 以成员关系权威判定丈夫权限，成功时在同一事务将 household 设为 `deleting`/`stop_use_epoch=1`、撤销夫妻两个 member，并写入不可变、无正文的最小回执。该 authority fence 使未使用 proof、旧 session 和旧 turn 读写都失效；同一 principal-bound request ID 可在 API 重启后持久重放同一回执。
 
 该 candidate 使用独立的 exact three-service/three-network Compose：PostgreSQL 只接入 `data`，`pilot-api` 只接入 `data+app` 且不发布 host port，不挂载任何密钥的专用 `pilot-ingress` 只接入 `app+frontend`，host 上唯一发布为 `127.0.0.1:3443`。最小 Node 24 runtime 镜像和 secret-free ingress relay 镜像分别经过 exact image policy；runtime inventory 为 5 个 direct、74 个 external transitive、5 个 internal workspace 与 1,960 个 regular files，全 `/workspace` 扫描确认 `artifactPaths=0`、`nonruntimeSuffixes=0`、`childProcessArtifactPaths=0`、`childProcessAny=0`，并排除 provider/channel/worker/queue/Redis/OCR/cloud SDK 与 `pg-cloudflare`。目标 Docker 29.7.2 的 secret-mount audit 实测 `/run/secrets` root 为 `0:0/0755`，七个只读 bind 文件为 app `10001:10001/0400`、`nlink=1`；这是一条目标 daemon 契约，不是 portable Docker secret 语义。app 会复制稳定七文件 snapshot 到私有 tmpfs，并在 listen 前清除这些副本，但 source bind mounts 在容器销毁前仍可读，native TLS 与 JavaScript DSN 也不宣称可原位清零或原子轮换。
@@ -274,8 +276,8 @@ npm ci
 `parenting` 数据库。`alpha:web` 不再要求启动前设置模型 API Key；打开固定 loopback 页面后可直接
 选择丈夫/admin 或妻子身份。丈夫账号可管理全部 catalog 条目；MiniMax、Qwen、GLM、Kimi 可在完成审批后
 测试和调用，OpenAI 虽可保存、显示和选择，但本地测试与家庭资料调用均失败关闭。妻子账号可查看非秘密
-状态。夫妻都可手工保存或放弃只含昵称/出生日期的宝宝基本档案草稿，妻子确认后才会
-用于后续回答，也可停用当前确认版本；首次保存会直接形成加密的 identity-only v3 revision，不要求先写
+状态。主监护人可保存或放弃只含昵称/出生日期的宝宝基本档案草稿。两位监护人均可确认草稿或停用当前版本。确认后的资料才会
+用于后续回答。首次保存会直接形成加密的 identity-only v3 revision，不要求先写
 成长日志。页面提供最近 10 个版本和“准备资料测试”入口。该入口会准备全新对话，避免把旧
 对话正文误认为当前结构化资料；“基础资料”页签不支持 PDF、图片或 OCR。独立的“ASQ-3 评测”页签
 默认先显示已保存报告，通过“导入 / 新增报告”才打开录入表单；每份报告可保存一份 PDF、JPG 或 PNG

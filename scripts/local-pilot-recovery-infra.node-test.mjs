@@ -64,8 +64,8 @@ const pinnedArtifacts = Object.freeze([
   }),
   Object.freeze({
     path: copierPath,
-    bytes: 4_942,
-    sha256: 'd7c870fd409e9c52082f614b938d36ff7244888ed469398e72f28408b7e0f7ca',
+    bytes: 5_064,
+    sha256: 'ff20b8abc9b4f2fc6440fc94d961975ae92eab5ccca3f02090493b44c8c8eb6b',
   }),
   Object.freeze({
     path: entrypointPath,

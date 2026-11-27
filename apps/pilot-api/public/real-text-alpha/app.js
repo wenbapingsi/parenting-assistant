@@ -1175,7 +1175,7 @@ const clientState = {
   childProfileCanConfirm: false,
   childProfileCanDeactivateConfirmed: false,
   childProfileCanDiscardDraft: false,
-  childProfileCanEdit: false,
+  childProfileCanEditIdentity: false,
   childProfileBasicView: 'query',
   childProfileConflict: false,
   childProfileConfirmed: null,
@@ -1907,6 +1907,7 @@ function childProfileStateFromPayload(payload) {
     payload.version < 0 ||
     payload.version > 2_147_483_647 ||
     typeof payload.canEdit !== 'boolean' ||
+    typeof payload.canEditIdentity !== 'boolean' ||
     typeof payload.canConfirm !== 'boolean' ||
     typeof payload.canDiscardDraft !== 'boolean' ||
     typeof payload.canDeactivateConfirmed !== 'boolean'
@@ -1940,7 +1941,7 @@ function childProfileStateFromPayload(payload) {
     (draft !== null && draft.version > payload.version) ||
     (confirmed !== null && confirmed.version > payload.version) ||
     (payload.version === 0 ? history.length !== 0 : history[0]?.version !== payload.version) ||
-    payload.canDiscardDraft !== (draft !== null) ||
+    (payload.canDiscardDraft && draft === null) ||
     (confirmed === null && payload.canDeactivateConfirmed)
   ) {
     return undefined;
@@ -1950,6 +1951,7 @@ function childProfileStateFromPayload(payload) {
     canEdit: payload.canEdit,
     canConfirm: payload.canConfirm,
     canDiscardDraft: payload.canDiscardDraft,
+    canEditIdentity: payload.canEditIdentity,
     canDeactivateConfirmed: payload.canDeactivateConfirmed,
     draft,
     confirmed,
@@ -2073,7 +2075,7 @@ function renderChildProfileConfirmed(snapshot) {
     const empty = createElement('div', 'child-profile-empty');
     empty.append(
       createElement('strong', undefined, '还没有已确认资料'),
-      createElement('span', undefined, '先保存草稿，再由妻子身份确认后启用。'),
+      createElement('span', undefined, '请主监护人先填写昵称和出生日期，再由一位监护人确认档案。'),
     );
     elements.childProfileConfirmedSummary.replaceChildren(empty);
     return;
@@ -2806,7 +2808,7 @@ function handleChildProfileWorkspaceKeydown(event, kind) {
 
 function applyChildProfileState(state) {
   clientState.childProfileVersion = state.version;
-  clientState.childProfileCanEdit = state.canEdit;
+  clientState.childProfileCanEditIdentity = state.canEditIdentity;
   clientState.childProfileCanConfirm = state.canConfirm;
   clientState.childProfileCanDiscardDraft = state.canDiscardDraft;
   clientState.childProfileCanDeactivateConfirmed = state.canDeactivateConfirmed;
@@ -2849,7 +2851,7 @@ function applyChildProfileState(state) {
   }`;
   setText(
     elements.childProfileAccessState,
-    state.canConfirm ? '妻子 · 可确认' : state.canEdit ? '可编辑草稿' : '当前为只读',
+    state.canConfirm ? '可确认档案' : state.canEdit ? '可维护阶段观察' : '当前为只读',
   );
   elements.childProfileAccessState.className = `connection-state${
     state.canEdit || state.canConfirm ? ' is-ready' : ''
@@ -2862,10 +2864,10 @@ function applyChildProfileState(state) {
       state.confirmed === null
         ? state.canConfirm
           ? `${draftLabel}草稿已保存。确认后才会进入问答上下文。`
-          : `${draftLabel}草稿已保存；请切换到妻子身份完成确认。`
+          : `${draftLabel}草稿已保存；请监护人确认。`
         : state.canConfirm
           ? `${draftLabel}草稿 v${state.draft.version} 尚未确认；问答仍使用已确认的 v${state.confirmed.version}。`
-          : `${draftLabel}草稿 v${state.draft.version} 尚未确认；请切换到妻子身份确认。`,
+          : `${draftLabel}草稿 v${state.draft.version} 尚未确认；请监护人确认。`,
     );
   } else if (state.confirmed !== null) {
     setText(
@@ -2875,15 +2877,17 @@ function applyChildProfileState(state) {
   } else {
     setText(
       elements.childProfileFormStatus,
-      '请先新增并保存昵称与出生日期；基础资料确认后即可单独新增成长日志。',
+      state.canEditIdentity
+        ? '请填写昵称与出生日期，然后确认档案。'
+        : '请主监护人先填写昵称与出生日期。',
     );
   }
   setText(
     elements.childProfilePanelNote,
     state.canConfirm
-      ? '当前身份可以编辑草稿并完成确认。确认是资料进入后续问答上下文的明确边界。'
+      ? '确认后，资料会用于后续问答。'
       : state.canEdit
-        ? '当前身份可以编辑草稿，但需要由妻子身份确认后才会启用。'
+        ? '可维护阶段观察，提交后请监护人确认。'
         : '当前身份只能查看资料状态。',
   );
   renderAdminPendingSummary();
@@ -2905,7 +2909,7 @@ function clearChildProfile() {
   clientState.childProfileCanConfirm = false;
   clientState.childProfileCanDeactivateConfirmed = false;
   clientState.childProfileCanDiscardDraft = false;
-  clientState.childProfileCanEdit = false;
+  clientState.childProfileCanEditIdentity = false;
   clientState.childProfileConflict = false;
   clientState.childProfileConfirmed = null;
   clientState.childProfileDraft = null;
@@ -2931,7 +2935,7 @@ function clearChildProfile() {
   setText(elements.childProfileFormStatus, '登录后可以编辑资料草稿。');
   setText(elements.childProfileSaveButton, '保存初始资料草稿');
   setText(elements.childProfileSaveIdentityButton, '保存基础资料草稿');
-  setText(elements.childProfileConfirmButton, '妻子确认并启用');
+  setText(elements.childProfileConfirmButton, '确认并启用');
   setText(elements.childProfileDiscardButton, '放弃草稿');
   setText(elements.childProfileDeactivateButton, '停用当前资料');
   renderChildProfileUnavailable('尚未读取资料', '登录后会显示当前已确认版本。');
@@ -2949,7 +2953,10 @@ function updateChildProfileControlAvailability() {
     clientState.childProfileLoadState === 'ready' &&
     !clientState.childProfileConflict;
   const editingDisabled =
-    !ready || !clientState.childProfileCanEdit || clientState.childProfileBusy || clientState.busy;
+    !ready ||
+    !clientState.childProfileCanEditIdentity ||
+    clientState.childProfileBusy ||
+    clientState.busy;
   const hasProfile = currentChildProfileSource() !== null;
   const identityAllowed = childProfileIdentityEditingAllowed();
   const identityEditing = clientState.childProfileIdentityEditing;
@@ -3000,9 +3007,12 @@ function updateChildProfileControlAvailability() {
 
   const draftKind = childProfileDraftKind();
   const identityBlockedByJournal = !identityAllowed && draftKind !== 'none';
-  elements.childProfileBasicEditTab.title = identityBlockedByJournal
-    ? '请先确认或放弃当前资料草稿，再编辑基础资料。'
-    : '';
+  elements.childProfileBasicEditTab.title =
+    !clientState.childProfileCanEditIdentity && ready
+      ? '昵称和出生日期由主监护人维护。'
+      : identityBlockedByJournal
+        ? '请先确认或放弃当前资料草稿，再编辑基础资料。'
+        : '';
   elements.childProfileEditIdentityButton.title = elements.childProfileBasicEditTab.title;
   elements.childProfileJournalCreateTab.title =
     clientState.childProfileConfirmed === null ? '请先完成并确认宝宝的基础资料。' : '';
@@ -3117,7 +3127,7 @@ async function loadChildProfile(announce = false) {
       return;
     }
     clientState.childProfileLoadState = 'error';
-    clientState.childProfileCanEdit = false;
+    clientState.childProfileCanEditIdentity = false;
     clientState.childProfileCanConfirm = false;
     clientState.childProfileCanDiscardDraft = false;
     clientState.childProfileCanDeactivateConfirmed = false;
@@ -3262,7 +3272,7 @@ function beginChildProfileIdentityEdit(focusTab = false) {
     clientState.childProfileBusy ||
     clientState.busy ||
     !clientState.authenticated ||
-    !clientState.childProfileCanEdit ||
+    !clientState.childProfileCanEditIdentity ||
     clientState.childProfileLoadState !== 'ready' ||
     !childProfileIdentityEditingAllowed()
   ) {
@@ -3319,7 +3329,7 @@ async function handleChildProfileIdentitySave(event) {
     !clientState.childProfileIdentityDirty ||
     clientState.childProfileBusy ||
     !clientState.authenticated ||
-    !clientState.childProfileCanEdit ||
+    !clientState.childProfileCanEditIdentity ||
     clientState.childProfileLoadState !== 'ready' ||
     !childProfileIdentityEditingAllowed()
   ) {
@@ -3701,7 +3711,7 @@ async function handleChildProfileConfirm() {
     if (generation === clientState.childProfileRequestGeneration) {
       clientState.childProfileBusy = false;
       elements.childProfileSection.setAttribute('aria-busy', 'false');
-      setText(elements.childProfileConfirmButton, '妻子确认并启用');
+      setText(elements.childProfileConfirmButton, '确认并启用');
       updateChildProfileControlAvailability();
     }
   }
@@ -4114,6 +4124,7 @@ function reviewInboxActionDetail(action, requiredRole, canAct) {
   else if (action === 'retry_knowledge_cleanup') detail = '检查外部状态并重试清理';
   else if (action === 'repair_knowledge_index') detail = '检查远端状态并修复知识索引';
   if (canAct) return `${detail}；当前账号可以处理`;
+  if (action === 'confirm_child_profile') return `${detail}；需要监护人处理`;
   return `${detail}；需要${requiredRole === 'system_admin' ? '系统管理员' : '家庭资料管理员'}处理`;
 }
 

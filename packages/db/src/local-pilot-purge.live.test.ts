@@ -1,3 +1,4 @@
+import { rollbackMemberAuthority } from './local-pilot-member-authority.test-support.js';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
@@ -438,6 +439,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await client.connect();
         try {
           await bindDownSession(client, pilot.coordinates);
+          await rollbackMemberAuthority(client);
           await expect(client.query(reviewWorkItemsSql)).resolves.toBeDefined();
           const reviewWorkItemsLedger = await client.query(
             `DELETE FROM schema_migrations
@@ -673,6 +675,7 @@ async function withPilotDatabase(
         '0016_local_pilot_child_growth_journals.up.sql',
         '0017_local_pilot_structured_document_lineage.up.sql',
         '0018_local_pilot_review_work_items.up.sql',
+        '0019_local_pilot_member_authority.up.sql',
       ]);
     } finally {
       await migrationPool.end();
@@ -1308,6 +1311,7 @@ async function expectPurgedDownRefused(pilot: PilotHarness): Promise<void> {
   await client.connect();
   try {
     await bindDownSession(client, pilot.coordinates);
+    await rollbackMemberAuthority(client);
     await expect(client.query(reviewWorkItemsSql)).resolves.toBeDefined();
     const reviewWorkItemsLedger = await client.query(
       `DELETE FROM schema_migrations

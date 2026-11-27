@@ -34,7 +34,7 @@ npm run db:managed:migrate -- --preflight
 npm run db:managed:migrate
 ```
 
-首次安装应报告 `applied=18`、`committed=18`，重跑应报告 `applied=0`、`committed=18`。迁移后使用三个服务账号分别核对权限与身份。仅在隔离回环测试中可显式使用 `PA_MANAGED_PG_TLS=loopback-test` 配合 `127.0.0.1`。
+首次安装应报告 `applied=19`、`committed=19`，重跑应报告 `applied=0`、`committed=19`。迁移后使用三个服务账号分别核对权限与身份。仅在隔离回环测试中可显式使用 `PA_MANAGED_PG_TLS=loopback-test` 配合 `127.0.0.1`。
 
 ## 故障与恢复
 
