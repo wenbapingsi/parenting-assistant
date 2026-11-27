@@ -936,22 +936,14 @@ async function withPilotDatabase(
     });
   } finally {
     if (connected) {
-      if (databaseCreated) {
-        await admin
-          .query(
-            `SELECT pg_catalog.pg_terminate_backend(activity.pid)
-             FROM pg_catalog.pg_stat_activity AS activity
-             WHERE activity.datname = $1
-               AND activity.pid <> pg_catalog.pg_backend_pid()`,
-            [databaseName],
-          )
-          .catch(() => undefined);
-        await admin.query(`DROP DATABASE ${databaseName}`).catch(() => undefined);
+      try {
+        // pg-pool can resolve end() while an idle client's socket is still closing.
+        // A normal DROP waits for disconnects and surfaces any leaked connection.
+        if (databaseCreated) await admin.query(`DROP DATABASE ${databaseName}`);
+        for (const role of createdRoles.toReversed()) await admin.query(`DROP ROLE ${role}`);
+      } finally {
+        await admin.end();
       }
-      for (const role of createdRoles.toReversed()) {
-        await admin.query(`DROP ROLE ${role}`).catch(() => undefined);
-      }
-      await admin.end().catch(() => undefined);
     }
   }
 }
