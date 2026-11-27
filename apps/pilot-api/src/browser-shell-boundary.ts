@@ -37,6 +37,7 @@ export function localRealTextAlphaWebResource(
 export function isExactLocalRealTextAlphaWebFetch(
   resource: LocalRealTextAlphaWebResource,
   metadata: LocalRealTextAlphaWebFetchMetadata,
+  allowSameSiteNavigation = false,
 ): boolean {
   if (metadata.origins.length !== 0) return false;
   if (resource === 'document') {
@@ -44,7 +45,8 @@ export function isExactLocalRealTextAlphaWebFetch(
       metadata.sites.length === 1 &&
       (metadata.sites[0] === 'none' ||
         metadata.sites[0] === 'same-origin' ||
-        metadata.sites[0] === 'cross-site') &&
+        metadata.sites[0] === 'cross-site' ||
+        (allowSameSiteNavigation && metadata.sites[0] === 'same-site')) &&
       hasExactValue(metadata.modes, 'navigate') &&
       hasExactValue(metadata.destinations, 'document')
     );

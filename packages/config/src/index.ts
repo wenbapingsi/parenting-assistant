@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { parseWebAuthDeployment } from './web-auth-deployment.js';
+
+export { parseWebAuthDeployment, type WebAuthDeployment } from './web-auth-deployment.js';
 
 export {
   LOCAL_REAL_TEXT_PILOT_SECRET_FILE_SPEC,
@@ -140,6 +143,8 @@ export const RuntimeConfigSchema = z
     PA_LOCAL_REAL_TEXT_PILOT: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: booleanString,
+    PA_WEB_AUTH_ORIGIN: z.string().optional(),
+    PA_WEB_AUTH_RP_ID: z.string().optional(),
     PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: z.string().trim().min(1).max(1_024).optional(),
     PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: optionalIdentifier,
@@ -212,6 +217,29 @@ export const RuntimeConfigSchema = z
     ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA: booleanString,
   })
   .superRefine((config, context) => {
+    try {
+      const deployment = parseWebAuthDeployment(
+        config.PA_WEB_AUTH_ORIGIN,
+        config.PA_WEB_AUTH_RP_ID,
+      );
+      if (
+        deployment &&
+        (!config.PA_LOCAL_REAL_TEXT_ALPHA || config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN)
+      ) {
+        context.addIssue({
+          code: 'custom',
+          path: ['PA_WEB_AUTH_ORIGIN'],
+          message:
+            'Configured Web authentication requires the Alpha profile with quick login disabled',
+        });
+      }
+    } catch {
+      context.addIssue({
+        code: 'custom',
+        path: ['PA_WEB_AUTH_ORIGIN'],
+        message: 'Supply PA_WEB_AUTH_ORIGIN and its exact hostname in PA_WEB_AUTH_RP_ID together',
+      });
+    }
     if (config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN && !config.PA_LOCAL_REAL_TEXT_ALPHA) {
       context.addIssue({
         code: 'custom',

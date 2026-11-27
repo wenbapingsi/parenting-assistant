@@ -58,3 +58,5 @@
 0025 在 localhost 网页开放首次领取和通行密钥登录。浏览器同源挑战、一次性领取码和设备会话各有独立生命周期。每次认证沿用原家庭和成员 ID；注销只终止本次设备会话。恢复码在登记时显示一次。[Web 认证规格](../../openspec/changes/enroll-and-login-with-web-passkeys/specs/web-passkey-authentication/spec.md)
 
 0027 让已领取账号的成员在 localhost 登录页用现有恢复码登记新的通行密钥。恢复会保留原账号与业务成员，替换凭据、全部旧通行密钥会话及恢复码。数据库加锁后重新校验恢复期限和当前摘要，成功记录最近一次恢复时间。成员保管新码后即可进入自己的工作区。如果未保存到新码，成员可以用现有通行密钥登录，再次验证本人并补领恢复码。补领保留现有通行密钥和各个已登录会话。设备清单与远程退出按用户决定后排。[恢复规格](../../openspec/changes/recover-web-account-with-offline-code/specs/web-account-recovery/spec.md)
+
+Web 域名由 `PA_WEB_AUTH_ORIGIN` 和 `PA_WEB_AUTH_RP_ID` 成对配置。当前批次将 RP ID 限为入口的精确 DNS 主机名，单个进程服务一个配置域名。同机 HTTPS 反向代理提供该域名的浏览器证书，保留请求的 Host，应用继续使用回环 TLS 监听。原来在 localhost 注册的成员在新域用既有恢复码更换通行密钥并保留原账号；未领取的成员使用原领取流程。找回成功后旧凭据和该成员之前的通行密钥会话失效。未设置这对变量时沿用原本地入口。[部署与验证](../runbooks/local-real-text-alpha.md#配置家庭网页域名)

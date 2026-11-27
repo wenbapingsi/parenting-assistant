@@ -1,3 +1,4 @@
+import type { WebAuthDeployment } from '@parenting-assistant/config/web-auth-deployment';
 import type {
   LocalPilotRuntimeDatabaseBundle,
   FindExactLocalPilotTurnInput,
@@ -19,6 +20,7 @@ export interface LocalPilotTurnRepositoryPort {
 
 export type BuildLocalPilotAppOptions = Readonly<{
   audience: string;
+  webAuthDeployment?: WebAuthDeployment;
   proofConsumer: DbBackedLocalPilotProofConsumer;
   sessionCodec: HmacLocalPilotSessionCodec;
   requestIdDeriver: LocalPilotRequestIdDeriver;

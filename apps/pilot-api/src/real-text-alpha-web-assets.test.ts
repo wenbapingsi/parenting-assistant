@@ -405,8 +405,14 @@ describe('local real-text Alpha browser assets', () => {
       quickLogin: false,
       healthAnswers: false,
     };
+    host.hostname = 'family.example.test';
     apply(official);
+    expect(elements.passkeyLocalhost.hidden).toBe(true);
+    expect(elements.passkeyStatus.textContent).toContain('用原恢复码找回账号');
     expect(elements.passkeyControls.hidden).toBe(false);
+    expect(elements.quickLoginPanel.hidden).toBe(true);
+    expect(elements.proofLoginDetails.hidden).toBe(true);
+    apply({ ...official, proofLogin: true, quickLogin: true });
     expect(elements.quickLoginPanel.hidden).toBe(true);
     expect(elements.proofLoginDetails.hidden).toBe(true);
     browser.isSecureContext = false;
@@ -418,6 +424,28 @@ describe('local real-text Alpha browser assets', () => {
     expect(elements.quickLoginPanel.hidden).toBe(false);
     expect(elements.proofLoginDetails.hidden).toBe(false);
     expect(elements.passkeyLocalhost).toEqual({ hidden: false, port: '45001' });
+  });
+
+  it('keeps every login method disabled when the options request fails, including on the development IP', async () => {
+    const script = await asset('app.js');
+    const applyLoginOptions = vi.fn();
+    const load = new Script(
+      sourceSection(script, 'async function loadLoginOptions(', 'async function requestJson(') +
+        'loadLoginOptions',
+    ).runInNewContext({
+      requestJson: vi.fn().mockRejectedValue(new Error('offline')),
+      applyLoginOptions,
+      elements: { passkeyStatus: {} },
+      setText: vi.fn(),
+      location: { hostname: '127.0.0.1' },
+    }) as () => Promise<void>;
+    await load();
+    expect(applyLoginOptions).toHaveBeenCalledWith({
+      proofLogin: false,
+      passkeyLogin: false,
+      quickLogin: false,
+      healthAnswers: false,
+    });
   });
 
   it.each(['registration', 'recovery'] as const)('retries %s and clears codes', async (action) => {
@@ -652,8 +680,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('body: JSON.stringify({ identity })');
     expect(script).toContain("handleQuickLogin('husband')");
     expect(script).toContain("handleQuickLogin('wife')");
-    expect(script).toContain('elements.proofLoginDetails.open = !quickLoginEnabled');
-    expect(script).toContain("proofLogin: globalThis.location.hostname === '127.0.0.1'");
+    expect(script).toContain('clientState.proofLoginEnabled && !clientState.quickLoginEnabled');
     expect(script).toContain("'实验性健康回答：已开启'");
     expect(script).toContain('elements.quickLoginHusband.disabled = quickLoginDisabled');
     expect(script).toContain('elements.quickLoginWife.disabled = quickLoginDisabled');

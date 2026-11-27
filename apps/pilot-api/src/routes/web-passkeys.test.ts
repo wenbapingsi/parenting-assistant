@@ -90,7 +90,8 @@ function testPasskey() {
 }
 
 // Synthetic discoverable ES256 authenticator. Both ceremonies use the production WebAuthn verifier.
-it('registers a verified Passkey, rejects incorrect assertions, and signs in again using the stored public key', async () => {
+const sites = [origin, new URL('https://members.example.test:8443')];
+it.each(sites)('registers and authenticates only at %s', async (site) => {
   const accountId = '018f2b6c-7a00-7000-8000-222222222222';
   const claimCode = randomBytes(32).toString('base64url');
   const { id, assertionResponse, cose, registrationResponse } = testPasskey();
@@ -125,13 +126,14 @@ it('registers a verified Passkey, rejects incorrect assertions, and signs in aga
         }
       },
     },
-    origin,
+    site,
+    site.hostname,
   );
   const post = (path: string, payload: Record<string, unknown>, cookie = '') =>
     app.inject({
       method: 'POST',
       url: '/pilot/v1/auth/passkeys/' + path,
-      headers: { host: origin.host, cookie },
+      headers: { host: site.host, cookie },
       payload,
     });
   const start = async (path: string, payload: Record<string, unknown>) => {
@@ -149,25 +151,34 @@ it('registers a verified Passkey, rejects incorrect assertions, and signs in aga
       'registration/verify',
       {
         challengeId: ceremony.challengeId,
-        credential: registrationResponse(ceremony.options.challenge),
+        credential: registrationResponse(ceremony.options.challenge, site.origin, site.hostname),
       },
       ceremony.cookie,
     );
     expect(receipt.statusCode).toBe(201);
     const { recoveryCode } = receipt.json<{ recoveryCode: string }>();
+    const sessionToken = receipt.cookies.find(
+      (cookie) => cookie.name === '__Host-pa_pilot_session',
+    )?.value;
+    expect(sessionToken).toMatch(/^pk1\./u);
     expect(registration).toMatchObject({
       credentialId: id,
       recovery: hash(recoveryCode).toString('hex'),
+      session: hash(
+        site.hostname === 'localhost'
+          ? sessionToken!
+          : 'web-passkey-session\0' + site.origin + '\0' + sessionToken,
+      ).toString('hex'),
       claim: hash(claimCode).toString('hex'),
       publicKey: b64(cose),
       counter: 0,
     });
     expect((await post('registration/options', { claimCode })).statusCode).toBe(401);
     for (const [clientOrigin, rp, flags, status] of [
-      ['https://localhost:1234', 'localhost', 5, 401],
-      [origin.origin, 'another.invalid', 5, 401],
-      [origin.origin, 'localhost', 1, 401],
-      [origin.origin, 'localhost', 5, 201],
+      ['https://localhost:1234', site.hostname, 5, 401],
+      [site.origin, 'another.invalid', 5, 401],
+      [site.origin, site.hostname, 1, 401],
+      [site.origin, site.hostname, 5, 201],
     ] as const) {
       const next = await start('authentication', {});
       const response = await post(

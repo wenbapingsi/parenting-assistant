@@ -102,6 +102,7 @@ import {
   buildLocalPilotRealTextAlphaKernel,
   type LocalPilotTurnRepositoryPort,
 } from './app.js';
+import { rewritePilotApiUrl } from './http/api-path.js';
 import { createLocalPilotLocalReplyPolicy } from './local-reply-policy.js';
 import {
   DbBackedLocalPilotProofConsumer,
@@ -859,39 +860,7 @@ describe('local pilot private turns', () => {
 
 describe('local real-text Alpha private turns', () => {
   it('admits an exact external document navigation without widening subresources or APIs', async () => {
-    const repository = new MemoryTurns();
-    const proof = await registeredProofConsumer(PRINCIPAL, repository);
-    const sessionCodec = new HmacLocalPilotSessionCodec({
-      signingKey: new Uint8Array(32).fill(7),
-      audience: AUDIENCE,
-      now: () => new Date('2026-08-28T00:00:00.000Z'),
-      entropy: (bytes) => new Uint8Array(bytes).fill(16),
-    });
-    const conversation = new LocalRealTextAlphaConversation({
-      turns: repository,
-      childProfiles: proof.runtimeDatabase.childProfiles,
-      asq3Reports: proof.runtimeDatabase.asq3Reports,
-      healthExams: proof.runtimeDatabase.healthExams,
-      growthJournals: proof.runtimeDatabase.childGrowthJournals,
-      toys: proof.runtimeDatabase.toys,
-      books: proof.runtimeDatabase.books,
-      generationProvider: approvedAlphaProvider().provider,
-    });
-    const tlsApp = Fastify({ logger: false, exposeHeadRoutes: false });
-    vi.spyOn(httpsHostBoundary, 'claimExactLocalPilotHttpsHost').mockReturnValueOnce(tlsApp);
-    vi.spyOn(httpsHostBoundary, 'isExactLocalPilotTlsSocket').mockReturnValue(true);
-    const app = await buildLocalPilotRealTextAlphaHttpsApp(
-      {} as httpsHostBoundary.LocalPilotHttpsHost,
-      {
-        audience: AUDIENCE,
-        proofConsumer: proof.consumer,
-        sessionCodec,
-        requestIdDeriver: requestIdDeriver(),
-        runtimeDatabase: proof.runtimeDatabase,
-      },
-      conversation,
-    );
-
+    const { app } = await createNavigableAlpha();
     const document = await app.inject({
       method: 'GET',
       url: '/',
@@ -930,6 +899,129 @@ describe('local real-text Alpha private turns', () => {
       expectApiError(response.json(), { code: 'forbidden', message: 'Request forbidden' });
     }
     await app.close();
+  });
+
+  it('serves a configured HTTPS origin on the loopback upstream with only formal account sessions', async () => {
+    const site = new URL('https://members.example.test:8443');
+    const { app, sessionCodec } = await createNavigableAlpha({
+      origin: site.origin,
+      rpId: site.hostname,
+    });
+    const headers = { ...transportHeaders(true), host: site.host, origin: site.origin };
+    const navigation = {
+      host: site.host,
+      'sec-fetch-site': 'none',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
+    };
+    const legacyCookie = '__Host-pa_pilot_session=' + sessionCodec.issue(PRINCIPAL).sessionToken;
+    const localToken = 'pk1.' + randomBytes(32).toString('base64url');
+    const localDigest = createHash('sha256').update(localToken).digest('hex');
+    const registered = proofDbMocks.webPasskey.mockImplementation(
+      async (_action: string, args: { session: string }) =>
+        args.session === localDigest
+          ? { ...PRINCIPAL, expiresAt: new Date(Date.now() + 600_000).toISOString() }
+          : null,
+    );
+    try {
+      expect((await app.inject({ url: '/', headers: navigation })).statusCode).toBe(200);
+      expect((await app.inject({ url: '/healthz', headers: { host: site.host } })).statusCode).toBe(
+        200,
+      );
+      expect(
+        (await app.inject({ url: '/', headers: { ...navigation, 'sec-fetch-site': 'same-site' } }))
+          .statusCode,
+      ).toBe(200);
+      expect(
+        (
+          await app.inject({
+            url: '/app.js',
+            headers: {
+              host: site.host,
+              'sec-fetch-site': 'same-site',
+              'sec-fetch-mode': 'no-cors',
+              'sec-fetch-dest': 'script',
+            },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            url: '/v1/auth/login-options',
+            headers: { ...headers, 'sec-fetch-site': 'same-site' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      for (const host of [HOST, 'localhost:3443', site.hostname, 'other.example.test:8443']) {
+        const wrongHost = {
+          host,
+          forwarded: 'host=' + site.host + ';proto=https',
+          'x-forwarded-host': site.host,
+        };
+        expect(
+          (await app.inject({ url: '/', headers: { ...navigation, ...wrongHost } })).statusCode,
+        ).toBe(403);
+        expect((await app.inject({ url: '/healthz', headers: wrongHost })).statusCode).toBe(403);
+        expect(
+          (
+            await app.inject({
+              url: '/v1/auth/login-options',
+              headers: { ...headers, ...wrongHost },
+            })
+          ).statusCode,
+        ).toBe(403);
+      }
+      for (const url of ['/pilot/v1/auth/sessions', '/pilot/v1/auth/local-identity-sessions']) {
+        expect(app.hasRoute({ method: 'POST', url })).toBe(false);
+      }
+      for (const prefix of ['/pilot/v1', '/v1']) {
+        expect(
+          (await app.inject({ url: prefix + '/auth/login-options', headers })).json(),
+        ).toMatchObject({ passkeyLogin: true, proofLogin: false, quickLogin: false });
+        for (const route of ['/auth/sessions', '/auth/local-identity-sessions']) {
+          expect(
+            (await app.inject({ method: 'POST', url: prefix + route, headers, payload: {} }))
+              .statusCode,
+          ).toBe(404);
+        }
+        const challenge = {
+          method: 'POST' as const,
+          url: prefix + '/auth/passkeys/authentication/options',
+          headers,
+          payload: {},
+        };
+        expect((await app.inject(challenge)).json()).toMatchObject({
+          options: { rpId: site.hostname },
+        });
+        expect(
+          (
+            await app.inject({
+              ...challenge,
+              headers: { ...headers, origin: 'https://localhost:3443' },
+            })
+          ).statusCode,
+        ).toBe(403);
+        for (const cookie of [legacyCookie, '__Host-pa_pilot_session=' + localToken]) {
+          expect(
+            (await app.inject({ url: prefix + '/child-profile', headers: { ...headers, cookie } }))
+              .statusCode,
+          ).toBe(401);
+        }
+      }
+      expect(registered).toHaveBeenCalledTimes(2);
+      expect(registered).toHaveBeenCalledWith('session', {
+        session: createHash('sha256')
+          .update('web-passkey-session\0' + site.origin + '\0' + localToken)
+          .digest('hex'),
+      });
+      expect(httpsHostBoundary.isExactLocalPilotTlsSocket).toHaveBeenCalledWith(
+        expect.anything(),
+        3443,
+      );
+    } finally {
+      await app.close();
+    }
   });
 
   it('does not expose the browser shell from the unlistened Alpha kernel', async () => {
@@ -12045,8 +12137,15 @@ describe('pilot API structural boundary', () => {
       'pg',
       'zod',
     ]);
+    const allowedImport =
+      "import { parseWebAuthDeployment } from '@parenting-assistant/config/web-auth-deployment';";
+    const webOriginSource = await readFile(
+      new URL('../../../packages/config/src/web-auth-deployment.ts', import.meta.url),
+      'utf8',
+    );
+    expect(webOriginSource).not.toMatch(/\bimport\b|\brequire\s*\(|process\.env|\bfetch\s*\(/u);
     expect(
-      `${appSource}\n${codecSource}\n${replyPolicySource}\n${loginProofSource}\n${operationSource}\n${requestIdSource}`,
+      `${appSource.replace(allowedImport, '')}\n${codecSource}\n${replyPolicySource}\n${loginProofSource}\n${operationSource}\n${requestIdSource}`,
     ).not.toMatch(
       /@parenting-assistant\/(agent|channels|config|queue|testkit)|node:(http|https|net|tls)|\bfetch\s*\(|\.listen\s*\(|process\.env|loadLocalRealTextPilotSecretFiles|outbox|worker|redis|bullmq/iu,
     );
@@ -12092,6 +12191,50 @@ type ProviderAdminResponseBody = Readonly<{
 
 function expectApiError(actual: unknown, expected: { code: string; message: string }): void {
   expect(actual).toEqual({ ...expected, requestId: expect.stringMatching(/\S/u) as unknown });
+}
+
+async function createNavigableAlpha(webAuthDeployment?: { origin: string; rpId: string }) {
+  const repository = new MemoryTurns();
+  const proof = await registeredProofConsumer(PRINCIPAL, repository);
+  const sessionCodec = new HmacLocalPilotSessionCodec({
+    signingKey: new Uint8Array(32).fill(7),
+    audience: AUDIENCE,
+    now: () => new Date('2026-08-28T00:00:00.000Z'),
+    entropy: (bytes) => new Uint8Array(bytes).fill(16),
+  });
+  const conversation = new LocalRealTextAlphaConversation({
+    turns: repository,
+    childProfiles: proof.runtimeDatabase.childProfiles,
+    asq3Reports: proof.runtimeDatabase.asq3Reports,
+    healthExams: proof.runtimeDatabase.healthExams,
+    growthJournals: proof.runtimeDatabase.childGrowthJournals,
+    toys: proof.runtimeDatabase.toys,
+    books: proof.runtimeDatabase.books,
+    generationProvider: approvedAlphaProvider().provider,
+  });
+  const tlsApp = Fastify({
+    logger: false,
+    exposeHeadRoutes: false,
+    rewriteUrl: rewritePilotApiUrl,
+  });
+  vi.spyOn(httpsHostBoundary, 'claimExactLocalPilotHttpsHost').mockReturnValueOnce(tlsApp);
+  vi.spyOn(httpsHostBoundary, 'isExactLocalPilotTlsSocket').mockReturnValue(true);
+  const app = await buildLocalPilotRealTextAlphaHttpsApp(
+    {} as httpsHostBoundary.LocalPilotHttpsHost,
+    {
+      audience: AUDIENCE,
+      proofConsumer: proof.consumer,
+      sessionCodec,
+      requestIdDeriver: requestIdDeriver(),
+      runtimeDatabase: proof.runtimeDatabase,
+      ...(webAuthDeployment && { webAuthDeployment }),
+    },
+    conversation,
+    undefined,
+    true,
+  );
+
+  return { app, sessionCodec };
 }
 
 async function createHarness(

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, URL } from 'node:url';
+import { parseWebAuthDeployment } from '../packages/config/src/web-auth-deployment.ts';
 
 const REQUIRED_NODE_MAJOR = 24;
 const REQUIRED_NPM_MAJOR = 11;
@@ -128,6 +129,7 @@ export function buildLocalRealTextAlphaRuntimeEnvironment(
   const runtimeEnvironment = {
     ...sourceEnvironment,
     ...INERT_RUNTIME_ENVIRONMENT,
+    PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: input.webAuthDeployment ? 'false' : 'true',
     OCR_PROVIDER: input.ocrProvider,
     PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: input.healthAnswersEnabled ? 'true' : 'false',
     ...(input.ocrProvider === 'aliyun'
@@ -218,7 +220,7 @@ export async function prepareLocalRealTextAlphaRuntime(
       );
     }
     return Object.freeze({
-      audience: ALPHA_AUDIENCE,
+      audience: input.webAuthDeployment?.origin ?? ALPHA_AUDIENCE,
       environment: runtimeEnvironment,
       versions: Object.freeze({ ...versions }),
     });
@@ -272,9 +274,15 @@ export async function runLocalRealTextAlphaManagedCommand(
     );
   }
 
-  const input = requiredOperatorInput(sourceEnvironment);
+  const input = requiredOperatorInput(sourceEnvironment, {
+    validateWebAuth: command !== 'stop' && command !== 'logs',
+  });
   if (command === 'status') {
-    writeManagedStatus(output, await dependencies.managedStatus(input.secretRoot));
+    writeManagedStatus(
+      output,
+      await dependencies.managedStatus(input.secretRoot),
+      input.webAuthDeployment,
+    );
     return 0;
   }
   if (command === 'logs') {
@@ -317,7 +325,7 @@ export async function runLocalRealTextAlphaManagedCommand(
     fail('ALPHA_SERVICE_STATE_CONFLICT', '后台状态对应的进程身份不匹配；请人工核对进程后再操作。');
   }
   if (command === 'up' && (status.state === 'running' || status.state === 'starting')) {
-    writeManagedStatus(output, status);
+    writeManagedStatus(output, status, input.webAuthDeployment);
     return 0;
   }
   if (command === 'restart' && (status.state === 'running' || status.state === 'starting')) {
@@ -339,7 +347,18 @@ export async function runLocalRealTextAlphaManagedCommand(
   return 0;
 }
 
-function requiredOperatorInput(environment) {
+export function resolveOperatorWebAuthDeployment(environment) {
+  try {
+    return parseWebAuthDeployment(environment.PA_WEB_AUTH_ORIGIN, environment.PA_WEB_AUTH_RP_ID);
+  } catch {
+    fail(
+      'ALPHA_WEB_AUTH_CONFIGURATION_INVALID',
+      '请同时配置标准 HTTPS 来源和与域名完全一致的通行密钥 RP ID。',
+    );
+  }
+}
+
+function requiredOperatorInput(environment, { validateWebAuth = true } = {}) {
   if (typeof environment !== 'object' || environment === null) {
     fail('ALPHA_ENVIRONMENT_INVALID', '运行环境无效。');
   }
@@ -378,6 +397,7 @@ function requiredOperatorInput(environment) {
     secretRoot,
     ocrProvider,
     healthAnswersEnabled: healthAnswers === 'true',
+    webAuthDeployment: validateWebAuth ? resolveOperatorWebAuthDeployment(environment) : undefined,
   });
 }
 
@@ -438,7 +458,11 @@ function writeDoctorSuccess(output, prepared) {
       ? '- OCR 使用本机 macOS Vision；报告内容不会因 OCR 离开电脑\n'
       : '- OCR 使用已显式配置并批准的阿里云服务\n',
   );
-  output.write('- 本地快速登录已启用；Web UI 可直接选择丈夫或妻子身份\n');
+  output.write(
+    prepared.environment.PA_WEB_AUTH_ORIGIN
+      ? `- 网页使用通行密钥登录。配置的网页入口为 ${prepared.audience}\n`
+      : '- 本地快速登录已启用；Web UI 可直接选择丈夫或妻子身份\n',
+  );
   output.write(
     prepared.environment.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED === 'true'
       ? '- 实验性普通健康回答已开启；急症、诊断、处方和剂量请求仍由本地安全规则拦截\n'
@@ -912,10 +936,12 @@ async function removeManagedStateFile(path) {
   await unlink(path);
 }
 
-function writeManagedStatus(output, status) {
+function writeManagedStatus(output, status, webAuthDeployment) {
   if (status.state === 'running') {
     output.write(`本地 Alpha 后台服务正在运行（PID ${status.pid}）。\n`);
-    output.write(`Web UI：${ALPHA_AUDIENCE}\n`);
+    output.write(
+      `当前配置的网页入口为 ${webAuthDeployment?.origin ?? ALPHA_AUDIENCE}。修改域名配置后请重启服务。\n`,
+    );
     return;
   }
   if (status.state === 'starting') {

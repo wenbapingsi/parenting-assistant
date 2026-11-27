@@ -134,7 +134,7 @@ export function registerLocalAlphaSessionRoutes(
   composition: ValidLocalPilotAppComposition,
   quickLoginEnabled: boolean,
   healthAnswersEnabled: boolean,
-  passkeyHost: string,
+  passkeyOrigin: URL,
 ): void {
   app.get(
     '/pilot/v1/auth/login-options',
@@ -147,7 +147,7 @@ export function registerLocalAlphaSessionRoutes(
       },
     },
     async (request) => {
-      const passkeyLogin = isPasskeyHost(request, passkeyHost);
+      const passkeyLogin = isPasskeyHost(request, passkeyOrigin.host);
       return {
         quickLogin: !passkeyLogin && quickLoginEnabled,
         proofLogin: !passkeyLogin,
@@ -207,7 +207,12 @@ export function registerLocalAlphaSessionRoutes(
         try {
           operation.signal.throwIfAborted();
           issued = isAccountSession(session)
-            ? await rotateWebSession(request, composition.runtimeDatabase, session.expiresAt)
+            ? await rotateWebSession(
+                request,
+                composition.runtimeDatabase,
+                session.expiresAt,
+                passkeyOrigin,
+              )
             : validIssuedSession(
                 composition.sessionCodec.rotate(session),
                 session.principal,
@@ -246,7 +251,8 @@ export function registerLocalAlphaSessionRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         operation.signal.throwIfAborted();
-        if (isAccountSession(session)) await revokeWebSession(request, composition.runtimeDatabase);
+        if (isAccountSession(session))
+          await revokeWebSession(request, composition.runtimeDatabase, passkeyOrigin);
         clearSessionCookie(reply);
         return { status: 'cookie_cleared' as const };
       } finally {

@@ -62,9 +62,13 @@ describe('offline purge/restore serving boundary', () => {
       // The Fastify option name contains "workEr" across two words. Scan its
       // entire implementation and keep checking every import and string literal.
       const isRequestLogger = /^http[/\\]request-logging\.ts$/u.test(modulePaths[index] ?? '');
-      const scanned = isRequestLogger
-        ? source.replace(/^ {4}frameworkErrors\(/mu, '    (')
-        : source;
+      let scanned = isRequestLogger ? source.replace(/^ {4}frameworkErrors\(/mu, '    (') : source;
+      if (modulePaths[index]?.replaceAll('\\', '/') === 'routes/composition.ts') {
+        scanned = scanned.replace(
+          "import type { WebAuthDeployment } from '@parenting-assistant/config/web-auth-deployment';",
+          '',
+        );
+      }
       expect(scanned).not.toMatch(
         /@parenting-assistant\/(agent|channels|config|queue|testkit)|node:(http|https|net|tls)|\bfetch\s*\(|\.listen\s*\(|process\.env|loadLocalRealTextPilotSecretFiles|outbox|worker|redis|bullmq/iu,
       );

@@ -8,6 +8,7 @@ import { LocalDoclingCommandError, runLocalDoclingCommand } from './local-doclin
 import {
   LocalRealTextAlphaRunnerError,
   runLocalRealTextAlphaManagedCommand,
+  resolveOperatorWebAuthDeployment,
 } from './local-real-text-alpha.mjs';
 
 const PROBE_TIMEOUT_MS = 1_500;
@@ -49,14 +50,19 @@ export async function runLocalAlphaStackCommand(
   arguments_ = [],
   dependencies = defaultDependencies(),
   output = process.stdout,
+  environment = process.env,
 ) {
   if (!['up', 'status', 'doctor', 'restart', 'stop'].includes(command) || arguments_.length !== 0) {
     invalidUsage();
   }
 
+  // The stack probes fixed local services. Browsers use the separately configured HTTPS entry.
+  const webOrigin =
+    command === 'stop' ? undefined : resolveOperatorWebAuthDeployment(environment)?.origin;
   if (command === 'status' || command === 'doctor') {
     const services = await dependencies.probe();
     writeStatus(output, services);
+    if (webOrigin) output.write(`当前配置的网页入口为 ${webOrigin}。\n`);
     if (command === 'doctor' && services.some(({ status }) => status !== 'ready')) {
       throw new LocalAlphaStackCommandError(
         'LOCAL_ALPHA_STACK_UNAVAILABLE',
@@ -112,7 +118,9 @@ export async function runLocalAlphaStackCommand(
     );
   }
   output.write(
-    '本地真实数据测试栈已就绪，请打开 https://127.0.0.1:3444。成员通行密钥登录请打开 https://localhost:3444/。\n',
+    webOrigin
+      ? `本地测试栈的服务已就绪。配置的网页入口为 ${webOrigin}。更改入口后请执行 alpha:stack:restart。\n`
+      : '本地真实数据测试栈已就绪，请打开 https://127.0.0.1:3444。成员通行密钥登录请打开 https://localhost:3444/。\n',
   );
   return 0;
 }
@@ -214,7 +222,7 @@ if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.
     process.exitCode = await runLocalAlphaStackCommand(process.argv[2], process.argv.slice(3));
   } catch (error) {
     const normalized =
-      error instanceof LocalAlphaStackCommandError
+      error instanceof LocalAlphaStackCommandError || error instanceof LocalRealTextAlphaRunnerError
         ? error
         : new LocalAlphaStackCommandError(
             'LOCAL_ALPHA_STACK_COMMAND_FAILED',

@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./web-auth-deployment": {
+      "types": "./dist/web-auth-deployment.d.ts",
+      "default": "./dist/web-auth-deployment.js"
     }
   },
   "scripts": {

@@ -13,6 +13,7 @@ export function requireExactTransportBoundary(
   expectedHost: string,
   expectedOrigin: string,
   realTextAlpha: boolean,
+  allowSameSiteNavigation = false,
 ): void {
   if (!hasExactSingleRawHeader(request, 'host', expectedHost)) {
     throw new PilotApiError(403, 'forbidden', 'Request forbidden');
@@ -31,7 +32,7 @@ export function requireExactTransportBoundary(
     ? localRealTextAlphaWebResource(request.method, request.url)
     : undefined;
   if (webResource !== undefined) {
-    requireExactWebTransportBoundary(request, webResource);
+    requireExactWebTransportBoundary(request, webResource, allowSameSiteNavigation);
     return;
   }
   if (
@@ -59,14 +60,19 @@ export function requireExactTransportBoundary(
 function requireExactWebTransportBoundary(
   request: FastifyRequest,
   resource: LocalRealTextAlphaWebResource,
+  allowSameSiteNavigation: boolean,
 ): void {
   if (
-    !isExactLocalRealTextAlphaWebFetch(resource, {
-      origins: rawHeaderValues(request, 'origin'),
-      sites: rawHeaderValues(request, 'sec-fetch-site'),
-      modes: rawHeaderValues(request, 'sec-fetch-mode'),
-      destinations: rawHeaderValues(request, 'sec-fetch-dest'),
-    })
+    !isExactLocalRealTextAlphaWebFetch(
+      resource,
+      {
+        origins: rawHeaderValues(request, 'origin'),
+        sites: rawHeaderValues(request, 'sec-fetch-site'),
+        modes: rawHeaderValues(request, 'sec-fetch-mode'),
+        destinations: rawHeaderValues(request, 'sec-fetch-dest'),
+      },
+      allowSameSiteNavigation,
+    )
   ) {
     throw new PilotApiError(403, 'forbidden', 'Request forbidden');
   }

@@ -10,6 +10,8 @@
 
 0027 为既有成员增加离线恢复码找回。WebAuthn 验证新凭据后，数据库在一次写入中轮换恢复摘要并替换账号的全部通行密钥会话。本人资料归属继续使用首次领取时绑定的家庭与成员标识。另提供由本人通行密钥重新验证的恢复码补领操作。隔离 PostgreSQL 17 与四个 Chrome 浏览器上下文已验证，补领后原会话可用；用补领码找回后两个旧会话下次请求返回 401，新会话仍能读取原宝宝档案及本人的私聊，另一位成员继续使用自己的会话。[验收规格](../openspec/changes/recover-web-account-with-offline-code/specs/web-account-recovery/spec.md) · [本地试用](runbooks/local-real-text-alpha.md#用恢复码找回账号)
 
+网页认证支持显式配置的 HTTPS 域名与精确 RP ID。服务端将浏览器域名和物理回环监听分别配置，家庭成员能够通过同机反向代理在新域登记凭据并使用已有业务身份。使用隔离 PostgreSQL 17、TLS 反代和四个 Chrome 实例验证了原成员凭恢复码换域、另一成员首次领取、两人的档案与私聊归属，以及新域补领后再次找回。[验收规格](../openspec/changes/configure-web-passkey-origin/specs/web-passkey-origin/spec.md) · [本地验证步骤](runbooks/local-real-text-alpha.md#配置家庭网页域名)
+
 网页认证采用两位既有合成成员在独立 Chrome 虚拟认证器上验收。两人分别登记通行密钥、保存恢复码、退出并重新登录，均能读取共同的宝宝昵称和各自原有的私聊，读取对方会话返回 404。另一个合成成员等待设备验证自然超时后，在同一窗口用原领取码成功重试。浏览器连接到临时 HTTPS 端口，数据存储使用独立 PostgreSQL 17。真实家庭环境和实体设备生物识别留待本地升级后验收。
 
 阶段 2.2 首批以 0023 为历史成员及新初始化成员建立一对一账号绑定，保留原私聊归属。既有登录继续服务，正式领取及多设备登录另行交付。[设计](adr/0005-accounts-devices-and-authentication.md) · [验收场景](../openspec/changes/bind-existing-family-accounts/specs/family-account-bindings/spec.md)

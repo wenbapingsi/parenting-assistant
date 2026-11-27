@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 
 import {
   assertLocalRealTextAlphaConfiguration,
+  parseWebAuthDeployment,
   isLocalRealTextPilotSecretFiles,
   LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE,
   type LocalRealTextPilotSecretFiles,
@@ -83,6 +84,10 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
 
   try {
     assertLocalRealTextAlphaConfiguration(options.config);
+    const webAuthDeployment = parseWebAuthDeployment(
+      options.config.PA_WEB_AUTH_ORIGIN,
+      options.config.PA_WEB_AUTH_RP_ID,
+    );
     let databaseUrl: string;
     let replyPolicy: LocalPilotLocalReplyPolicy;
     try {
@@ -163,6 +168,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
       host,
       {
         audience: PROFILE.audience,
+        ...(webAuthDeployment && { webAuthDeployment }),
         proofConsumer,
         sessionCodec,
         requestIdDeriver,

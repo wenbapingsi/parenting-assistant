@@ -1538,25 +1538,25 @@ function applyLoginOptions({
 }) {
   const legacyHost = globalThis.location.hostname === '127.0.0.1';
   clientState.passkeyEnabled = passkeyLogin && browserSupportsPasskeys();
-  clientState.proofLoginEnabled = proofLogin;
-  elements.proofLoginDetails.hidden = !proofLogin;
+  clientState.proofLoginEnabled = legacyHost && proofLogin;
+  clientState.quickLoginEnabled = legacyHost && quickLoginEnabled;
+  elements.proofLoginDetails.hidden = !clientState.proofLoginEnabled;
   elements.passkeyControls.hidden = !clientState.passkeyEnabled;
-  elements.passkeyLocalhost.hidden = !legacyHost;
-  if (legacyHost) elements.passkeyLocalhost.port = globalThis.location.port;
+  elements.passkeyLocalhost.hidden = !clientState.proofLoginEnabled;
+  if (clientState.proofLoginEnabled) elements.passkeyLocalhost.port = globalThis.location.port;
   setText(
     elements.passkeyStatus,
-    legacyHost
+    clientState.proofLoginEnabled
       ? '请在 localhost 入口使用通行密钥。'
       : !passkeyLogin
         ? '服务暂未提供通行密钥登录。'
         : !clientState.passkeyEnabled
           ? '请在支持通行密钥的新版浏览器中打开此 HTTPS 页面。'
-          : '已有通行密钥可直接登录。首次登录请使用管理员提供的领取码。',
+          : '已有此域名的通行密钥可直接登录。首次登录使用领取码；更换域名后，请用原恢复码找回账号。',
   );
-  clientState.quickLoginEnabled = quickLoginEnabled;
   clientState.healthAnswersEnabled = healthAnswersEnabled;
-  elements.quickLoginPanel.hidden = !quickLoginEnabled;
-  elements.proofLoginDetails.open = !quickLoginEnabled;
+  elements.quickLoginPanel.hidden = !clientState.quickLoginEnabled;
+  elements.proofLoginDetails.open = clientState.proofLoginEnabled && !clientState.quickLoginEnabled;
   setText(
     elements.healthAnswerState,
     healthAnswersEnabled ? '实验性健康回答：已开启' : '实验性健康回答：已关闭',
@@ -1574,13 +1574,13 @@ async function loadLoginOptions() {
     }
     applyLoginOptions(options);
   } catch {
-    // Older or temporarily unavailable services can still use the proof login path.
     applyLoginOptions({
       quickLogin: false,
       healthAnswers: false,
       passkeyLogin: false,
-      proofLogin: globalThis.location.hostname === '127.0.0.1',
+      proofLogin: false,
     });
+    setText(elements.passkeyStatus, '暂时无法获取登录方式，请稍后刷新页面重试。');
   }
 }
 
@@ -15571,7 +15571,7 @@ function passkeyErrorMessage(error, action, verifying) {
     return '当前设备无法创建这把通行密钥，可更换验证方式或设备后重试。';
   if (error?.name === 'InvalidStateError') return '设备已有此通行密钥，请尝试直接登录。';
   if (error?.name === 'NotSupportedError' || error?.name === 'SecurityError')
-    return '浏览器或设备无法使用此通行密钥。请检查 localhost HTTPS 地址，或使用另一设备。';
+    return '浏览器或设备无法使用此通行密钥。请确认使用的是为此账号配置的 HTTPS 登录地址，或使用另一设备。';
   if (error instanceof AlphaRequestError) {
     if (recovering && (error.status === 400 || error.status === 401 || error.status === 403))
       return '恢复码或本次验证无效。请检查保存的恢复码，重新开始找回。';
