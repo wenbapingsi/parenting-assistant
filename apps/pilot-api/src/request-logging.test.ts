@@ -96,6 +96,23 @@ it('logs one allowlisted summary per request without exposing private turn data 
     const missing = await app.inject({ method: 'GET', url: '/private-path-canary', headers });
     expect(missing.statusCode).toBe(404);
 
+    const malformedPath = '/pilot/v1/private-turns/%zzprivate-bad-path-canary';
+    const tooLongPath = '/pilot/v1/private-turns/' + 'x'.repeat(101) + 'private-long-param-canary';
+    for (const [path, statusCode, code, reason] of [
+      [malformedPath, 400, 'FST_ERR_BAD_URL', 'is not a valid url component'],
+      [tooLongPath, 414, 'FST_ERR_MAX_PARAM_LENGTH', 'is exceeding the max param length'],
+    ] as const) {
+      const rejected = await app.inject({ method: 'GET', url: path, headers });
+      expect(rejected.statusCode).toBe(statusCode);
+      expect(rejected.headers['content-type']).toBe('application/json');
+      expect(rejected.json()).toEqual({
+        error: 'Bad Request',
+        code,
+        message: `'${path}' ${reason}`,
+        statusCode,
+      });
+    }
+
     // Framework lifecycle and plugin diagnostics can bypass route error mapping.
     // Neither a free-form message nor a child logger binding is an access record.
     app.log.info('private-listener-canary');
@@ -117,6 +134,8 @@ it('logs one allowlisted summary per request without exposing private turn data 
       ['GET', template, 503],
       ['POST', '/pilot/v1/private-turns', 403],
       ['GET', 'unmatched', 404],
+      ['GET', 'unmatched', 400],
+      ['GET', 'unmatched', 414],
     ]);
     const fields = ['method', 'requestId', 'responseTime', 'route', 'statusCode'];
     for (const row of rows) {
@@ -133,6 +152,8 @@ it('logs one allowlisted summary per request without exposing private turn data 
       expect.any(String),
       'forbidden',
       'not_found',
+      expect.any(String),
+      expect.any(String),
     ]);
     expect(output).not.toMatch(/canary/i);
     for (const value of [turnId, principal.memberId, principal.householdId, sessionToken]) {

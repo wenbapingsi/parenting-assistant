@@ -23,6 +23,7 @@ const statusErrorCodes: Readonly<Partial<Record<number, string>>> = {
   403: 'forbidden',
   404: 'not_found',
   409: 'conflict',
+  414: 'invalid_request',
   429: 'rate_limited',
   500: 'internal_error',
   502: 'upstream_error',
@@ -33,21 +34,15 @@ const statusErrorCodes: Readonly<Partial<Record<number, string>>> = {
 class RequestSummary {
   readonly requestId: string;
   readonly method: string;
-  readonly route: string;
-  readonly statusCode: number;
-  readonly responseTime: number;
-  readonly errorCode: string | undefined;
-
-  constructor(request: FastifyRequest, reply: FastifyReply, error: Error | null | undefined) {
+  constructor(
+    request: Pick<FastifyRequest, 'id' | 'method'>,
+    readonly route: string,
+    readonly statusCode: number,
+    readonly responseTime: number,
+    readonly errorCode: string | undefined,
+  ) {
     this.requestId = request.id;
     this.method = METHODS.has(request.method) ? request.method : 'UNKNOWN';
-    this.route = request.routeOptions.url ?? 'unmatched';
-    this.statusCode = reply.statusCode;
-    this.responseTime = reply.elapsedTime;
-    this.errorCode = mappedCodes.get(reply) ?? statusErrorCodes[reply.statusCode];
-    if (this.errorCode === undefined && (error || reply.statusCode >= 400)) {
-      this.errorCode = 'request_failed';
-    }
   }
 }
 
@@ -57,7 +52,19 @@ class RequestLogController extends LogController {
     request: FastifyRequest,
     reply: FastifyReply,
   ): void {
-    request.server.log.info(new RequestSummary(request, reply, error));
+    const errorCode =
+      mappedCodes.get(reply) ??
+      statusErrorCodes[reply.statusCode] ??
+      (error || reply.statusCode >= 400 ? 'request_failed' : undefined);
+    request.server.log.info(
+      new RequestSummary(
+        request,
+        request.routeOptions.url ?? 'unmatched',
+        reply.statusCode,
+        reply.elapsedTime,
+        errorCode,
+      ),
+    );
   }
 }
 
@@ -65,6 +72,39 @@ export function createRequestLoggingOptions(stream?: FastifyLoggerOptions['strea
   return {
     requestIdHeader: false,
     logController: new RequestLogController({ disableRequestLogging: true }),
+    // These router rejections precede Fastify's response hooks. Preserve its
+    // native wire response and record only the completed status, never the URL.
+    frameworkErrors(error, request, reply) {
+      const start = performance.now();
+      const { code } = error;
+      const badPath = code === 'FST_ERR_BAD_URL' || code === 'FST_ERR_MAX_PARAM_LENGTH';
+      const statusCode = badPath ? (code === 'FST_ERR_BAD_URL' ? 400 : 414) : 500;
+      const body = JSON.stringify(
+        badPath
+          ? { error: 'Bad Request', code, message: error.message, statusCode }
+          : {
+              error: 'Internal Server Error',
+              message: 'Unexpected error from async constraint',
+              statusCode,
+            },
+      );
+      reply.raw.once('finish', () => {
+        request.log.info(
+          new RequestSummary(
+            request,
+            'unmatched',
+            statusCode,
+            performance.now() - start,
+            statusErrorCodes[statusCode],
+          ),
+        );
+      });
+      reply.raw.writeHead(statusCode, {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+      });
+      reply.raw.end(body);
+    },
     logger: {
       base: null,
       timestamp: false,
@@ -83,5 +123,8 @@ export function createRequestLoggingOptions(stream?: FastifyLoggerOptions['strea
         },
       },
     },
-  } satisfies Pick<FastifyServerOptions, 'requestIdHeader' | 'logController' | 'logger'>;
+  } satisfies Pick<
+    FastifyServerOptions,
+    'requestIdHeader' | 'logController' | 'frameworkErrors' | 'logger'
+  >;
 }
