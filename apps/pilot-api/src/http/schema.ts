@@ -8,8 +8,12 @@ export function strictObjectSchema(
 const errorResponseSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['code', 'message'],
-  properties: { code: { type: 'string' }, message: { type: 'string' } },
+  required: ['code', 'message', 'requestId'],
+  properties: {
+    code: { type: 'string' },
+    message: { type: 'string' },
+    requestId: { type: 'string' },
+  },
 } as const;
 
 export const errorResponseSchemas = {

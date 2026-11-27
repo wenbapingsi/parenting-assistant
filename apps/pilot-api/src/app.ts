@@ -20,6 +20,7 @@ import {
   type LocalPilotSyntheticHttpsHost,
 } from './synthetic-https-host.js';
 
+import { rewritePilotApiUrl } from './http/api-path.js';
 import { PilotApiError, mapError } from './http/errors.js';
 import { createRequestLoggingOptions, recordRequestError } from './http/request-logging.js';
 import { requireExactTransportBoundary } from './http/transport.js';
@@ -62,6 +63,7 @@ export async function buildLocalPilotApp(
 ): Promise<FastifyInstance> {
   const app = Fastify({
     ...createRequestLoggingOptions(),
+    rewriteUrl: rewritePilotApiUrl,
     ajv: { customOptions: { removeAdditional: false } },
     requestTimeout: 15_000,
     bodyLimit: 17 * 1_024,
@@ -88,6 +90,7 @@ export async function buildLocalPilotRealTextAlphaKernel(
 ): Promise<FastifyInstance> {
   const app = Fastify({
     ...createRequestLoggingOptions(),
+    rewriteUrl: rewritePilotApiUrl,
     ajv: { customOptions: { removeAdditional: false } },
     requestTimeout: 15_000,
     bodyLimit: 17 * 1_024,
@@ -276,10 +279,10 @@ async function registerLocalPilotApp(
     return payload;
   });
 
-  app.setErrorHandler(async (error, _request, reply) => {
+  app.setErrorHandler(async (error, request, reply) => {
     const mapped = mapError(error);
     recordRequestError(reply, mapped.payload.code);
-    return reply.status(mapped.statusCode).send(mapped.payload);
+    return reply.status(mapped.statusCode).send({ ...mapped.payload, requestId: request.id });
   });
 
   if (syntheticHttps) {
@@ -323,8 +326,12 @@ async function registerLocalPilotApp(
   registerLocalPilotPrivateTurnReadRoute(app, composition, syntheticHttps);
   registerLocalPilotHealthRoutes(app, composition.runtimeDatabase);
 
-  app.setNotFoundHandler(async (_request, reply) => {
-    return reply.status(404).send({ code: 'not_found', message: 'Resource not found' });
+  app.setNotFoundHandler(async (request, reply) => {
+    return reply.status(404).send({
+      code: 'not_found',
+      message: 'Resource not found',
+      requestId: request.id,
+    });
   });
   return app;
 }

@@ -37,6 +37,7 @@ import {
   localPilotVolumeMarker,
   parseLocalPilotVolumeMarker,
 } from '../infra/local-pilot/volume-contract.mjs';
+import { expectedPilotErrorBody } from './local-pilot-error-response.mjs';
 
 const PROJECT_NAME = 'parenting-assistant-local-pilot-v1';
 const NETWORK_NAMES = Object.freeze([
@@ -71,11 +72,11 @@ const IDEMPOTENCY_KEY = Buffer.alloc(32, 77).toString('base64url');
 const REJECTED_IDEMPOTENCY_KEY = Buffer.alloc(32, 78).toString('base64url');
 const DELETION_IDEMPOTENCY_KEY = Buffer.alloc(32, 79).toString('base64url');
 const DELETION_CONFLICT_KEY = Buffer.alloc(32, 80).toString('base64url');
-const ERROR_400 = Buffer.from('{"code":"invalid_request","message":"Request rejected"}');
-const ERROR_401 = Buffer.from('{"code":"unauthenticated","message":"Authentication required"}');
-const ERROR_403 = Buffer.from('{"code":"forbidden","message":"Request forbidden"}');
-const ERROR_404 = Buffer.from('{"code":"not_found","message":"Resource not found"}');
-const ERROR_409 = Buffer.from('{"code":"conflict","message":"Request conflicts"}');
+const ERROR_400 = expectedPilotErrorBody('invalid_request', 'Request rejected');
+const ERROR_401 = expectedPilotErrorBody('unauthenticated', 'Authentication required');
+const ERROR_403 = expectedPilotErrorBody('forbidden', 'Request forbidden');
+const ERROR_404 = expectedPilotErrorBody('not_found', 'Resource not found');
+const ERROR_409 = expectedPilotErrorBody('conflict', 'Request conflicts');
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 let targetIntent;
@@ -1293,12 +1294,11 @@ function httpsExchange(certificate, method, path, options = {}) {
   });
 }
 
-function assertExactResponse(response, status, body) {
-  if (
-    response.status !== status ||
-    response.tlsProtocol !== 'TLSv1.3' ||
-    !response.body.equals(body)
-  ) {
+function assertExactResponse(response, status, expectedBody) {
+  const bodyMatches = Buffer.isBuffer(expectedBody)
+    ? response.body.equals(expectedBody)
+    : expectedBody.test(response.body.toString('utf8'));
+  if (response.status !== status || response.tlsProtocol !== 'TLSv1.3' || !bodyMatches) {
     fail('LOCAL_PILOT_E2E_HTTP_FAILED');
   }
 }

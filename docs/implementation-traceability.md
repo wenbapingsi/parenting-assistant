@@ -6,6 +6,8 @@
 
 ## 1. 范围与状态口径
 
+F2/F3 为现有 API 提供 `/v1/*` 入口。验收覆盖新旧前缀的认证、读写、跨前缀幂等重试、限流与关闭的功能，以及使用错误响应的 `requestId` 定位同一条日志。公共错误码由 `@parenting-assistant/contracts` 导出。[需求与验收场景](../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)
+
 B2/B4 在 API 的进程输出中记录请求摘要，并在原有监听地址提供 `GET /healthz` 和 `GET /readyz`。接口测试覆盖数据库不可用与恢复，日志测试用合成标记核对隐私边界，CI 使用临时 PostgreSQL 验证就绪检查。[需求与验收场景](../openspec/changes/add-pilot-http-observability/specs/pilot-http-observability/spec.md)
 
 A2 的首个结构调整（PR-1.2a）将共用 HTTP 逻辑移出 API 入口。验收要求是原有请求与响应、认证和数据访问规则保持一致，各模式的路由注册结果与拆分前逐项匹配。已有接口行为由原 API 测试覆盖，新增的[路由守卫测试](../apps/pilot-api/src/pilot-kernel-routes.test.ts)记录和检查注册边界。

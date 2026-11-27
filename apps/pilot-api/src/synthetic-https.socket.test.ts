@@ -226,6 +226,9 @@ describe(SYNTHETIC_SOCKET_SUITE, { concurrent: false }, () => {
           acceptsFamilyData: false,
         }),
       });
+      const alias = await request(ca, 'GET', '/v1/synthetic-readiness');
+      expect(alias.statusCode).toBe(readiness.statusCode);
+      expect(alias.body).toBe(readiness.body);
       await expect(
         request(ca, 'GET', PROFILE.readinessPath, { tlsVersion: 'TLSv1.2' }),
       ).rejects.toThrow();
@@ -252,9 +255,11 @@ describe(SYNTHETIC_SOCKET_SUITE, { concurrent: false }, () => {
           contentType: rejected.contentType,
         });
         expect(response.statusCode).toBe(400);
-        expect(response.body).toBe(
-          JSON.stringify({ code: 'invalid_request', message: 'Request rejected' }),
-        );
+        expect(JSON.parse(response.body)).toEqual({
+          code: 'invalid_request',
+          message: 'Request rejected',
+          requestId: expect.stringMatching(/\S/u) as unknown,
+        });
       }
       expect(
         counters(turns, { sessionAuthenticate, requestIdDerive, replyPolicy, protect }),

@@ -1,6 +1,7 @@
-import { Writable } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 
 import { LocalPilotRuntimeDatabaseBundle } from '@parenting-assistant/db';
+import Fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 
 import { buildLocalPilotApp } from './app.js';
@@ -9,6 +10,47 @@ import * as requestLogging from './http/request-logging.js';
 import { DbBackedLocalPilotProofConsumer, HmacLocalPilotLoginProofCodec } from './login-proof.js';
 import { HmacLocalPilotRequestIdDeriver } from './request-id-deriver.js';
 import { HmacLocalPilotSessionCodec } from './session-codec.js';
+
+it('identifies framework failures before route dispatch in the response and the access log', async () => {
+  const sink = new PassThrough({ encoding: 'utf8' });
+  const app = Fastify(requestLogging.createRequestLoggingOptions(sink));
+  app.addConstraintStrategy({
+    name: 'unavailable',
+    storage: () => ({ get: () => null, set: () => undefined }),
+    deriveConstraint(_req, _context, done?: (error: Error) => void) {
+      done?.(new Error('private-constraint-canary'));
+    },
+  });
+  app.get('/constrained', { constraints: { unavailable: 'yes' } }, () => ({ ok: true }));
+  try {
+    const response = await app.inject({
+      method: 'GET',
+      url: '/constrained',
+      headers: { 'request-id': 'private-client-canary' },
+    });
+    expect(response.statusCode).toBe(500);
+    const body = response.json<{ requestId: string }>();
+    expect(body).toEqual({
+      error: 'Internal Server Error',
+      code: 'internal_error',
+      message: 'Unexpected error from async constraint',
+      statusCode: 500,
+      requestId: expect.stringMatching(/\S/u) as unknown,
+    });
+    expect(body.requestId).not.toBe('private-client-canary');
+    const log = sink.read() as string;
+    expect(JSON.parse(log)).toEqual({
+      method: 'GET',
+      route: 'unmatched',
+      statusCode: 500,
+      requestId: body.requestId,
+      errorCode: 'internal_error',
+      responseTime: expect.any(Number) as unknown,
+    });
+  } finally {
+    await app.close();
+  }
+});
 
 it('logs one allowlisted summary per request without exposing private turn data or diagnostics', async () => {
   const createLoggingOptions = requestLogging.createRequestLoggingOptions;
@@ -39,10 +81,12 @@ it('logs one allowlisted summary per request without exposing private turn data 
     })
     .mockRejectedValueOnce(new Error('private-database-error-canary'))
     .mockRejectedValueOnce(
+      // @ts-expect-error Simulate a JavaScript caller supplying an unregistered diagnostic code.
       new PilotApiError(503, 'private_diagnostic_canary', 'private-provider-error-canary'),
     );
   const database = {
     turns: { findExact, store: vi.fn() },
+    checkReadiness: vi.fn().mockRejectedValue(new Error('private-probe-canary')),
     dispose: vi.fn(),
   } as unknown as LocalPilotRuntimeDatabaseBundle;
   const brand = vi
@@ -84,8 +128,14 @@ it('logs one allowlisted summary per request without exposing private turn data 
     const success = await app.inject({ method: 'GET', url, headers });
     expect(success.statusCode).toBe(200);
     expect(success.json()).toMatchObject({ reply: 'private-answer-canary' });
-    expect((await app.inject({ method: 'GET', url, headers })).statusCode).toBe(500);
-    expect((await app.inject({ method: 'GET', url, headers })).statusCode).toBe(503);
+    const failed = await app.inject({
+      method: 'GET',
+      url: url.replace('/pilot/v1/', '/v1/'),
+      headers,
+    });
+    expect(failed.statusCode).toBe(500);
+    const unavailable = await app.inject({ method: 'GET', url, headers });
+    expect(unavailable.statusCode).toBe(503);
     const denied = await app.inject({
       method: 'POST',
       url: '/pilot/v1/private-turns',
@@ -93,8 +143,28 @@ it('logs one allowlisted summary per request without exposing private turn data 
       payload: { text: 'private-body-canary' },
     });
     expect(denied.statusCode).toBe(403);
-    const missing = await app.inject({ method: 'GET', url: '/private-path-canary', headers });
+    const missing = await app.inject({ method: 'GET', url: '/v1/private-path-canary', headers });
     expect(missing.statusCode).toBe(404);
+
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/sessions',
+      headers,
+      payload: { extra: 'private-body-canary' },
+    });
+    expect(invalid.statusCode).toBe(400);
+    const errorIds: string[] = [];
+    for (const [response, code, message] of [
+      [failed, 'internal_error', 'Request failed'],
+      [unavailable, 'internal_error', 'Request failed'],
+      [denied, 'forbidden', 'Request forbidden'],
+      [missing, 'not_found', 'Resource not found'],
+      [invalid, 'invalid_request', 'Request rejected'],
+    ] as const) {
+      const body = response.json<{ requestId: string }>();
+      expect(body).toEqual({ code, message, requestId: expect.stringMatching(/\S/u) as unknown });
+      errorIds.push(body.requestId);
+    }
 
     const malformedPath = '/pilot/v1/private-turns/%zzprivate-bad-path-canary';
     const tooLongPath = '/pilot/v1/private-turns/' + 'x'.repeat(101) + 'private-long-param-canary';
@@ -110,8 +180,18 @@ it('logs one allowlisted summary per request without exposing private turn data 
         code,
         message: `'${path}' ${reason}`,
         statusCode,
+        requestId: expect.stringMatching(/\S/u) as unknown,
       });
+      errorIds.push(rejected.json<{ requestId: string }>().requestId);
     }
+
+    const probe = await app.inject({
+      method: 'GET',
+      url: '/readyz',
+      headers: { host: headers.host },
+    });
+    expect(probe.statusCode).toBe(503);
+    expect(probe.json()).toEqual({ status: 'unavailable' });
 
     // Framework lifecycle and plugin diagnostics can bypass route error mapping.
     // Neither a free-form message nor a child logger binding is an access record.
@@ -134,9 +214,12 @@ it('logs one allowlisted summary per request without exposing private turn data 
       ['GET', template, 503],
       ['POST', '/pilot/v1/private-turns', 403],
       ['GET', 'unmatched', 404],
+      ['POST', '/pilot/v1/auth/sessions', 400],
       ['GET', 'unmatched', 400],
       ['GET', 'unmatched', 414],
+      ['GET', '/readyz', 503],
     ]);
+    expect(errorIds).toEqual(rows.slice(1, -1).map((row) => row['requestId']));
     const fields = ['method', 'requestId', 'responseTime', 'route', 'statusCode'];
     for (const row of rows) {
       const allowed = row['statusCode'] === 200 ? fields : ['errorCode', ...fields];
@@ -149,11 +232,13 @@ it('logs one allowlisted summary per request without exposing private turn data 
     expect(rows.map((row) => row['errorCode'])).toEqual([
       undefined,
       'internal_error',
-      expect.any(String),
+      'internal_error',
       'forbidden',
       'not_found',
-      expect.any(String),
-      expect.any(String),
+      'invalid_request',
+      'invalid_request',
+      'invalid_request',
+      'pilot_unavailable',
     ]);
     expect(output).not.toMatch(/canary/i);
     for (const value of [turnId, principal.memberId, principal.householdId, sessionToken]) {

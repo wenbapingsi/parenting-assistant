@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import test from 'node:test';
 
+import { expectedPilotErrorBody } from './local-pilot-error-response.mjs';
+
 const compose = await readFile('infra/compose/docker-compose.local-pilot.yml', 'utf8');
 const dockerfile = await readFile('infra/local-pilot/Dockerfile', 'utf8');
 const dockerignore = await readFile('.dockerignore', 'utf8');
@@ -67,6 +69,25 @@ const postgresqlHostInputs = [
     sha256: 'dba3977ef2ec65885c0260c5a09fc8f61f2b1f93fa28a4914dea8af54c34ae24',
   },
 ];
+
+test('synthetic error checks accept only the expected fields and a generated request ID', () => {
+  const code = 'unauthenticated';
+  const message = 'Authentication required';
+  const matches = expectedPilotErrorBody(code, message);
+  const error = { code, message, requestId: 'req-a1' };
+  assert.match(JSON.stringify(error), matches);
+  for (const invalid of [
+    JSON.stringify({ code, message }),
+    JSON.stringify({ ...error, code: 'forbidden' }),
+    JSON.stringify({ ...error, message: 'other' }),
+    JSON.stringify({ ...error, requestId: 'client-supplied' }),
+    JSON.stringify({ ...error, details: {} }),
+    JSON.stringify(error).replace('}', ',"requestId":"req-b2"}'),
+    JSON.stringify(error) + '\n',
+  ]) {
+    assert.doesNotMatch(invalid, matches);
+  }
+});
 
 test('standalone pilot Compose seals the exact three-service runtime', () => {
   assert.match(compose, /^name: parenting-assistant-local-pilot-v1$/mu);
@@ -705,7 +726,7 @@ test('ops gates remain synthetic-only, non-provisioning and daemon-optional', ()
     "observation !== 'REMOTE_INGRESS_AUTH_BOUNDARY_OK'",
     "path:'/pilot/v1/private-turns/00000000-0000-7000-8000-000000000000'",
     'const protocol=response.socket.getProtocol()',
-    "body===unauthorized?undefined:new Error('unexpected response')",
+    "unauthorized.test(body)?undefined:new Error('unexpected response')",
     "rejectTcp('172.30.252.2',3443)",
     "'pilot-ingress'",
     "ingressObservation !== 'LOCAL_PILOT_INGRESS_BOUNDARY_OK'",

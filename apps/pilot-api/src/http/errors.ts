@@ -1,3 +1,4 @@
+import { isPilotApiErrorCode, type PilotApiErrorCode } from '@parenting-assistant/contracts';
 import {
   LocalPilotAsq3ReportAuthorityError,
   LocalPilotAsq3ReportCapacityError,
@@ -57,94 +58,12 @@ import {
 } from '@parenting-assistant/local-alpha-core';
 import { LocalPilotOperationCancelledError } from '../operation-signal.js';
 
-// Only these public error codes may leave the API via its request log.
-const LOGGABLE_ERROR_CODES = new Set([
-  'asq3_report_binding_unavailable',
-  'asq3_report_capacity_reached',
-  'asq3_report_version_conflict',
-  'book_version_conflict',
-  'catalog_authentication_failed',
-  'catalog_cancelled',
-  'catalog_configuration_invalid',
-  'catalog_rate_limited',
-  'catalog_response_invalid',
-  'catalog_timeout',
-  'catalog_upstream_error',
-  'child_growth_journal_capacity_reached',
-  'child_growth_journal_unavailable',
-  'child_growth_journal_version_conflict',
-  'child_profile_required',
-  'child_profile_version_conflict',
-  'child_resource_target_unavailable',
-  'child_resource_unavailable',
-  'conflict',
-  'conversation_provider_unavailable',
-  'conversation_read_only',
-  'forbidden',
-  'generation_provider_not_selected',
-  'health_exam_capacity_reached',
-  'health_exam_version_conflict',
-  'internal_error',
-  'invalid_request',
-  'knowledge_metadata_timeout',
-  'knowledge_metadata_unavailable',
-  'knowledge_source_action_invalid',
-  'knowledge_source_cleanup_incomplete',
-  'knowledge_source_invalid',
-  'knowledge_source_remote_ambiguous',
-  'knowledge_source_source_unavailable',
-  'knowledge_source_sync_incomplete',
-  'knowledge_source_target_in_use',
-  'knowledge_source_target_invalid',
-  'knowledge_source_version_conflict',
-  'knowledge_source_version_exists',
-  'not_found',
-  'ocr_authentication_failed',
-  'ocr_disabled',
-  'ocr_disclosure_consent_required',
-  'ocr_local_unavailable',
-  'ocr_not_approved',
-  'ocr_pdf_limit_exceeded',
-  'ocr_pdf_render_failed',
-  'ocr_pdf_unsupported',
-  'ocr_rate_limited',
-  'ocr_response_invalid',
-  'ocr_source_too_large',
-  'ocr_timeout',
-  'ocr_unavailable',
-  'ocr_unsupported_media',
-  'ocr_upstream_unavailable',
-  'pilot_unavailable',
-  'provider_authentication_failed',
-  'provider_configuration_invalid',
-  'provider_rate_limited',
-  'provider_response_invalid',
-  'provider_timeout',
-  'provider_upstream_error',
-  'rate_limited',
-  'report_lineage_conflict',
-  'resource_capacity_reached',
-  'resource_photo_authentication_failed',
-  'resource_photo_cancelled',
-  'resource_photo_not_configured',
-  'resource_photo_rate_limited',
-  'resource_photo_response_invalid',
-  'resource_photo_timeout',
-  'resource_photo_upstream_error',
-  'resource_referenced',
-  'review_inbox_unavailable',
-  'toy_version_conflict',
-  'unauthenticated',
-]);
-
-export function isLoggablePilotErrorCode(code: string): boolean {
-  return LOGGABLE_ERROR_CODES.has(code);
-}
+export { isPilotApiErrorCode as isLoggablePilotErrorCode };
 
 export class PilotApiError extends Error {
   constructor(
     readonly statusCode: 400 | 401 | 403 | 404 | 409 | 429 | 502 | 503 | 504,
-    readonly code: string,
+    readonly code: PilotApiErrorCode,
     readonly safeMessage: string,
   ) {
     super(code);
@@ -154,12 +73,14 @@ export class PilotApiError extends Error {
 
 export function mapError(error: unknown): Readonly<{
   statusCode: 400 | 401 | 403 | 404 | 409 | 429 | 500 | 502 | 503 | 504;
-  payload: Readonly<{ code: string; message: string }>;
+  payload: Readonly<{ code: PilotApiErrorCode; message: string }>;
 }> {
   if (error instanceof PilotApiError) {
     return {
       statusCode: error.statusCode,
-      payload: { code: error.code, message: error.safeMessage },
+      payload: isPilotApiErrorCode(error.code)
+        ? { code: error.code, message: error.safeMessage }
+        : { code: 'internal_error', message: 'Request failed' },
     };
   }
   if (error instanceof LocalPilotTurnReplayConflictError) {

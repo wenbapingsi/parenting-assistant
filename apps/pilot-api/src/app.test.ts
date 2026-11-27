@@ -435,6 +435,34 @@ describe('local pilot authentication and transport boundary', () => {
     }
   });
 
+  it('retains the existing global limit response when both API prefixes share a request budget', async () => {
+    const { app } = await createHarness();
+    const headers = transportHeaders(false);
+    const summary = vi.spyOn(app.log, 'info').mockImplementation(() => undefined);
+    try {
+      const resource = '/private-turns/018f2b6c-7a00-7000-8000-444444444444';
+      for (let i = 0; i < 60; i++) {
+        const prefix = i % 2 === 0 ? '/pilot/v1' : '/v1';
+        const admitted = await app.inject({ method: 'GET', url: prefix + resource, headers });
+        expect(admitted.statusCode).toBe(401);
+      }
+      const limited = await app.inject({ method: 'GET', url: '/v1' + resource, headers });
+      expect(limited.statusCode).toBe(500);
+      const body = limited.json<{ requestId: string }>();
+      expectApiError(body, { code: 'internal_error', message: 'Request failed' });
+      expect(summary).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          requestId: body.requestId,
+          statusCode: 500,
+          errorCode: 'internal_error',
+        }),
+      );
+    } finally {
+      summary.mockRestore();
+      await app.close();
+    }
+  });
+
   it('exchanges a durably consumed proof for a strict short-session cookie', async () => {
     const harness = await createHarness();
     const response = await login(harness.app);
@@ -478,7 +506,7 @@ describe('local pilot authentication and transport boundary', () => {
     });
 
     expect(replay.statusCode).toBe(401);
-    expect(replay.json()).toEqual({ code: 'unauthenticated', message: 'Authentication required' });
+    expectApiError(replay.json(), { code: 'unauthenticated', message: 'Authentication required' });
     expect(forged.statusCode).toBe(400);
     expect(forged.body).not.toContain(PRINCIPAL.householdId);
     await harness.app.close();
@@ -532,7 +560,7 @@ describe('local pilot authentication and transport boundary', () => {
         payload: { proof: harness.proof },
       });
       expect(response.statusCode).toBe(403);
-      expect(response.json()).toEqual({ code: 'forbidden', message: 'Request forbidden' });
+      expectApiError(response.json(), { code: 'forbidden', message: 'Request forbidden' });
     }
 
     const auth = await login(harness.app);
@@ -563,6 +591,88 @@ describe('local pilot authentication and transport boundary', () => {
     });
     expect(health.statusCode).toBe(404);
     await harness.app.close();
+  });
+});
+
+describe('versioned API path aliases', () => {
+  it('shares session, CSRF checks and idempotent writes across both prefixes', async () => {
+    const harness = await createHarness();
+    try {
+      const credentials = credentialsFrom(await login(harness.app));
+      const headers = {
+        ...transportHeaders(true),
+        cookie: credentials.cookie,
+        'idempotency-key': IDEMPOTENCY_KEY,
+      };
+      const text = '一起读了绘本。';
+      for (const prefix of ['/v1', '/pilot/v1']) {
+        const denied = await harness.app.inject({
+          method: 'POST',
+          url: `${prefix}/private-turns`,
+          headers,
+          payload: { text },
+        });
+        expect(denied.statusCode).toBe(403);
+        expect(denied.json()).toMatchObject({ code: 'forbidden' });
+      }
+      expect(harness.storeCalls).toHaveLength(0);
+      const created = await harness.app.inject({
+        method: 'POST',
+        url: '/v1/private-turns',
+        headers: { ...headers, 'x-csrf-token': credentials.csrfToken },
+        payload: { text },
+      });
+      expect(created.statusCode).toBe(201);
+      expect(created.headers.location).toBeUndefined();
+      expect(harness.storeCalls[0]).toMatchObject({ principal: PRINCIPAL, request: text });
+      const replay = await postTurn(harness.app, credentials, text);
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toEqual({ ...created.json(), replayed: true });
+    } finally {
+      await harness.app.close();
+    }
+  });
+
+  it('preserves Alpha query values, permissions and route availability without aliasing other paths', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const { cookie } = credentialsFrom(await login(harness.app));
+    const headers = { ...transportHeaders(false), cookie };
+    const list = d1RepositoryMocks(harness.runtimeDatabase).toys.list;
+    list.mockResolvedValue({ items: [], nextCursor: null });
+    for (const prefix of ['/v1', '/pilot/v1']) {
+      const page = await harness.app.inject({
+        url: `${prefix}/toys?status=archived&cursor=a%2Fb%26c%2Bd&limit=17`,
+        headers,
+      });
+      expect(page.statusCode).toBe(200);
+      expect(page.json()).toEqual({ items: [], nextCursor: null });
+      expect(list).toHaveBeenLastCalledWith(
+        { principal, status: 'archived', cursor: 'a/b&c+d', limit: 17 },
+        expect.any(AbortSignal),
+      );
+      const unauthenticated = await harness.app.inject({
+        url: `${prefix}/toys`,
+        headers: transportHeaders(false),
+      });
+      expect(unauthenticated.statusCode).toBe(401);
+      const disabled = await harness.app.inject({
+        url: `${prefix}/asq3-reports/ocr/status`,
+        headers,
+      });
+      expect(disabled.statusCode).toBe(404);
+    }
+    for (const url of [
+      '/v10/toys',
+      '/v1x/toys',
+      '/other/v1/toys',
+      '/v1/app.js',
+      '/v1/healthz',
+      '/v1/unknown',
+    ]) {
+      const missing = await harness.app.inject({ url, headers });
+      expect(missing.statusCode).toBe(404);
+    }
   });
 });
 
@@ -623,7 +733,7 @@ describe('local pilot private turns', () => {
 
     const conflict = await postTurn(harness.app, credentials, '不同的第二条文字');
     expect(conflict.statusCode).toBe(409);
-    expect(conflict.json()).toEqual({ code: 'conflict', message: 'Request conflicts' });
+    expectApiError(conflict.json(), { code: 'conflict', message: 'Request conflicts' });
     expect(conflict.body).not.toContain('第一条文字');
     expect(conflict.body).not.toContain('第二条文字');
     await harness.app.close();
@@ -699,7 +809,7 @@ describe('local pilot private turns', () => {
     });
     for (const response of [absent, malformed]) {
       expect(response.statusCode).toBe(404);
-      expect(response.json()).toEqual({ code: 'not_found', message: 'Resource not found' });
+      expectApiError(response.json(), { code: 'not_found', message: 'Resource not found' });
     }
     expect(found.json()).not.toHaveProperty('householdId');
     expect(found.json()).not.toHaveProperty('memberId');
@@ -720,7 +830,7 @@ describe('local pilot private turns', () => {
     });
 
     expect(response.statusCode).toBe(404);
-    expect(response.json()).toEqual({ code: 'not_found', message: 'Resource not found' });
+    expectApiError(response.json(), { code: 'not_found', message: 'Resource not found' });
     expect(response.body).not.toContain(PRINCIPAL.householdId);
     expect(response.body).not.toContain(PRINCIPAL.memberId);
     await harness.app.close();
@@ -797,7 +907,7 @@ describe('local real-text Alpha private turns', () => {
     expect(document.headers['content-type']).toBe('text/html; charset=utf-8');
     for (const response of [script, api]) {
       expect(response.statusCode).toBe(403);
-      expect(response.json()).toEqual({ code: 'forbidden', message: 'Request forbidden' });
+      expectApiError(response.json(), { code: 'forbidden', message: 'Request forbidden' });
     }
     await app.close();
   });
@@ -841,7 +951,7 @@ describe('local real-text Alpha private turns', () => {
       healthAnswers: false,
     });
     expect(quickLogin.statusCode).toBe(404);
-    expect(quickLogin.json()).toEqual({ code: 'not_found', message: 'Resource not found' });
+    expectApiError(quickLogin.json(), { code: 'not_found', message: 'Resource not found' });
     expect(harness.consume).not.toHaveBeenCalled();
     await harness.app.close();
   });
@@ -1060,7 +1170,7 @@ describe('local real-text Alpha private turns', () => {
     const response = await postTurn(harness.app, credentials, '真实文字');
 
     expect(response.statusCode).toBe(503);
-    expect(response.json()).toEqual({
+    expectApiError(response.json(), {
       code: 'pilot_unavailable',
       message: 'Pilot is unavailable',
     });
@@ -1498,7 +1608,7 @@ describe('local Alpha generation provider administration', () => {
     }
     for (const response of [absent, malformed, crossMember, crossHousehold]) {
       expect(response.statusCode).toBe(404);
-      expect(response.json()).toEqual({ code: 'not_found', message: 'Resource not found' });
+      expectApiError(response.json(), { code: 'not_found', message: 'Resource not found' });
     }
     expect(repository.conversationGetInputs).toEqual([
       {
@@ -1520,7 +1630,7 @@ describe('local Alpha generation provider administration', () => {
     });
 
     expect(response.statusCode).toBe(401);
-    expect(response.json()).toEqual({
+    expectApiError(response.json(), {
       code: 'unauthenticated',
       message: 'Authentication required',
     });
@@ -2066,7 +2176,7 @@ describe('local Alpha generation provider administration', () => {
 
     for (const response of attempts) {
       expect(response.statusCode).toBe(400);
-      expect(response.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+      expectApiError(response.json(), { code: 'invalid_request', message: 'Request rejected' });
     }
     expect(fetcher).not.toHaveBeenCalled();
   });
@@ -2094,7 +2204,7 @@ describe('local Alpha generation provider administration', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+    expectApiError(response.json(), { code: 'invalid_request', message: 'Request rejected' });
   });
 
   it('maps unavailable configuration and provider timeouts without exposing diagnostics', async () => {
@@ -2115,7 +2225,7 @@ describe('local Alpha generation provider administration', () => {
       payload,
     });
     expect(unavailable.statusCode).toBe(503);
-    expect(unavailable.json()).toEqual({
+    expectApiError(unavailable.json(), {
       code: 'resource_photo_not_configured',
       message: 'Photo recognition is not configured',
     });
@@ -2132,7 +2242,7 @@ describe('local Alpha generation provider administration', () => {
       payload,
     });
     expect(timeout.statusCode).toBe(504);
-    expect(timeout.json()).toEqual({
+    expectApiError(timeout.json(), {
       code: 'resource_photo_timeout',
       message: 'Photo recognition timed out',
     });
@@ -2148,7 +2258,7 @@ describe('local Alpha generation provider administration', () => {
       payload,
     });
     expect(cancelled.statusCode).toBe(503);
-    expect(cancelled.json()).toEqual({
+    expectApiError(cancelled.json(), {
       code: 'resource_photo_cancelled',
       message: 'Photo recognition was cancelled',
     });
@@ -2372,7 +2482,7 @@ describe('local Alpha generation provider administration', () => {
 
     for (const response of attempts) {
       expect(response.statusCode).toBe(400);
-      expect(response.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+      expectApiError(response.json(), { code: 'invalid_request', message: 'Request rejected' });
     }
     expect(fetcher).not.toHaveBeenCalled();
   });
@@ -2573,7 +2683,7 @@ describe('local Alpha generation provider administration', () => {
       },
     });
     expect(stale.statusCode).toBe(409);
-    expect(stale.json()).toEqual({
+    expectApiError(stale.json(), {
       code: 'knowledge_source_version_conflict',
       message: 'Knowledge source changed; reload before continuing',
     });
@@ -2682,7 +2792,7 @@ describe('local Alpha generation provider administration', () => {
       payload: draftPayload,
     });
     expect(duplicate.statusCode).toBe(409);
-    expect(duplicate.json()).toEqual({
+    expectApiError(duplicate.json(), {
       code: 'knowledge_source_version_exists',
       message: 'Knowledge source version already exists',
     });
@@ -3454,7 +3564,7 @@ describe('local Alpha generation provider administration', () => {
         },
       });
       expect(partial.statusCode).toBe(503);
-      expect(partial.json()).toEqual({
+      expectApiError(partial.json(), {
         code: 'knowledge_source_cleanup_incomplete',
         message: 'Knowledge source is safe locally, but external synchronization is incomplete',
       });
@@ -3623,7 +3733,7 @@ describe('local Alpha generation provider administration', () => {
         headers: { ...transportHeaders(false), cookie: credentials.cookie },
       });
       expect(unavailableSource.statusCode).toBe(409);
-      expect(unavailableSource.json()).toEqual({
+      expectApiError(unavailableSource.json(), {
         code: 'knowledge_source_source_unavailable',
         message: 'Knowledge source original is unavailable',
       });
@@ -3787,7 +3897,7 @@ describe('local Alpha generation provider administration', () => {
       knowledgeRetargeted,
     ]) {
       expect(response.statusCode).toBe(403);
-      expect(response.json()).toEqual({ code: 'forbidden', message: 'Request forbidden' });
+      expectApiError(response.json(), { code: 'forbidden', message: 'Request forbidden' });
     }
     expect(harness.providerAdmin.publicState(false).providers).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: 'minimax', configured: false })]),
@@ -3879,7 +3989,7 @@ describe('local Alpha generation provider administration', () => {
 
     for (const response of attempts) {
       expect(response.statusCode).toBe(403);
-      expect(response.json()).toEqual({ code: 'forbidden', message: 'Request forbidden' });
+      expectApiError(response.json(), { code: 'forbidden', message: 'Request forbidden' });
     }
     expect(harness.providerAdmin.publicState(true).selectedProvider).toBeNull();
   });
@@ -3928,7 +4038,7 @@ describe('local Alpha generation provider administration', () => {
       unavailableDocumentParser,
     ]) {
       expect(response.statusCode).toBe(400);
-      expect(response.json()).toEqual({
+      expectApiError(response.json(), {
         code: 'invalid_request',
         message: 'Request rejected',
       });
@@ -4178,7 +4288,7 @@ describe('local Alpha generation provider administration', () => {
       });
 
       expect(response.statusCode).toBe(statusCode);
-      expect(response.json()).toEqual({ code, message });
+      expectApiError(response.json(), { code, message });
       expect(response.body).not.toContain(configuration.apiKey);
       expect(response.body).not.toContain(upstreamPrivateDetail);
     },
@@ -4191,7 +4301,7 @@ describe('local Alpha generation provider administration', () => {
     const response = await postTurn(harness.app, credentials, '还没有选择模型供应商。');
 
     expect(response.statusCode).toBe(503);
-    expect(response.json()).toEqual({
+    expectApiError(response.json(), {
       code: 'generation_provider_not_selected',
       message: 'Generation provider is not selected',
     });
@@ -4452,7 +4562,7 @@ describe('local Alpha toy and book routes', () => {
     });
 
     expect(response.statusCode).toBe(503);
-    expect(response.json()).toEqual({
+    expectApiError(response.json(), {
       code: 'child_resource_unavailable',
       message: 'Child resource store is unavailable',
     });
@@ -4486,7 +4596,7 @@ describe('local Alpha toy and book routes', () => {
     });
 
     expect(response.statusCode).toBe(409);
-    expect(response.json()).toEqual({
+    expectApiError(response.json(), {
       code: 'child_profile_required',
       message: 'Confirm the child profile before recording timeline events',
     });
@@ -4544,7 +4654,7 @@ describe('local Alpha toy and book routes', () => {
     });
 
     expect(invalidBook.statusCode).toBe(400);
-    expect(invalidBook.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+    expectApiError(invalidBook.json(), { code: 'invalid_request', message: 'Request rejected' });
     expect(database.books.create).not.toHaveBeenCalled();
   });
 
@@ -5456,7 +5566,7 @@ describe('local Alpha toy and book routes', () => {
       },
     });
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+    expectApiError(response.json(), { code: 'invalid_request', message: 'Request rejected' });
     expect(database.toys.create).not.toHaveBeenCalled();
   });
 });
@@ -5711,7 +5821,7 @@ describe('local Alpha private conversation workspace', () => {
       headers: { ...transportHeaders(false), cookie: credentials.cookie },
     });
     expect(invalid.statusCode).toBe(503);
-    expect(invalid.json()).toEqual({ code: 'pilot_unavailable', message: 'Pilot is unavailable' });
+    expectApiError(invalid.json(), { code: 'pilot_unavailable', message: 'Pilot is unavailable' });
   });
 
   it('projects bounded child-resource provenance without exposing persistence flags or notes', async () => {
@@ -6111,7 +6221,7 @@ describe('local Alpha private conversation workspace', () => {
       headers: { ...transportHeaders(false), cookie: credentials.cookie },
     });
     expect(invalidDisclosure.statusCode).toBe(503);
-    expect(invalidDisclosure.json()).toEqual({
+    expectApiError(invalidDisclosure.json(), {
       code: 'pilot_unavailable',
       message: 'Pilot is unavailable',
     });
@@ -6146,7 +6256,7 @@ describe('local Alpha private conversation workspace', () => {
       headers: { ...transportHeaders(false), cookie: credentials.cookie },
     });
     expect(invalidEvents.statusCode).toBe(503);
-    expect(invalidEvents.json()).toEqual({
+    expectApiError(invalidEvents.json(), {
       code: 'pilot_unavailable',
       message: 'Pilot is unavailable',
     });
@@ -6259,7 +6369,7 @@ describe('local Alpha private conversation workspace', () => {
       },
     });
     expect(conflicted.statusCode).toBe(409);
-    expect(conflicted.json()).toEqual({ code: 'conflict', message: 'Request conflicts' });
+    expectApiError(conflicted.json(), { code: 'conflict', message: 'Request conflicts' });
     expect(toys.readAssistantContext).toHaveBeenCalledTimes(1);
     expect(provider.calls).toHaveLength(1);
 
@@ -6273,7 +6383,7 @@ describe('local Alpha private conversation workspace', () => {
       payload: { text: payload.text },
     });
     expect(omittedFirstTarget.statusCode).toBe(409);
-    expect(omittedFirstTarget.json()).toEqual({
+    expectApiError(omittedFirstTarget.json(), {
       code: 'conflict',
       message: 'Request conflicts',
     });
@@ -6330,7 +6440,7 @@ describe('local Alpha private conversation workspace', () => {
       },
     });
     expect(conflictedContinuation.statusCode).toBe(409);
-    expect(conflictedContinuation.json()).toEqual({
+    expectApiError(conflictedContinuation.json(), {
       code: 'conflict',
       message: 'Request conflicts',
     });
@@ -6347,7 +6457,7 @@ describe('local Alpha private conversation workspace', () => {
       payload: { text: payload.text },
     });
     expect(omittedContinuationTarget.statusCode).toBe(409);
-    expect(omittedContinuationTarget.json()).toEqual({
+    expectApiError(omittedContinuationTarget.json(), {
       code: 'conflict',
       message: 'Request conflicts',
     });
@@ -6482,7 +6592,7 @@ describe('local Alpha private conversation workspace', () => {
       payload: { text: explicitTargetPayload.text },
     });
     expect(omittedExplicitTargetReplay.statusCode).toBe(409);
-    expect(omittedExplicitTargetReplay.json()).toEqual({
+    expectApiError(omittedExplicitTargetReplay.json(), {
       code: 'conflict',
       message: 'Request conflicts',
     });
@@ -6494,7 +6604,7 @@ describe('local Alpha private conversation workspace', () => {
       payload: { ...explicitTargetPayload, childResourceTarget: firstTarget },
     });
     expect(changedExplicitTarget.statusCode).toBe(409);
-    expect(changedExplicitTarget.json()).toEqual({
+    expectApiError(changedExplicitTarget.json(), {
       code: 'conflict',
       message: 'Request conflicts',
     });
@@ -6559,7 +6669,7 @@ describe('local Alpha private conversation workspace', () => {
       payload: { text: '分析这个玩具最近有什么变化？', childResourceTarget: target },
     });
     expect(unavailableFirst.statusCode).toBe(409);
-    expect(unavailableFirst.json()).toEqual({
+    expectApiError(unavailableFirst.json(), {
       code: 'child_resource_target_unavailable',
       message: 'Selected toy or book is unavailable; reopen the current resource',
     });
@@ -6585,7 +6695,7 @@ describe('local Alpha private conversation workspace', () => {
       payload: { text: '分析这个玩具最近有什么变化？', childResourceTarget: target },
     });
     expect(unavailableContinuation.statusCode).toBe(409);
-    expect(unavailableContinuation.json()).toEqual({
+    expectApiError(unavailableContinuation.json(), {
       code: 'child_resource_target_unavailable',
       message: 'Selected toy or book is unavailable; reopen the current resource',
     });
@@ -6625,7 +6735,7 @@ describe('local Alpha private conversation workspace', () => {
       },
     });
     expect(unavailableFirst.statusCode).toBe(503);
-    expect(unavailableFirst.json()).toEqual({
+    expectApiError(unavailableFirst.json(), {
       code: 'generation_provider_not_selected',
       message: 'Generation provider is not selected',
     });
@@ -6659,7 +6769,7 @@ describe('local Alpha private conversation workspace', () => {
       },
     });
     expect(unavailableContinuation.statusCode).toBe(409);
-    expect(unavailableContinuation.json()).toEqual({
+    expectApiError(unavailableContinuation.json(), {
       code: 'conversation_provider_unavailable',
       message: 'Conversation provider configuration is unavailable',
     });
@@ -6778,7 +6888,7 @@ describe('local Alpha private conversation workspace', () => {
       payload: { text, childResourceTarget: ignoredToyTarget },
     });
     expect(untargetedAsIgnored.statusCode).toBe(409);
-    expect(untargetedAsIgnored.json()).toEqual({
+    expectApiError(untargetedAsIgnored.json(), {
       code: 'conflict',
       message: 'Request conflicts',
     });
@@ -6811,7 +6921,7 @@ describe('local Alpha private conversation workspace', () => {
       payload: { text },
     });
     expect(ignoredAsUntargeted.statusCode).toBe(409);
-    expect(ignoredAsUntargeted.json()).toEqual({
+    expectApiError(ignoredAsUntargeted.json(), {
       code: 'conflict',
       message: 'Request conflicts',
     });
@@ -6843,7 +6953,7 @@ describe('local Alpha private conversation workspace', () => {
       },
     });
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toEqual({ code: 'invalid_request', message: 'Request rejected' });
+    expectApiError(response.json(), { code: 'invalid_request', message: 'Request rejected' });
     expect(toys.readAssistantContext).not.toHaveBeenCalled();
   });
 
@@ -6892,7 +7002,7 @@ describe('local Alpha private conversation workspace', () => {
     });
 
     expect(response.statusCode).toBe(409);
-    expect(response.json()).toEqual({ code: 'conflict', message: 'Request conflicts' });
+    expectApiError(response.json(), { code: 'conflict', message: 'Request conflicts' });
   });
 });
 
@@ -7413,7 +7523,7 @@ describe('local Alpha child profile', () => {
     expect(saved.statusCode).toBe(200);
     expect(stale.statusCode).toBe(409);
     expect(extraLifecycleField.statusCode).toBe(400);
-    expect(stale.json()).toEqual({
+    expectApiError(stale.json(), {
       code: 'child_profile_version_conflict',
       message: 'Child profile changed; reload before saving',
     });
@@ -7463,7 +7573,7 @@ describe('local Alpha child profile', () => {
         headers: { ...transportHeaders(false), cookie: credentials.cookie },
       });
       expect(response.statusCode).toBe(503);
-      expect(response.json()).toEqual({
+      expectApiError(response.json(), {
         code: 'pilot_unavailable',
         message: 'Pilot is unavailable',
       });
@@ -7711,7 +7821,7 @@ describe('local Alpha child growth journals', () => {
       headers: { ...transportHeaders(false), cookie: wifeCredentials.cookie },
     });
     expect(absent.statusCode).toBe(404);
-    expect(absent.json()).toEqual({ code: 'not_found', message: 'Resource not found' });
+    expectApiError(absent.json(), { code: 'not_found', message: 'Resource not found' });
     expect(journals.signals.length).toBeGreaterThanOrEqual(7);
     expect(journals.signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
 
@@ -7802,7 +7912,7 @@ describe('local Alpha child growth journals', () => {
       payload: { expectedVersion: 2, journal },
     });
     expect(stale.statusCode).toBe(409);
-    expect(stale.json()).toEqual({
+    expectApiError(stale.json(), {
       code: 'child_growth_journal_version_conflict',
       message: 'Growth journal changed; reload before saving',
     });
@@ -7886,7 +7996,7 @@ describe('local Alpha child growth journals', () => {
         payload: { idempotencyKey: request.idempotencyKey, journal },
       });
       expect(response.statusCode).toBe(expected.status);
-      expect(response.json()).toEqual(expected.payload);
+      expectApiError(response.json(), expected.payload);
     }
 
     await harness.app.close();
@@ -8237,7 +8347,7 @@ describe('local Alpha ASQ-3 reports', () => {
       payload: { expectedVersion: 2, confirmPermanentDeletion: true },
     });
     expect(protectedDelete.statusCode).toBe(409);
-    expect(protectedDelete.json()).toEqual({
+    expectApiError(protectedDelete.json(), {
       code: 'report_lineage_conflict',
       message: 'Report correction lineage changed; reload before continuing',
     });
@@ -8645,7 +8755,7 @@ describe('local Alpha ASQ-3 reports', () => {
       payload: { expectedVersion: 2 },
     });
     expect(stale.statusCode).toBe(409);
-    expect(stale.json()).toEqual({
+    expectApiError(stale.json(), {
       code: 'asq3_report_version_conflict',
       message: 'ASQ-3 report changed; reload before saving',
     });
@@ -8694,7 +8804,7 @@ describe('local Alpha ASQ-3 reports', () => {
       payload: uploadPayload(),
     });
     expect(capacityReached.statusCode).toBe(409);
-    expect(capacityReached.json()).toEqual({
+    expectApiError(capacityReached.json(), {
       code: 'asq3_report_capacity_reached',
       message: 'ASQ-3 report capacity reached',
     });
@@ -8734,7 +8844,7 @@ describe('local Alpha ASQ-3 reports', () => {
     });
 
     expect(response.statusCode).toBe(503);
-    expect(response.json()).toEqual({ code: 'pilot_unavailable', message: 'Pilot is unavailable' });
+    expectApiError(response.json(), { code: 'pilot_unavailable', message: 'Pilot is unavailable' });
     await harness.app.close();
   });
 });
@@ -9288,7 +9398,7 @@ describe('local Alpha child health exam records', () => {
       payload: { expectedVersion: 2 },
     });
     expect(stale.statusCode).toBe(409);
-    expect(stale.json()).toEqual({
+    expectApiError(stale.json(), {
       code: 'health_exam_version_conflict',
       message: 'Health exam changed; reload before saving',
     });
@@ -9385,7 +9495,7 @@ describe('local Alpha child health exam records', () => {
     expect(missingVersion.statusCode).toBe(400);
     expect(extraField.statusCode).toBe(400);
     expect(stale.statusCode).toBe(409);
-    expect(stale.json()).toEqual({
+    expectApiError(stale.json(), {
       code: 'health_exam_version_conflict',
       message: 'Health exam changed; reload before saving',
     });
@@ -10534,7 +10644,7 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
         payload: previewPayload(undefined, consent),
       });
       expect(response.statusCode).toBe(400);
-      expect(response.json()).toEqual({
+      expectApiError(response.json(), {
         code: 'ocr_disclosure_consent_required',
         message: 'Cloud OCR requires explicit disclosure consent',
       });
@@ -10561,7 +10671,7 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
       ),
     });
     expect(pdf.statusCode).toBe(400);
-    expect(pdf.json()).toEqual({
+    expectApiError(pdf.json(), {
       code: 'ocr_pdf_unsupported',
       message: 'Cloud OCR supports JPEG and PNG only',
     });
@@ -10589,7 +10699,7 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
       payload: previewPayload(),
     });
     expect(unavailable.statusCode).toBe(503);
-    expect(unavailable.json()).toEqual({
+    expectApiError(unavailable.json(), {
       code: 'ocr_local_unavailable',
       message: 'OCR is temporarily unavailable',
     });
@@ -10612,7 +10722,7 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
       }),
     });
     expect(pageLimit.statusCode).toBe(400);
-    expect(pageLimit.json()).toEqual({
+    expectApiError(pageLimit.json(), {
       code: 'ocr_pdf_limit_exceeded',
       message: 'PDF exceeds the local OCR page limit',
     });
@@ -10630,7 +10740,7 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
     });
 
     expect(response.statusCode).toBe(404);
-    expect(response.json()).toEqual({ code: 'not_found', message: 'Resource not found' });
+    expectApiError(response.json(), { code: 'not_found', message: 'Resource not found' });
     await harness.app.close();
   });
 });
@@ -10903,7 +11013,7 @@ describe('local Alpha review inbox', () => {
     });
 
     expect(response.statusCode).toBe(503);
-    expect(response.json()).toEqual({
+    expectApiError(response.json(), {
       code: 'review_inbox_unavailable',
       message: 'Review inbox unavailable',
     });
@@ -10973,7 +11083,7 @@ describe('local pilot household deletion stop-use', () => {
     expect(replay.statusCode).toBe(200);
     expect(replay.json()).toEqual({ ...first.json(), replayed: true });
     expect(conflict.statusCode).toBe(409);
-    expect(conflict.json()).toEqual({ code: 'conflict', message: 'Request conflicts' });
+    expectApiError(conflict.json(), { code: 'conflict', message: 'Request conflicts' });
     await harness.app.close();
   });
 
@@ -10987,7 +11097,7 @@ describe('local pilot household deletion stop-use', () => {
     expect((await requestDeletion(husband.app, husbandCredentials)).statusCode).toBe(201);
     const forbidden = await requestDeletion(wife.app, wifeCredentials);
     expect(forbidden.statusCode).toBe(403);
-    expect(forbidden.json()).toEqual({ code: 'forbidden', message: 'Request forbidden' });
+    expectApiError(forbidden.json(), { code: 'forbidden', message: 'Request forbidden' });
     expect(repository.deletionCalls).toHaveLength(2);
 
     await husband.app.close();
@@ -10999,7 +11109,7 @@ describe('local pilot household deletion stop-use', () => {
     const wifeCredentials = credentialsFrom(await login(wife.app));
     const forbidden = await requestDeletion(wife.app, wifeCredentials);
     expect(forbidden.statusCode).toBe(403);
-    expect(forbidden.json()).toEqual({ code: 'forbidden', message: 'Request forbidden' });
+    expectApiError(forbidden.json(), { code: 'forbidden', message: 'Request forbidden' });
     expect(wife.deletionCalls).toHaveLength(1);
 
     const husband = await createHarness();
@@ -11066,6 +11176,7 @@ describe('pilot API structural boundary', () => {
       '@fastify/helmet',
       '@fastify/rate-limit',
       '@parenting-assistant/config',
+      '@parenting-assistant/contracts',
       '@parenting-assistant/db',
       '@parenting-assistant/local-alpha-core',
       '@parenting-assistant/providers',
@@ -11118,6 +11229,10 @@ type ProviderAdminResponseBody = Readonly<{
     }>
   >;
 }>;
+
+function expectApiError(actual: unknown, expected: { code: string; message: string }): void {
+  expect(actual).toEqual({ ...expected, requestId: expect.stringMatching(/\S/u) as unknown });
+}
 
 async function createHarness(
   principal: LocalPilotPrincipal = PRINCIPAL,

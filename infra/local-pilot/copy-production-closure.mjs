@@ -212,11 +212,14 @@ async function writeSyntheticPilotApiManifest() {
     '@fastify/helmet',
     '@fastify/rate-limit',
     '@parenting-assistant/config',
+    '@parenting-assistant/contracts',
     '@parenting-assistant/db',
     '@parenting-assistant/local-alpha-core',
+    '@parenting-assistant/providers',
     '@parenting-assistant/safety',
     'fastify',
     'pg',
+    'zod',
   ]);
   if (
     source?.name !== '@parenting-assistant/pilot-api' ||
@@ -228,14 +231,20 @@ async function writeSyntheticPilotApiManifest() {
     Array.isArray(source.dependencies) ||
     Object.keys(source.dependencies).sort().join('\n') !==
       [...expectedDependencies].sort().join('\n') ||
-    source.dependencies['@parenting-assistant/local-alpha-core'] !== '0.1.0'
+    source.dependencies['@parenting-assistant/local-alpha-core'] !== '0.1.0' ||
+    source.dependencies['@parenting-assistant/contracts'] !== '0.1.0'
   ) {
     fail();
   }
 
   const syntheticDependencies = Object.fromEntries(
     expectedDependencies
-      .filter((name) => name !== '@parenting-assistant/local-alpha-core')
+      .filter(
+        (name) =>
+          name !== '@parenting-assistant/local-alpha-core' &&
+          name !== '@parenting-assistant/providers' &&
+          name !== 'zod',
+      )
       .map((name) => [name, source.dependencies[name]]),
   );
   const manifest = Object.freeze({
