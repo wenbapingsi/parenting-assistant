@@ -9,6 +9,7 @@ import {
   verifyRevocationPreservesBindings,
 } from './ci-managed-pilot-account-bindings.mjs';
 import { verifyPrivateReview } from './ci-managed-pilot-private-review.mjs';
+import { verifyWebAccountRecovery } from './ci-managed-pilot-web-recovery.mjs';
 import { verifyWebPasskeys } from './ci-managed-pilot-web-passkeys.mjs';
 import { verifyAccountClaims } from './ci-managed-pilot-account-claims.mjs';
 import { verifyMemberGovernance } from './ci-managed-pilot-member-governance.mjs';
@@ -154,13 +155,13 @@ try {
     'J1: wrong owner, both membership directions, database/schema ACLs and unknown object rejected before the ledger.\n',
   );
 
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 26, committed: 26 });
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 27, committed: 27 });
   const ledger = 'SELECT name, checksum, applied_at FROM schema_migrations ORDER BY name';
   const first = (await owner.query(ledger)).rows;
-  assert.equal(first.length, 26);
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 0, committed: 26 });
+  assert.equal(first.length, 27);
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 0, committed: 27 });
   assert.deepEqual((await owner.query(ledger)).rows, first);
-  process.stdout.write('J1: platform handoff, 26 migrations committed; second run applied zero.\n');
+  process.stdout.write('J1: platform handoff, 27 migrations committed; second run applied zero.\n');
 
   await owner.query(
     `SELECT set_config('app.local_pilot_schema', $1, false),
@@ -184,9 +185,10 @@ try {
   runCli({ preflight: true, rejection: 'MANAGED_PILOT_CATALOG_INVALID' });
   await owner.query('REVOKE SELECT ON local_pilot_accounts FROM j1h_runtime');
   assert.deepEqual(runCli({ preflight: true }), { status: 'ok', mode: 'preflight' });
-  await revertFixtureMigration(owner, first[25].name);
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 1, committed: 26 });
-  assert.equal((await owner.query(ledger)).rows[25].checksum, first[25].checksum);
+  await revertFixtureMigration(owner, first[26].name);
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 1, committed: 27 });
+  assert.equal((await owner.query(ledger)).rows[26].checksum, first[26].checksum);
+  await revertFixtureMigration(owner, first[26].name);
   await revertFixtureMigration(owner, first[25].name);
   await revertFixtureMigration(owner, first[24].name);
   await revertFixtureMigration(owner, first[23].name);
@@ -196,15 +198,16 @@ try {
   await revertFixtureMigration(owner, first[19].name);
   await revertFixtureMigration(owner, first[18].name);
   await revertFixtureMigration(owner, first[17].name);
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 9, committed: 26 });
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 10, committed: 27 });
   const fromV17 = (await owner.query(ledger)).rows;
   assert.deepEqual(fromV17.slice(0, 17), first.slice(0, 17));
   assert.deepEqual(
     fromV17.map((row) => row.checksum),
     first.map((row) => row.checksum),
   );
-  process.stdout.write('J1: checked V17 state resumed with nine migrations.\n');
+  process.stdout.write('J1: checked V17 state resumed with ten migrations.\n');
 
+  await revertFixtureMigration(owner, fromV17[26].name);
   await revertFixtureMigration(owner, fromV17[25].name);
   await revertFixtureMigration(owner, fromV17[24].name);
   await revertFixtureMigration(owner, fromV17[23].name);
@@ -261,7 +264,7 @@ try {
         ['revoked', 2],
       ],
     );
-    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 8, committed: 26 });
+    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 9, committed: 27 });
     const after = await authoritySnapshot(owner);
     assert.deepEqual(after.households, before.households);
     assert.deepEqual(
@@ -277,6 +280,7 @@ try {
     ]);
     await checkRuntimeVisibility(runtime);
     await rewindAccountFixture(owner);
+    await revertFixtureMigration(owner, fromV17[26].name);
     await revertFixtureMigration(owner, fromV17[25].name);
     await revertFixtureMigration(owner, fromV17[24].name);
     await revertFixtureMigration(owner, fromV17[23].name);
@@ -300,14 +304,15 @@ try {
           assert.deepEqual(runCli(), {
             status: 'ok',
             mode: 'migrate',
-            applied: 7,
-            committed: 26,
+            applied: 8,
+            committed: 27,
           }),
       });
       process.stdout.write(
         'J1: existing V19 ASQ-3 and health reports kept their sources and support cross-guardian corrections.\n',
       );
       await rewindAccountFixture(owner);
+      await revertFixtureMigration(owner, fromV17[26].name);
       await revertFixtureMigration(owner, fromV17[25].name);
       await revertFixtureMigration(owner, fromV17[24].name);
       await revertFixtureMigration(owner, fromV17[23].name);
@@ -328,8 +333,8 @@ try {
           assert.deepEqual(runCli(), {
             status: 'ok',
             mode: 'migrate',
-            applied: 6,
-            committed: 26,
+            applied: 7,
+            committed: 27,
           }),
       });
       process.stdout.write(
@@ -351,6 +356,7 @@ try {
         'J1: member governance permissions, audit history and concurrent edits verified.\n',
       );
       await rewindAccountFixture(owner);
+      await revertFixtureMigration(owner, fromV17[26].name);
       await revertFixtureMigration(owner, fromV17[25].name);
       await revertFixtureMigration(owner, fromV17[24].name);
       await revertFixtureMigration(owner, fromV17[23].name);
@@ -373,7 +379,7 @@ try {
           snapshotAuthority: () => authoritySnapshot(owner),
           downgrade: (name) => revertFixtureMigration(owner, name),
           migrate: (applied) =>
-            assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied, committed: 26 }),
+            assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied, committed: 27 }),
         });
       } finally {
         await migrationPool.end();
@@ -390,6 +396,7 @@ try {
   const issuerPool = new Pool(connectionOptions(roles.ISSUER));
   const consumerPool = new Pool(connectionOptions(roles.RUNTIME));
   try {
+    await revertFixtureMigration(owner, first[26].name);
     await revertFixtureMigration(owner, first[25].name);
     await revertFixtureMigration(owner, first[24].name);
     await verifyAccountClaims({
@@ -400,8 +407,9 @@ try {
       stopped,
       downgrade: () => revertFixtureMigration(owner, first[23].name),
     });
-    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 2, committed: 26 });
+    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 3, committed: 27 });
     process.stdout.write('J1: V24 claim reissuance, withdrawal and downgrade verified.\n');
+    await revertFixtureMigration(owner, first[26].name);
     await revertFixtureMigration(owner, first[25].name);
     await verifyWebPasskeys({
       owner,
@@ -411,10 +419,11 @@ try {
       stopped,
       downgrade: () => revertFixtureMigration(owner, first[24].name),
     });
-    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 1, committed: 26 });
+    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 2, committed: 27 });
     process.stdout.write(
       'J1: V25 first enrollment, counters, per-device session rotation, household stop and downgrade verified.\n',
     );
+    await revertFixtureMigration(owner, first[26].name);
     await verifyPrivateReview({
       owner,
       runtimePool: consumerPool,
@@ -429,6 +438,14 @@ try {
     process.stdout.write(
       'J1: V26 scoped human review, audit, revocation and pagination verified.\n',
     );
+    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 1, committed: 27 });
+    await verifyWebAccountRecovery({
+      owner,
+      issuerPool,
+      runtime: consumerPool,
+      downgrade: () => revertFixtureMigration(owner, first[26].name),
+    });
+    process.stdout.write('J1: V27 account recovery, session revocation and retry verified.\n');
   } finally {
     await Promise.all([issuerPool.end(), consumerPool.end()]);
   }
@@ -454,7 +471,7 @@ try {
 
 // Only on the disposable CI database, reconstruct the exact catalog and matching ledger prefix.
 async function revertFixtureMigration(migrator, name) {
-  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26)_[a-z_]+\.up\.sql$/u);
+  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27)_[a-z_]+\.up\.sql$/u);
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
     new URL('../packages/db/pilot-migrations/' + file, import.meta.url),

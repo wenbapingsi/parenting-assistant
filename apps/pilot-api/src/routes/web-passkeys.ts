@@ -32,11 +32,21 @@ const unavailable = () => new PilotApiError(503, 'pilot_unavailable', 'Pilot is 
 
 type Database = Pick<LocalPilotRuntimeDatabaseBundle, 'webPasskey'>;
 type Action = Parameters<Database['webPasskey']>[0];
+type RegistrationPurpose = 'registration' | 'recovery';
+type Replacement = {
+  accountId: string;
+  credentialId: string;
+  publicKey: string;
+  counter: number;
+  generation: number;
+  session: string;
+};
 type Pending = {
+  replacement?: Replacement;
   challenge: string;
   browserDigest: string;
   deadline: number;
-  registration?: { claim: string; accountId: string };
+  registration?: { purpose: RegistrationPurpose; codeDigest: string; accountId: string };
 };
 
 export function webPasskeyOrigin(audience: string): URL {
@@ -63,6 +73,21 @@ function field(row: Record<string, unknown>, name: string): string {
   const value = row[name];
   if (typeof value !== 'string' || !value) throw unavailable();
   return value;
+}
+
+function integerField(row: Record<string, unknown>, name: string): number {
+  const value = row[name];
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw unavailable();
+  return value;
+}
+
+function replacementSession(request: FastifyRequest): string {
+  const token = readSingleCookie(request);
+  if (!token || !tokenPattern.test(token)) throw denied();
+  if (!hasExactSingleRawHeader(request, 'x-csrf-token', csrfFor(token))) {
+    throw new PilotApiError(403, 'forbidden', 'Request forbidden');
+  }
+  return digest(token);
 }
 
 function accountHandle(accountId: string) {
@@ -148,7 +173,7 @@ export function registerWebPasskeys(app: FastifyInstance, db: Database, expected
   function remember(
     reply: FastifyReply,
     challenge: string,
-    registration?: Pending['registration'],
+    context: Pick<Pending, 'registration' | 'replacement'> = {},
   ) {
     const now = Date.now();
     for (const [id, entry] of pending) if (entry.deadline <= now) pending.delete(id);
@@ -159,7 +184,7 @@ export function registerWebPasskeys(app: FastifyInstance, db: Database, expected
       challenge,
       browserDigest: digest(browser),
       deadline: now + challengeTtl,
-      ...(registration && { registration }),
+      ...context,
     });
     reply.header(
       'set-cookie',
@@ -167,19 +192,31 @@ export function registerWebPasskeys(app: FastifyInstance, db: Database, expected
     );
     return challengeId;
   }
-  function consume(request: FastifyRequest, id: string, registration: boolean) {
+  function consume(
+    request: FastifyRequest,
+    id: string,
+    purpose: RegistrationPurpose | 'authentication' | 'reissue',
+  ) {
     const entry = pending.get(id);
     const browser = readSingleCookie(request, challengeCookieName(id));
     if (
       !entry ||
       !browser ||
       entry.browserDigest !== digest(browser) ||
-      !!entry.registration !== registration
+      (entry.registration?.purpose ?? (entry.replacement ? 'reissue' : 'authentication')) !==
+        purpose
     )
       throw denied();
     pending.delete(id);
     if (entry.deadline <= Date.now()) throw denied();
     return entry;
+  }
+  function clearAccountChallenges(accountId: string) {
+    // The database also rejects earlier digests and generations across processes.
+    for (const [id, { registration, replacement }] of pending) {
+      if (registration?.accountId === accountId || replacement?.accountId === accountId)
+        pending.delete(id);
+    }
   }
   const base = '/pilot/v1/auth/passkeys/';
   const hooks = {
@@ -194,115 +231,184 @@ export function registerWebPasskeys(app: FastifyInstance, db: Database, expected
       credential: { type: 'object', additionalProperties: true },
     }),
   };
-  app.post<{ Body: { claimCode: string } }>(
-    base + 'registration/options',
-    {
-      ...hooks,
-      schema: {
-        body: strictObjectSchema(['claimCode'], {
-          claimCode: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' },
-        }),
-      },
-    },
-    async (request, reply) => {
-      const claim = digest(request.body.claimCode);
-      const accountId = field(await lookup(db, 'claim', { claim }), 'accountId');
-      const options = await generateRegistrationOptions({
-        rpID,
-        rpName: '育儿助手',
-        userName: '家庭成员 ' + accountId.slice(-6),
-        userID: accountHandle(accountId),
-        timeout: challengeTtl,
-        attestationType: 'none',
-        authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-      });
-      return { options, challengeId: remember(reply, options.challenge, { claim, accountId }) };
-    },
-  );
-  app.post<{ Body: { challengeId: string; credential: RegistrationResponseJSON } }>(
-    base + 'registration/verify',
-    { ...hooks, schema: verifySchema },
-    async (request, reply) => {
-      const { challengeId, credential: response } = request.body;
-      const entry = consume(request, challengeId, true);
-      const result = await verifyRegistrationResponse({
-        response,
-        expectedChallenge: entry.challenge,
-        expectedOrigin: expectedOrigin.origin,
-        expectedRPID: rpID,
-        requireUserVerification: true,
-      }).catch(() => {
-        throw denied();
-      });
-      if (!result.verified || !result.registrationInfo) throw denied();
-      const { credential } = result.registrationInfo;
-      const recoveryCode = secret();
-      const issued = makeWebSession();
-      await lookup(db, 'register', {
-        ...entry.registration,
-        credentialId: credential.id,
-        publicKey: Buffer.from(credential.publicKey).toString('base64url'),
-        counter: credential.counter,
-        recovery: digest(recoveryCode),
-        session: digest(issued.sessionToken),
-        expiresAt: issued.expiresAt,
-      });
-      return finishCeremony(reply, challengeId, issued, recoveryCode);
-    },
-  );
-  app.post(
-    base + 'authentication/options',
-    { ...hooks, schema: { body: emptyBodySchema } },
-    async (_request, reply) => {
-      const options = await generateAuthenticationOptions({
-        rpID,
-        userVerification: 'required',
-        timeout: challengeTtl,
-      });
-      return { options, challengeId: remember(reply, options.challenge) };
-    },
-  );
-  app.post<{ Body: { challengeId: string; credential: AuthenticationResponseJSON } }>(
-    base + 'authentication/verify',
-    { ...hooks, schema: verifySchema },
-    async (request, reply) => {
-      const { challengeId, credential: response } = request.body;
-      const entry = consume(request, challengeId, false);
-      if (typeof response.id !== 'string' || !/^[A-Za-z0-9_-]{1,1366}$/u.test(response.id))
-        throw denied();
-      const row = await lookup(db, 'credential', { credentialId: response.id });
-      if (
-        response.response?.userHandle !==
-        accountHandle(field(row, 'accountId')).toString('base64url')
-      )
-        throw denied();
-      const previousCounter = row['counter'];
-      if (typeof previousCounter !== 'number' || !Number.isSafeInteger(previousCounter))
-        throw unavailable();
-      const result = await verifyAuthenticationResponse({
-        response,
-        credential: {
-          id: response.id,
-          publicKey: Buffer.from(field(row, 'publicKey'), 'base64url'),
-          counter: previousCounter,
+  // A recovery code authorizes one short registration ceremony, never an ordinary session.
+  for (const purpose of ['registration', 'recovery'] as const) {
+    const isRecovery = purpose === 'recovery';
+    const codeField = isRecovery ? 'recoveryCode' : 'claimCode';
+    app.post<{ Body: Record<string, string> }>(
+      base + purpose + '/options',
+      {
+        ...hooks,
+        schema: {
+          body: strictObjectSchema([codeField], {
+            [codeField]: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' },
+          }),
         },
-        expectedChallenge: entry.challenge,
-        expectedOrigin: expectedOrigin.origin,
-        expectedRPID: rpID,
-        requireUserVerification: true,
-      }).catch(() => {
-        throw denied();
-      });
-      if (!result.verified) throw denied();
-      const issued = makeWebSession();
-      await lookup(db, 'login', {
-        credentialId: response.id,
-        previousCounter,
-        counter: result.authenticationInfo.newCounter,
-        session: digest(issued.sessionToken),
-        expiresAt: issued.expiresAt,
-      });
-      return finishCeremony(reply, challengeId, issued);
-    },
-  );
+      },
+      async (request, reply) => {
+        const codeDigest = digest(request.body[codeField]!);
+        const target = isRecovery
+          ? await lookup(db, 'recovery', { recovery: codeDigest })
+          : await lookup(db, 'claim', { claim: codeDigest });
+        const accountId = field(target, 'accountId');
+        const options = await generateRegistrationOptions({
+          rpID,
+          rpName: '育儿助手',
+          userName: '家庭成员 ' + accountId.slice(-6),
+          userID: accountHandle(accountId),
+          timeout: challengeTtl,
+          attestationType: 'none',
+          authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+        });
+        return {
+          options,
+          challengeId: remember(reply, options.challenge, {
+            registration: { purpose, codeDigest, accountId },
+          }),
+        };
+      },
+    );
+    app.post<{ Body: { challengeId: string; credential: RegistrationResponseJSON } }>(
+      base + purpose + '/verify',
+      { ...hooks, schema: verifySchema },
+      async (request, reply) => {
+        const { challengeId, credential: response } = request.body;
+        const entry = consume(request, challengeId, purpose);
+        const result = await verifyRegistrationResponse({
+          response,
+          expectedChallenge: entry.challenge,
+          expectedOrigin: expectedOrigin.origin,
+          expectedRPID: rpID,
+          requireUserVerification: true,
+        }).catch(() => {
+          throw denied();
+        });
+        if (!result.verified || !result.registrationInfo || entry.deadline <= Date.now())
+          throw denied();
+        const { credential } = result.registrationInfo;
+        const { accountId, codeDigest } = entry.registration!;
+        const recoveryCode = secret();
+        const issued = makeWebSession();
+        const binding = {
+          accountId,
+          credentialId: credential.id,
+          publicKey: Buffer.from(credential.publicKey).toString('base64url'),
+          counter: credential.counter,
+          recovery: digest(recoveryCode),
+          session: digest(issued.sessionToken),
+          expiresAt: issued.expiresAt,
+        };
+        if (isRecovery) {
+          await lookup(db, 'recover', {
+            ...binding,
+            previousRecovery: codeDigest,
+            recoveryExpiresAt: new Date(entry.deadline).toISOString(),
+          });
+          clearAccountChallenges(accountId);
+        } else {
+          await lookup(db, 'register', { ...binding, claim: codeDigest });
+        }
+        return finishCeremony(reply, challengeId, issued, recoveryCode);
+      },
+    );
+  }
+  for (const purpose of ['authentication', 'reissue'] as const) {
+    app.post(
+      base + purpose + '/options',
+      { ...hooks, schema: { body: emptyBodySchema } },
+      async (request, reply) => {
+        let replacement: Replacement | undefined;
+        if (purpose === 'reissue') {
+          const session = replacementSession(request);
+          const row = await lookup(db, 'replacement', { session });
+          replacement = {
+            session,
+            accountId: field(row, 'accountId'),
+            credentialId: field(row, 'credentialId'),
+            publicKey: field(row, 'publicKey'),
+            counter: integerField(row, 'counter'),
+            generation: integerField(row, 'generation'),
+          };
+        }
+        const options = await generateAuthenticationOptions({
+          rpID,
+          userVerification: 'required',
+          timeout: challengeTtl,
+          ...(replacement && { allowCredentials: [{ id: replacement.credentialId }] }),
+        });
+        return {
+          options,
+          challengeId: remember(reply, options.challenge, replacement ? { replacement } : {}),
+        };
+      },
+    );
+    app.post<{ Body: { challengeId: string; credential: AuthenticationResponseJSON } }>(
+      base + purpose + '/verify',
+      { ...hooks, schema: verifySchema },
+      async (request, reply) => {
+        const { challengeId, credential: response } = request.body;
+        const session = purpose === 'reissue' ? replacementSession(request) : undefined;
+        const entry = consume(request, challengeId, purpose);
+        const bound = entry.replacement;
+        if (bound && (bound.session !== session || bound.credentialId !== response.id))
+          throw denied();
+        if (typeof response.id !== 'string' || !/^[A-Za-z0-9_-]{1,1366}$/u.test(response.id))
+          throw denied();
+        const row = bound ?? (await lookup(db, 'credential', { credentialId: response.id }));
+        // Selected (allowCredentials) assertions may omit the user handle; discoverable login requires it.
+        const handle = response.response?.userHandle;
+        if (
+          (!bound || handle != null) &&
+          handle !== accountHandle(field(row, 'accountId')).toString('base64url')
+        )
+          throw denied();
+        const previousCounter = integerField(row, 'counter');
+        const result = await verifyAuthenticationResponse({
+          response,
+          credential: {
+            id: response.id,
+            publicKey: Buffer.from(field(row, 'publicKey'), 'base64url'),
+            counter: previousCounter,
+          },
+          expectedChallenge: entry.challenge,
+          expectedOrigin: expectedOrigin.origin,
+          expectedRPID: rpID,
+          requireUserVerification: true,
+        }).catch(() => {
+          throw denied();
+        });
+        if (!result.verified || entry.deadline <= Date.now()) throw denied();
+        const counter = result.authenticationInfo.newCounter;
+        if (bound) {
+          const recoveryCode = secret();
+          await lookup(db, 'replaceRecovery', {
+            session: bound.session,
+            accountId: bound.accountId,
+            credentialId: bound.credentialId,
+            publicKey: bound.publicKey,
+            previousCounter,
+            counter,
+            generation: bound.generation,
+            recovery: digest(recoveryCode),
+            recoveryExpiresAt: new Date(entry.deadline).toISOString(),
+          });
+          clearAccountChallenges(bound.accountId);
+          reply.header(
+            'set-cookie',
+            challengeCookieName(challengeId) + '=; Max-Age=0' + cookieAttributes,
+          );
+          return { recoveryCode };
+        }
+        const issued = makeWebSession();
+        await lookup(db, 'login', {
+          credentialId: response.id,
+          previousCounter,
+          counter,
+          session: digest(issued.sessionToken),
+          expiresAt: issued.expiresAt,
+        });
+        return finishCeremony(reply, challengeId, issued);
+      },
+    );
+  }
 }

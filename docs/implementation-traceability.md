@@ -8,6 +8,8 @@
 
 阶段 2.2 第二批增加离线领取码签发工具。0024 允许独立签发账号针对待领取成员补发或撤回，在同一事务中处理失去资格时的失效。0025 接入网页领取、通行密钥登录和单会话注销。[网页验收](../openspec/changes/enroll-and-login-with-web-passkeys/specs/web-passkey-authentication/spec.md)。[本批验收](../openspec/changes/issue-existing-account-claim-codes/specs/existing-account-claim-codes/spec.md) · [运维流程](runbooks/managed-postgres-migrations.md#已有成员的账号领取码)
 
+0027 为既有成员增加离线恢复码找回。WebAuthn 验证新凭据后，数据库在一次写入中轮换恢复摘要并替换账号的全部通行密钥会话。本人资料归属继续使用首次领取时绑定的家庭与成员标识。另提供由本人通行密钥重新验证的恢复码补领操作。隔离 PostgreSQL 17 与四个 Chrome 浏览器上下文已验证，补领后原会话可用；用补领码找回后两个旧会话下次请求返回 401，新会话仍能读取原宝宝档案及本人的私聊，另一位成员继续使用自己的会话。[验收规格](../openspec/changes/recover-web-account-with-offline-code/specs/web-account-recovery/spec.md) · [本地试用](runbooks/local-real-text-alpha.md#用恢复码找回账号)
+
 网页认证采用两位既有合成成员在独立 Chrome 虚拟认证器上验收。两人分别登记通行密钥、保存恢复码、退出并重新登录，均能读取共同的宝宝昵称和各自原有的私聊，读取对方会话返回 404。另一个合成成员等待设备验证自然超时后，在同一窗口用原领取码成功重试。浏览器连接到临时 HTTPS 端口，数据存储使用独立 PostgreSQL 17。真实家庭环境和实体设备生物识别留待本地升级后验收。
 
 阶段 2.2 首批以 0023 为历史成员及新初始化成员建立一对一账号绑定，保留原私聊归属。既有登录继续服务，正式领取及多设备登录另行交付。[设计](adr/0005-accounts-devices-and-authentication.md) · [验收场景](../openspec/changes/bind-existing-family-accounts/specs/family-account-bindings/spec.md)
@@ -22,7 +24,7 @@ D1 第四批交付现有成员的角色管理。数据库按家庭版本串行�
 
 D1 第五批为已登录管理员提供同家庭私聊人工查阅，支持按成员浏览、按标题或正文搜索、读取消息反馈和回答诊断。Chrome 和隔离 PostgreSQL 17 已验证管理员能读到合成成员保存的反馈及原因，普通成员不能进入，降权后打开的页面在 10 秒内清空、旧会话再次查阅返回 403。访问审计与治理变更记录分别保存。模型和普通聊天继续按本人范围读取。[验收规格](../openspec/changes/enable-human-admin-conversation-review/specs/admin-conversation-review/spec.md) · [试用步骤](runbooks/local-real-text-alpha.md#管理员人工查阅家庭私聊)
 
-J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 26 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
+J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 27 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
 
 F2/F3 为现有 API 提供 `/v1/*` 入口。验收覆盖新旧前缀的认证、读写、跨前缀幂等重试、限流与关闭的功能，以及使用错误响应的 `requestId` 定位同一条日志。公共错误码由 `@parenting-assistant/contracts` 导出。[需求与验收场景](../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)
 

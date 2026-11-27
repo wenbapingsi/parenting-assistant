@@ -1073,6 +1073,12 @@ const elements = Object.freeze({
   passkeyRegister: requiredElement('passkey-register'),
   passkeyStatus: requiredElement('passkey-status'),
   passkeyRecoveryDialog: requiredElement('passkey-recovery-dialog'),
+  passkeyReissue: requiredElement('passkey-reissue'),
+  passkeyRebind: requiredElement('passkey-rebind'),
+  passkeyRebindForm: requiredElement('passkey-rebind-form'),
+  passkeyRebindCode: requiredElement('passkey-rebind-code'),
+  passkeyRebindSubmit: requiredElement('passkey-rebind-submit'),
+  passkeyRecoveryTitle: requiredElement('passkey-recovery-title'),
   passkeyRecoveryCode: requiredElement('passkey-recovery-code'),
   passkeyRecoveryCopy: requiredElement('passkey-recovery-copy'),
   passkeyRecoveryDone: requiredElement('passkey-recovery-done'),
@@ -1298,6 +1304,7 @@ const clientState = {
   newConversation: false,
   newConversationAsq3Report: null,
   passkeyEnabled: false,
+  passkeySession: false,
   passkeyAttempt: undefined,
   proofLoginEnabled: false,
   quickLoginEnabled: false,
@@ -15529,6 +15536,8 @@ function clearPasskeySecrets() {
   clientState.passkeyAttempt?.abort();
   clientState.passkeyAttempt = undefined;
   elements.passkeyClaimCode.value = '';
+  elements.passkeyRebindCode.value = '';
+  elements.passkeyRebind.open = false;
   elements.passkeyRecoveryCode.value = '';
   setText(elements.passkeyCopyStatus, '');
   if (elements.passkeyRecoveryDialog.open) elements.passkeyRecoveryDialog.close();
@@ -15548,21 +15557,36 @@ async function copyPasskeyRecoveryCode() {
   }
 }
 
-function passkeyErrorMessage(error, registering, verifying) {
+function passkeyErrorMessage(error, action, verifying) {
+  const recovering = action === 'recovery';
+  const registering = action === 'registration';
   if (error?.name === 'NotAllowedError' || error?.name === 'AbortError') {
+    if (recovering) return '未完成设备验证。可使用原恢复码重试。';
+    if (action === 'reissue') return '未完成身份验证。可用现有通行密钥重新补领。';
     return registering
       ? '未完成设备验证。领取码已保留，可重新创建通行密钥。'
       : '未完成设备验证，请重新登录或选择其他已登记的通行密钥。';
   }
+  if (recovering && error?.name === 'InvalidStateError')
+    return '当前设备无法创建这把通行密钥，可更换验证方式或设备后重试。';
   if (error?.name === 'InvalidStateError') return '设备已有此通行密钥，请尝试直接登录。';
   if (error?.name === 'NotSupportedError' || error?.name === 'SecurityError')
     return '浏览器或设备无法使用此通行密钥。请检查 localhost HTTPS 地址，或使用另一设备。';
   if (error instanceof AlphaRequestError) {
+    if (recovering && (error.status === 400 || error.status === 401 || error.status === 403))
+      return '恢复码或本次验证无效。请检查保存的恢复码，重新开始找回。';
     if (error.status === 401 || error.status === 403)
       return registering
         ? '领取码或本次验证无效，请检查领取码并重试。已领取的账号可直接使用通行密钥登录。'
         : '通行密钥验证失败，请选择已登记的通行密钥并重试。';
-    if (verifying && registering && (error.networkFailure || error.status >= 500))
+    const uncertain =
+      verifying &&
+      (error.networkFailure || error.status >= 500 || error.code === 'invalid_response');
+    if (uncertain && recovering)
+      return '服务未能确认找回结果。请先用刚创建的通行密钥尝试登录。登录后可在账号处补领恢复码。';
+    if (uncertain && action === 'reissue')
+      return '服务未能确认补领结果。请用现有通行密钥重新补领，并仅保存最后一次取得的恢复码。';
+    if (uncertain && registering)
       return '服务未能确认领取结果。请先尝试使用刚创建的通行密钥登录，再决定是否重新领取。';
     if (error.status >= 500) return '通行密钥服务暂时不可用，请稍后重试。';
     return error.publicMessage;
@@ -15570,26 +15594,46 @@ function passkeyErrorMessage(error, registering, verifying) {
   return '未能使用通行密钥，请重试。';
 }
 
-async function handlePasskey(registering) {
-  if (clientState.busy || clientState.authenticated || !clientState.passkeyEnabled) return;
-  const claimCode = registering ? elements.passkeyClaimCode.value.trim() : '';
-  if (registering && !/^[A-Za-z0-9_-]{43}$/u.test(claimCode)) {
-    setText(elements.passkeyStatus, '请输入管理员提供的完整领取码。');
-    elements.passkeyClaimCode.focus();
+async function handlePasskey(action) {
+  const reissuing = action === 'reissue';
+  if (clientState.busy || !clientState.passkeyEnabled) return;
+  if (
+    reissuing
+      ? !clientState.authenticated || !clientState.passkeySession
+      : clientState.authenticated
+  )
+    return;
+  const status = reissuing ? elements.sessionNote : elements.passkeyStatus;
+  const csrf = reissuing ? clientState.csrfToken : '';
+  const recovering = action === 'recovery';
+  const creating = recovering || action === 'registration';
+  const issuingCode = creating || reissuing;
+  const codeInput = recovering ? elements.passkeyRebindCode : elements.passkeyClaimCode;
+  const code = creating ? codeInput.value.trim() : '';
+  if (creating && !/^[A-Za-z0-9_-]{43}$/u.test(code)) {
+    setText(
+      elements.passkeyStatus,
+      recovering ? '请输入完整的恢复码。' : '请输入管理员提供的完整领取码。',
+    );
+    codeInput.focus();
     return;
   }
   const attempt = new globalThis.AbortController();
   const signal = attempt.signal;
   clientState.passkeyAttempt = attempt;
-  const action = registering ? 'registration' : 'authentication';
   let verifying = false;
-  setBusy(true, 'login');
-  setText(elements.passkeyStatus, '请按照浏览器或设备的提示完成验证。');
+  setBusy(true, reissuing ? 'reissue' : 'login');
+  setText(
+    status,
+    reissuing
+      ? '请使用已登记的通行密钥验证本人。补领成功后，原恢复码失效。'
+      : '请按照浏览器或设备的提示完成验证。',
+  );
   try {
     const ceremony = await requestJson(`/pilot/v1/auth/passkeys/${action}/options`, {
       method: 'POST',
-      headers: postHeaders('', undefined),
-      body: JSON.stringify(registering ? { claimCode } : {}),
+      headers: postHeaders(csrf, undefined),
+      body: JSON.stringify(creating ? { [recovering ? 'recoveryCode' : 'claimCode']: code } : {}),
       signal,
     });
     if (signal.aborted) return;
@@ -15599,7 +15643,7 @@ async function handlePasskey(registering) {
         'invalid_response',
         '服务未能准备本次通行密钥验证，请重试。',
       );
-    const credential = registering
+    const credential = creating
       ? await globalThis.navigator.credentials.create({
           publicKey: globalThis.PublicKeyCredential.parseCreationOptionsFromJSON(ceremony.options),
           signal,
@@ -15613,42 +15657,52 @@ async function handlePasskey(registering) {
     verifying = true;
     const payload = await requestJson(`/pilot/v1/auth/passkeys/${action}/verify`, {
       method: 'POST',
-      headers: postHeaders('', undefined),
+      headers: postHeaders(csrf, undefined),
       body: JSON.stringify({ challengeId: ceremony.challengeId, credential: credential.toJSON() }),
       signal,
     });
     if (signal.aborted) return;
-    const session = sessionFromPayload(payload, '已登录成员');
-    if (session === undefined)
-      throw new AlphaRequestError(
-        500,
-        'invalid_response',
-        '会话响应无效，请刷新页面或使用通行密钥登录。',
-      );
-    activateSession(session, 'passkey');
+    if (!reissuing) {
+      const session = sessionFromPayload(payload, '已登录成员');
+      if (session === undefined)
+        throw new AlphaRequestError(
+          500,
+          'invalid_response',
+          '会话响应无效，请刷新页面或使用通行密钥登录。',
+        );
+      activateSession(session, 'passkey');
+    }
     if (
-      registering &&
+      issuingCode &&
       !(
-        typeof payload.recoveryCode === 'string' &&
+        typeof payload?.recoveryCode === 'string' &&
         /^[A-Za-z0-9_-]{43}$/u.test(payload.recoveryCode)
       )
     ) {
-      setText(elements.sessionNote, '本次登记未取得有效恢复码。请保留设备上的通行密钥。');
-      showToast('已登录。请保留设备上的通行密钥。', true);
+      setText(elements.sessionNote, '本次未取得有效恢复码。可在本页重新验证通行密钥，补领恢复码。');
+      showToast('未取得有效恢复码。请用通行密钥补领。', true);
       return;
     }
-    if (registering) {
+    if (issuingCode) {
+      setText(
+        elements.passkeyRecoveryTitle,
+        action === 'registration' ? '保存一次性恢复码' : '请保存新的恢复码',
+      );
       elements.passkeyRecoveryCode.value = payload.recoveryCode;
       elements.passkeyRecoveryDialog.showModal();
     }
+    if (reissuing) {
+      setText(status, '新的恢复码已签发，原恢复码已失效。现有通行密钥和登录会话可继续使用。');
+      return;
+    }
     setText(elements.passkeyStatus, '请使用已登记的通行密钥登录。首次登录的成员可使用领取码。');
-    showToast(registering ? '账号已领取，通行密钥已创建。' : '通行密钥登录成功。');
+    if (recovering) showToast('已找回原账号，原有通行密钥会话下次访问时失效。');
+    else showToast(creating ? '账号已领取，通行密钥已创建。' : '通行密钥登录成功。');
   } catch (error) {
-    if (!signal.aborted)
-      setText(elements.passkeyStatus, passkeyErrorMessage(error, registering, verifying));
+    if (!signal.aborted) setText(status, passkeyErrorMessage(error, action, verifying));
   } finally {
     if (clientState.passkeyAttempt === attempt) clientState.passkeyAttempt = undefined;
-    setBusy(false, 'login');
+    setBusy(false, reissuing ? 'reissue' : 'login');
   }
 }
 
@@ -15736,7 +15790,7 @@ async function restoreSession() {
     if (session === undefined) {
       throw new AlphaRequestError(500, 'invalid_response', '恢复响应缺少有效会话。');
     }
-    activateSession(session, 'restored');
+    activateSession(session, payload.passkeySession === true ? 'restored-passkey' : 'restored');
     showToast('已恢复当前标签页的本地会话。');
   } catch (error) {
     const normalized = normalizeError(error);
@@ -15767,6 +15821,7 @@ function activateSession(session, source) {
   clientState.governanceSaving = false;
   clientState.sessionGeneration += 1;
   clientState.authenticated = true;
+  clientState.passkeySession = source === 'passkey' || source === 'restored-passkey';
   clientState.csrfToken = session.csrfToken;
   clientState.expiresAt = session.expiresAt;
   clientState.memberLabel = session.memberLabel;
@@ -15836,6 +15891,7 @@ function clearSession(showExpired) {
   clientState.governanceSaving = false;
   clientState.sessionGeneration += 1;
   clientState.authenticated = false;
+  clientState.passkeySession = false;
   clientState.csrfToken = '';
   clientState.expiresAt = '';
   clientState.memberLabel = '已登录成员';
@@ -15948,6 +16004,14 @@ function updateLoginMethodAvailability() {
   elements.passkeyClaimCode.disabled = loginBusy || !clientState.passkeyEnabled;
   elements.passkeyRegister.disabled = elements.passkeyClaimCode.disabled;
   elements.passkeyLogin.disabled = elements.passkeyClaimCode.disabled;
+  elements.passkeyReissue.hidden = !(
+    clientState.authenticated &&
+    clientState.passkeySession &&
+    clientState.passkeyEnabled
+  );
+  elements.passkeyReissue.disabled = clientState.busy || elements.passkeyReissue.hidden;
+  elements.passkeyRebindCode.disabled = elements.passkeyClaimCode.disabled;
+  elements.passkeyRebindSubmit.disabled = elements.passkeyClaimCode.disabled;
   const quickLoginDisabled =
     clientState.busy || clientState.authenticated || !clientState.quickLoginEnabled;
   elements.quickLoginHusband.disabled = quickLoginDisabled;
@@ -23147,9 +23211,17 @@ function showToast(message, isError = false) {
 elements.proofFile.addEventListener('change', updateSelectedFile);
 elements.passkeyClaimForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  void handlePasskey(true);
+  void handlePasskey('registration');
 });
-elements.passkeyLogin.addEventListener('click', () => void handlePasskey(false));
+elements.passkeyLogin.addEventListener('click', () => void handlePasskey('authentication'));
+elements.passkeyReissue.addEventListener('click', () => void handlePasskey('reissue'));
+elements.passkeyRebindForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  void handlePasskey('recovery');
+});
+elements.passkeyRebind.addEventListener('toggle', () => {
+  if (!elements.passkeyRebind.open) elements.passkeyRebindCode.value = '';
+});
 elements.passkeyRecoveryCopy.addEventListener('click', () => void copyPasskeyRecoveryCode());
 elements.passkeyRecoveryDone.addEventListener('click', clearPasskeySecrets);
 elements.passkeyRecoveryDialog.addEventListener('cancel', (event) => event.preventDefault());

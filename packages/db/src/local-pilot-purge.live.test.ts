@@ -178,6 +178,20 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               [action, args],
             )
           ).rows[0]?.result;
+        const recovery = randomBytes(32).toString('hex');
+        const recoveredSession = randomBytes(32).toString('hex');
+        const replacementCode = randomBytes(32).toString('hex');
+        const reissuedCode = randomBytes(32).toString('hex');
+        const recoveryAction = async (
+          action: 'recover' | 'recovery' | 'replacement' | 'replaceRecovery',
+          args: Record<string, unknown>,
+        ) =>
+          (
+            await runtime.query<{ result: { accountId: string; generation?: number } | null }>(
+              'SELECT pa_local_pilot_web_recovery($1,$2) AS result',
+              [action, args],
+            )
+          ).rows[0]?.result;
         try {
           const review = new LocalPilotPrincipalTransactionPort(
             new PgIsolatedPrincipalTransactionPort(runtime),
@@ -208,12 +222,77 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               credentialId: 'restored-id',
               publicKey: 'restored-key',
               counter: 0,
-              recovery: randomBytes(32).toString('hex'),
+              recovery,
               session,
               expiresAt: new Date(Date.now() + 600_000).toISOString(),
             }),
           ).toMatchObject({ memberId: WIFE_ID });
           expect(await web('session', { session })).toMatchObject({ memberId: WIFE_ID });
+          const rebind = {
+            accountId: principal?.accountId,
+            previousRecovery: recovery,
+            credentialId: 'replacement-id',
+            publicKey: 'replacement-key',
+            counter: 0,
+            recovery: replacementCode,
+            session: recoveredSession,
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            recoveryExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+          };
+          expect(
+            await recoveryAction('recover', {
+              ...rebind,
+              recoveryExpiresAt: new Date(0).toISOString(),
+            }),
+          ).toBeNull();
+          expect(await recoveryAction('recover', rebind)).toMatchObject({
+            accountId: principal?.accountId,
+          });
+          expect(await web('session', { session })).toBeNull();
+          expect(await web('credential', { credentialId: 'restored-id' })).toBeNull();
+          expect(await recoveryAction('recovery', { recovery })).toBeNull();
+          expect(await web('session', { session: recoveredSession })).toMatchObject({
+            accountId: principal?.accountId,
+          });
+          expect(await recoveryAction('recovery', { recovery: replacementCode })).toMatchObject({
+            accountId: principal?.accountId,
+          });
+          const replacement = await recoveryAction('replacement', { session: recoveredSession });
+          expect(replacement).toMatchObject({
+            accountId: principal?.accountId,
+            credentialId: rebind.credentialId,
+          });
+          const reissue = {
+            session: recoveredSession,
+            accountId: principal?.accountId,
+            credentialId: rebind.credentialId,
+            publicKey: rebind.publicKey,
+            counter: 0,
+            recoveryExpiresAt: rebind.recoveryExpiresAt,
+            generation: replacement?.generation,
+            previousCounter: 0,
+            recovery: reissuedCode,
+          };
+          expect(
+            await recoveryAction('replaceRecovery', { ...reissue, publicKey: 'wrong-key' }),
+          ).toBeNull();
+          expect(await recoveryAction('replaceRecovery', reissue)).toMatchObject({
+            accountId: principal?.accountId,
+          });
+          // At counter zero, a valid old assertion must still lose to a completed replacement.
+          expect(
+            await recoveryAction('replaceRecovery', {
+              ...reissue,
+              recovery: randomBytes(32).toString('hex'),
+            }),
+          ).toBeNull();
+          expect(await recoveryAction('recovery', { recovery: replacementCode })).toBeNull();
+          expect(await recoveryAction('recovery', { recovery: reissuedCode })).toMatchObject({
+            accountId: principal?.accountId,
+          });
+          expect(await web('session', { session: recoveredSession })).toMatchObject({
+            accountId: principal?.accountId,
+          });
           const stoppedAt = await databaseMillisecondNow(pilot.migratorUrl);
           const purgedAt = await databaseMillisecondNow(pilot.migratorUrl);
           const watermark = Object.freeze({
@@ -266,6 +345,9 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           expect(final.account_count).toBe(0);
           expect(await web('credential', { credentialId: 'restored-id' })).toBeNull();
           expect(await web('session', { session })).toBeNull();
+          expect(await web('session', { session: recoveredSession })).toBeNull();
+          expect(await web('credential', { credentialId: 'replacement-id' })).toBeNull();
+          expect(await recoveryAction('recovery', { recovery: reissuedCode })).toBeNull();
         } finally {
           await Promise.all([issuer.end(), runtime.end()]);
         }
@@ -330,6 +412,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0024_local_pilot_account_claims.up.sql',
             '0025_local_pilot_web_passkeys.up.sql',
             '0026_local_pilot_admin_conversation_review.up.sql',
+            '0027_local_pilot_web_account_recovery.up.sql',
           ]);
         } finally {
           await migrationPool.end();
@@ -835,6 +918,7 @@ async function withPilotDatabase(
         '0024_local_pilot_account_claims.up.sql',
         '0025_local_pilot_web_passkeys.up.sql',
         '0026_local_pilot_admin_conversation_review.up.sql',
+        '0027_local_pilot_web_account_recovery.up.sql',
       ]);
     } finally {
       await migrationPool.end();

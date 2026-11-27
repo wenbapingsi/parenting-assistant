@@ -290,3 +290,46 @@ export const WEB_POLICIES = [
     "((SESSION_USER = <runtime>::name) AND ((account_id)::text = current_setting('app.web_account'::text, true)))",
   ],
 ] as const;
+
+export const RECOVERY_COLUMNS = [
+  [
+    'local_pilot_accounts',
+    '14',
+    'passkey_recovered_at',
+    'timestamp with time zone',
+    'false',
+    null,
+    '',
+    '',
+  ],
+] as const;
+
+export const RECOVERY_INDEXES = [
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_recovery_digest_idx',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_accounts_recovery_digest_idx ON <schema>.local_pilot_accounts USING btree (recovery_digest) WHERE (recovery_digest IS NOT NULL)',
+  ],
+] as const;
+
+export const RECOVERY_POLICIES = [
+  [
+    'account_recovery_read',
+    'local_pilot_accounts',
+    'r',
+    true,
+    "((SESSION_USER = <runtime>::name) AND (encode(recovery_digest, 'hex'::text) = current_setting('app.web_recovery'::text, true)))",
+    null,
+  ],
+] as const;

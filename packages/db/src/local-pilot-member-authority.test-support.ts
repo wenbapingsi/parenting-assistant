@@ -55,6 +55,18 @@ export async function restorePreAccountTestFixture(client: Client): Promise<void
   await client.query(
     await readFile(
       new URL(
+        '../pilot-migrations/0027_local_pilot_web_account_recovery.down.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  );
+  await client.query(
+    "DELETE FROM schema_migrations WHERE name = '0027_local_pilot_web_account_recovery.up.sql'",
+  );
+  await client.query(
+    await readFile(
+      new URL(
         '../pilot-migrations/0026_local_pilot_admin_conversation_review.down.sql',
         import.meta.url,
       ),

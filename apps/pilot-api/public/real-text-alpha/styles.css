@@ -1028,6 +1028,16 @@ h1 {
   border-top: 1px solid var(--line);
 }
 
+.passkey-rebind summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.passkey-rebind[open] summary {
+  margin-bottom: 10px;
+}
+
 .passkey-panel label,
 .passkey-recovery-dialog label {
   font-size: 0.85rem;

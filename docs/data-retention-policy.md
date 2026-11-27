@@ -20,6 +20,14 @@ template, status code, elapsed milliseconds and an optional public error code. T
 service writes these records to standard output. The managed local Alpha appends them to its
 private `web.log`. The log viewer displays a bounded tail of that file.
 
+Existing-member Web accounts keep a SHA-256 digest of their current random recovery code, the
+registered passkey public key and device session digests. Migration 0027 records the time of the
+most recent account recovery or code replacement. Successful account recovery replaces the old
+passkey, recovery digest and all passkey sessions in a single transaction. Reissuing a code after
+a fresh passkey check preserves the credential and sessions. The cleartext code is shown once
+for offline storage. Household purge removes the account-bound data. See the
+[account recovery procedure](runbooks/local-real-text-alpha.md#用恢复码找回账号).
+
 Within that supervised Alpha only, ASQ-3 and `child-health-exam/v1` sources plus spouse-reviewed
 structured reports are
 encrypted in the dedicated local PostgreSQL database under the same unresolved household retention
