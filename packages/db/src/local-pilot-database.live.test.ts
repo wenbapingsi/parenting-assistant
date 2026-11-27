@@ -23,6 +23,7 @@ import {
 import {
   rollbackMemberAuthority,
   rollbackGrowthAuthority,
+  restorePreAccountTestFixture,
   rollbackMemberGovernance,
   rollbackReportAuthority,
 } from './local-pilot-member-authority.test-support.js';
@@ -348,6 +349,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
             '0022_local_pilot_member_governance.up.sql',
+            '0023_local_pilot_member_accounts.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -403,7 +405,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: 'bab797067640e9b16249c966dd16f06724356d0f3a6511dcacd39d75554d3896',
+            normalized_sha256: '9f5f3f9f1eec6157668b3550499d60b4a05f3080a861a2787ab38cf140fae7de',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -1503,6 +1505,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
              pg_catalog.set_config('app.local_pilot_maintenance_role', $4, false)`,
           [schemaName, runtimeRole, issuerRole, maintenanceRole],
         );
+        await restorePreAccountTestFixture(migrator);
         await rollbackMemberGovernance(migrator);
         await rollbackGrowthAuthority(migrator);
         await rollbackReportAuthority(migrator);
@@ -1562,6 +1565,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
             '0022_local_pilot_member_governance.up.sql',
+            '0023_local_pilot_member_accounts.up.sql',
           ]);
           await expect(
             applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
@@ -1587,6 +1591,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         } finally {
           await upgradeFrom18Pool.end();
         }
+        await restorePreAccountTestFixture(migrator);
         await rollbackMemberGovernance(migrator);
         await rollbackGrowthAuthority(migrator);
         await rollbackReportAuthority(migrator);
@@ -1615,10 +1620,12 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
             '0022_local_pilot_member_governance.up.sql',
+            '0023_local_pilot_member_accounts.up.sql',
           ]);
         } finally {
           await upgradeFrom17Pool.end();
         }
+        await restorePreAccountTestFixture(migrator);
         await rollbackMemberGovernance(migrator);
         await rollbackGrowthAuthority(migrator);
         await rollbackReportAuthority(migrator);
@@ -1775,6 +1782,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
             '0022_local_pilot_member_governance.up.sql',
+            '0023_local_pilot_member_accounts.up.sql',
           ]);
         } finally {
           await restoreCurrentPool.end();

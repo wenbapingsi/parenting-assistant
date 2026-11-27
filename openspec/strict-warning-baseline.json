@@ -29,6 +29,7 @@
     "apply-family-authority-to-child-profiles",
     "apply-family-authority-to-growth-records",
     "apply-family-authority-to-reports",
+    "bind-existing-family-accounts",
     "build-family-parenting-agent-mvp",
     "build-local-alpha-real-data-loop",
     "build-local-pilot-auth-kernel",

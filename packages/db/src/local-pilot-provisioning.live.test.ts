@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 
 import { Client, Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
@@ -9,6 +10,7 @@ import {
   assertLocalPilotRuntimeContract,
   LocalPilotPrincipalTransactionPort,
   LocalPilotProvisioningError,
+  LocalPilotRuntimeAttestationError,
   provisionLocalPilotHousehold,
 } from './local-pilot-database.js';
 
@@ -148,6 +150,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
             '0022_local_pilot_member_governance.up.sql',
+            '0023_local_pilot_member_accounts.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -263,6 +266,27 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           expect(authority.rows).toEqual([
             { households: '1', members: '2', proofs: '0', turns: '0' },
           ]);
+          const accounts = await fixtureAdmin.query<{
+            account_id: string;
+            household_id: string;
+            member_id: string;
+            status: string;
+            auth_version: number;
+          }>(
+            'SELECT account_id, household_id, member_id, status, auth_version FROM local_pilot_accounts ORDER BY member_id',
+          );
+          expect(accounts.rows).toMatchObject(
+            [DESCRIPTOR.husbandMemberId, DESCRIPTOR.wifeMemberId].map((member_id) => ({
+              member_id,
+              household_id: DESCRIPTOR.householdId,
+              status: 'pending',
+              auth_version: 1,
+            })),
+          );
+          const accountIds = accounts.rows.map((account) => account.account_id);
+          expect(
+            new Set([...accountIds, DESCRIPTOR.husbandMemberId, DESCRIPTOR.wifeMemberId]).size,
+          ).toBe(4);
         } finally {
           await fixtureAdmin.end();
         }
@@ -278,6 +302,40 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await runtimeProbe.connect();
         try {
           await assertLocalPilotRuntimeContract(runtimeProbe, coordinates);
+          await expect(
+            runtimeProbe.query('SELECT account_id FROM local_pilot_accounts'),
+          ).rejects.toMatchObject({ code: '42501' });
+          const owner = new Client({ connectionString: migratorUrl });
+          await owner.connect();
+          try {
+            await owner.query("SELECT pg_catalog.set_config('app.local_pilot_schema', $1, false)", [
+              schemaName,
+            ]);
+            const accountRollback = await readFile(
+              new URL(
+                '../pilot-migrations/0023_local_pilot_member_accounts.down.sql',
+                import.meta.url,
+              ),
+              'utf8',
+            );
+            await expect(owner.query(accountRollback)).rejects.toMatchObject({
+              code: '55000',
+              message: 'existing account bindings must be preserved',
+            });
+            await owner.query('ROLLBACK');
+            await owner.query(
+              'ALTER TABLE local_pilot_members DISABLE TRIGGER local_pilot_member_account_sync',
+            );
+            await expect(
+              assertLocalPilotRuntimeContract(runtimeProbe, coordinates),
+            ).rejects.toEqual(new LocalPilotRuntimeAttestationError());
+            await owner.query(
+              'ALTER TABLE local_pilot_members ENABLE TRIGGER local_pilot_member_account_sync',
+            );
+            await assertLocalPilotRuntimeContract(runtimeProbe, coordinates);
+          } finally {
+            await owner.end();
+          }
           await expect(
             runtimeProbe.query(
               `INSERT INTO local_pilot_households (id)

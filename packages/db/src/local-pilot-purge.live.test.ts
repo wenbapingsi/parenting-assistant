@@ -1,6 +1,7 @@
 import {
   rollbackMemberAuthority,
   rollbackGrowthAuthority,
+  restorePreAccountTestFixture,
   rollbackMemberGovernance,
   rollbackReportAuthority,
 } from './local-pilot-member-authority.test-support.js';
@@ -65,6 +66,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           review_read_count: 1,
           review_lease_count: 1,
           role_event_count: 2,
+          account_count: 2,
         });
 
         const runtimePool = new Pool({ connectionString: pilot.runtimeUrl, max: 1 });
@@ -102,6 +104,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(first.watermarkSequence).toBe(2);
         expect(await observeState(pilot.migratorUrl)).toMatchObject({
           household_status: 'deleted',
+          account_count: 0,
           stop_use_epoch: '1',
           member_count: 2,
           revoked_count: 2,
@@ -211,6 +214,78 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           purge_epoch: '1',
           watermark_sequence: '2',
         });
+      });
+    });
+
+    it('upgrades an already purged 0022 household and replays its original receipt without new accounts', async () => {
+      if (liveDatabaseUrl === undefined) throw new Error('live URL disappeared');
+      await withPilotDatabase(liveDatabaseUrl, 'oldreceipt', async (pilot) => {
+        await provisionFixture(pilot);
+        const owner = new Client({ connectionString: pilot.migratorUrl });
+        await owner.connect();
+        try {
+          await bindDownSession(owner, pilot.coordinates);
+          await restorePreAccountTestFixture(owner);
+        } finally {
+          await owner.end();
+        }
+        const stoppedAt = await databaseMillisecondNow(pilot.migratorUrl);
+        const purgedAt = await databaseMillisecondNow(pilot.migratorUrl);
+        const watermark = {
+          purgeRequestId: PURGE_REQUEST_ID,
+          householdId: HOUSEHOLD_ID,
+          deletionRequestId: DELETION_REQUEST_ID,
+          requestedByMemberId: HUSBAND_ID,
+          stopUseEpoch: 1,
+          purgeEpoch: 1,
+          watermarkSequence: 2,
+          stoppedAt,
+          purgedAt,
+        } as const;
+        // Generate the receipt with the actual 0022 procedure before upgrading this database.
+        const maintenance = new Client({ connectionString: pilot.maintenanceUrl });
+        await maintenance.connect();
+        try {
+          const original = await maintenance.query<{
+            result_status: string;
+            result_purge_request_id: string;
+          }>('SELECT * FROM pa_local_pilot_apply_purge_watermark($1,$2,$3,$4,$5,$6,$7,$8,$9)', [
+            PURGE_REQUEST_ID,
+            HOUSEHOLD_ID,
+            DELETION_REQUEST_ID,
+            HUSBAND_ID,
+            1,
+            1,
+            2,
+            stoppedAt,
+            purgedAt,
+          ]);
+          expect(original.rows).toMatchObject([
+            { result_status: 'active_payload_purged', result_purge_request_id: PURGE_REQUEST_ID },
+          ]);
+        } finally {
+          await maintenance.end();
+        }
+        const migrationPool = new Pool({ connectionString: pilot.migratorUrl, max: 1 });
+        try {
+          await expect(
+            applyLocalPilotSqlMigrations(migrationPool, pilot.coordinates),
+          ).resolves.toEqual(['0023_local_pilot_member_accounts.up.sql']);
+        } finally {
+          await migrationPool.end();
+        }
+        const upgraded = await observeState(pilot.migratorUrl);
+        expect(upgraded).toMatchObject({
+          household_status: 'deleted',
+          revoked_count: 2,
+          account_count: 0,
+          purge_count: 1,
+        });
+        await expect(applyThroughMaintenance(pilot, watermark)).resolves.toMatchObject({
+          ...watermark,
+          status: 'active_payload_purged',
+        });
+        expect(await observeState(pilot.migratorUrl)).toEqual(upgraded);
       });
     });
 
@@ -452,6 +527,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await client.connect();
         try {
           await bindDownSession(client, pilot.coordinates);
+          await restorePreAccountTestFixture(client);
           await rollbackMemberGovernance(client);
           await rollbackGrowthAuthority(client);
           await rollbackReportAuthority(client);
@@ -695,6 +771,7 @@ async function withPilotDatabase(
         '0020_local_pilot_report_authority.up.sql',
         '0021_local_pilot_growth_authority.up.sql',
         '0022_local_pilot_member_governance.up.sql',
+        '0023_local_pilot_member_accounts.up.sql',
       ]);
     } finally {
       await migrationPool.end();
@@ -1022,6 +1099,7 @@ type StateRow = Readonly<{
   review_read_count: number;
   review_lease_count: number;
   role_event_count: number;
+  account_count: number;
   turn_count: number;
   deletion_request_id: string | null;
   purge_request_id: string | null;
@@ -1064,6 +1142,7 @@ async function observeState(
             'local_pilot_review_work_item_reads',
             'local_pilot_review_reconcile_leases',
             'local_pilot_member_role_events',
+            'local_pilot_accounts',
           ]
         : []),
       ...(asqReportsExpected ? ['local_pilot_asq3_reports'] : []),
@@ -1097,6 +1176,7 @@ async function observeState(
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_review_work_item_reads)' : '0::integer'} AS review_read_count,
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_review_reconcile_leases)' : '0::integer'} AS review_lease_count,
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_member_role_events)' : '0::integer'} AS role_event_count,
+         ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_accounts)' : '0::integer'} AS account_count,
          (SELECT count(*)::integer FROM local_pilot_turns) AS turn_count,
          (SELECT request_id::text FROM local_pilot_deletion_requests) AS deletion_request_id,
          (SELECT purge_request_id::text FROM local_pilot_purge_receipts) AS purge_request_id,
@@ -1370,6 +1450,7 @@ async function expectPurgedDownRefused(pilot: PilotHarness): Promise<void> {
   await client.connect();
   try {
     await bindDownSession(client, pilot.coordinates);
+    await restorePreAccountTestFixture(client);
     await rollbackMemberGovernance(client);
     await rollbackGrowthAuthority(client);
     await rollbackReportAuthority(client);

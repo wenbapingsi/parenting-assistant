@@ -48,3 +48,28 @@ export async function rollbackMemberGovernance(client: Client): Promise<void> {
   );
   if (ledger.rowCount !== 1) throw new Error('member governance test ledger drift');
 }
+
+// Earlier migration suites build historical fixtures from populated, disposable test databases.
+// An original 0022 fixture has members and conversations but no durable account identifiers.
+export async function restorePreAccountTestFixture(client: Client): Promise<void> {
+  const sql = await readFile(
+    new URL('../pilot-migrations/0023_local_pilot_member_accounts.down.sql', import.meta.url),
+    'utf8',
+  );
+  await client.query('BEGIN');
+  try {
+    await client.query('LOCK TABLE local_pilot_accounts IN ACCESS EXCLUSIVE MODE');
+    await client.query('ALTER TABLE local_pilot_accounts NO FORCE ROW LEVEL SECURITY');
+    await client.query('DELETE FROM local_pilot_accounts');
+    await client.query('ALTER TABLE local_pilot_accounts FORCE ROW LEVEL SECURITY');
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
+  await client.query(sql);
+  const ledger = await client.query(
+    "DELETE FROM schema_migrations WHERE name = '0023_local_pilot_member_accounts.up.sql'",
+  );
+  if (ledger.rowCount !== 1) throw new Error('member accounts test ledger drift');
+}
