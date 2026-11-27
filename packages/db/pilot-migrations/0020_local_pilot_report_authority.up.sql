@@ -99,6 +99,16 @@ BEGIN
        (item.command = 'w' AND (check_predicate IS NULL OR pg_catalog.strpos(check_predicate, item.previous) = 0)) THEN
       RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'unexpected prior report policy';
     END IF;
+    -- A current confirmation records its actor. Retiring a predecessor only changes is_current;
+    -- the transition and deferred handoff guards keep its original evidence and require a confirmed successor.
+    IF item.old_name = 'local_pilot_asq3_reports_wife_lifecycle' THEN
+      IF pg_catalog.strpos(check_predicate, $attribution$(confirmed_by_member_id = pa_local_pilot_current_member_id())$attribution$) = 0 THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'unexpected prior report attribution policy';
+      END IF;
+      check_predicate := pg_catalog.replace(check_predicate,
+        $attribution$(confirmed_by_member_id = pa_local_pilot_current_member_id())$attribution$,
+        $attribution$((is_current AND (confirmed_by_member_id = pa_local_pilot_current_member_id())) OR ((NOT is_current) AND (confirmed_by_member_id IS NOT NULL)))$attribution$);
+    END IF;
     IF item.command = 'd' THEN
       predicate := pg_catalog.format(
         $rule$(%s) AND (corrects_id IS NULL OR (status = 'superseded' AND retirement_reason = 'discarded_draft' AND confirmed_at IS NULL))$rule$,

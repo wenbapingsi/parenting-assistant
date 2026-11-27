@@ -1880,6 +1880,188 @@ describe('local real-text Alpha browser assets', () => {
     },
   );
 
+  it('keeps reviewed health fields on attachment changes and clears suggestions from the previous file', async () => {
+    const script = await asset('app.js');
+    const noop = () => undefined;
+    const field = (value: string, suggested: boolean) => ({
+      value,
+      classList: { remove: noop },
+      hasAttribute: (name: string) => name === 'data-ocr-suggestion' && suggested,
+      removeAttribute: noop,
+    });
+    const healthExamControls = {
+      examDate: field('2026-01-02', false),
+      assessment: field('已人工修订', false),
+      heightCm: field('80', true),
+    };
+    const reviewed = { checked: true };
+    const file = new File(['replacement'], 'replacement.pdf', { type: 'application/pdf' });
+    const state = { healthExamCorrectingReport: { id: 'parent' }, healthExamSourceFile: undefined };
+    new Script(
+      sourceSection(
+        script,
+        'function clearHealthExamSuggestions(',
+        'function revokeHealthExamPreview(',
+      ) +
+        sourceSection(
+          script,
+          'function updateHealthExamSelectedFile(',
+          'function healthExamParserLabel(',
+        ) +
+        'updateHealthExamSelectedFile(file);',
+    ).runInNewContext({
+      file,
+      clientState: state,
+      healthExamControls,
+      elements: {
+        healthExamReviewedAgainstSource: reviewed,
+        healthExamAnalysisResult: {},
+        healthExamAnalysisIssues: { replaceChildren: noop },
+        healthExamSourceFile: { files: [file] },
+      },
+      validAsqSourceFile: () => true,
+      abortHealthExamRequest: noop,
+      setText: noop,
+      showHealthExamPreview: noop,
+      updateHealthExamControlAvailability: noop,
+    });
+    expect(healthExamControls.examDate.value).toBe('2026-01-02');
+    expect(healthExamControls.assessment.value).toBe('已人工修订');
+    expect(healthExamControls.heightCm.value).toBe('');
+    expect(reviewed.checked).toBe(false);
+    expect(state.healthExamSourceFile).toBe(file);
+  });
+
+  it('requires fresh review and clears ASQ suggestions when unified intake replaces a form attachment', async () => {
+    const script = await asset('app.js');
+    const noop = () => undefined;
+    const score = { value: '45' };
+    const reviewed = { checked: true };
+    const file = new File(['new'], 'new.pdf', { type: 'application/pdf' });
+    const state = {
+      documentIntakeResult: { routing: { documentType: 'asq3_report' }, fields: [] },
+      documentIntakeFile: file,
+      asqFormSourceFile: undefined,
+    };
+    new Script(
+      sourceSection(
+        script,
+        'function openDocumentIntakeTarget(',
+        'function exportDocumentIntakeFeedback(',
+      ) +
+        sourceSection(script, 'function updateAsqSelectedFile(', 'function updateAsqNotesCount(') +
+        sourceSection(script, 'function clearAsqOcrResult(', 'function asqCapabilitiesSupport(') +
+        'openDocumentIntakeTarget();',
+    ).runInNewContext({
+      clientState: state,
+      elements: {
+        asqSourceFile: {},
+        asqReviewedAgainstSource: reviewed,
+        asqOcrResult: {},
+        asqFieldMappings: { replaceChildren: noop },
+        asqOcrIssues: { replaceChildren: noop },
+        asqReportForm: { querySelectorAll: () => [score], scrollIntoView: noop },
+      },
+      abortAsqOcrRequest: noop,
+      clearAsqOcrSuggestionMarks: noop,
+      createElement: noop,
+      validAsqSourceFile: () => true,
+      setText: noop,
+      showAsqSourcePreview: noop,
+      updateAsqFormMode: noop,
+      updateAsqOcrGuidance: noop,
+      selectChildProfileTab: noop,
+      selectRecordWorkspaceView: noop,
+      updateAsqControlAvailability: noop,
+      updateHealthExamControlAvailability: noop,
+    });
+    expect(score.value).toBe('');
+    expect(reviewed.checked).toBe(false);
+    expect(state.asqFormSourceFile).toBe(file);
+  });
+
+  it.each(['edit', 'correct'] as const)(
+    'sends the attachment selected by unified intake when saving a health %s',
+    async (mode) => {
+      const script = await asset('app.js');
+      const noop = () => undefined;
+      const saved = new File(['old'], 'old.pdf', { type: 'application/pdf' });
+      const imported = new File(['new'], 'new.pdf', { type: 'application/pdf' });
+      const target = { id: 'report', version: 2 };
+      const state = {
+        authenticated: true,
+        healthExamCanEdit: true,
+        healthExamLoadState: 'ready',
+        healthExamRequestGeneration: 0,
+        healthExamEditingReport: mode === 'edit' ? target : null,
+        healthExamCorrectingReport: mode === 'correct' ? target : null,
+        healthExamRetainedSourceFile: mode === 'edit' ? saved : undefined,
+        healthExamSourceFile: mode === 'edit' ? saved : undefined,
+        documentIntakeFile: imported,
+        documentIntakeResult: { routing: { documentType: 'child_health_exam' }, fields: [] },
+      };
+      const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+      const harness = new Script(
+        sourceSection(
+          script,
+          'function openDocumentIntakeTarget(',
+          'function exportDocumentIntakeFeedback(',
+        ) +
+          sourceSection(
+            script,
+            'async function handleHealthExamSave(',
+            'async function mutateHealthExam(',
+          ) +
+          '({ transfer: openDocumentIntakeTarget, save: () => handleHealthExamSave({preventDefault() {}}) });',
+      ).runInNewContext({
+        clientState: state,
+        elements: {
+          healthExamPanel: { setAttribute: noop },
+          healthExamForm: { scrollIntoView: noop },
+          healthExamSourceFile: { files: [] },
+        },
+        AbortController,
+        setTimeout,
+        clearTimeout,
+        STRUCTURED_REPORT_SAVE_TIMEOUT_MS: 1000,
+        updateHealthExamSelectedFile: (file: File) => {
+          state.healthExamSourceFile = file;
+        },
+        healthExamFormValue: () => ({ file: state.healthExamSourceFile, exam: { ageMonths: 18 } }),
+        requestJson: (path: string, options: { body: string }) =>
+          requests.push({ path, body: JSON.parse(options.body) as Record<string, unknown> }),
+        asqFileToBase64: async (file: File) =>
+          Buffer.from(await file.arrayBuffer()).toString('base64'),
+        normalizedAsqSourceMimeType: (file: File) => file.type,
+        healthExamCollectionFromPayload: () => ({ reports: [] }),
+        randomIdempotencyKey: () => 'synthetic',
+        postHeaders: noop,
+        resetHealthExamForm: noop,
+        applyHealthExamCollection: noop,
+        showHealthExamPreview: noop,
+        selectChildProfileTab: noop,
+        selectRecordWorkspaceView: noop,
+        updateAsqControlAvailability: noop,
+        updateHealthExamControlAvailability: noop,
+        setText: noop,
+        showToast: noop,
+      }) as { transfer: () => void; save: () => Promise<void> };
+      if (mode === 'edit') {
+        await harness.save();
+        expect(requests.at(-1)?.body).not.toHaveProperty('source');
+      }
+      harness.transfer();
+      await harness.save();
+      expect(requests.at(-1)).toMatchObject({
+        path: '/pilot/v1/health-exams/report/' + (mode === 'edit' ? 'draft' : 'corrections'),
+        body: {
+          expectedVersion: 2,
+          source: { fileName: 'new.pdf', mimeType: 'application/pdf', dataBase64: 'bmV3' },
+        },
+      });
+    },
+  );
+
   it('bounds structured-report saves and always detaches the owning busy operation', async () => {
     const script = await asset('app.js');
     const retryMatcher = sourceSection(

@@ -40,6 +40,8 @@ const TURN_A_OTHER = '00000000-0000-7000-8000-000000000102';
 const TURN_OWN_INSERT = '00000000-0000-7000-8000-000000000103';
 const TURN_CROSS_INSERT = '00000000-0000-7000-8000-000000000104';
 const ASQ_REPORT_A = '00000000-0000-7000-8000-000000000105';
+const HEALTH_CORRECTION_ROOT = '00000000-0000-7000-8000-000000000114';
+const HEALTH_CORRECTION = '00000000-0000-7000-8000-000000000115';
 const HEALTH_REPORT = '00000000-0000-7000-8000-000000000113';
 const ASQ_REPORT_A_RETEST = '00000000-0000-7000-8000-000000000106';
 const BOOK_A = '00000000-0000-7000-8000-000000000107';
@@ -691,7 +693,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               expectedVersion: correctionRoot.version,
               report: {
                 ...correctionRoot.report,
-                notes: '妻子创建并确认的第二次修正',
+                notes: '主监护人创建、辅助监护人确认的第二次修正',
               },
             });
             expect(retryCorrection).toMatchObject({
@@ -701,9 +703,12 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               status: 'draft',
               isCurrent: false,
             });
+            // A successor can be confirmed by someone other than the predecessor's confirmer.
+            const originalAsq = await readReportEvidence(fixtureAdmin, ASQ_CORRECTION_ROOT);
+            expect(originalAsq).toMatchObject({ confirmer: MEMBER_A_OTHER, is_current: true });
             await expect(
               runtimeBundle.asq3Reports.confirmDraft({
-                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+                principal: own,
                 reportId: ASQ_CORRECTION_RETRY,
                 expectedVersion: retryCorrection.version,
               }),
@@ -714,6 +719,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               status: 'confirmed',
               isCurrent: true,
             });
+            await expect(readReportEvidence(fixtureAdmin, ASQ_CORRECTION_ROOT)).resolves.toEqual({
+              ...originalAsq,
+              is_current: false,
+            });
+            await expect(
+              readReportEvidence(fixtureAdmin, ASQ_CORRECTION_RETRY),
+            ).resolves.toMatchObject({ confirmer: MEMBER_A, is_current: true });
+
             const lineageGuardPool = new Pool({
               connectionString: credentialDatabaseUrl(
                 liveDatabaseUrl,
@@ -826,6 +839,43 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               examId: HEALTH_REPORT,
               expectedVersion: healthDraft.version,
             });
+            const primaryGuardian = { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER };
+            const healthRoot = await runtimeBundle.healthExams.createDraft({
+              principal: own,
+              examId: HEALTH_CORRECTION_ROOT,
+              exam: healthDraft.exam,
+              source: {
+                filename: 'initial.png',
+                mediaType: 'image/png',
+                bytes: new Uint8Array(asqSource),
+              },
+            });
+            const oldExam = await runtimeBundle.healthExams.confirmDraft({
+              principal: own,
+              examId: healthRoot.examId,
+              expectedVersion: healthRoot.version,
+            });
+            const originalExam = await readReportEvidence(fixtureAdmin, oldExam.examId);
+            expect(originalExam).toMatchObject({ confirmer: MEMBER_A, is_current: true });
+            const correctedExam = await runtimeBundle.healthExams.createCorrectionDraft({
+              principal: primaryGuardian,
+              examId: HEALTH_CORRECTION,
+              correctsExamId: oldExam.examId,
+              expectedVersion: oldExam.version,
+              exam: { ...oldExam.exam, assessment: '合成体检修订' },
+            });
+            await runtimeBundle.healthExams.confirmDraft({
+              principal: primaryGuardian,
+              examId: correctedExam.examId,
+              expectedVersion: correctedExam.version,
+            });
+            await expect(readReportEvidence(fixtureAdmin, oldExam.examId)).resolves.toEqual({
+              ...originalExam,
+              is_current: false,
+            });
+            await expect(
+              readReportEvidence(fixtureAdmin, correctedExam.examId),
+            ).resolves.toMatchObject({ confirmer: MEMBER_A_OTHER, is_current: true });
             const healthInactive = await runtimeBundle.healthExams.deactivateConfirmed({
               principal: own,
               examId: HEALTH_REPORT,
@@ -2407,6 +2457,18 @@ describe.skipIf(liveDatabaseUrl === undefined)(
     }, 120_000);
   },
 );
+
+// Compare every stored predecessor field except the current-version marker without logging payloads.
+async function readReportEvidence(client: Client, id: string) {
+  const result = await client.query<{ confirmer: string; is_current: boolean; digest: string }>(
+    `SELECT confirmed_by_member_id AS confirmer, is_current,
+            pg_catalog.md5((pg_catalog.to_jsonb(report) - 'is_current')::text) AS digest
+     FROM local_pilot_asq3_reports AS report WHERE household_id = $1 AND id = $2`,
+    [HOUSEHOLD_A, id],
+  );
+  expect(result.rowCount).toBe(1);
+  return result.rows[0]!;
+}
 
 async function seedPilotData(migrator: Client): Promise<void> {
   await migrator.query(

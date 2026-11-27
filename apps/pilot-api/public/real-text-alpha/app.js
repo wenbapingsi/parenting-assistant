@@ -5298,15 +5298,19 @@ function openDocumentIntakeTarget() {
   if (result === undefined || file === undefined || result.routing.documentType === 'unknown')
     return;
   const documentType = result.routing.documentType;
+  if (documentType === 'asq3_report' ? clientState.asqBusy : clientState.healthExamBusy) {
+    showToast('请等待当前报告操作完成，再将原件带入表单。');
+    return;
+  }
   let applied = 0;
   if (documentType === 'asq3_report') {
-    clientState.asqFormSourceFile = file;
+    elements.asqSourceFile.value = '';
+    updateAsqSelectedFile(file);
     setText(elements.asqSelectedFile, `统一导入原件：${file.name}`);
-    showAsqSourcePreview(file, file.name);
   } else {
-    clientState.healthExamSourceFile = file;
+    elements.healthExamSourceFile.value = '';
+    updateHealthExamSelectedFile(file);
     setText(elements.healthExamSelectedFile, `统一导入原件：${file.name}`);
-    showHealthExamPreview(file);
   }
   for (const field of result.fields) {
     const decision = documentIntakeDecision(field.path);
@@ -5634,9 +5638,9 @@ function updateHealthExamControlAvailability() {
   }
 }
 
-function clearHealthExamSuggestions() {
+function clearHealthExamSuggestions(preserveManualValues = false) {
   for (const control of Object.values(healthExamControls)) {
-    control.value = '';
+    if (!preserveManualValues || control.hasAttribute('data-ocr-suggestion')) control.value = '';
     control.classList.remove('is-ocr-suggested');
     control.removeAttribute('data-ocr-suggestion');
     control.removeAttribute('title');
@@ -5796,10 +5800,9 @@ async function loadHealthExamStatus() {
   }
 }
 
-function updateHealthExamSelectedFile() {
+function updateHealthExamSelectedFile(file) {
   abortHealthExamRequest();
-  clearHealthExamSuggestions();
-  const file = elements.healthExamSourceFile.files?.[0];
+  clearHealthExamSuggestions(true);
   clientState.healthExamSourceFile = file;
   clientState.healthExamRetainedSourceFile = undefined;
   clientState.healthExamRetry = undefined;
@@ -6814,8 +6817,8 @@ async function handleHealthExamSave(event) {
   }
   const editing = clientState.healthExamEditingReport;
   const correcting = clientState.healthExamCorrectingReport;
-  const replacementFile = elements.healthExamSourceFile.files?.[0];
-  const uploadedFile = editing === null && correcting === null ? form.file : replacementFile;
+  const uploadedFile =
+    form.file === clientState.healthExamRetainedSourceFile ? undefined : form.file;
   const target =
     editing !== null
       ? `edit:${editing.id}:${editing.version}`
@@ -8895,10 +8898,12 @@ function updateAsqFormMode() {
   );
 }
 
-function updateAsqSelectedFile() {
+function updateAsqSelectedFile(file) {
   clientState.asqRetry = undefined;
+  for (const control of elements.asqReportForm.querySelectorAll('[data-ocr-suggestion]')) {
+    control.value = '';
+  }
   clearAsqOcrResult();
-  const file = elements.asqSourceFile.files?.[0];
   clientState.asqFormSourceFile = file;
   if (file === undefined || !validAsqSourceFile(file)) {
     revokeAsqPreview();
@@ -22462,7 +22467,9 @@ elements.childProfileBirthDate.addEventListener('input', () => {
   elements.childProfileObservedAt.min = elements.childProfileBirthDate.value;
 });
 elements.asqReportForm.addEventListener('submit', handleAsqSave);
-elements.asqSourceFile.addEventListener('change', updateAsqSelectedFile);
+elements.asqSourceFile.addEventListener('change', () =>
+  updateAsqSelectedFile(elements.asqSourceFile.files?.[0]),
+);
 elements.asqOcrButton.addEventListener('click', () => void handleAsqOcr());
 elements.asqPreviewCloseButton.addEventListener('click', revokeAsqPreview);
 elements.asqNotes.addEventListener('input', updateAsqNotesCount);
@@ -22481,7 +22488,9 @@ elements.asqCorrectionParentButton.addEventListener('click', () =>
 elements.asqResetButton.addEventListener('click', handleAsqReset);
 elements.asqReloadButton.addEventListener('click', () => void loadAsqReports(true));
 elements.healthExamForm.addEventListener('submit', handleHealthExamSave);
-elements.healthExamSourceFile.addEventListener('change', updateHealthExamSelectedFile);
+elements.healthExamSourceFile.addEventListener('change', () =>
+  updateHealthExamSelectedFile(elements.healthExamSourceFile.files?.[0]),
+);
 elements.healthExamAnalyzeButton.addEventListener('click', () => void handleHealthExamAnalyze());
 elements.healthExamPreviewCloseButton.addEventListener('click', revokeHealthExamPreview);
 elements.healthExamCorrectionParentButton.addEventListener('click', () =>

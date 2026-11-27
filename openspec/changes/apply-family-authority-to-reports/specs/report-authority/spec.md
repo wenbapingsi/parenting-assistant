@@ -10,6 +10,12 @@ Both report types and API prefixes SHALL authorize each request using the active
 - **THEN** the report is confirmed according to the existing version and lineage rules
 - **AND** either guardian may deactivate a currently confirmed report
 
+#### Scenario: Different guardians confirm successive versions
+
+- **WHEN** one guardian confirmed the original report and the other guardian confirms a reviewed correction at the expected version
+- **THEN** the correction becomes the current report and records the second guardian as its confirmer
+- **AND** the previous version retains its original confirmer and confirmation time
+
 #### Scenario: Maintain or remove a shared record
 
 - **WHEN** an active household member edits the structured fields of a shared draft
@@ -25,6 +31,11 @@ The system SHALL accept uploads and OCR previews from active members under exist
 - **WHEN** the caregiver supplies a new file and a valid correction for a current report
 - **THEN** the system can save a correction draft pending guardian review
 - **AND** a correction without a new file and a request to download the saved file are both denied
+
+#### Scenario: Select a replacement file while editing
+
+- **WHEN** a member supplies a new original through the report form or the shared intake view
+- **THEN** the form retains the existing structured fields and manual edits for review, and submits the selected file with the correction
 
 #### Scenario: Read originals from PostgreSQL
 

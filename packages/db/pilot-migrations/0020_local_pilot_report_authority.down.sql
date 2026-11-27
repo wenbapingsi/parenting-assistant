@@ -100,6 +100,14 @@ BEGIN
        (item.command = 'w' AND (check_predicate IS NULL OR pg_catalog.strpos(check_predicate, item.previous) = 0)) THEN
       RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'unexpected prior report policy';
     END IF;
+    IF item.old_name = 'local_pilot_asq3_reports_guardian_lifecycle' THEN
+      IF pg_catalog.strpos(check_predicate, $attribution$((is_current AND (confirmed_by_member_id = pa_local_pilot_current_member_id())) OR ((NOT is_current) AND (confirmed_by_member_id IS NOT NULL)))$attribution$) = 0 THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'unexpected prior report attribution policy';
+      END IF;
+      check_predicate := pg_catalog.replace(check_predicate,
+        $attribution$((is_current AND (confirmed_by_member_id = pa_local_pilot_current_member_id())) OR ((NOT is_current) AND (confirmed_by_member_id IS NOT NULL)))$attribution$,
+        $attribution$(confirmed_by_member_id = pa_local_pilot_current_member_id())$attribution$);
+    END IF;
     IF item.command = 'd' THEN
       predicate := pg_catalog.replace(predicate,
         $rule$ AND ((corrects_id IS NULL) OR ((status = 'superseded'::text) AND (retirement_reason = 'discarded_draft'::text) AND (confirmed_at IS NULL)))$rule$, '');

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath, URL } from 'node:url';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
+import { verifyReportUpgrade } from './ci-managed-pilot-report-upgrade.mjs';
 
 const port = process.env.PA_J1_PG_PORT;
 assert.match(port ?? '', /^[1-9][0-9]{0,4}$/u);
@@ -17,8 +18,8 @@ const roles = {
 };
 const cli = fileURLToPath(new URL('./managed-pilot-postgres.mjs', import.meta.url));
 
-function client(role, target = database) {
-  return new Client({
+function connectionOptions(role, target = database) {
+  return {
     host: '127.0.0.1',
     port: Number(port),
     user: role,
@@ -26,8 +27,10 @@ function client(role, target = database) {
     database: target,
     ssl: false,
     options: '-c search_path=' + schema,
-  });
+  };
 }
+
+const client = (role, target) => new Client(connectionOptions(role, target));
 
 function runCli({
   target = database,
@@ -236,6 +239,33 @@ try {
       { result_status: 'stop_use_committed', result_replayed: true },
     ]);
     await checkRuntimeVisibility(runtime);
+    await revertFixtureMigration(owner, fromV17[19].name);
+    const reportPool = new Pool(connectionOptions(roles.RUNTIME));
+    try {
+      await verifyReportUpgrade({
+        owner,
+        reportPool,
+        active,
+        coordinates: {
+          schemaName: schema,
+          runtimeRole: roles.RUNTIME,
+          issuerRole: roles.ISSUER,
+          maintenanceRole: roles.MAINTENANCE,
+        },
+        upgrade: () =>
+          assert.deepEqual(runCli(), {
+            status: 'ok',
+            mode: 'migrate',
+            applied: 1,
+            committed: 20,
+          }),
+      });
+      process.stdout.write(
+        'J1: existing V19 ASQ-3 and health reports kept their sources and support cross-guardian corrections.\n',
+      );
+    } finally {
+      await reportPool.end();
+    }
   } finally {
     await runtime.end();
   }
