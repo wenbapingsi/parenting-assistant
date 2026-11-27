@@ -13,6 +13,7 @@ const pgHarness = vi.hoisted(() => ({
   endResolvers: [] as Array<() => void>,
   deferConsume: false,
   consumeResolvers: [] as Array<() => void>,
+  readinessQuery: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 }));
 
 vi.mock('pg', async () => {
@@ -30,6 +31,10 @@ vi.mock('pg', async () => {
       this.queries.push({ text, ...(values === undefined ? {} : { values }) });
       if (text.includes('AS contract_ok')) return result([{ contract_ok: true }]);
       if (text.includes('AS settings_ok')) return result([{ settings_ok: true }]);
+      if (text === 'SELECT 1') {
+        await pgHarness.readinessQuery();
+        return result([{ '?column?': 1 }]);
+      }
       if (text === 'BEGIN') return result([], 'BEGIN');
       if (text === 'COMMIT') return result([], 'COMMIT');
       if (text === 'ROLLBACK') return result([], 'ROLLBACK');
@@ -179,6 +184,7 @@ describe('exact local-pilot runtime database bundle', () => {
     pgHarness.endResolvers.length = 0;
     pgHarness.deferConsume = false;
     pgHarness.consumeResolvers.length = 0;
+    pgHarness.readinessQuery.mockReset();
   });
 
   it('owns one fixed one-shot Pool, attests startup, and redeems proof without exposing connect', async () => {
@@ -232,6 +238,70 @@ describe('exact local-pilot runtime database bundle', () => {
     await bundle.dispose();
     expect(pool.endCalls).toBe(1);
     expect(LocalPilotRuntimeDatabaseBundle.isRuntimeInstance(bundle)).toBe(false);
+  });
+
+  it('checks connectivity with a single constant query and destroys each checkout', async () => {
+    const bundle = await createLocalPilotRuntimeDatabaseBundle(options(keyringProtector()));
+    try {
+      pgHarness.readinessQuery.mockRejectedValueOnce(new Error(PASSWORD_CANARY));
+      await expect(bundle.checkReadiness()).rejects.toEqual(new LocalPilotRuntimeDatabaseError());
+      await expect(bundle.checkReadiness()).resolves.toBeUndefined();
+      expect(pgHarness.pools).toHaveLength(1);
+      expect(pgHarness.clients).toHaveLength(3);
+      for (const client of pgHarness.clients.slice(1) as FakeClientView[]) {
+        expect(client.queries).toEqual([{ text: 'SELECT 1' }]);
+        expect(client.releases).toEqual([expect.any(Error)]);
+      }
+    } finally {
+      await bundle.dispose();
+    }
+    await expect(bundle.checkReadiness()).rejects.toEqual(new LocalPilotRuntimeDatabaseError());
+    expect(pgHarness.clients).toHaveLength(3);
+  });
+
+  it('returns at the deadline and destroys a checkout that arrives after the probe expired', async () => {
+    const bundle = await createLocalPilotRuntimeDatabaseBundle(options(keyringProtector()));
+    const deadline = new AbortController();
+    const timer = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+    try {
+      pgHarness.deferNextConnect = true;
+      const checking = bundle.checkReadiness();
+      expect(timer).toHaveBeenCalledWith(2_000);
+      deadline.abort();
+      await expect(checking).rejects.toEqual(new LocalPilotRuntimeDatabaseError());
+      pgHarness.connectResolvers.shift()?.({});
+      const client = pgHarness.clients[1] as FakeClientView;
+      await vi.waitFor(() => expect(client.releases).toEqual([expect.any(Error)]));
+      expect(client.queries).toEqual([]);
+    } finally {
+      timer.mockRestore();
+      await bundle.dispose();
+    }
+  });
+
+  it('interrupts a stalled readiness query and recovers on the next probe', async () => {
+    const bundle = await createLocalPilotRuntimeDatabaseBundle(options(keyringProtector()));
+    const deadline = new AbortController();
+    const timer = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+    let finishQuery: (() => void) | undefined;
+    const stalled = new Promise<void>((resolve) => {
+      finishQuery = resolve;
+    });
+    try {
+      pgHarness.readinessQuery.mockReturnValueOnce(stalled);
+      const checking = bundle.checkReadiness();
+      await vi.waitFor(() => expect(pgHarness.readinessQuery).toHaveBeenCalledOnce());
+      deadline.abort();
+      await expect(checking).rejects.toEqual(new LocalPilotRuntimeDatabaseError());
+      const client = pgHarness.clients[1] as FakeClientView;
+      expect(client.releases).toEqual([expect.any(Error)]);
+      finishQuery?.();
+      await expect(bundle.checkReadiness()).resolves.toBeUndefined();
+      expect((pgHarness.pools[0] as FakePoolView).totalCount).toBe(0);
+    } finally {
+      timer.mockRestore();
+      await bundle.dispose();
+    }
   });
 
   it('seals the narrow deletion repository behind one bundle method', async () => {

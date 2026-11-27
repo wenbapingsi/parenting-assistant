@@ -1,6 +1,6 @@
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import Fastify, { LogController, type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 
 import { LocalPilotRuntimeDatabaseBundle } from '@parenting-assistant/db';
 import type { OcrProvider, RawDocumentProvider } from '@parenting-assistant/providers';
@@ -21,6 +21,7 @@ import {
 } from './synthetic-https-host.js';
 
 import { PilotApiError, mapError } from './http/errors.js';
+import { createRequestLoggingOptions, recordRequestError } from './http/request-logging.js';
 import { requireExactTransportBoundary } from './http/transport.js';
 import { exactPlainDataRecord } from './http/request.js';
 
@@ -39,6 +40,7 @@ import {
   publicLocalRawDocumentProvider,
 } from './routes/document-providers.js';
 import { registerLocalAlphaHealthExamRoutes } from './routes/health-exams.js';
+import { registerLocalPilotHealthRoutes } from './routes/health.js';
 import { registerLocalAlphaReviewInboxRoutes } from './routes/review-inbox.js';
 import { registerLocalAlphaToyRoutes } from './routes/toys.js';
 import { registerLocalAlphaSessionRoutes, registerLocalPilotLoginRoute } from './routes/auth.js';
@@ -59,8 +61,7 @@ export async function buildLocalPilotApp(
   options: BuildLocalPilotAppOptions,
 ): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: false,
-    logController: new LogController({ disableRequestLogging: true }),
+    ...createRequestLoggingOptions(),
     ajv: { customOptions: { removeAdditional: false } },
     requestTimeout: 15_000,
     bodyLimit: 17 * 1_024,
@@ -86,8 +87,7 @@ export async function buildLocalPilotRealTextAlphaKernel(
   healthAnswersEnabled = false,
 ): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: false,
-    logController: new LogController({ disableRequestLogging: true }),
+    ...createRequestLoggingOptions(),
     ajv: { customOptions: { removeAdditional: false } },
     requestTimeout: 15_000,
     bodyLimit: 17 * 1_024,
@@ -278,6 +278,7 @@ async function registerLocalPilotApp(
 
   app.setErrorHandler(async (error, _request, reply) => {
     const mapped = mapError(error);
+    recordRequestError(reply, mapped.payload.code);
     return reply.status(mapped.statusCode).send(mapped.payload);
   });
 
@@ -320,6 +321,7 @@ async function registerLocalPilotApp(
   registerLocalPilotHouseholdRoutes(app, composition, syntheticHttps);
 
   registerLocalPilotPrivateTurnReadRoute(app, composition, syntheticHttps);
+  registerLocalPilotHealthRoutes(app, composition.runtimeDatabase);
 
   app.setNotFoundHandler(async (_request, reply) => {
     return reply.status(404).send({ code: 'not_found', message: 'Resource not found' });

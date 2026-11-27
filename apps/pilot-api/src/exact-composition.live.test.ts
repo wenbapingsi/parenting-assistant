@@ -253,6 +253,10 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         });
         expect(isLocalRealTextPilotSecretFiles(secrets)).toBe(false);
 
+        const ready = await app.inject({ method: 'GET', url: '/readyz', headers: { host: HOST } });
+        expect(ready.statusCode).toBe(200);
+        expect(ready.json()).toEqual({ status: 'ok' });
+
         const husbandLogin = await login(app, husbandProof);
         const wifeLogin = await login(app, wifeProof);
         expect(husbandLogin.statusCode).toBe(201);
