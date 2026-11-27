@@ -6,7 +6,7 @@
 
 ## 1. 范围与状态口径
 
-J1 在独立的 PostgreSQL 17 CI 服务中，用受限登录账号创建角色，再由数据库所有者直接调用现有迁移器。常规 `verify` 仍验证预先建好角色后 18 个迁移的执行结果。托管兼容性检查另外记录建库、角色关系及失败时已提交的迁移数，供部署方案评审。[验收场景](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md)
+J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 18 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
 
 F2/F3 为现有 API 提供 `/v1/*` 入口。验收覆盖新旧前缀的认证、读写、跨前缀幂等重试、限流与关闭的功能，以及使用错误响应的 `requestId` 定位同一条日志。公共错误码由 `@parenting-assistant/contracts` 导出。[需求与验收场景](../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)
 

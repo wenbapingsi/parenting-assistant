@@ -2690,6 +2690,21 @@ export class LocalPilotMigrationError extends Error {
   }
 }
 
+export type ManagedPilotPreflightCode =
+  | 'MANAGED_PILOT_TARGET_INVALID'
+  | 'MANAGED_PILOT_OWNER_OR_MEMBERSHIP_INVALID'
+  | 'MANAGED_PILOT_ROLE_OR_ACL_INVALID'
+  | 'MANAGED_PILOT_CATALOG_INVALID'
+  | 'MANAGED_PILOT_LEDGER_INVALID'
+  | 'MANAGED_PILOT_PREFLIGHT_FAILED';
+
+export class ManagedPilotPreflightError extends Error {
+  constructor(readonly code: ManagedPilotPreflightCode) {
+    super(code);
+    this.name = 'ManagedPilotPreflightError';
+  }
+}
+
 export class LocalPilotRuntimeAttestationError extends Error {
   readonly code = 'LOCAL_PILOT_RUNTIME_ATTESTATION_FAILED';
 
@@ -2741,6 +2756,48 @@ export async function applyLocalPilotSqlMigrations(
     return Object.freeze(await applySqlMigrations(boundProvider, PILOT_MIGRATION_DIRECTORY));
   } catch {
     throw new LocalPilotMigrationError();
+  }
+}
+
+/** Checks a platform-prepared database without creating a migration ledger. */
+export async function assertManagedPilotMigrationPreflight(
+  provider: MigrationConnectionProvider,
+  coordinates: LocalPilotDatabaseCoordinates,
+): Promise<void> {
+  let normalized: LocalPilotDatabaseCoordinates;
+  try {
+    normalized = normalizeCoordinates(coordinates);
+  } catch {
+    throw new ManagedPilotPreflightError('MANAGED_PILOT_TARGET_INVALID');
+  }
+  try {
+    const client = await provider.connect();
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      await bindMigrationSession(client, normalized, true);
+      await assertIndependentPilotDatabase(client, normalized.schemaName);
+      const extraPrivileges = await client.query<{ privileges_ok: boolean }>(
+        `SELECT ${ownerOnlySchemaAclSql('public_schema.oid', 'public_schema.nspowner')}
+           AND NOT EXISTS (
+             SELECT FROM pg_catalog.pg_parameter_acl
+             WHERE pg_catalog.has_parameter_privilege(current_user, parname, 'SET')
+                OR pg_catalog.has_parameter_privilege(current_user, parname, 'ALTER SYSTEM')
+           ) AS privileges_ok
+         FROM pg_catalog.pg_namespace AS public_schema WHERE public_schema.nspname = 'public'`,
+      );
+      if (extraPrivileges.rows.length !== 1 || extraPrivileges.rows[0]?.privileges_ok !== true) {
+        throw new ManagedPilotPreflightError('MANAGED_PILOT_ROLE_OR_ACL_INVALID');
+      }
+      await client.query('ROLLBACK');
+    } finally {
+      // Closing the one-shot session also rolls back a failed transaction and its settings.
+      await client.release(true);
+    }
+  } catch (error) {
+    if (error instanceof ManagedPilotPreflightError) throw error;
+    if (error === UNSAFE_CONNECTION)
+      throw new ManagedPilotPreflightError('MANAGED_PILOT_CATALOG_INVALID');
+    throw new ManagedPilotPreflightError('MANAGED_PILOT_PREFLIGHT_FAILED');
   }
 }
 
@@ -3129,7 +3186,7 @@ async function assertExactPilotMigrationLedgerNames(
     [JSON.stringify(expected)],
   );
   if (ledger.rows.length !== 1 || ledger.rows[0]?.ledger_ok !== true) {
-    throw UNSAFE_CONNECTION;
+    throw new ManagedPilotPreflightError('MANAGED_PILOT_LEDGER_INVALID');
   }
 }
 
@@ -3341,6 +3398,7 @@ async function assertInstalledSchemaContract(
 async function bindMigrationSession(
   client: MigrationClient,
   coordinates: LocalPilotDatabaseCoordinates,
+  verifyBootstrapLedger = false,
 ): Promise<void> {
   await client.query(
     `SELECT
@@ -3382,19 +3440,34 @@ async function bindMigrationSession(
     ),
   ]);
   const state = verified.rows[0];
+  if (verified.rows.length !== 1 || !state) {
+    throw new ManagedPilotPreflightError('MANAGED_PILOT_TARGET_INVALID');
+  }
+  if (state.migration_role_ok !== true) {
+    throw new ManagedPilotPreflightError('MANAGED_PILOT_OWNER_OR_MEMBERSHIP_INVALID');
+  }
+  if (state.exact_path !== true || state.exact_schema !== true || state.exact_role !== true) {
+    throw new ManagedPilotPreflightError('MANAGED_PILOT_TARGET_INVALID');
+  }
   if (
-    verified.rows.length !== 1 ||
-    state?.exact_path !== true ||
-    state.exact_schema !== true ||
-    state.exact_role !== true ||
-    state.migration_role_ok !== true ||
     state.runtime_role_ok !== true ||
     state.issuer_role_ok !== true ||
     state.maintenance_role_ok !== true
   ) {
-    throw UNSAFE_CONNECTION;
+    throw new ManagedPilotPreflightError('MANAGED_PILOT_ROLE_OR_ACL_INVALID');
   }
-  if (state.empty_schema_ok || state.ledger_only_schema_ok) return;
+  if (state.empty_schema_ok) return;
+  if (state.ledger_only_schema_ok) {
+    if (verifyBootstrapLedger) {
+      const ledger = await client.query<{ empty_ledger: boolean }>(
+        'SELECT NOT EXISTS (SELECT FROM schema_migrations) AS empty_ledger',
+      );
+      if (ledger.rows.length !== 1 || ledger.rows[0]?.empty_ledger !== true) {
+        throw new ManagedPilotPreflightError('MANAGED_PILOT_LEDGER_INVALID');
+      }
+    }
+    return;
+  }
 
   const current = await client.query<{ contract_ok: boolean }>(
     runtimeAttestationSql(),
@@ -3547,7 +3620,12 @@ async function bindMigrationSession(
     runtimeAttestationSql(),
     runtimeAttestationValues(coordinates, false, 'purge'),
   );
-  if (installed.rows.length === 1 && installed.rows[0]?.contract_ok === true) return;
+  if (installed.rows.length === 1 && installed.rows[0]?.contract_ok === true) {
+    if (verifyBootstrapLedger) {
+      await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 3));
+    }
+    return;
+  }
 
   const stopUse = await client.query<{ contract_ok: boolean }>(
     runtimeAttestationSql(),

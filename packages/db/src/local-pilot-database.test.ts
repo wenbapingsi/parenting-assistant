@@ -8,6 +8,7 @@ import type {
 } from './index.js';
 import {
   applyLocalPilotSqlMigrations,
+  assertManagedPilotMigrationPreflight,
   assertLocalPilotIssuerContract,
   assertLocalPilotRuntimeContract,
   LocalPilotIssuerAttestationError,
@@ -145,6 +146,63 @@ describe('standalone local-pilot database primitives', () => {
     );
     expect(client.commands.some(({ text }) => text.includes('pg_advisory_lock'))).toBe(false);
     expect(client.releases.at(-1)).toBeInstanceOf(Error);
+  });
+
+  it.each([
+    ['empty schema', {}],
+    ['empty ledger only', { emptySchema: false, ledgerOnlySchema: true }],
+    ['installed catalog', { emptySchema: false }],
+  ] as const)(
+    'checks the managed %s in a read-only one-shot transaction',
+    async (_label, state) => {
+      const client = Object.assign(new RecordingMigrationClient(), state);
+      await assertManagedPilotMigrationPreflight(providerFor(client), COORDINATES);
+      expect(client.commands[0]?.text).toBe('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      expect(client.commands.at(-1)?.text).toBe('ROLLBACK');
+      expect(client.commands.some(({ text }) => text.includes('AS boundary_ok'))).toBe(true);
+      expect(client.commands.some(({ text }) => text.includes('AS privileges_ok'))).toBe(true);
+      expect(
+        client.commands.some(({ text }) => /^(CREATE|GRANT|REVOKE|ALTER|INSERT) /iu.test(text)),
+      ).toBe(false);
+      expect(client.releases).toEqual([true]);
+    },
+  );
+
+  it.each([
+    [{ bindsExactly: false }, 'MANAGED_PILOT_OWNER_OR_MEMBERSHIP_INVALID'],
+    [{ bootstrapRowPresent: false }, 'MANAGED_PILOT_TARGET_INVALID'],
+    [{ runtimeRoleSafe: false }, 'MANAGED_PILOT_ROLE_OR_ACL_INVALID'],
+    [{ extraPrivilegesSafe: false }, 'MANAGED_PILOT_ROLE_OR_ACL_INVALID'],
+    [{ independentBoundary: false }, 'MANAGED_PILOT_CATALOG_INVALID'],
+    [{ emptySchema: false, exactPilotLedger: false }, 'MANAGED_PILOT_LEDGER_INVALID'],
+    [
+      { emptySchema: false, ledgerOnlySchema: true, emptyLedger: false },
+      'MANAGED_PILOT_LEDGER_INVALID',
+    ],
+  ] as const)(
+    'rejects a managed handoff before creating or repairing its ledger',
+    async (state, code) => {
+      const client = Object.assign(new RecordingMigrationClient(), state);
+      await expect(
+        assertManagedPilotMigrationPreflight(providerFor(client), COORDINATES),
+      ).rejects.toMatchObject({ code });
+      expect(
+        client.commands.some(({ text }) => /^(CREATE|GRANT|REVOKE|ALTER|INSERT) /iu.test(text)),
+      ).toBe(false);
+      expect(client.releases).toEqual([true]);
+    },
+  );
+
+  it('redacts a failed managed preflight connection', async () => {
+    const provider = {
+      connect: vi.fn().mockRejectedValue(new Error('private-provider-diagnostic')),
+    };
+    const failure: unknown = await assertManagedPilotMigrationPreflight(
+      provider,
+      COORDINATES,
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'MANAGED_PILOT_PREFLIGHT_FAILED' });
+    expect(String(failure)).not.toContain('private-provider-diagnostic');
   });
 
   it('accepts only one exact runtime-attestation row and exposes no catalog detail', async () => {
@@ -709,6 +767,8 @@ class RecordingMigrationClient implements MigrationClient {
   installedContract = true;
   readonly installedContractResults: boolean[] = [];
   independentBoundary = true;
+  extraPrivilegesSafe = true;
+  emptyLedger = true;
   emptyAuthority = true;
   exactAuthority = true;
   exactPilotLedger = true;
@@ -741,6 +801,12 @@ class RecordingMigrationClient implements MigrationClient {
       return result([
         { contract_ok: this.installedContractResults.shift() ?? this.installedContract },
       ]) as unknown as QueryResult<R>;
+    }
+    if (normalized.includes('AS privileges_ok')) {
+      return result([{ privileges_ok: this.extraPrivilegesSafe }]) as unknown as QueryResult<R>;
+    }
+    if (normalized.includes('AS empty_ledger')) {
+      return result([{ empty_ledger: this.emptyLedger }]) as unknown as QueryResult<R>;
     }
     if (normalized.includes('AS boundary_ok')) {
       return result([{ boundary_ok: this.independentBoundary }]) as unknown as QueryResult<R>;

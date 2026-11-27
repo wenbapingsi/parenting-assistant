@@ -36,4 +36,4 @@ API 拆分期间，`apps/pilot-api/src/app.ts` 仍负责组装 Fastify，保留�
 
 客户端可通过 `/v1/*` 调用现有 API。Fastify 在路由匹配前将该前缀转换成 `/pilot/v1/*`，两个入口共用同一个处理函数、会话、限流和幂等检查。现有管理网页继续使用原路径。应用错误响应携带服务端生成的 `requestId`，客户端可用它关联请求日志，并从公共契约包读取支持的错误码。[客户端接口契约](../../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)
 
-托管 PostgreSQL 的兼容性分两步验收：先用受限账号建立角色及数据库所有权，再由迁移角色直接登录，执行既有迁移。现有本地安装器要求超级用户；PostgreSQL 17 会将新角色的管理权限自动授给普通创建者，而当前迁移器要求产品角色没有成员关系。部署设计需明确由谁建立这些角色与权限，再选定托管方案。[兼容性验收](../../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [PostgreSQL 17 角色属性](https://www.postgresql.org/docs/17/role-attributes.html)
+托管 PostgreSQL 17 由平台预置专用数据库、空模式和四个直接登录账号。离线工具先验证交接条件，再以迁移账号执行结构迁移，运行时 API 只使用运行账号。交付证据包括预置后的成功迁移、租户自行建角触发拒绝的反例及中断恢复。目标云服务的实际操作权限需要在选型时单独验证。[已批准的托管初始化设计](https://github.com/wenbapingsi/parenting-assistant/pull/25) · [验收场景](../../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md)

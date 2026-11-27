@@ -1,18 +1,19 @@
 ## Why
 
-Before choosing a hosted PostgreSQL service, the project needs to know whether its role setup and existing migration runner work without a cluster superuser. The current PostgreSQL integration tests provision the application roles using a superuser.
+A managed PostgreSQL service can provision the application database and its four logins separately from the web service. Operators need to validate the delivered ownership and privileges before applying migrations. On PostgreSQL 17, a tenant that creates the four roles using CREATEROLE retains memberships rejected by the existing database contract.
 
 ## What Changes
 
-- Add an independent PostgreSQL 17 CI job for managed-service role setup and migration execution.
-- Report which stage failed and how many migrations committed, preserving failures for review.
+- Add an offline command to inspect a platform handoff or migrate it using direct, restricted logins.
+- Verify the target, access boundaries and migration ledger, including idempotent replay and recognized partial installations.
+- Run two independent synthetic CI scenarios: platform handoff and rejection of tenant-created roles.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `managed-postgres-migrations` verifies the existing pilot database contract using synthetic data and restricted database logins.
+- `managed-postgres-migrations` covers the database handoff, the offline migration command and both PostgreSQL 17 acceptance scenarios.
 
 ## Impact
 
-The workflow uses its own disposable database service. The product database, installer and migration files are outside this change.
+The platform supplies a dedicated database, schema, and four distinct logins. The command consumes role-specific credentials and reuses the pilot migrator. Local Alpha installation and the existing migration SQL are independent of the managed handoff. A real vendor requires its own capability validation.

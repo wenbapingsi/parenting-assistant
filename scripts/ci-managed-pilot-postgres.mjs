@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { readdir } from 'node:fs/promises';
-import { URL } from 'node:url';
 
-import { applyLocalPilotSqlMigrations, LocalPilotMigrationError } from '@parenting-assistant/db';
+import {
+  applyLocalPilotSqlMigrations,
+  assertManagedPilotMigrationPreflight,
+  LocalPilotMigrationError,
+  ManagedPilotPreflightError,
+} from '@parenting-assistant/db';
 import { Pool } from 'pg';
 
 const coordinates = {
@@ -50,24 +53,16 @@ try {
       NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION`);
   }
   stage = 'create dedicated database with migrator ownership';
+  await assert.rejects(bootstrap.query(createDatabase), { code: '42501' });
+  process.stdout.write('J1 counterexample: CREATE DATABASE ... OWNER denied (42501).\n');
+
+  // Isolate the later checks while preserving the four automatic ADMIN grants.
+  stage = 'prepare diagnostic database with temporary SET membership';
+  await bootstrap.query('GRANT j1_migrator TO j1_bootstrap WITH SET TRUE');
   try {
     await bootstrap.query(createDatabase);
-  } catch (error) {
-    if (error.code !== '42501') throw error;
-    process.stderr.write(
-      'J1 incompatible: CREATE DATABASE ... OWNER j1_migrator was denied (42501).\n',
-    );
-    process.exitCode = 1;
-    // A separate diagnostic continues to the real migration entry point. The
-    // creator can grant SET to itself, then remove only its own grant.
-    stage = 'prepare diagnostic database with temporary SET membership';
-    await bootstrap.query('GRANT j1_migrator TO j1_bootstrap WITH SET TRUE');
-    try {
-      await bootstrap.query(createDatabase);
-    } finally {
-      await bootstrap.query('REVOKE j1_migrator FROM j1_bootstrap GRANTED BY j1_bootstrap');
-    }
-    process.stdout.write('J1 diagnostic database prepared; temporary SET grant revoked.\n');
+  } finally {
+    await bootstrap.query('REVOKE j1_migrator FROM j1_bootstrap GRANTED BY j1_bootstrap');
   }
 
   // The local installer applies the database ACL as the bootstrap login.
@@ -78,23 +73,16 @@ try {
   try {
     await bootstrap.query(revokePublic);
     await bootstrap.query(grantConnect);
-    const acl = await bootstrap.query(`
-      SELECT NOT EXISTS (
-        SELECT FROM aclexplode(COALESCE(datacl, acldefault('d', datdba))) AS acl
-        WHERE acl.grantee = 0 AND acl.privilege_type IN ('CONNECT', 'TEMPORARY')
-      ) AND has_database_privilege('j1_runtime', oid, 'CONNECT')
-        AND has_database_privilege('j1_issuer', oid, 'CONNECT')
-        AND has_database_privilege('j1_maintenance', oid, 'CONNECT') AS ok
-      FROM pg_database WHERE datname = 'j1_pilot'`);
-    if (!acl.rows[0]?.ok) {
-      process.stderr.write('J1 incompatible: bootstrap database ACL did not take effect.\n');
-      process.exitCode = 1;
-    }
   } catch (error) {
     if (error.code !== '42501') throw error;
-    process.stderr.write('J1 incompatible: bootstrap database ACL was denied (42501).\n');
-    process.exitCode = 1;
   }
+  const permissions = await bootstrap.query(`
+    SELECT EXISTS (
+      SELECT FROM aclexplode(COALESCE(datacl, acldefault('d', datdba))) AS acl
+      WHERE acl.grantee = 0 AND acl.privilege_type IN ('CONNECT', 'TEMPORARY')
+    ) AS public_access FROM pg_database WHERE datname = 'j1_pilot'`);
+  assert.equal(permissions.rows[0]?.public_access, true);
+  process.stdout.write('J1 counterexample: bootstrap ACL did not take effect.\n');
 
   stage = 'inspect automatic creator memberships';
   const memberships = await bootstrap.query(
@@ -131,34 +119,24 @@ try {
   await migrator.query('CREATE SCHEMA j1_pilot_schema AUTHORIZATION j1_migrator');
   await migrator.query('REVOKE ALL ON SCHEMA public FROM PUBLIC');
 
-  stage = 'validate pilot migration sequence';
-  const files = (await readdir(new URL('../packages/db/pilot-migrations/', import.meta.url)))
-    .filter((name) => name.endsWith('.up.sql'))
-    .sort();
-  assert.equal(files.length, 18);
-  for (const [index, name] of files.entries()) {
-    assert.ok(name.startsWith(String(index + 1).padStart(4, '0') + '_'));
-  }
-  stage = 'apply pilot migrations 0001-0018';
-  try {
-    assert.deepEqual(await applyLocalPilotSqlMigrations(migrator, coordinates), files);
-  } catch (error) {
-    if (!(error instanceof LocalPilotMigrationError)) throw error;
-    const { rows } = await migrator.query(
-      "SELECT pg_catalog.to_regclass('j1_pilot_schema.schema_migrations') IS NOT NULL AS ledger",
-    );
-    const applied = rows[0].ledger ? await readLedger() : [];
-    assert.deepEqual(applied, files.slice(0, applied.length));
-    const next = files[applied.length]?.split('_')[0] ?? 'none';
-    process.stderr.write(
-      `J1 incompatible: ${error.code}; ledger=${rows[0].ledger ? 'present' : 'absent'}; committed=${applied.length}/18; first unapplied=${next}.\n`,
-    );
-    throw error;
-  }
-  stage = 'verify committed ledger and idempotent replay';
-  assert.deepEqual(await readLedger(), files);
-  assert.deepEqual(await applyLocalPilotSqlMigrations(migrator, coordinates), []);
-  process.stdout.write('J1 migrations: 0001-0018 committed; replay applied zero.\n');
+  stage = 'reject non-isolated role memberships before the ledger';
+  await assert.rejects(
+    assertManagedPilotMigrationPreflight(migrator, coordinates),
+    (error) =>
+      error instanceof ManagedPilotPreflightError &&
+      error.code === 'MANAGED_PILOT_OWNER_OR_MEMBERSHIP_INVALID',
+  );
+  await assert.rejects(
+    applyLocalPilotSqlMigrations(migrator, coordinates),
+    LocalPilotMigrationError,
+  );
+  const ledger = await migrator.query(
+    "SELECT pg_catalog.to_regclass('j1_pilot_schema.schema_migrations') IS NULL AS absent",
+  );
+  assert.equal(ledger.rows[0]?.absent, true);
+  process.stdout.write(
+    'J1 counterexample: unsafe handoff rejected; ledger=absent; committed=0/18.\n',
+  );
 } catch (error) {
   const sqlstate = /^[0-9A-Z]{5}$/u.test(error.code ?? '') ? ` SQLSTATE=${error.code}` : '';
   process.stderr.write(`J1 failed at "${stage}".${sqlstate}\n`);
@@ -180,11 +158,4 @@ function connectAs(user, database) {
     max: 1,
     connectionTimeoutMillis: 5_000,
   });
-}
-
-async function readLedger() {
-  const { rows } = await migrator.query(
-    'SELECT name FROM j1_pilot_schema.schema_migrations ORDER BY name',
-  );
-  return rows.map((row) => row.name);
 }

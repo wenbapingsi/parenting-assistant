@@ -508,7 +508,7 @@ Qwen3.5-OCR 文档解析复用已配置批准的 Qwen 条目，但只有在独�
 PostgreSQL 17 必须只在 `127.0.0.1:5432` 可达；bootstrap、版本升级和 proof 补发要求一个仅供离线
 管理操作使用的本地 PostgreSQL superuser。
 
-评估托管数据库时，在 PR 的 Checks 查看 **Managed PostgreSQL 17 compatibility**。它只使用临时数据库。若日志同时显示迁移器返回 `LOCAL_PILOT_MIGRATION_FAILED`、`ledger=absent` 和 `committed=0/18`，说明迁移在写入账本前已停止。可查看此前的建库结果和角色成员关系定位权限问题。已有 Alpha 的安装与升级继续按本手册操作。
+托管 PostgreSQL 的首次安装使用单独的[平台交接和迁移手册](managed-postgres-migrations.md)。本机 Alpha 继续使用本节的安装与升级流程。
 
 已有 Alpha 安装继续使用原 PostgreSQL 实例、原端口和数据卷。此前如通过旧 Compose 提供数据库，保留原项目：单独运行 PostgreSQL 使用 `parenting-assistant-local`，经 gateway 访问则使用 `parenting-assistant-local-durable`。可用 `docker compose ls` 或 `docker ps -a` 只读核对；需要查阅原配置和运维命令时，可在独立目录检出 `pre-unification`（见 [ADR-0003](../adr/0003-single-stack-ios-and-admin.md)）。切换代码版本无需重建数据库或启动第二个 PostgreSQL。
 

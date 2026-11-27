@@ -39,7 +39,11 @@ jobs:
       - run: npm audit --audit-level=high
 
   managed-postgres:
-    name: Managed PostgreSQL 17 compatibility
+    name: Managed PostgreSQL 17 / ${{ matrix.scenario }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [platform-handoff, tenant-counterexample]
     runs-on: ubuntu-latest
     timeout-minutes: 8
     services:
@@ -63,6 +67,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build --workspace @parenting-assistant/db
       - name: Provide the simulated managed-service login
+        if: matrix.scenario == 'tenant-counterexample'
         env:
           SERVICE_ID: ${{ job.services.postgres.id }}
         run: |
@@ -70,7 +75,18 @@ jobs:
           CREATE ROLE j1_bootstrap LOGIN PASSWORD 'j1-synthetic-only'
             NOSUPERUSER NOBYPASSRLS NOINHERIT NOREPLICATION CREATEDB CREATEROLE;
           SQL
-      - name: Bootstrap pilot roles and run migrations as direct non-superuser logins
+      - name: Confirm refusal of tenant-created roles before the migration ledger
+        if: matrix.scenario == 'tenant-counterexample'
         env:
           PA_J1_PG_PORT: ${{ job.services.postgres.ports[5432] }}
         run: node scripts/ci-managed-pilot-postgres.mjs
+      - name: Prepare the platform handoff and contract test fixtures
+        if: matrix.scenario == 'platform-handoff'
+        env:
+          SERVICE_ID: ${{ job.services.postgres.id }}
+        run: docker exec -i "$SERVICE_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < scripts/ci-managed-pilot-handoff.sql
+      - name: Verify handoff, migrate, replay and exercise access boundaries
+        if: matrix.scenario == 'platform-handoff'
+        env:
+          PA_J1_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: node scripts/ci-managed-pilot-handoff.mjs
