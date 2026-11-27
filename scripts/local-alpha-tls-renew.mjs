@@ -53,7 +53,7 @@ export async function runLocalAlphaTlsRenewCommand(
   const secretRoot = requiredSecretRoot(environment);
   const now = dependencies.now();
   const current = await dependencies.inspect(secretRoot, now);
-  if (current.validToMs - now.getTime() >= RENEW_BEFORE_MS) {
+  if (current.coversLocalhost !== false && current.validToMs - now.getTime() >= RENEW_BEFORE_MS) {
     output.write(
       `本地 HTTPS 证书仍有效至 ${new Date(current.validToMs).toISOString()}，无需续签。\n`,
     );
@@ -190,7 +190,7 @@ async function generateTlsPair(stage, certificate, privateKey) {
       '-days',
       '365',
       '-addext',
-      'subjectAltName=IP:127.0.0.1',
+      'subjectAltName=IP:127.0.0.1,DNS:localhost',
       '-addext',
       'basicConstraints=critical,CA:FALSE',
       '-addext',
@@ -224,6 +224,9 @@ function inspectPairBytes(certificateBytes, privateKeyBytes, now, requireCurrent
   const validFromMs = certificate.validFromDate.getTime();
   const validToMs = certificate.validToDate.getTime();
   const lifetimeMs = validToMs - validFromMs;
+  const coversLocalhost =
+    certificate.subjectAltName === 'IP Address:127.0.0.1, DNS:localhost' &&
+    certificate.checkHost('localhost', { subject: 'never' }) === 'localhost';
   if (
     !Number.isSafeInteger(validFromMs) ||
     !Number.isSafeInteger(validToMs) ||
@@ -231,7 +234,8 @@ function inspectPairBytes(certificateBytes, privateKeyBytes, now, requireCurrent
     lifetimeMs < MIN_CERTIFICATE_LIFETIME_MS ||
     lifetimeMs > MAX_CERTIFICATE_LIFETIME_MS ||
     certificate.ca ||
-    certificate.subjectAltName !== 'IP Address:127.0.0.1' ||
+    (!coversLocalhost &&
+      (requireCurrent || certificate.subjectAltName !== 'IP Address:127.0.0.1')) ||
     certificate.checkIP('127.0.0.1') !== '127.0.0.1' ||
     certificate.keyUsage.length !== 1 ||
     certificate.keyUsage[0] !== SERVER_AUTH_OID ||
@@ -240,7 +244,7 @@ function inspectPairBytes(certificateBytes, privateKeyBytes, now, requireCurrent
   ) {
     throw new TypeError('Invalid local TLS pair');
   }
-  return Object.freeze({ validFromMs, validToMs });
+  return Object.freeze({ validFromMs, validToMs, coversLocalhost });
 }
 
 function allowedPublicKey(certificate) {

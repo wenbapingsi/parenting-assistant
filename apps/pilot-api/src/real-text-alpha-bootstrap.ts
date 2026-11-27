@@ -650,7 +650,7 @@ async function writeTlsPair(root: string): Promise<void> {
       '-days',
       '30',
       '-addext',
-      'subjectAltName=IP:127.0.0.1',
+      'subjectAltName=IP:127.0.0.1,DNS:localhost',
       '-addext',
       'basicConstraints=critical,CA:FALSE',
       '-addext',

@@ -11627,6 +11627,7 @@ describe('pilot API structural boundary', () => {
       '@parenting-assistant/local-alpha-core',
       '@parenting-assistant/providers',
       '@parenting-assistant/safety',
+      '@simplewebauthn/server',
       'fastify',
       'pg',
       'zod',

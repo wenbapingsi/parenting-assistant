@@ -1795,3 +1795,7 @@ physical purge、存储介质/WAL/备份擦除证明、readiness record 和受�
 
 公开错误故意只提供固定错误码。排查时不要打印 DSN、API key、proof、家庭文字、provider
 请求/响应或密文。
+
+## 本机 HTTPS 证书地址
+
+新版 Alpha 证书覆盖 `127.0.0.1` 和 `localhost`。旧证书仅覆盖 IP 的安装可按本手册的停机续签流程提前更新；工具先确认服务已停止，再替换证书。请核对并信任新证书后启动。
