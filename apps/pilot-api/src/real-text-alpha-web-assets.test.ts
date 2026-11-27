@@ -35,7 +35,7 @@ describe('local real-text Alpha browser assets', () => {
     const script = await asset('app.js');
     const bytes = Buffer.byteLength(script, 'utf8');
 
-    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(912 * 1_024);
+    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(924 * 1_024);
     expect(bytes).toBeLessThanOrEqual(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES);
     expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES - bytes).toBeLessThan(64 * 1_024);
   });
@@ -88,6 +88,135 @@ describe('local real-text Alpha browser assets', () => {
     finish({ members: [{ memberId: 'old-account' }] });
     await first;
     expect(render).not.toHaveBeenCalled();
+  });
+
+  it('keeps private review in settings, clears drafts and ignores a late detail after demotion', async () => {
+    const script = await asset('app.js');
+    const html = await asset('index.html');
+    expect(html).toContain('本家庭管理员可人工查阅');
+    expect(
+      sourceSection(script, 'function clearMemberGovernance(', 'function syncMemberAdminAccess('),
+    ).toContain('clearPrivateReview()');
+    expect(sourceSection(script, 'function activateSession(', 'function clearSession(')).toContain(
+      'clearMemberGovernance()',
+    );
+    expect(sourceSection(script, 'function clearSession(', 'function ')).toContain(
+      'clearMemberGovernance()',
+    );
+    expect(script).toContain("previousRoutePath === 'settings') clearMemberGovernance()");
+    expect(script).toContain('if (globalThis.document.hidden) clearMemberGovernance()');
+    expect(script).toContain("globalThis.addEventListener('pagehide', clearPrivateReview)");
+
+    class Node {
+      hidden = false;
+      value = '';
+      children: Node[] = [];
+      constructor(
+        public textContent = '',
+        public click = () => {},
+      ) {}
+      get options() {
+        return this.children;
+      }
+      append(...children: Node[]) {
+        this.children.push(...children);
+      }
+      replaceChildren(...children: Node[]) {
+        this.children = children;
+      }
+    }
+    const elements = {
+      reviewMember: new Node(),
+      reviewKeyword: new Node(),
+      reviewStatus: new Node(),
+      reviewPanel: new Node(),
+      reviewResults: new Node(),
+      reviewDetail: new Node(),
+      governanceStatus: new Node(),
+      governanceBody: new Node(),
+      governancePanel: new Node(),
+    };
+    const roster = {
+      actorMemberId: 'admin',
+      canManage: true,
+      members: [
+        { memberId: 'admin', relationship: 'husband' },
+        { memberId: 'other', relationship: 'wife' },
+      ],
+    };
+    let resolveDetail!: (value: object) => void;
+    let signal!: AbortSignal;
+    const requestJson = vi.fn(
+      async (path: string, options: { body?: string; signal: AbortSignal }) => {
+        if (path.endsWith('/conversations')) {
+          expect(JSON.parse(options.body ?? '')).toEqual({ keyword: '仅人工查找' });
+          return {
+            items: [{ memberId: 'other', conversationId: 'first', title: '合成私聊标题' }],
+            nextCursor: 'next',
+          };
+        }
+        if (path.endsWith('/detail')) {
+          signal = options.signal;
+          return await new Promise<object>((resolve) => {
+            resolveDetail = resolve;
+          });
+        }
+        expect(path).toBe('/pilot/v1/member-governance');
+        return { ...roster, canManage: false };
+      },
+    );
+    const harness = new Script(
+      [
+        sourceSection(script, 'const privateReview =', 'function clearProviderSettings('),
+        sourceSection(script, 'function clearMemberGovernance(', 'function syncMemberAdminAccess('),
+        '({ grant: applyPrivateReviewAccess, read: readPrivateReview, check: verifyPrivateReviewAccess })',
+      ].join('\n'),
+    ).runInNewContext({
+      elements,
+      requestJson,
+      AbortController,
+      document: { hidden: false },
+      clientState: { authenticated: true, adminRoutePath: 'settings', governanceGeneration: 0 },
+      setText: (node: Node, text: string) => {
+        node.textContent = text;
+      },
+      createElement: (_tag: string, _class: unknown, text: string) => new Node(text),
+      actionButton: (text: string, _class: string, handler: () => void) => new Node(text, handler),
+      governanceMemberLabel: () => '其他家庭成员',
+      syncMemberAdminAccess: vi.fn(),
+      postHeaders: () => ({}),
+      setTimeout: vi.fn(() => 1),
+      clearTimeout: vi.fn(),
+    }) as {
+      grant(state: typeof roster): void;
+      read(operation: string, body: object): Promise<void>;
+      check(): Promise<void>;
+    };
+    harness.grant(roster);
+    expect(elements.reviewMember.options.map((o) => o.value)).toEqual(['', 'other']);
+    elements.reviewKeyword.value = '仅人工查找';
+    await harness.read('conversations', { keyword: elements.reviewKeyword.value });
+    expect(elements.reviewResults.children.map((n) => n.textContent)).toEqual([
+      '其他家庭成员 · 合成私聊标题',
+      '继续查找下一批',
+    ]);
+    expect(elements.reviewStatus.textContent).toContain('同一对话可能在多批命中');
+    const detail = harness.read('detail', { targetMemberId: 'other', conversationId: 'first' });
+    expect(signal.aborted).toBe(false);
+    await harness.check();
+    expect(signal.aborted).toBe(true);
+    resolveDetail({ turns: [{ request: '过期的正文' }], nextCursor: null });
+    await detail;
+    expect(elements.reviewPanel.hidden).toBe(true);
+    expect(elements.reviewKeyword.value).toBe('');
+    expect(elements.reviewMember.options).toHaveLength(0);
+    expect(elements.reviewResults.children).toHaveLength(0);
+    expect(elements.reviewDetail.children).toHaveLength(0);
+    expect(requestJson.mock.calls.map(([url]) => url)).toEqual([
+      '/pilot/v1/admin/private-review/conversations',
+      '/pilot/v1/admin/private-review/detail',
+      '/pilot/v1/member-governance',
+    ]);
   });
 
   it('provides a self-contained same-origin page with every required DOM coordinate', async () => {

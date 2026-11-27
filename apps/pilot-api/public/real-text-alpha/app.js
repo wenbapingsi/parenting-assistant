@@ -618,6 +618,13 @@ const elements = Object.freeze({
   governanceStatus: requiredElement('member-governance-status'),
   governanceBody: requiredElement('member-governance-body'),
   governanceReload: requiredElement('member-governance-reload'),
+  reviewPanel: requiredElement('private-review-panel'),
+  reviewForm: requiredElement('private-review-form'),
+  reviewMember: requiredElement('private-review-member'),
+  reviewKeyword: requiredElement('private-review-keyword'),
+  reviewStatus: requiredElement('private-review-status'),
+  reviewResults: requiredElement('private-review-results'),
+  reviewDetail: requiredElement('private-review-detail'),
   adminImportAction: requiredElement('admin-import-action'),
   adminPendingCount: requiredElement('admin-pending-count'),
   adminPendingList: requiredElement('admin-pending-list'),
@@ -11423,6 +11430,7 @@ function availableGovernanceActions(state, member) {
 }
 
 function clearMemberGovernance() {
+  clearPrivateReview();
   clientState.governanceGeneration += 1;
   elements.governanceBody.replaceChildren();
   elements.governancePanel.hidden = true;
@@ -11453,6 +11461,7 @@ function syncMemberAdminAccess(canManage) {
 }
 
 function renderMemberGovernance(state, previousAudit = []) {
+  applyPrivateReviewAccess(state);
   syncMemberAdminAccess(state.canManage);
   const body = elements.governanceBody;
   body.replaceChildren();
@@ -11658,6 +11667,249 @@ async function submitMemberGovernance(action, targetMemberId, expectedRevision, 
       if (clientState.adminRoutePath === 'settings') await loadMemberGovernance();
     }
   }
+}
+
+// Private review lives only on the visible settings page. Keep its requests and rendered
+// records separate from the assistant's conversation state and browser storage.
+const privateReview = {
+  actor: undefined,
+  request: undefined,
+  probe: undefined,
+  timer: undefined,
+};
+
+function resetPrivateReviewResults() {
+  privateReview.request?.abort();
+  privateReview.request = undefined;
+  elements.reviewResults.replaceChildren();
+  elements.reviewDetail.replaceChildren();
+  setText(elements.reviewStatus, '');
+}
+
+function clearPrivateReview() {
+  privateReview.actor = undefined;
+  globalThis.clearTimeout(privateReview.timer);
+  privateReview.timer = undefined;
+  privateReview.probe?.abort();
+  privateReview.probe = undefined;
+  resetPrivateReviewResults();
+  elements.reviewKeyword.value = '';
+  elements.reviewMember.replaceChildren();
+  elements.reviewPanel.hidden = true;
+}
+
+function privateReviewVisible() {
+  return (
+    clientState.authenticated &&
+    clientState.adminRoutePath === 'settings' &&
+    !globalThis.document.hidden
+  );
+}
+
+function applyPrivateReviewAccess(state) {
+  if (!privateReviewVisible() || state.canManage !== true) {
+    clearPrivateReview();
+    return;
+  }
+  if (privateReview.actor !== state.actorMemberId) clearPrivateReview();
+  privateReview.actor = state.actorMemberId;
+  const selected = elements.reviewMember.value;
+  const options = [createElement('option', undefined, '全部其他成员')];
+  options[0].value = '';
+  for (const member of state.members) {
+    if (member.memberId === privateReview.actor) continue;
+    const option = createElement(
+      'option',
+      undefined,
+      governanceMemberLabel(member.memberId, member.relationship),
+    );
+    option.value = member.memberId;
+    options.push(option);
+  }
+  elements.reviewMember.replaceChildren(...options);
+  if (options.some((option) => option.value === selected)) elements.reviewMember.value = selected;
+  else resetPrivateReviewResults();
+  elements.reviewPanel.hidden = false;
+  schedulePrivateReviewCheck();
+}
+
+function schedulePrivateReviewCheck() {
+  if (privateReview.probe === undefined && privateReview.timer === undefined)
+    privateReview.timer = globalThis.setTimeout(verifyPrivateReviewAccess, 10_000);
+}
+
+async function verifyPrivateReviewAccess() {
+  privateReview.timer = undefined;
+  if (!privateReview.actor || !privateReviewVisible()) {
+    clearPrivateReview();
+    return;
+  }
+  const probe = new globalThis.AbortController();
+  privateReview.probe = probe;
+  try {
+    const state = await requestJson('/pilot/v1/member-governance', {
+      method: 'GET',
+      signal: probe.signal,
+      timeoutMs: 3_000,
+    });
+    if (privateReview.probe !== probe) return;
+    privateReview.probe = undefined;
+    if (state.actorMemberId !== privateReview.actor || state.canManage !== true) {
+      clearMemberGovernance();
+      syncMemberAdminAccess(false);
+      return;
+    }
+    schedulePrivateReviewCheck();
+  } catch (error) {
+    if (privateReview.probe !== probe) return;
+    privateReviewFailure(error);
+  }
+}
+
+function privateReviewFailure(error) {
+  const { status } = normalizeError(error);
+  clearPrivateReview();
+  if (status === 401) clearSession(true);
+  else if (status === 403) {
+    clearMemberGovernance();
+    syncMemberAdminAccess(false);
+  } else setText(elements.governanceStatus, '人工查阅已关闭。请重新载入成员权限后再试。');
+}
+
+async function readPrivateReview(operation, body, heading, earlier = []) {
+  if (!privateReview.actor || !privateReviewVisible()) return;
+  const list = operation === 'conversations';
+  privateReview.request?.abort();
+  if (list) elements.reviewResults.replaceChildren();
+  elements.reviewDetail.replaceChildren();
+  const request = new globalThis.AbortController();
+  privateReview.request = request;
+  setText(elements.reviewStatus, list ? '正在查找对话…' : '正在读取对话…');
+  try {
+    const page = await requestJson('/pilot/v1/admin/private-review/' + operation, {
+      method: 'POST',
+      headers: postHeaders(clientState.csrfToken),
+      body: JSON.stringify(body),
+      signal: request.signal,
+    });
+    if (privateReview.request !== request || !privateReviewVisible()) return;
+    const container = list ? elements.reviewResults : elements.reviewDetail;
+    if (list) {
+      for (const item of page.items) {
+        const member = [...elements.reviewMember.options].find(
+          (option) => option.value === item.memberId,
+        );
+        const label = (member?.textContent ?? '家庭成员') + ' · ' + item.title;
+        container.append(
+          actionButton(
+            label,
+            'secondary-button',
+            () =>
+              void readPrivateReview(
+                'detail',
+                { targetMemberId: item.memberId, conversationId: item.conversationId },
+                label,
+              ),
+          ),
+        );
+      }
+    } else {
+      const title = createElement('h3', undefined, heading);
+      title.tabIndex = -1;
+      container.append(title);
+      for (const turn of page.turns) container.append(privateReviewTurn(turn));
+      title.focus();
+    }
+    const batchedSearch = list && body.keyword && (page.nextCursor || body.cursor);
+    setText(
+      elements.reviewStatus,
+      list
+        ? page.items.length
+          ? batchedSearch
+            ? '按消息分批查找，同一对话可能在多批命中。请选择对话查看原消息。'
+            : '请选择对话查看原消息。'
+          : page.nextCursor
+            ? '本批未命中，可继续查找。'
+            : '本页没有符合条件的对话。'
+        : page.turns.length
+          ? '已载入本页消息。'
+          : '本页没有消息。',
+    );
+    if (earlier.length)
+      container.append(
+        actionButton(
+          '返回上一页',
+          'secondary-button',
+          () =>
+            void readPrivateReview(
+              operation,
+              { ...body, cursor: earlier.at(-1) },
+              heading,
+              earlier.slice(0, -1),
+            ),
+        ),
+      );
+    const next = page.nextCursor;
+    if (next)
+      container.append(
+        actionButton(
+          list ? (body.keyword ? '继续查找下一批' : '下一页对话') : '查看下一页消息',
+          'secondary-button',
+          () =>
+            void readPrivateReview(operation, { ...body, cursor: next }, heading, [
+              ...earlier,
+              body.cursor,
+            ]),
+        ),
+      );
+  } catch (error) {
+    if (privateReview.request !== request) return;
+    const { status } = normalizeError(error);
+    if (status === 401 || status === 403) privateReviewFailure(error);
+    else {
+      resetPrivateReviewResults();
+      setText(
+        elements.reviewStatus,
+        status === 404
+          ? '该对话已不可查阅，请重新查找。'
+          : status === 429
+            ? '查阅请求过于频繁，请稍后再试。'
+            : '查阅未完成，请重新查找。',
+      );
+    }
+  } finally {
+    if (privateReview.request === request) privateReview.request = undefined;
+  }
+}
+
+function privateReviewTurn(turn) {
+  const card = createElement('article', 'resource-subrecord-card');
+  const feedback = { helpful: '有帮助', not_helpful: '没有帮助' }[turn.feedback] ?? '未反馈';
+  const reason = feedbackReasonPresentations[turn.feedbackReason];
+  card.append(
+    createElement('small', undefined, formatProfileTimestamp(turn.createdAt)),
+    createElement('strong', undefined, '提问'),
+    createElement('p', 'review-message', turn.request),
+    createElement('strong', undefined, '回答'),
+    createElement('p', 'review-message', turn.reply),
+    createElement('p', undefined, '成员反馈：' + feedback + (reason ? '（' + reason + '）' : '')),
+  );
+  const diagnostic = qualityDiagnosticConversationRunFromPayload(turn.diagnostic, turn.requestId);
+  if (diagnostic) {
+    const run = qualityDiagnosticConversationDisplayRun(diagnostic);
+    const details = createElement('details');
+    details.append(
+      createElement('summary', undefined, '查看回答诊断'),
+      qualityDiagnosticFact('回答来源', run.resultSummary),
+      qualityDiagnosticFact('供应商 / 模型', run.provider + ' / ' + run.model),
+      qualityDiagnosticFact('生成耗时', qualityDiagnosticDurationLabel(run.durationMs)),
+      qualityDiagnosticFact('外发情况', run.externalDisclosure),
+      qualityDiagnosticFact('使用的数据范围', run.dataScopes.join('、')),
+      qualityDiagnosticFact('处理阶段', run.errorStage),
+    );
+    card.append(details);
+  } else card.append(createElement('small', undefined, '暂无回答诊断。'));
+  return card;
 }
 
 function clearProviderSettings() {
@@ -23234,6 +23486,18 @@ elements.knowledgeSourceApproval.addEventListener('change', () => {
     void handleKnowledgeSourceMetadataPreview();
   }
 });
+elements.reviewForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const keyword = elements.reviewKeyword.value.trim();
+  const targetMemberId = elements.reviewMember.value;
+  void readPrivateReview('conversations', {
+    ...(keyword && { keyword }),
+    ...(targetMemberId && { targetMemberId }),
+  });
+});
+elements.reviewMember.addEventListener('change', resetPrivateReviewResults);
+elements.reviewKeyword.addEventListener('input', resetPrivateReviewResults);
+globalThis.addEventListener('pagehide', clearPrivateReview);
 elements.governanceReload.addEventListener('click', () => void loadMemberGovernance());
 globalThis.document.addEventListener('visibilitychange', () => {
   if (clientState.adminRoutePath !== 'settings') return;

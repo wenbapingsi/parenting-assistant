@@ -46,6 +46,8 @@
     ["DELETE /pilot/v1/private-conversations/:conversationId", "admin"],
     ["GET /pilot/v1/member-governance"],
     ["POST /pilot/v1/member-governance/actions"],
+    ["POST /pilot/v1/admin/private-review/conversations"],
+    ["POST /pilot/v1/admin/private-review/detail"],
     ["GET /pilot/v1/review-inbox"],
     ["POST /pilot/v1/review-inbox/:itemId/read"],
     ["GET /pilot/v1/child-profile"],

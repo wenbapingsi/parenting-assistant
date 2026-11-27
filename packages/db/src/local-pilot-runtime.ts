@@ -1,3 +1,4 @@
+import { PgLocalPilotPrivateReviewRepository } from './local-pilot-private-review.js';
 import { inspect } from 'node:util';
 
 import { Pool, type PoolClient, type PoolConfig, type QueryResult, type QueryResultRow } from 'pg';
@@ -142,6 +143,7 @@ type RuntimeBundleState = {
   readonly deletions: PgLocalPilotHouseholdDeletionRepository;
   readonly provider: RuntimeProofConnectionProvider;
   readonly protector: NodeAes256GcmKeyringFieldProtector;
+  readonly privateReview: PgLocalPilotPrivateReviewRepository;
   readonly memberGovernance: PgLocalPilotMemberGovernanceRepository;
   readonly reviewWorkItems: PgLocalPilotReviewWorkItemRepository;
   readonly toys: PgLocalPilotToyRepository;
@@ -192,6 +194,10 @@ export class LocalPilotRuntimeDatabaseBundle {
 
   get books(): PgLocalPilotBookRepository {
     return activeBundleState(this).books;
+  }
+
+  get privateReview(): PgLocalPilotPrivateReviewRepository {
+    return activeBundleState(this).privateReview;
   }
 
   get memberGovernance(): PgLocalPilotMemberGovernanceRepository {
@@ -393,6 +399,10 @@ export async function createLocalPilotRuntimeDatabaseBundle(
       deletions,
       provider,
       protector: normalized.fieldProtector,
+      privateReview: new PgLocalPilotPrivateReviewRepository(
+        transactions,
+        normalized.fieldProtector,
+      ),
       memberGovernance: new PgLocalPilotMemberGovernanceRepository(transactions),
       reviewWorkItems,
       toys,

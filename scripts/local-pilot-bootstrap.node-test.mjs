@@ -10,6 +10,7 @@ import {
   LOCAL_PILOT_PROOF_BASENAMES,
   parseLocalPilotCompleteMarker,
   parseLocalPilotInitializationReceipt,
+  LOCAL_PILOT_RECEIPT_BYTES,
 } from '../infra/local-pilot/bundle-contract.mjs';
 import {
   LOCAL_PILOT_VOLUME_NONCE_LABEL,
@@ -35,6 +36,7 @@ test('published bundle, volume labels and completion marker share one exact nonc
     HUSBAND_UNUSED_EXPIRY,
     WIFE_EXPIRY,
   );
+  assert.equal(Buffer.byteLength(receipt), LOCAL_PILOT_RECEIPT_BYTES);
   const parsedReceipt = parseLocalPilotInitializationReceipt(receipt);
   const complete = localPilotCompleteMarker(IMAGE_ID, NONCE, parsedReceipt.receiptSha256);
   const marker = localPilotVolumeMarker(IMAGE_ID, NONCE, parsedReceipt.receiptSha256);

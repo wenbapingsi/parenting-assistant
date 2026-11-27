@@ -177,6 +177,7 @@ const proofDbMocks = vi.hoisted(() => {
     readonly healthExams: unknown;
     readonly toys: unknown;
     readonly books: unknown;
+    readonly privateReview = Object.freeze({ read: vi.fn() });
     readonly memberGovernance = Object.freeze({ read: vi.fn(), apply: vi.fn() });
     readonly reviewWorkItems: unknown;
 
@@ -11270,6 +11271,174 @@ function expectNoReviewInboxExternalEffects(
   expect(ocrProvider.calls).toHaveLength(0);
   expect(rawDocumentProvider.calls).toHaveLength(0);
 }
+
+describe('local Alpha administrator private review', () => {
+  it.each(['/pilot/v1', '/v1'])(
+    'keeps human review and model history separate through %s',
+    async (prefix) => {
+      const actor = alphaPrincipal('husband');
+      const target = alphaPrincipal('wife');
+      const harness = await createProviderAdminHarness(actor);
+      const headers = providerMutationHeaders(credentialsFrom(await login(harness.app)));
+      const provider = approvedAlphaProvider();
+      const effects = observeReviewInboxExternalEffects();
+      const bound = {
+        binding: {
+          providerId: 'openai' as const,
+          configurationId: '018f2b6c-7a00-8000-8000-777777777777',
+          model: 'alpha-test-model',
+        },
+        generationProvider: provider.provider,
+      };
+      effects.generationSelection.mockResolvedValue(bound);
+      const bind = vi
+        .spyOn(LocalAlphaProviderAdmin.prototype, 'bindGenerationProvider')
+        .mockResolvedValue(bound);
+      const post = (url: string, payload: object, extra: Record<string, string> = {}) =>
+        harness.app.inject({
+          method: 'POST',
+          url: prefix + url,
+          headers: { ...headers, ...extra },
+          payload,
+        });
+      const base = '/admin/private-review';
+      const privateRequest = '只有另一位成员写过的问句';
+      const privateReply = '另一位成员的回答中出现樱桃纸船';
+      const foreignTurn = await harness.repository.storeResolved({
+        principal: target,
+        requestId: REQUEST_ID,
+        request: privateRequest,
+        reply: privateReply,
+        replySource: 'local_policy',
+        newConversation: {
+          conversationId: REQUEST_ID,
+          ...bound.binding,
+          providerConfigurationId: bound.binding.configurationId,
+        },
+      });
+      const privateReview = vi.mocked(harness.runtimeDatabase.privateReview);
+      const row = {
+        turn: {
+          ...foreignTurn,
+          feedback: 'not_helpful' as const,
+          feedbackReason: 'other' as const,
+        },
+        firstRequest: privateRequest,
+        binding: bound.binding,
+      };
+      privateReview.read.mockResolvedValue({ rows: [row], nextCursor: foreignTurn.turnId });
+      const list = await post(base + '/conversations', { targetMemberId: target.memberId });
+      expect(list.statusCode).toBe(200);
+      expect(list.json<{ items: unknown[] }>().items).toEqual([
+        { memberId: target.memberId, conversationId: REQUEST_ID, title: privateRequest },
+      ]);
+      const missed = await post(base + '/conversations', { keyword: '本页不存在的词' });
+      expect(missed.json<{ items: unknown[] }>().items).toEqual([]);
+      expect(missed.json<{ nextCursor: string }>().nextCursor).toHaveLength(80);
+      const withoutCsrf = await post(base + '/conversations', {}, { 'x-csrf-token': 'invalid' });
+      expect(withoutCsrf.statusCode).toBe(403);
+      const lookup = { keyword: '樱桃纸船' };
+      const search = await post(base + '/conversations', lookup);
+      expect(search.statusCode).toBe(200);
+      expect(search.json<{ items: unknown[] }>().items).toEqual(
+        list.json<{ items: unknown[] }>().items,
+      );
+      const cursor = search.json<{ nextCursor: string }>().nextCursor;
+      expect((await post(base + '/conversations', { ...lookup, cursor })).statusCode).toBe(200);
+      expect(privateReview.read.mock.calls.at(-1)?.[1]).toMatchObject({
+        action: 'search',
+        cursor: foreignTurn.turnId,
+      });
+      expect(
+        (await post(base + '/conversations', { keyword: '另一个词', cursor })).statusCode,
+      ).toBe(400);
+      expect(
+        (
+          await post(base + '/conversations', {
+            ...lookup,
+            cursor,
+            targetMemberId: target.memberId,
+          })
+        ).statusCode,
+      ).toBe(400);
+      const detail = await post(base + '/detail', {
+        targetMemberId: target.memberId,
+        conversationId: REQUEST_ID,
+      });
+      expect(detail.statusCode).toBe(200);
+      expect(detail.json<{ turns: unknown[] }>().turns).toMatchObject([
+        {
+          request: privateRequest,
+          reply: privateReply,
+          feedback: 'not_helpful',
+          feedbackReason: 'other',
+          diagnostic: {
+            requestId: REQUEST_ID,
+            outcome: { replySource: 'local_policy', providerFailureCode: null },
+          },
+        },
+      ]);
+      for (const effect of Object.values(effects)) expect(effect).not.toHaveBeenCalled();
+      expect(bind).not.toHaveBeenCalled();
+      expect(provider.calls).toEqual([]);
+      const reviewedCount = privateReview.read.mock.calls.length;
+      expect(
+        (
+          await harness.app.inject({
+            method: 'GET',
+            url: prefix + '/private-conversations/' + REQUEST_ID,
+            headers,
+          })
+        ).statusCode,
+      ).toBe(404);
+      const own = '孩子不愿意收彩色积木，怎么沟通？';
+      const first = await post(
+        '/private-conversations',
+        { text: own },
+        { 'idempotency-key': IDEMPOTENCY_KEY },
+      );
+      expect(first.statusCode).toBe(201);
+      const followup = await post(
+        '/private-conversations/' +
+          first.json<{ conversationId: string }>().conversationId +
+          '/turns',
+        { text: '请根据对话 ' + REQUEST_ID + ' 详细解释，如何和孩子谈收积木？' },
+        { 'idempotency-key': Buffer.alloc(32, 9).toString('base64url') },
+      );
+      expect(followup.statusCode).toBe(201);
+      expect(provider.calls).toHaveLength(2);
+      const modelContext = JSON.stringify(provider.calls.at(-1)?.context);
+      expect(modelContext).toContain(own);
+      for (const marker of [
+        privateRequest,
+        privateReply,
+        lookup.keyword,
+        'not_helpful',
+        'local_policy',
+      ]) {
+        expect(modelContext).not.toContain(marker);
+      }
+      expect(privateReview.read.mock.calls).toHaveLength(reviewedCount);
+      const current = vi
+        .spyOn(harness.repository, 'getActiveMemberAuthority')
+        .mockResolvedValue({ role: 'co_guardian', systemAdmin: false });
+      for (const [path, body] of [
+        ['/conversations', lookup],
+        ['/detail', { targetMemberId: target.memberId, conversationId: REQUEST_ID }],
+      ] as const) {
+        expect((await post(base + path, body)).statusCode).toBe(403);
+      }
+      current.mockRestore();
+      privateReview.read.mockResolvedValue({
+        rows: [{ ...row, turn: { ...row.turn, householdId: REQUEST_ID } }],
+        nextCursor: null,
+      });
+      const wrongHousehold = await post(base + '/conversations', lookup);
+      expect(wrongHousehold.statusCode).toBe(503);
+      expect(wrongHousehold.body).not.toContain(privateRequest);
+    },
+  );
+});
 
 describe('local Alpha member governance', () => {
   it.each(['/pilot/v1', '/v1'])(

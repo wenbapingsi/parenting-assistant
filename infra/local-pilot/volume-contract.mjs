@@ -105,6 +105,10 @@ export const LOCAL_PILOT_MIGRATIONS = Object.freeze([
     name: '0025_local_pilot_web_passkeys.up.sql',
     sha256: 'ac14d6f18a62ea4c95bb9f994f13b301ee4aa0842ffd39ffebb8ae607b48520f',
   }),
+  Object.freeze({
+    name: '0026_local_pilot_admin_conversation_review.up.sql',
+    sha256: '631b176a133fc3840b26e81acef410df3022b21562f488ff308b56b93ae32653',
+  }),
 ]);
 export const LOCAL_PILOT_SEALED_PGDATA_HBA_BYTES = 76;
 export const LOCAL_PILOT_SEALED_PGDATA_HBA_SHA256 =

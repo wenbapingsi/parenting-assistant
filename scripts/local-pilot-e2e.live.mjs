@@ -28,6 +28,7 @@ import {
   LOCAL_PILOT_SECRET_FILES,
   localPilotCompleteMarker,
   parseLocalPilotInitializationReceipt,
+  LOCAL_PILOT_RECEIPT_BYTES,
 } from '../infra/local-pilot/bundle-contract.mjs';
 import {
   LOCAL_PILOT_STATIC_VOLUME_LABELS,
@@ -502,7 +503,10 @@ function recordBundleIdentity(intent) {
     else assertFileStats(stats, intent.uid, intent.gid, 0o400n, entry.maxBytes);
     identities.push(Object.freeze({ ...entry, dev: stats.dev, ino: stats.ino }));
   }
-  const receiptBytes = readExactBundleFile(join(intent.root, 'receipt.json'), 4_096);
+  const receiptBytes = readExactBundleFile(
+    join(intent.root, 'receipt.json'),
+    LOCAL_PILOT_RECEIPT_BYTES,
+  );
   const completeBytes = readExactBundleFile(join(intent.root, 'COMPLETE'), 512);
   try {
     const receipt = parseLocalPilotInitializationReceipt(receiptBytes.toString('utf8'));
@@ -541,7 +545,7 @@ function expectedBundlePaths(root) {
     { path: join(root, 'recovery-secrets'), kind: 'directory' },
     { path: join(root, 'runtime-secrets'), kind: 'directory' },
     { path: join(root, 'COMPLETE'), kind: 'file', maxBytes: 512 },
-    { path: join(root, 'receipt.json'), kind: 'file', maxBytes: 4_096 },
+    { path: join(root, 'receipt.json'), kind: 'file', maxBytes: LOCAL_PILOT_RECEIPT_BYTES },
     ...LOCAL_PILOT_PROOF_BASENAMES.map((name) => ({
       path: join(root, 'one-time-proofs', name),
       kind: 'file',
@@ -561,7 +565,7 @@ function expectedBundlePaths(root) {
 }
 
 function assertReceiptRunway(identity, runwayMs) {
-  const bytes = readExactBundleFile(join(identity.root, 'receipt.json'), 4_096);
+  const bytes = readExactBundleFile(join(identity.root, 'receipt.json'), LOCAL_PILOT_RECEIPT_BYTES);
   try {
     const receipt = parseLocalPilotInitializationReceipt(bytes.toString('utf8'));
     if (
@@ -1903,7 +1907,10 @@ function assertRecordedBundleIdentity() {
   for (const identity of bundleIdentity.identities) {
     assertRecordedPathIdentity(identity, identity.kind);
   }
-  const receiptBytes = readExactBundleFile(join(bundleIdentity.root, 'receipt.json'), 4_096);
+  const receiptBytes = readExactBundleFile(
+    join(bundleIdentity.root, 'receipt.json'),
+    LOCAL_PILOT_RECEIPT_BYTES,
+  );
   try {
     const receipt = parseLocalPilotInitializationReceipt(receiptBytes.toString('utf8'));
     if (
