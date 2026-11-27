@@ -24,3 +24,15 @@ export async function rollbackReportAuthority(client: Client): Promise<void> {
   );
   if (ledger.rowCount !== 1) throw new Error('report authority test ledger drift');
 }
+
+export async function rollbackGrowthAuthority(client: Client): Promise<void> {
+  const sql = await readFile(
+    new URL('../pilot-migrations/0021_local_pilot_growth_authority.down.sql', import.meta.url),
+    'utf8',
+  );
+  await client.query(sql);
+  const ledger = await client.query(
+    "DELETE FROM schema_migrations WHERE name = '0021_local_pilot_growth_authority.up.sql'",
+  );
+  if (ledger.rowCount !== 1) throw new Error('growth authority test ledger drift');
+}

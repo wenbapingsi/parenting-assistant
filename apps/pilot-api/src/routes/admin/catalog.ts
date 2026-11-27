@@ -56,6 +56,7 @@ import { exactAsq3RequestRecord } from '../document-input.js';
 import {
   isProviderAdministrator,
   requireActiveAlphaMember,
+  requireFamilyMemberAction,
   requireProviderAdministrator,
 } from '../member-access.js';
 
@@ -70,6 +71,7 @@ export function registerLocalAlphaCatalogRoutes(
   composition: ValidLocalPilotAppComposition,
   providerAdmin: LocalAlphaProviderAdmin,
 ): void {
+  const requireAction = requireFamilyMemberAction.bind(undefined, composition);
   app.get(
     '/pilot/v1/catalog-lookup/status',
     {
@@ -127,7 +129,7 @@ export function registerLocalAlphaCatalogRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'document:intake_preview', operation.signal);
         const preview = requiredResourcePhotoIntakePreview(request);
         photos = preview.photos;
         try {
@@ -199,7 +201,7 @@ export function registerLocalAlphaCatalogRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'document:intake_preview', operation.signal);
         const input = requiredToyCatalogLookup(request, operation.signal);
         try {
           return await providerAdmin.lookupToyCatalog(input);
@@ -229,7 +231,7 @@ export function registerLocalAlphaCatalogRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'document:intake_preview', operation.signal);
         const input = requiredBookCatalogLookup(request, operation.signal);
         try {
           return await providerAdmin.lookupBookCatalog(input.provider, input.request);

@@ -19,7 +19,6 @@ const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/u;
 export const LOCAL_PILOT_RESOURCE_PAGE_MAX = 50;
 
 export type ResourceErrors = Readonly<{
-  authority: () => Error;
   persistence: () => Error;
   profileRequired: () => Error;
   validation: () => Error;
@@ -236,43 +235,6 @@ export function postgresErrorCode(error: unknown): string | undefined {
   return descriptor !== undefined && typeof descriptor.value === 'string'
     ? descriptor.value
     : undefined;
-}
-
-export async function requireActiveAuthority(
-  transaction: Queryable,
-  principal: PrincipalTransactionScope,
-  exclusive: boolean,
-  errors: ResourceErrors,
-): Promise<void> {
-  try {
-    const household = await transaction.query(
-      `SELECT household.id
-       FROM local_pilot_households AS household
-       WHERE household.id = $1 AND household.status = 'active' AND household.stop_use_epoch = 0
-       ${exclusive ? 'FOR UPDATE OF household' : 'FOR SHARE OF household'}`,
-      [principal.householdId],
-    );
-    if (household.rowCount !== 1 || household.rows.length !== 1) throw errors.authority();
-    const member = await transaction.query<{ relationship: unknown }>(
-      `SELECT member.relationship
-       FROM local_pilot_members AS member
-       WHERE member.household_id = $1 AND member.id = $2
-         AND member.status = 'active' AND member.revoked_at IS NULL
-       FOR SHARE OF member`,
-      [principal.householdId, principal.memberId],
-    );
-    const relationship = member.rows[0]?.relationship;
-    if (
-      member.rowCount !== 1 ||
-      member.rows.length !== 1 ||
-      (relationship !== 'husband' && relationship !== 'wife')
-    ) {
-      throw errors.authority();
-    }
-  } catch (error) {
-    if (sameErrorKind(error, errors.authority)) throw error;
-    throw errors.persistence();
-  }
 }
 
 export async function requireOccurredOnWithinConfirmedProfile(

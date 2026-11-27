@@ -144,7 +144,6 @@ const requireInboxAuthority = createFamilyRecordAuthorityGuard(
 );
 
 const ERRORS: ResourceErrors = Object.freeze({
-  authority: () => new LocalPilotReviewWorkItemAuthorityError(),
   persistence: () => new LocalPilotReviewWorkItemPersistenceError(),
   profileRequired: () => new LocalPilotReviewWorkItemPersistenceError(),
   validation: () => new LocalPilotReviewWorkItemValidationError(),

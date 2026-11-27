@@ -16,7 +16,12 @@ import {
 } from '../http/request.js';
 import { requireCsrf, requireSession } from '../http/session.js';
 import type { ValidLocalPilotAppComposition } from './composition.js';
-import { requireActiveAlphaMember } from './member-access.js';
+import { requireFamilyMemberAction } from './member-access.js';
+import {
+  bookPermissionActions,
+  resourcePermissions,
+  resourcePermissionsSchema,
+} from './child-resource-permissions.js';
 
 import {
   requiredEventListQuery,
@@ -46,6 +51,7 @@ export function registerLocalAlphaBookRoutes(
   composition: ValidLocalPilotAppComposition,
   books: ValidLocalPilotAppComposition['runtimeDatabase']['books'],
 ): void {
+  const requireAction = requireFamilyMemberAction.bind(undefined, composition);
   app.get(
     '/pilot/v1/books',
     {
@@ -58,12 +64,16 @@ export function registerLocalAlphaBookRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireAction(session, 'child_resource:read', operation.signal);
         const page = await books.list(
           { principal: session.principal, ...requiredResourceListQuery(request) },
           operation.signal,
         );
-        return { items: page.items, nextCursor: page.nextCursor ?? null };
+        return {
+          items: page.items,
+          nextCursor: page.nextCursor ?? null,
+          permissions: resourcePermissions(member, bookPermissionActions),
+        };
       } finally {
         operation.dispose();
       }
@@ -83,7 +93,7 @@ export function registerLocalAlphaBookRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:edit', operation.signal);
         const input = requiredCreateBook(request);
         const bookId = await deriveLocalPilotRequestId(
           composition,
@@ -114,7 +124,7 @@ export function registerLocalAlphaBookRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireAction(session, 'child_resource:read', operation.signal);
         const bookId = requiredResourceId(request, 'bookId');
         const [detail, readingEvents] = await Promise.all([
           books.get({ principal: session.principal, bookId }, operation.signal),
@@ -126,6 +136,7 @@ export function registerLocalAlphaBookRoutes(
         if (detail === undefined) throw new LocalPilotBookNotFoundError();
         const { goals, ...book } = detail;
         return {
+          permissions: resourcePermissions(member, bookPermissionActions),
           book,
           goals,
           readingEvents: readingEvents.items,
@@ -151,7 +162,7 @@ export function registerLocalAlphaBookRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:edit', operation.signal);
         const book = await books.update(
           {
             principal: session.principal,
@@ -185,7 +196,7 @@ export function registerLocalAlphaBookRoutes(
         try {
           const session = requireSession(request, composition.sessionCodec);
           requireCsrf(request, composition.sessionCodec, session);
-          await requireActiveAlphaMember(composition, session, operation.signal);
+          await requireAction(session, 'child_resource:archive_restore', operation.signal);
           const book = await books[action](
             {
               principal: session.principal,
@@ -216,7 +227,7 @@ export function registerLocalAlphaBookRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:delete', operation.signal);
         await books.deleteBook(
           {
             principal: session.principal,
@@ -240,6 +251,7 @@ function registerLocalAlphaBookNestedRoutes(
   app: FastifyInstance,
   composition: ValidLocalPilotAppComposition,
 ): void {
+  const requireAction = requireFamilyMemberAction.bind(undefined, composition);
   const books = composition.runtimeDatabase.books;
 
   app.get(
@@ -254,7 +266,7 @@ function registerLocalAlphaBookNestedRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:read', operation.signal);
         const goals = await books.listGoals(
           { principal: session.principal, bookId: requiredResourceId(request, 'bookId') },
           operation.signal,
@@ -280,7 +292,7 @@ function registerLocalAlphaBookNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:edit', operation.signal);
         const input = requiredNestedCreate<LocalPilotBookGoalData>(request, 'goal');
         const goalId = await deriveLocalPilotRequestId(
           composition,
@@ -319,7 +331,7 @@ function registerLocalAlphaBookNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:edit', operation.signal);
         const input = requiredNestedUpdate<LocalPilotBookGoalData>(request, 'goal');
         const goal = await books.updateGoal(
           {
@@ -352,7 +364,7 @@ function registerLocalAlphaBookNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:retire_goal_or_challenge', operation.signal);
         const goal = await books.retireGoal(
           {
             principal: session.principal,
@@ -383,7 +395,7 @@ function registerLocalAlphaBookNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:delete', operation.signal);
         await books.deleteGoal(
           {
             principal: session.principal,
@@ -413,7 +425,7 @@ function registerLocalAlphaBookNestedRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:read', operation.signal);
         const page = await books.listReadingEvents(
           {
             principal: session.principal,
@@ -443,7 +455,7 @@ function registerLocalAlphaBookNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'activity_event:edit', operation.signal);
         const input = requiredNestedCreate<LocalPilotBookReadingEventData>(request, 'event');
         const eventId = await deriveLocalPilotRequestId(
           composition,
@@ -482,7 +494,7 @@ function registerLocalAlphaBookNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'activity_event:edit', operation.signal);
         const input = requiredNestedUpdate<LocalPilotBookReadingEventData>(request, 'event');
         const readingEvent = await books.updateReadingEvent(
           {
@@ -515,7 +527,7 @@ function registerLocalAlphaBookNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'activity_event:delete', operation.signal);
         await books.deleteReadingEvent(
           {
             principal: session.principal,
@@ -740,7 +752,8 @@ const updateBookReadingEventBodySchema = strictObjectSchema(['expectedVersion', 
 
 const bookMutationResponseSchema = strictObjectSchema(['book'], { book: bookRecordResponseSchema });
 
-const bookPageResponseSchema = strictObjectSchema(['items', 'nextCursor'], {
+const bookPageResponseSchema = strictObjectSchema(['items', 'nextCursor', 'permissions'], {
+  permissions: resourcePermissionsSchema(bookPermissionActions),
   items: { type: 'array', maxItems: 50, items: bookRecordResponseSchema },
   nextCursor: childResourceNullableTextSchema,
 });
@@ -763,11 +776,12 @@ const bookReadingEventMutationResponseSchema = strictObjectSchema(['readingEvent
 });
 
 const bookDetailResponseSchema = strictObjectSchema(
-  ['book', 'goals', 'readingEvents', 'nextEventCursor'],
+  ['book', 'goals', 'readingEvents', 'nextEventCursor', 'permissions'],
   {
     book: bookRecordResponseSchema,
     goals: { type: 'array', items: bookGoalResponseSchema },
     readingEvents: { type: 'array', maxItems: 50, items: bookReadingEventResponseSchema },
     nextEventCursor: childResourceNullableTextSchema,
+    permissions: resourcePermissionsSchema(bookPermissionActions),
   },
 );

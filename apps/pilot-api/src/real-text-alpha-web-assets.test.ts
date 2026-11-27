@@ -698,10 +698,14 @@ describe('local real-text Alpha browser assets', () => {
       "elements.childGrowthJournalEdit.disabled =\n    detail === null || detail.status !== 'active' || journalActionDisabled",
     );
     expect(availability).toContain(
-      'elements.childGrowthJournalLifecycle.disabled = detail === null || journalRecordActionDisabled',
+      'clientState.childGrowthJournalPermissions?.canArchiveRestore !== true',
     );
     expect(availability).toContain(
-      'elements.childGrowthJournalDelete.disabled = detail === null || journalRecordActionDisabled',
+      'detail === null || journalRecordActionDisabled || elements.childGrowthJournalLifecycle.hidden',
+    );
+    expect(availability).toContain('clientState.childGrowthJournalPermissions?.canDelete !== true');
+    expect(availability).toContain(
+      'detail === null || journalRecordActionDisabled || elements.childGrowthJournalDelete.hidden',
     );
     expect(availability).not.toContain(
       'elements.childGrowthJournalLifecycle.disabled = detail === null || journalActionDisabled',
@@ -5606,9 +5610,9 @@ describe('local real-text Alpha browser assets', () => {
     const script = await asset('app.js');
     const harness = new Script(`
       const control = () => ({ disabled: false, value: '' });
-      const toyMutation = { disabled: false, dataset: {} };
+      const toyMutation = { disabled: false, dataset: { requiredPermission: 'canDeleteAbilityLink' } };
       const toyHistory = { disabled: true, dataset: { resourceHistoryPaging: 'true' } };
-      const bookMutation = { disabled: false, dataset: {} };
+      const bookMutation = { disabled: false, dataset: { requiredPermission: 'canDeleteEvent' } };
       const bookHistory = { disabled: true, dataset: { resourceHistoryPaging: 'true' } };
       const toyCandidate = control();
       const bookCandidate = control();
@@ -5654,6 +5658,8 @@ describe('local real-text Alpha browser assets', () => {
         turnBusy: false,
         toyBusy: false,
         bookBusy: false,
+        toyPermissions: { canEdit: true, canEditEvent: true, canArchiveRestore: true, canDelete: true, canDeleteAbilityLink: true },
+        bookPermissions: { canEdit: true, canEditEvent: true, canArchiveRestore: true, canDelete: true, canDeleteEvent: true },
         toyEditing: { status: 'archived' },
         bookEditing: { status: 'archived' },
         toyDetail: { toy: { status: 'archived' } },
@@ -5692,6 +5698,21 @@ describe('local real-text Alpha browser assets', () => {
             bookReset: elements.bookFormResetButton.disabled,
           };
         },
+        active: (permissions) => {
+          clientState.toyEditing = clientState.bookEditing = { status: 'active' };
+          clientState.toyDetail = { toy: clientState.toyEditing };
+          clientState.bookDetail = { book: clientState.bookEditing };
+          clientState.toyPermissions = clientState.bookPermissions = permissions;
+          updateResourceLibraryAvailability();
+          return {
+            edit: !elements.bookEventForm.disabled && !elements.toyForm.disabled,
+            archive: !elements.bookArchiveButton.hidden && !elements.toyArchiveButton.disabled,
+            remove: !elements.bookDeleteButton.hidden && !elements.toyDeleteButton.disabled,
+            removeEvent: !bookMutation.hidden && !bookMutation.disabled,
+            unlinkAbility: !toyMutation.hidden && !toyMutation.disabled,
+            pageHistory: !bookHistory.hidden && !bookHistory.disabled,
+          };
+        },
         saving: () => {
           clientState.toyEditing = { status: 'active' };
           clientState.toyDetail = { toy: { status: 'active' } };
@@ -5708,6 +5729,7 @@ describe('local real-text Alpha browser assets', () => {
       });
     `).runInNewContext() as {
       archived: () => Record<string, boolean>;
+      active: (permissions?: Record<string, boolean>) => Record<string, boolean>;
       saving: () => Record<string, boolean>;
     };
 
@@ -5727,6 +5749,34 @@ describe('local real-text Alpha browser assets', () => {
       toyReset: false,
       bookReset: false,
     });
+    const expected = {
+      edit: false,
+      archive: false,
+      remove: false,
+      removeEvent: false,
+      unlinkAbility: false,
+      pageHistory: true,
+    };
+    expect(harness.active()).toEqual(expected);
+    const caregiver = { canEdit: true, canEditEvent: true };
+    expect(harness.active(caregiver)).toEqual({ ...expected, edit: true });
+    const guardian = { ...caregiver, canDelete: true, canDeleteEvent: true };
+    expect(harness.active(guardian)).toEqual({
+      ...expected,
+      edit: true,
+      remove: true,
+      removeEvent: true,
+    });
+    expect(
+      harness.active({ ...guardian, canArchiveRestore: true, canDeleteAbilityLink: true }),
+    ).toEqual({
+      edit: true,
+      archive: true,
+      remove: true,
+      removeEvent: true,
+      unlinkAbility: true,
+      pageHistory: true,
+    });
     expect(harness.saving()).toEqual({
       candidate: true,
       cancel: true,
@@ -5737,6 +5787,62 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain("clientState.toyEditing?.status === 'archived'");
     expect(script).toContain("clientState.bookEditing?.status === 'archived'");
     expect(script).toContain("parent?.status !== 'active'");
+  });
+
+  it('drops stale controls after a refused operation and refreshes permissions without clearing input', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      let refreshes = [];
+      let pending;
+      globalThis.queueMicrotask = (callback) => { pending = callback; };
+      const clientState = {
+        authenticated: true, sessionGeneration: 3, csrfToken: 'test', toyRequestGeneration: 5,
+        toyPermissions: { canDelete: true }, childGrowthJournalPermissions: { canDelete: true },
+        childGrowthJournalDetailGeneration: 8, childGrowthJournalDirty: true,
+      };
+      function loadResourceCollection(kind) { refreshes.push(kind); }
+      function loadChildGrowthJournals() { refreshes.push('journal'); }
+      ${sourceSection(script, 'function resourceMutationIsCurrent(', 'function validConversationIdentifier(')}
+      ${sourceSection(script, 'function refreshDeniedResourcePermissions(', 'async function handleToySave(')}
+      ${sourceSection(script, 'function refreshDeniedJournalPermissions(', 'async function mutateChildGrowthJournalLifecycle(')}
+      refreshDeniedResourcePermissions('toy', 5, 3, 'test');
+      pending();
+      refreshDeniedResourcePermissions('toy', 5, 3, 'test');
+      clientState.sessionGeneration += 1;
+      pending();
+      refreshDeniedJournalPermissions();
+      ({ refreshes, clientState });
+    `).runInNewContext() as { refreshes: string[]; clientState: Record<string, unknown> };
+    expect(harness.refreshes).toEqual(['toy', 'journal']);
+    expect(harness.clientState).toMatchObject({
+      toyPermissions: null,
+      childGrowthJournalPermissions: null,
+      childGrowthJournalDetailGeneration: 9,
+      childGrowthJournalDirty: true,
+    });
+  });
+
+  it('intersects permissions across filtered and paged library results', async () => {
+    const script = await asset('app.js');
+    const common = new Script(
+      sourceSection(
+        script,
+        'function commonResourcePermissions(',
+        'async function loadAllResourceStatusPages(',
+      ) + 'commonResourcePermissions',
+    ).runInNewContext() as (pages: unknown[]) => Record<string, boolean>;
+    const primary = { permissions: { canEdit: true, canDelete: true, canArchiveRestore: true } };
+    const caregiver = {
+      permissions: { canEdit: true, canDelete: false, canArchiveRestore: false },
+    };
+    expect(common([primary, caregiver])).toEqual(caregiver.permissions);
+    expect(common([caregiver, primary])).toEqual(caregiver.permissions);
+    expect(common([primary, {}])).toEqual({
+      canEdit: false,
+      canDelete: false,
+      canArchiveRestore: false,
+    });
+    expect(common([{}])).toEqual({});
   });
 
   it('refreshes visible resource age labels after the confirmed birth date changes', async () => {

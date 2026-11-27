@@ -146,6 +146,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0018_local_pilot_review_work_items.up.sql',
             '0019_local_pilot_member_authority.up.sql',
             '0020_local_pilot_report_authority.up.sql',
+            '0021_local_pilot_growth_authority.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {

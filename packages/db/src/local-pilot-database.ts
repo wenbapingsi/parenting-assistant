@@ -44,6 +44,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0018_local_pilot_review_work_items.up.sql',
   '0019_local_pilot_member_authority.up.sql',
   '0020_local_pilot_report_authority.up.sql',
+  '0021_local_pilot_growth_authority.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -3555,6 +3556,15 @@ async function bindMigrationSession(
     return;
   }
 
+  const reportAuthorityV20 = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'report-authority'),
+  );
+  if (reportAuthorityV20.rows.length === 1 && reportAuthorityV20.rows[0]?.contract_ok === true) {
+    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 20));
+    return;
+  }
+
   const memberAuthorityV19 = await client.query<{ contract_ok: boolean }>(
     runtimeAttestationSql(),
     runtimeAttestationValues(coordinates, false, 'member-authority'),
@@ -4350,9 +4360,11 @@ function runtimeAttestationValues(
     | 'structured-document-lineage'
     | 'review-work-items'
     | 'member-authority'
-    | 'report-authority' = 'report-authority',
+    | 'report-authority'
+    | 'growth-authority' = 'growth-authority',
 ): readonly unknown[] {
-  const hasReportAuthority = contractVersion === 'report-authority';
+  const hasGrowthAuthority = contractVersion === 'growth-authority';
+  const hasReportAuthority = contractVersion === 'report-authority' || hasGrowthAuthority;
   const hasMemberAuthority = contractVersion === 'member-authority' || hasReportAuthority;
   const hasReviewWorkItems = contractVersion === 'review-work-items' || hasMemberAuthority;
   const hasStructuredDocumentLineage =
@@ -4556,6 +4568,7 @@ function runtimeAttestationValues(
       hasReviewWorkItems,
       hasMemberAuthority,
       hasReportAuthority,
+      hasGrowthAuthority,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -4601,7 +4614,7 @@ function runtimeAttestationValues(
       'asq3_report',
     ),
     hasChildResources,
-    JSON.stringify(expectedChildResourcePolicies(hasChildGrowthJournals)),
+    JSON.stringify(expectedChildResourcePolicies(hasChildGrowthJournals, hasGrowthAuthority)),
     hasChildResourceOwnerPrivileges,
     hasHealthExamDeletion,
     expectedReportDeletePolicyExpression(
@@ -4634,6 +4647,23 @@ SELECT report.source_ciphertext
         AND household.status = 'active' AND household.stop_use_epoch = 0
         AND member.status = 'active' AND member.revoked_at IS NULL
         AND member.role IN ('primary_guardian', 'co_guardian')
+    `),
+    hasGrowthAuthority,
+    compactExpectedSql(`
+BEGIN
+  IF OLD.status <> 'active' OR NEW.status <> 'active' THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM local_pilot_members AS member
+      WHERE member.id = pa_local_pilot_current_member_id()
+        AND member.household_id = NEW.household_id
+        AND member.role = 'primary_guardian'
+        AND member.status = 'active' AND member.revoked_at IS NULL
+    ) THEN
+      RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'growth record lifecycle requires primary guardian';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
     `),
   ];
 }
@@ -4847,7 +4877,9 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasReviewWorkItems = false,
   hasMemberAuthority = false,
   hasReportAuthority = false,
+  hasGrowthAuthority = false,
 ): string {
+  if (hasGrowthAuthority) return '8e51ea5748fd0e65d450bdd5e74da5572b776e6616e71c1c55c1aebc4eddf9ef';
   if (hasReportAuthority) return 'ae448a8c7406b4710007ea7c9c0139fa5a048b45703fd582d928d167d938480e';
   if (hasMemberAuthority) {
     return '8cddebf4bb3e13c58e8cf1e0770887aa99eba0260f0b1fd9ab6b4c1b3d6012d0';
@@ -5136,6 +5168,7 @@ function expectedReportDeletePolicyExpression(
 
 function expectedChildResourcePolicies(
   includeChildGrowthJournals = false,
+  hasGrowthAuthority = false,
 ): readonly (readonly unknown[])[] {
   const purgeExpression =
     "((CURRENT_USER = '<owner>'::name) AND (SESSION_USER = '<maintenance>'::name))";
@@ -5145,7 +5178,14 @@ function expectedChildResourcePolicies(
     return [
       [table, `${table}_purge_delete`, 'd', '<owner>', purgeExpression, null],
       [table, `${table}_purge_select`, 'r', '<owner>', purgeExpression, null],
-      [table, `${table}_runtime_delete`, 'd', '<runtime>', runtimeExpression, null],
+      [
+        table,
+        `${table}_runtime_delete`,
+        'd',
+        '<runtime>',
+        expectedGrowthDeleteExpression(table, hasGrowthAuthority),
+        null,
+      ],
       [table, `${table}_runtime_insert`, 'a', '<runtime>', null, insertExpression],
       [table, `${table}_runtime_select`, 'r', '<runtime>', runtimeExpression, null],
       [table, `${table}_runtime_update`, 'w', '<runtime>', runtimeExpression, runtimeExpression],
@@ -5177,7 +5217,7 @@ function expectedChildResourcePolicies(
         'local_pilot_child_growth_journals_runtime_delete',
         'd',
         '<runtime>',
-        runtimeExpression,
+        expectedGrowthDeleteExpression(table, hasGrowthAuthority),
         null,
       ],
       [
@@ -5312,6 +5352,26 @@ function expectedReviewWorkItemPolicies(): readonly (readonly unknown[])[] {
 
 function expectedChildResourceRuntimePolicyExpression(table: string): string {
   return `((CURRENT_USER = '<runtime>'::name) AND (household_id = pa_local_pilot_current_household_id()) AND (EXISTS ( SELECT 1 FROM local_pilot_households household WHERE ((household.id = ${table}.household_id) AND (household.status = 'active'::text) AND (household.stop_use_epoch = 0)))) AND (EXISTS ( SELECT 1 FROM local_pilot_members member WHERE ((member.household_id = ${table}.household_id) AND (member.id = pa_local_pilot_current_member_id()) AND (member.status = 'active'::text) AND (member.revoked_at IS NULL)))))`;
+}
+
+function expectedGrowthDeleteExpression(table: string, hasGrowthAuthority: boolean): string {
+  const scope = expectedChildResourceRuntimePolicyExpression(table);
+  if (!hasGrowthAuthority) return scope;
+  const actor =
+    table === 'local_pilot_child_toy_ability_links'
+      ? "(member.role = 'primary_guardian'::text)"
+      : "(member.role = ANY (ARRAY['primary_guardian'::text, 'co_guardian'::text]))";
+  const allowed = scope.replace(
+    "(member.status = 'active'::text)",
+    `${actor} AND (member.status = 'active'::text)`,
+  );
+  if (table === 'local_pilot_child_growth_journals') return allowed;
+  const roleAndHousehold = allowed.slice(0, -1);
+  if (table === 'local_pilot_child_toys' || table === 'local_pilot_child_books') {
+    return `${roleAndHousehold} AND (status = 'active'::text))`;
+  }
+  const parent = table.includes('_toy_') ? 'toy' : 'book';
+  return `${roleAndHousehold} AND (EXISTS ( SELECT 1 FROM local_pilot_child_${parent}s parent WHERE ((parent.household_id = ${table}.household_id) AND (parent.id = ${table}.${parent}_id) AND (parent.status = 'active'::text)) FOR SHARE OF parent)))`;
 }
 
 function expectedChildResourceInsertPolicyExpression(table: string): string {
@@ -6500,7 +6560,7 @@ function runtimeAttestationSql(): string {
                 ))
             )
             AND (
-              SELECT count(*) = CASE WHEN $69::boolean THEN 15 WHEN $61::boolean THEN 14 WHEN $59::boolean THEN 12 WHEN $40::boolean THEN 11 WHEN $37::boolean THEN 10 WHEN $22::boolean THEN 9 WHEN $17::boolean THEN 7 ELSE 4 END
+              SELECT count(*) = CASE WHEN $71::boolean THEN 16 WHEN $69::boolean THEN 15 WHEN $61::boolean THEN 14 WHEN $59::boolean THEN 12 WHEN $40::boolean THEN 11 WHEN $37::boolean THEN 10 WHEN $22::boolean THEN 9 WHEN $17::boolean THEN 7 ELSE 4 END
                      AND bool_and(routine.proowner = schema.nspowner)
                      AND bool_and(routine.prokind = 'f')
                      AND bool_and(NOT routine.proleakproof)
@@ -6510,6 +6570,7 @@ function runtimeAttestationSql(): string {
                            'pa_local_pilot_child_profile_transition_guard',
                            'pa_local_pilot_asq3_report_transition_guard',
                            'pa_local_pilot_child_growth_journal_transition_guard',
+                           'pa_local_pilot_growth_lifecycle_guard',
                            'pa_local_pilot_structured_document_lineage_guard',
                            'pa_local_pilot_structured_document_handoff_guard'
                          )
@@ -6522,11 +6583,21 @@ function runtimeAttestationSql(): string {
                            'pa_local_pilot_child_profile_transition_guard',
                            'pa_local_pilot_asq3_report_transition_guard',
                            'pa_local_pilot_child_growth_journal_transition_guard',
+                           'pa_local_pilot_growth_lifecycle_guard',
                            'pa_local_pilot_structured_document_lineage_guard',
                            'pa_local_pilot_structured_document_handoff_guard'
                          )
                          AND routine.proconfig = ARRAY['search_path=pg_catalog']::text[]
                        )
+                     )
+                     AND (
+                       NOT $71::boolean OR count(*) FILTER (
+                         WHERE routine.proname = 'pa_local_pilot_growth_lifecycle_guard'
+                           AND NOT routine.prosecdef AND NOT routine.proisstrict AND NOT routine.proretset
+                           AND routine.pronargs = 0 AND routine.prorettype = 'trigger'::pg_catalog.regtype
+                           AND language.lanname = 'plpgsql' AND routine.provolatile = 'v' AND routine.proparallel = 'u'
+                           AND pg_catalog.btrim(pg_catalog.regexp_replace(routine.prosrc, '[[:space:]]+', ' ', 'g')) = $72
+                       ) = 1
                      )
                      AND (
                        NOT $69::boolean OR count(*) FILTER (
@@ -6845,9 +6916,17 @@ function runtimeAttestationSql(): string {
               OR (
                 $17::boolean
                 AND (
-                  SELECT count(*) = CASE WHEN $61::boolean THEN 10 WHEN $59::boolean THEN 8 WHEN $40::boolean THEN 7 WHEN $37::boolean THEN 6 WHEN $22::boolean THEN 5 ELSE 2 END
+                  SELECT count(*) = CASE WHEN $71::boolean THEN 15 WHEN $61::boolean THEN 10 WHEN $59::boolean THEN 8 WHEN $40::boolean THEN 7 WHEN $37::boolean THEN 6 WHEN $22::boolean THEN 5 ELSE 2 END
                          AND bool_and(NOT trigger.tgisinternal)
                          AND bool_and(trigger.tgenabled = 'O')
+                         AND (NOT $71::boolean OR count(*) FILTER (
+                           WHERE trigger.tgname = 'growth_lifecycle_authority'
+                             AND relation.relname IN ('local_pilot_child_toys','local_pilot_child_books',
+                               'local_pilot_child_growth_journals','local_pilot_child_toy_challenges','local_pilot_child_book_goals')
+                             AND routine.proname = 'pa_local_pilot_growth_lifecycle_guard'
+                             AND trigger.tgtype = 19 AND trigger.tgnargs = 0 AND trigger.tgattr::text = ''
+                             AND trigger.tgqual IS NULL AND NOT trigger.tgdeferrable
+                         ) = 5)
                          AND count(*) FILTER (
                            WHERE trigger.tgname = 'local_pilot_deletion_requests_immutable'
                              AND relation.relname = 'local_pilot_deletion_requests'

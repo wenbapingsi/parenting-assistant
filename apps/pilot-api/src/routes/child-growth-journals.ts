@@ -16,7 +16,12 @@ import {
 } from '../http/request.js';
 import { requireCsrf, requireSession } from '../http/session.js';
 import type { ValidLocalPilotAppComposition } from './composition.js';
-import { requireActiveAlphaMember } from './member-access.js';
+import { requireFamilyMemberAction } from './member-access.js';
+import {
+  journalPermissionActions,
+  resourcePermissions,
+  resourcePermissionsSchema,
+} from './child-resource-permissions.js';
 
 import {
   childResourceIdSchema,
@@ -31,6 +36,7 @@ export function registerLocalAlphaChildGrowthJournalRoutes(
   app: FastifyInstance,
   composition: ValidLocalPilotAppComposition,
 ): void {
+  const requireAction = requireFamilyMemberAction.bind(undefined, composition);
   const journals = composition.runtimeDatabase.childGrowthJournals;
 
   app.get(
@@ -45,7 +51,7 @@ export function registerLocalAlphaChildGrowthJournalRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireAction(session, 'growth_record:read', operation.signal);
         const page = await journals.list(
           {
             principal: session.principal,
@@ -53,7 +59,11 @@ export function registerLocalAlphaChildGrowthJournalRoutes(
           },
           operation.signal,
         );
-        return { items: page.items, nextCursor: page.nextCursor ?? null };
+        return {
+          items: page.items,
+          nextCursor: page.nextCursor ?? null,
+          permissions: resourcePermissions(member, journalPermissionActions),
+        };
       } finally {
         operation.dispose();
       }
@@ -73,7 +83,7 @@ export function registerLocalAlphaChildGrowthJournalRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'growth_record:edit', operation.signal);
         const input = requiredCreateChildGrowthJournal(request);
         const journalId = await deriveLocalPilotRequestId(
           composition,
@@ -97,14 +107,14 @@ export function registerLocalAlphaChildGrowthJournalRoutes(
     {
       schema: {
         params: childGrowthJournalIdParamsSchema,
-        response: { 200: childGrowthJournalMutationResponseSchema, ...errorResponseSchemas },
+        response: { 200: childGrowthJournalDetailResponseSchema, ...errorResponseSchemas },
       },
     },
     async (request, reply) => {
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireAction(session, 'growth_record:read', operation.signal);
         const journal = await journals.get(
           {
             principal: session.principal,
@@ -113,7 +123,7 @@ export function registerLocalAlphaChildGrowthJournalRoutes(
           operation.signal,
         );
         if (journal === undefined) throw new LocalPilotChildGrowthJournalNotFoundError();
-        return { journal };
+        return { journal, permissions: resourcePermissions(member, journalPermissionActions) };
       } finally {
         operation.dispose();
       }
@@ -134,7 +144,7 @@ export function registerLocalAlphaChildGrowthJournalRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'growth_record:edit', operation.signal);
         const journal = await journals.update(
           {
             principal: session.principal,
@@ -168,7 +178,7 @@ export function registerLocalAlphaChildGrowthJournalRoutes(
         try {
           const session = requireSession(request, composition.sessionCodec);
           requireCsrf(request, composition.sessionCodec, session);
-          await requireActiveAlphaMember(composition, session, operation.signal);
+          await requireAction(session, 'growth_record:archive_restore', operation.signal);
           const journal = await journals[action](
             {
               principal: session.principal,
@@ -199,7 +209,7 @@ export function registerLocalAlphaChildGrowthJournalRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'growth_record:delete', operation.signal);
         await journals.deleteJournal(
           {
             principal: session.principal,
@@ -344,7 +354,16 @@ const childGrowthJournalMutationResponseSchema = strictObjectSchema(['journal'],
   journal: childGrowthJournalRecordResponseSchema,
 });
 
-const childGrowthJournalPageResponseSchema = strictObjectSchema(['items', 'nextCursor'], {
-  items: { type: 'array', maxItems: 50, items: childGrowthJournalRecordResponseSchema },
-  nextCursor: childResourceNullableTextSchema,
+const childGrowthJournalPageResponseSchema = strictObjectSchema(
+  ['items', 'nextCursor', 'permissions'],
+  {
+    permissions: resourcePermissionsSchema(journalPermissionActions),
+    items: { type: 'array', maxItems: 50, items: childGrowthJournalRecordResponseSchema },
+    nextCursor: childResourceNullableTextSchema,
+  },
+);
+
+const childGrowthJournalDetailResponseSchema = strictObjectSchema(['journal', 'permissions'], {
+  journal: childGrowthJournalRecordResponseSchema,
+  permissions: resourcePermissionsSchema(journalPermissionActions),
 });

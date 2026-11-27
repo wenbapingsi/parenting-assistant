@@ -1,5 +1,6 @@
 import { MissingFieldProtectorError, type FieldProtector } from './field-protection.js';
 import type { PrincipalTransactionScope, Queryable } from './index.js';
+import { createFamilyRecordAuthorityGuard } from './local-pilot-family-record-authority.js';
 import { LocalPilotPrincipalTransactionPort } from './local-pilot-database.js';
 import {
   decodeEventCursor,
@@ -9,7 +10,6 @@ import {
   pageEventRows,
   postgresErrorCode,
   protectPayload,
-  requireActiveAuthority,
   requireOccurredOnWithinConfirmedProfile,
   revealPayload,
   strictRepositoryOptions,
@@ -178,8 +178,12 @@ export class LocalPilotChildGrowthJournalPersistenceError extends Error {
   }
 }
 
+const requireAuthority = createFamilyRecordAuthorityGuard(
+  LocalPilotChildGrowthJournalAuthorityError,
+  LocalPilotChildGrowthJournalPersistenceError,
+);
+
 const ERRORS: ResourceErrors = Object.freeze({
-  authority: () => new LocalPilotChildGrowthJournalAuthorityError(),
   persistence: () => new LocalPilotChildGrowthJournalPersistenceError(),
   profileRequired: () => new LocalPilotChildGrowthJournalProfileRequiredError(),
   validation: () => new LocalPilotChildGrowthJournalValidationError(),
@@ -211,7 +215,7 @@ export class PgLocalPilotChildGrowthJournalRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'growth_record:read');
         const result = await transaction.query<ProtectedRow>(
           `SELECT household_id, id, observed_on AS occurred_on, version, status,
                   payload_ciphertext, created_at, updated_at, archived_at
@@ -259,7 +263,7 @@ export class PgLocalPilotChildGrowthJournalRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'growth_record:read');
         const row = await selectJournal(
           transaction,
           normalized.principal.householdId,
@@ -279,7 +283,7 @@ export class PgLocalPilotChildGrowthJournalRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized, false, ERRORS);
+        await requireAuthority(transaction, normalized, 'growth_record:read');
         const result = await transaction.query<ProtectedRow>(
           `SELECT household_id, id, observed_on AS occurred_on, version, status,
                   payload_ciphertext, created_at, updated_at, archived_at
@@ -316,7 +320,7 @@ export class PgLocalPilotChildGrowthJournalRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'growth_record:read');
         const journals: LocalPilotChildGrowthJournalAssistantEntry[] = [];
         const seenJournalIds = new Set<string>();
         let cursor: Readonly<{ occurredOn: string; createdAt: string; id: string }> | undefined;
@@ -397,7 +401,7 @@ export class PgLocalPilotChildGrowthJournalRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'growth_record:read');
         const result = await transaction.query<ProtectedRow>(
           `SELECT household_id, id, observed_on AS occurred_on, version, status,
                   payload_ciphertext, created_at, updated_at, archived_at
@@ -427,7 +431,7 @@ export class PgLocalPilotChildGrowthJournalRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'growth_record:edit');
         const existing = await selectJournal(
           transaction,
           normalized.principal.householdId,
@@ -504,7 +508,7 @@ export class PgLocalPilotChildGrowthJournalRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'growth_record:edit');
         const current = await requiredJournal(
           transaction,
           normalized.principal.householdId,
@@ -576,7 +580,7 @@ export class PgLocalPilotChildGrowthJournalRepository {
     await this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'growth_record:delete');
         const current = await requiredJournal(
           transaction,
           normalized.principal.householdId,
@@ -614,7 +618,7 @@ export class PgLocalPilotChildGrowthJournalRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'growth_record:archive_restore');
         const current = await requiredJournal(
           transaction,
           normalized.principal.householdId,

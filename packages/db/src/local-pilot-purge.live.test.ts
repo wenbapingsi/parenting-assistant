@@ -1,5 +1,6 @@
 import {
   rollbackMemberAuthority,
+  rollbackGrowthAuthority,
   rollbackReportAuthority,
 } from './local-pilot-member-authority.test-support.js';
 import { randomBytes } from 'node:crypto';
@@ -442,6 +443,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await client.connect();
         try {
           await bindDownSession(client, pilot.coordinates);
+          await rollbackGrowthAuthority(client);
           await rollbackReportAuthority(client);
           await rollbackMemberAuthority(client);
           await expect(client.query(reviewWorkItemsSql)).resolves.toBeDefined();
@@ -681,6 +683,7 @@ async function withPilotDatabase(
         '0018_local_pilot_review_work_items.up.sql',
         '0019_local_pilot_member_authority.up.sql',
         '0020_local_pilot_report_authority.up.sql',
+        '0021_local_pilot_growth_authority.up.sql',
       ]);
     } finally {
       await migrationPool.end();
@@ -1316,6 +1319,7 @@ async function expectPurgedDownRefused(pilot: PilotHarness): Promise<void> {
   await client.connect();
   try {
     await bindDownSession(client, pilot.coordinates);
+    await rollbackGrowthAuthority(client);
     await rollbackReportAuthority(client);
     await rollbackMemberAuthority(client);
     await expect(client.query(reviewWorkItemsSql)).resolves.toBeDefined();
