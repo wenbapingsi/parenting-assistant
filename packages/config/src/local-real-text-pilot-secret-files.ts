@@ -4,6 +4,8 @@ import type { BigIntStats } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { TextDecoder } from 'node:util';
+import { isUint8Array } from 'node:util/types';
+import { FileKeyProvider, type KeyProvider } from './field-key-provider.js';
 
 export const LOCAL_REAL_TEXT_PILOT_SECRET_FILES_ERROR_CODE =
   'LOCAL_REAL_TEXT_PILOT_SECRET_FILES_INVALID' as const;
@@ -32,6 +34,7 @@ export const LOCAL_REAL_TEXT_PILOT_SECRET_FILE_SPEC = Object.freeze([
 ] as const);
 
 const SECRET_FILES = LOCAL_REAL_TEXT_PILOT_SECRET_FILE_SPEC;
+const NON_KEYRING_FILES = SECRET_FILES.filter((file) => file.basename !== 'paf2-keyring.json');
 
 type SecretBasename = (typeof SECRET_FILES)[number]['basename'];
 
@@ -129,18 +132,22 @@ export function isLocalRealTextPilotSecretFiles(
 
 export async function loadLocalRealTextPilotSecretFiles(
   input: Readonly<{ secretRoot: string }>,
+  keyProvider: KeyProvider = new FileKeyProvider(),
 ): Promise<LocalRealTextPilotSecretFiles> {
   const rawFiles = new Map<SecretBasename, Buffer>();
   let parsed: ParsedSecretFiles | undefined;
   try {
     const secretRoot = exactSecretRoot(input);
+    const source = keyProvider.source;
+    if (source !== 'file' && source !== 'kms-envelope') invalid();
+    const expectedFiles = source === 'file' ? SECRET_FILES : NON_KEYRING_FILES;
     const effectiveUserId = posixEffectiveUserId();
     if ((await realpath(secretRoot)) !== secretRoot) invalid();
     const rootBefore = await lstat(secretRoot, { bigint: true });
     assertSecureRoot(rootBefore, effectiveUserId);
-    assertExactSecretDirectory(await readdir(secretRoot));
+    assertExactSecretDirectory(await readdir(secretRoot), expectedFiles);
 
-    for (const file of SECRET_FILES) {
+    for (const file of expectedFiles) {
       rawFiles.set(
         file.basename,
         await readSecureSecretFile(secretRoot, file.basename, file.maxBytes, effectiveUserId),
@@ -150,10 +157,19 @@ export async function loadLocalRealTextPilotSecretFiles(
     const rootAfter = await lstat(secretRoot, { bigint: true });
     assertSecureRoot(rootAfter, effectiveUserId);
     assertSameIdentity(rootBefore, rootAfter);
-    assertExactSecretDirectory(await readdir(secretRoot));
+    assertExactSecretDirectory(await readdir(secretRoot), expectedFiles);
     if ((await realpath(secretRoot)) !== secretRoot) invalid();
 
-    parsed = parseSecretFiles(rawFiles);
+    const rawKeyring: unknown = await keyProvider.loadKeyring(() =>
+      requiredRaw(rawFiles, 'paf2-keyring.json'),
+    );
+    if (!isUint8Array(rawKeyring)) invalid();
+    try {
+      parsed = parseSecretFiles(rawFiles, rawKeyring);
+    } finally {
+      // Release provider-owned plaintext before publishing the bundle; sanitize cleanup errors too.
+      Uint8Array.prototype.fill.call(rawKeyring, 0);
+    }
     return exposeOwnedSecrets(parsed);
   } catch {
     parsed?.clear();
@@ -211,11 +227,13 @@ function assertSecureRoot(stats: BigIntStats, effectiveUserId: number): void {
   }
 }
 
-function assertExactSecretDirectory(entries: readonly string[]): void {
-  if (entries.length !== SECRET_FILES.length) invalid();
+function assertExactSecretDirectory(
+  entries: readonly string[],
+  expectedFiles: readonly (typeof SECRET_FILES)[number][],
+): void {
+  if (entries.length !== expectedFiles.length) invalid();
   const actual = new Set(entries);
-  if (actual.size !== SECRET_FILES.length) invalid();
-  for (const { basename } of SECRET_FILES) {
+  for (const { basename } of expectedFiles) {
     if (!actual.has(basename)) invalid();
   }
 }
@@ -323,7 +341,10 @@ type ParsedSecretFiles = {
   clear(): void;
 };
 
-function parseSecretFiles(files: ReadonlyMap<SecretBasename, Buffer>): ParsedSecretFiles {
+function parseSecretFiles(
+  files: ReadonlyMap<SecretBasename, Buffer>,
+  rawKeyring: Uint8Array,
+): ParsedSecretFiles {
   let keyring: ParsedKeyring | undefined;
   let proofSigningKey: Uint8Array | undefined;
   let requestIdDerivationKey: Uint8Array | undefined;
@@ -332,7 +353,7 @@ function parseSecretFiles(files: ReadonlyMap<SecretBasename, Buffer>): ParsedSec
   let tlsPrivateKey: Buffer | undefined;
   try {
     let databaseUrl = parseDatabaseUrl(requiredRaw(files, 'database-url'));
-    keyring = parsePaf2Keyring(requiredRaw(files, 'paf2-keyring.json'));
+    keyring = parsePaf2Keyring(rawKeyring);
     proofSigningKey = parseSigningKey(requiredRaw(files, 'proof-signing-key'));
     requestIdDerivationKey = parseSigningKey(requiredRaw(files, 'request-id-key'));
     sessionSigningKey = parseSigningKey(requiredRaw(files, 'session-signing-key'));
@@ -389,7 +410,7 @@ function requiredRaw(files: ReadonlyMap<SecretBasename, Buffer>, basename: Secre
   return value;
 }
 
-function decodeUtf8(value: Buffer): string {
+function decodeUtf8(value: Uint8Array): string {
   try {
     return UTF8.decode(value);
   } catch {
@@ -457,7 +478,8 @@ function hasAsciiControlCharacters(value: string): boolean {
   });
 }
 
-function parsePaf2Keyring(raw: Buffer): ParsedKeyring {
+function parsePaf2Keyring(raw: Uint8Array): ParsedKeyring {
+  if (raw.byteLength === 0 || raw.byteLength > KEYRING_MAX_BYTES) invalid();
   const source = decodeUtf8(raw);
   assertJsonHasNoDuplicateKeys(source);
   let decoded: unknown;

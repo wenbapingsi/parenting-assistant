@@ -11,6 +11,7 @@ import {
   NodeAes256GcmKeyringFieldProtector,
 } from '@parenting-assistant/db';
 
+import { createPilotFieldProtector } from './field-protector-composition.js';
 import { buildLocalPilotSyntheticHttpsApp } from './app.js';
 import { DbBackedLocalPilotProofConsumer, HmacLocalPilotLoginProofCodec } from './login-proof.js';
 import {
@@ -43,7 +44,7 @@ export class LocalPilotSyntheticHttpsCompositionError extends Error {
 
 /**
  * Builds the sole listened-capable pilot application. The only input is the
- * active exact seven-file bundle; audience, database deployment, roles,
+ * active, validated secret bundle; audience, database deployment, roles,
  * schema, TLS policy, local reply policy and synthetic admission are all
  * code-owned. This function constructs the TLS server synchronously before it
  * disposes the source bundle and before the first PostgreSQL await.
@@ -76,15 +77,7 @@ export async function buildExactLocalPilotSyntheticHttpsApp(
       replyPolicy = createLocalPilotLocalReplyPolicy();
       if (!LocalPilotLocalReplyPolicy.isRuntimeInstance(replyPolicy)) fail();
 
-      const borrowedKeyring = secrets.paf2Keyring;
-      fieldProtector = new NodeAes256GcmKeyringFieldProtector({
-        activeKeyId: borrowedKeyring.activeKeyId,
-        fingerprintKeyId: borrowedKeyring.fingerprintKeyId,
-        keys: borrowedKeyring.keys.map((entry) => ({
-          keyId: entry.keyId,
-          masterKey: entry.masterKey,
-        })),
-      });
+      fieldProtector = createPilotFieldProtector(secrets.paf2Keyring);
       proofCodec = new HmacLocalPilotLoginProofCodec({ signingKey: secrets.proofSigningKey });
       sessionCodec = new HmacLocalPilotSessionCodec({
         signingKey: secrets.sessionSigningKey,

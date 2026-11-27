@@ -4,6 +4,13 @@ import { parseWebAuthDeployment } from './web-auth-deployment.js';
 export { parseWebAuthDeployment, type WebAuthDeployment } from './web-auth-deployment.js';
 
 export {
+  FileKeyProvider,
+  KmsEnvelopeKeyProvider,
+  type KeyProvider,
+  type KmsUnwrapRequest,
+} from './field-key-provider.js';
+
+export {
   LOCAL_REAL_TEXT_PILOT_SECRET_FILE_SPEC,
   LOCAL_REAL_TEXT_PILOT_SECRET_FILES_ERROR_CODE,
   isLocalRealTextPilotSecretFiles,

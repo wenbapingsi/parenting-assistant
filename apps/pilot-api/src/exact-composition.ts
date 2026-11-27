@@ -12,6 +12,7 @@ import {
   type LocalPilotRuntimeDatabaseDeploymentCoordinates,
 } from '@parenting-assistant/db';
 
+import { createPilotFieldProtector } from './field-protector-composition.js';
 import { buildLocalPilotApp } from './app.js';
 import { DbBackedLocalPilotProofConsumer, HmacLocalPilotLoginProofCodec } from './login-proof.js';
 import {
@@ -84,15 +85,7 @@ export async function buildExactUnlistenedLocalPilotApp(
 
       // Every constructor below synchronously copies/derives its borrowed key
       // bytes. TLS getters are deliberately never touched in this unlistened root.
-      const borrowedKeyring = options.secrets.paf2Keyring;
-      fieldProtector = new NodeAes256GcmKeyringFieldProtector({
-        activeKeyId: borrowedKeyring.activeKeyId,
-        fingerprintKeyId: borrowedKeyring.fingerprintKeyId,
-        keys: borrowedKeyring.keys.map((entry) => ({
-          keyId: entry.keyId,
-          masterKey: entry.masterKey,
-        })),
-      });
+      fieldProtector = createPilotFieldProtector(options.secrets.paf2Keyring);
       proofCodec = new HmacLocalPilotLoginProofCodec({
         signingKey: options.secrets.proofSigningKey,
       });

@@ -20,6 +20,8 @@ import { inspect, promisify } from 'node:util';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { FileKeyProvider, KmsEnvelopeKeyProvider } from './field-key-provider.js';
+import { SyntheticEnvelopeKms } from './kms-envelope.test-support.js';
 import {
   isLocalRealTextPilotSecretFiles,
   LOCAL_REAL_TEXT_PILOT_SECRET_FILES_ERROR_CODE,
@@ -339,7 +341,9 @@ describe('local real-text pilot secret-file reader', () => {
     );
     expect(source).toContain('assertSameIdentity(rootBefore, rootAfter)');
     expect(source).toContain('(await realpath(secretRoot)) !== secretRoot');
-    expect(source).toContain('assertExactSecretDirectory(await readdir(secretRoot))');
+    expect(
+      source.match(/assertExactSecretDirectory\(await readdir\(secretRoot\), expectedFiles\)/gu),
+    ).toHaveLength(2);
     expect(source).toContain('assertSameIdentity(linkStats, before)');
     expect(source).toContain('assertStableFile(before, after)');
     expect(source).toContain('constants.O_NOFOLLOW');
@@ -347,6 +351,168 @@ describe('local real-text pilot secret-file reader', () => {
     expect(source).toContain("parsed.databaseUrl = ''");
     expect(source).toContain('SECRET_FILE_STATES.get(value as LocalRealTextPilotSecretFiles)');
     expect(source).not.toMatch(/process\.env|RuntimeConfig|PA_LOCAL_REAL_TEXT_PILOT\b/u);
+  });
+});
+
+describe('file and KMS envelope key sources', () => {
+  it('accepts an explicit file source and requires the existing keyring on disk', async () => {
+    const secretRoot = await validSecretRoot();
+    const secrets = await loadLocalRealTextPilotSecretFiles({ secretRoot }, new FileKeyProvider());
+    try {
+      expect(secrets.paf2Keyring.fingerprintKeyId).toBe('fingerprint-current');
+    } finally {
+      secrets.dispose();
+    }
+    await unlink(join(secretRoot, 'paf2-keyring.json'));
+    await expectInvalid(secretRoot);
+  });
+
+  it('unwraps once, clears the returned bytes immediately and releases borrowed keys on dispose', async () => {
+    const secretRoot = await validSecretRoot('envelope-only', false);
+    const kms = new SyntheticEnvelopeKms();
+    const envelope = kms.seal(Buffer.from(JSON.stringify(validKeyring())));
+    const secrets = await loadLocalRealTextPilotSecretFiles(
+      { secretRoot },
+      new KmsEnvelopeKeyProvider(kms.options(envelope)),
+    );
+    const masters = secrets.paf2Keyring.keys.map(({ masterKey }) => masterKey);
+    try {
+      expect(isLocalRealTextPilotSecretFiles(secrets)).toBe(true);
+      expect(secrets.paf2Keyring.activeKeyId).toBe('enc-current');
+      expect(masters.map((key) => Buffer.from(key).toString('base64url'))).toEqual([KEY_A, KEY_B]);
+      expect(kms.unwrapCalls).toBe(1);
+      expect(kms.lastPlaintext?.every((byte) => byte === 0)).toBe(true);
+    } finally {
+      secrets.dispose();
+    }
+    expect(masters.every((key) => key.every((byte) => byte === 0))).toBe(true);
+    expect(isLocalRealTextPilotSecretFiles(secrets)).toBe(false);
+  });
+
+  it.each([
+    {
+      name: 'extra plaintext keyring',
+      mutate: (root: string) =>
+        writeFile(join(root, 'paf2-keyring.json'), JSON.stringify(validKeyring()), { mode: 0o400 }),
+    },
+    {
+      name: 'extra file',
+      mutate: (root: string) =>
+        writeFile(join(root, 'unexpected'), 'synthetic extra file', { mode: 0o400 }),
+    },
+    {
+      name: 'missing session key',
+      mutate: (root: string) => unlink(join(root, 'session-signing-key')),
+    },
+    {
+      name: 'unsafe file mode',
+      mutate: (root: string) => chmod(join(root, 'proof-signing-key'), 0o644),
+    },
+    { name: 'unsafe directory mode', mutate: (root: string) => chmod(root, 0o755) },
+  ])('rejects $name with the six-file KMS configuration', async ({ mutate }) => {
+    const secretRoot = await validSecretRoot('envelope-layout', false);
+    await mutate(secretRoot);
+    const kms = new SyntheticEnvelopeKms();
+    const envelope = kms.seal(Buffer.from(JSON.stringify(validKeyring())));
+    await expect(
+      loadLocalRealTextPilotSecretFiles(
+        { secretRoot },
+        new KmsEnvelopeKeyProvider(kms.options(envelope)),
+      ),
+    ).rejects.toThrow(LOCAL_REAL_TEXT_PILOT_SECRET_FILES_ERROR_CODE);
+  });
+
+  type EnvelopeOptions = ReturnType<SyntheticEnvelopeKms['options']>;
+  const upstreamErrorMarker = 'injected-sensitive-upstream-detail';
+  it.each([
+    { name: 'empty envelope', corrupt: () => ({ envelope: new Uint8Array(0) }) },
+    {
+      name: 'altered ciphertext',
+      corrupt: ({ envelope }: EnvelopeOptions) => {
+        const altered = Uint8Array.from(envelope);
+        altered[altered.length - 1] = altered[altered.length - 1]! ^ 1;
+        return { envelope: altered };
+      },
+    },
+    { name: 'wrong wrapping key ID', corrupt: () => ({ wrappingKeyId: 'another-wrapping-key' }) },
+    { name: 'wrong purpose', corrupt: () => ({ purpose: 'another-purpose' }) },
+    {
+      name: 'wrong wrapping key',
+      corrupt: ({ envelope }: EnvelopeOptions) => ({
+        unwrap: new SyntheticEnvelopeKms().options(envelope).unwrap,
+      }),
+    },
+    {
+      name: 'unavailable service',
+      corrupt: () => ({
+        unwrap: async () => {
+          throw new Error(upstreamErrorMarker);
+        },
+      }),
+    },
+  ])('rejects $name without exposing the request or the upstream error', async ({ corrupt }) => {
+    const secretRoot = await validSecretRoot('envelope-error', false);
+    const kms = new SyntheticEnvelopeKms();
+    const envelope = kms.seal(Buffer.from(JSON.stringify(validKeyring())));
+    const original = kms.options(envelope);
+    const options = { ...original, ...corrupt(original) };
+    const load = async () =>
+      loadLocalRealTextPilotSecretFiles({ secretRoot }, new KmsEnvelopeKeyProvider(options));
+    const caught: unknown = await load().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(caught).toBeInstanceOf(LocalRealTextPilotSecretFilesError);
+    const rendered = [String(caught), inspect(caught), JSON.stringify(caught)].join('\n');
+    expect(caught).not.toHaveProperty('cause');
+    expect(rendered).toContain(LOCAL_REAL_TEXT_PILOT_SECRET_FILES_ERROR_CODE);
+    for (const value of [upstreamErrorMarker, secretRoot, envelope.toString('hex'), KEY_A]) {
+      expect(rendered).not.toContain(value);
+    }
+  });
+
+  it.each([
+    { name: 'text instead of bytes', result: () => 'wrong return type' },
+    {
+      name: 'a transferred byte view',
+      result: () => {
+        const bytes = Uint8Array.of(1, 2, 3);
+        structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+        return bytes;
+      },
+    },
+  ])('reports the standard loader error when a custom source returns $name', async ({ result }) => {
+    const secretRoot = await validSecretRoot('invalid-provider-result', false);
+    const received: unknown = result();
+    await expect(
+      loadLocalRealTextPilotSecretFiles(
+        { secretRoot },
+        { source: 'kms-envelope', loadKeyring: async () => received as Uint8Array },
+      ),
+    ).rejects.toMatchObject({
+      name: 'LocalRealTextPilotSecretFilesError',
+      code: LOCAL_REAL_TEXT_PILOT_SECRET_FILES_ERROR_CODE,
+      message: LOCAL_REAL_TEXT_PILOT_SECRET_FILES_ERROR_CODE,
+    });
+  });
+
+  it.each([
+    ['malformed JSON', '{'],
+    ['oversized plaintext', JSON.stringify(validKeyring()).padEnd(16_385, ' ')],
+    ['unknown active key', JSON.stringify({ ...validKeyring(), activeKeyId: 'absent' })],
+    ['unknown fingerprint key', JSON.stringify({ ...validKeyring(), fingerprintKeyId: 'absent' })],
+    ...Object.entries({ proof: PROOF_KEY, requestId: REQUEST_ID_KEY, session: SESSION_KEY }).map(
+      ([role, key]) =>
+        [`cross-purpose key ${role}`, JSON.stringify(validKeyring()).replace(KEY_A, key)] as const,
+    ),
+  ] as const)('clears unwrapped bytes on rejection of %s', async (_name, keyring) => {
+    const secretRoot = await validSecretRoot('envelope-parse', false);
+    const kms = new SyntheticEnvelopeKms();
+    const options = kms.options(kms.seal(Buffer.from(keyring)));
+    await expect(
+      loadLocalRealTextPilotSecretFiles({ secretRoot }, new KmsEnvelopeKeyProvider(options)),
+    ).rejects.toThrow(LOCAL_REAL_TEXT_PILOT_SECRET_FILES_ERROR_CODE);
+    expect(kms.lastPlaintext?.every((byte) => byte === 0)).toBe(true);
   });
 });
 
@@ -361,11 +527,11 @@ function validKeyring() {
   } as const;
 }
 
-async function validSecretRoot(suffix = 'valid'): Promise<string> {
+async function validSecretRoot(suffix = 'valid', includeKeyringFile = true): Promise<string> {
   const root = await emptySecureRoot(suffix);
   const files = {
     'database-url': DATABASE_URL,
-    'paf2-keyring.json': JSON.stringify(validKeyring(), null, 2),
+    ...(includeKeyringFile ? { 'paf2-keyring.json': JSON.stringify(validKeyring(), null, 2) } : {}),
     'proof-signing-key': PROOF_KEY,
     'request-id-key': REQUEST_ID_KEY,
     'session-signing-key': SESSION_KEY,

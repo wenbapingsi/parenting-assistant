@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import {
   isLocalRealTextPilotSecretFiles,
+  KmsEnvelopeKeyProvider,
   loadLocalRealTextPilotSecretFiles,
   LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE,
   LOCAL_PILOT_SYNTHETIC_TURN_CORPUS,
@@ -22,6 +23,8 @@ import {
   type StoreLocalPilotTurnInput,
 } from '@parenting-assistant/db';
 
+import { SyntheticEnvelopeKms } from '../../../packages/config/src/kms-envelope.test-support.js';
+import { createPilotFieldProtector } from './field-protector-composition.js';
 import {
   LOCAL_PILOT_FIXED_UNAVAILABLE_REPLY,
   LocalPilotLocalReplyPolicy,
@@ -362,6 +365,85 @@ describe(SYNTHETIC_SOCKET_SUITE, { concurrent: false }, () => {
       ca.fill(0);
     }
   }, 15_000);
+
+  it('reads pre-provider PAF2 and preserves fingerprints across file, KMS startup and file rollback', async () => {
+    // Captured with the pre-E1 field protector, when synthetic_old was the write key.
+    const historical = Buffer.from(
+      'UEFGMg1zeW50aGV0aWNfb2xkYiY5nz-M2c_n6meWbbe5CAEj9eqrBaDiilzHOe8ee8QfsDJMt2IKzlfB-BaFng',
+      'base64url',
+    );
+    const fingerprint = '40b309a7aac41573f2142a2b4bd08c4663973b5216a523f9bcab09a8512f273d';
+    const text = 'E1 synthetic field';
+    const context = {
+      purpose: 'synthetic-report:v1',
+      recordId: 'fixture-01',
+      fieldName: 'summary',
+    };
+    const keyring = JSON.stringify({
+      activeKeyId: 'synthetic_enc',
+      fingerprintKeyId: 'synthetic_fp',
+      keys: [
+        { keyId: 'synthetic_old', masterKey: Buffer.alloc(32, 60).toString('base64url') },
+        { keyId: 'synthetic_enc', masterKey: Buffer.alloc(32, 61).toString('base64url') },
+        { keyId: 'synthetic_fp', masterKey: Buffer.alloc(32, 59).toString('base64url') },
+      ],
+    });
+    const secretRoot = await exactSecretRoot('key-provider', true, keyring);
+    const keyFile = join(secretRoot, 'paf2-keyring.json');
+    async function fileProtector() {
+      const bundle = await loadLocalRealTextPilotSecretFiles({ secretRoot });
+      try {
+        return createPilotFieldProtector(bundle.paf2Keyring);
+      } finally {
+        bundle.dispose();
+      }
+    }
+
+    const file = await fileProtector();
+    let fromFile: Uint8Array;
+    try {
+      expect(await file.revealString(historical, context)).toBe(text);
+      expect(await file.keyedFingerprint(text, 'synthetic-dedup:v1')).toBe(fingerprint);
+      fromFile = await file.protectString('file write', context);
+    } finally {
+      file.dispose();
+    }
+
+    const kms = new SyntheticEnvelopeKms();
+    const provider = new KmsEnvelopeKeyProvider(kms.options(kms.seal(Buffer.from(keyring))));
+    await rm(keyFile);
+    const secrets = await loadLocalRealTextPilotSecretFiles({ secretRoot }, provider);
+    const borrowed = secrets.paf2Keyring.keys.map(({ masterKey }) => masterKey);
+    tlsMocks.setTurns(new SyntheticTurns());
+    const app = await buildExactLocalPilotSyntheticHttpsApp(secrets);
+    let fromKms: Uint8Array;
+    const protector = tlsMocks.createDatabase.mock.lastCall?.[0].fieldProtector;
+    try {
+      await app.ready();
+      expect(borrowed.every((bytes) => bytes.every((byte) => byte === 0))).toBe(true);
+      if (!protector) throw new Error('Expected the database to receive the field protector');
+      expect(protector.paf1DecryptionKeyId).toBeUndefined();
+      expect(await protector.revealString(historical, context)).toBe(text);
+      expect(await protector.revealString(fromFile, context)).toBe('file write');
+      expect(await protector.keyedFingerprint(text, 'synthetic-dedup:v1')).toBe(fingerprint);
+      await expect(
+        protector.revealString(historical, { ...context, recordId: 'other' }),
+      ).rejects.toMatchObject({ code: 'FIELD_PROTECTION_INTEGRITY_FAILED' });
+      fromKms = await protector.protectString('KMS write', context);
+      expect(kms.unwrapCalls).toBe(1);
+    } finally {
+      await app.close();
+    }
+    expect(NodeAes256GcmKeyringFieldProtector.isRuntimeInstance(protector)).toBe(false);
+
+    await writeFile(keyFile, keyring, { flag: 'wx', mode: 0o400 });
+    const restored = await fileProtector();
+    try {
+      expect(await restored.revealString(fromKms, context)).toBe('KMS write');
+    } finally {
+      restored.dispose();
+    }
+  });
 
   it('accepts a dual localhost/IP certificate only for the real-text Alpha host', async () => {
     const secretRoot = await exactSecretRoot('localhost-passkey', false);
@@ -846,7 +928,15 @@ async function postFixture(
   });
 }
 
-async function exactSecretRoot(suffix: string, exactSan: boolean): Promise<string> {
+async function exactSecretRoot(
+  suffix: string,
+  exactSan: boolean,
+  keyring = JSON.stringify({
+    activeKeyId: 'synthetic_enc',
+    fingerprintKeyId: 'synthetic_enc',
+    keys: [{ keyId: 'synthetic_enc', masterKey: Buffer.alloc(32, 61).toString('base64url') }],
+  }),
+): Promise<string> {
   const created = await mkdtemp(join(tmpdir(), `pa-pilot-synthetic-https-${suffix}-`));
   const root = await realpath(created);
   temporaryRoots.push(root);
@@ -854,11 +944,7 @@ async function exactSecretRoot(suffix: string, exactSan: boolean): Promise<strin
   const files = {
     'database-url':
       'postgresql://parenting_pilot_synthetic_runtime_v1:runtime-secret@postgresql:5432/parenting_pilot_synthetic_v1',
-    'paf2-keyring.json': JSON.stringify({
-      activeKeyId: 'synthetic_enc',
-      fingerprintKeyId: 'synthetic_enc',
-      keys: [{ keyId: 'synthetic_enc', masterKey: Buffer.alloc(32, 61).toString('base64url') }],
-    }),
+    'paf2-keyring.json': keyring,
     'proof-signing-key': Buffer.alloc(32, 62).toString('base64url'),
     'request-id-key': Buffer.alloc(32, 63).toString('base64url'),
     'session-signing-key': Buffer.alloc(32, 64).toString('base64url'),
