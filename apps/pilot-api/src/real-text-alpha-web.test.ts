@@ -5,11 +5,12 @@ import {
   isExactLocalRealTextAlphaWebFetch,
   localRealTextAlphaWebResource,
 } from './browser-shell-boundary.js';
+import { rewritePilotApiUrl } from './http/api-path.js';
 import { registerLocalPilotRealTextAlphaWeb } from './real-text-alpha-web.js';
 
 describe('local real-text Alpha HTTPS browser shell', () => {
   it('loads and serves only the three code-owned static resources', async () => {
-    const app = Fastify({ logger: false, exposeHeadRoutes: false });
+    const app = Fastify({ logger: false, exposeHeadRoutes: false, rewriteUrl: rewritePilotApiUrl });
     app.setNotFoundHandler(async (_request, reply) => reply.status(404).send({ code: 'missing' }));
     await registerLocalPilotRealTextAlphaWeb(app);
 
@@ -28,6 +29,10 @@ describe('local real-text Alpha HTTPS browser shell', () => {
     expect(script.statusCode).toBe(200);
     expect(script.headers['content-type']).toBe('text/javascript; charset=utf-8');
     expect(script.body.length).toBeGreaterThan(0);
+    for (const url of ['/v1/app.js', '/v1/assets/styles.css', '/v1/']) {
+      const missing = await app.inject({ method: 'GET', url });
+      expect(missing.statusCode).toBe(404);
+    }
     expect(favicon.statusCode).toBe(404);
     expect(head.statusCode).toBe(404);
     await app.close();

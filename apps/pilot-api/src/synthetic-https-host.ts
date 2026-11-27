@@ -3,6 +3,7 @@ import { TLSSocket } from 'node:tls';
 
 import Fastify, { type FastifyInstance } from 'fastify';
 
+import { rewritePilotApiUrl } from './http/api-path.js';
 import { createRequestLoggingOptions } from './http/request-logging.js';
 
 import {
@@ -56,6 +57,7 @@ export function createExactLocalPilotSyntheticHttpsHost(
     attestCertificate(certificate);
     app = Fastify({
       ...createRequestLoggingOptions(),
+      rewriteUrl: rewritePilotApiUrl,
       ajv: { customOptions: { removeAdditional: false } },
       requestTimeout: 15_000,
       bodyLimit: 17 * 1_024,

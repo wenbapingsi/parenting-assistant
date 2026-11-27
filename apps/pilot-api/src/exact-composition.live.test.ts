@@ -300,6 +300,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         const wifeForbidden = await requestDeletion(app, wifeCredentials);
         expect(wifeForbidden.statusCode).toBe(403);
         expect(wifeForbidden.json()).toEqual({
+          requestId: expect.stringMatching(/\S/u) as unknown,
           code: 'forbidden',
           message: 'Request forbidden',
         });
@@ -311,6 +312,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(replayed.statusCode).toBe(200);
         expect(wifeStillForbidden.statusCode).toBe(403);
         expect(wifeStillForbidden.json()).toEqual({
+          requestId: expect.stringMatching(/\S/u) as unknown,
           code: 'forbidden',
           message: 'Request forbidden',
         });

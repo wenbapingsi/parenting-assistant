@@ -73,7 +73,7 @@ export function createRequestLoggingOptions(stream?: FastifyLoggerOptions['strea
     requestIdHeader: false,
     logController: new RequestLogController({ disableRequestLogging: true }),
     // These router rejections precede Fastify's response hooks. Preserve its
-    // native wire response and record only the completed status, never the URL.
+    // framework fields and attach the same request ID used by the access log.
     frameworkErrors(error, request, reply) {
       const start = performance.now();
       const { code } = error;
@@ -81,11 +81,19 @@ export function createRequestLoggingOptions(stream?: FastifyLoggerOptions['strea
       const statusCode = badPath ? (code === 'FST_ERR_BAD_URL' ? 400 : 414) : 500;
       const body = JSON.stringify(
         badPath
-          ? { error: 'Bad Request', code, message: error.message, statusCode }
+          ? {
+              error: 'Bad Request',
+              code,
+              message: error.message,
+              statusCode,
+              requestId: request.id,
+            }
           : {
               error: 'Internal Server Error',
+              code: 'internal_error',
               message: 'Unexpected error from async constraint',
               statusCode,
+              requestId: request.id,
             },
       );
       reply.raw.once('finish', () => {

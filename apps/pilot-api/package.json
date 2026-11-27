@@ -17,6 +17,7 @@
     "@fastify/helmet": "^13.0.0",
     "@fastify/rate-limit": "^10.0.0",
     "@parenting-assistant/config": "0.1.0",
+    "@parenting-assistant/contracts": "0.1.0",
     "@parenting-assistant/db": "0.1.0",
     "@parenting-assistant/local-alpha-core": "0.1.0",
     "@parenting-assistant/providers": "0.1.0",
