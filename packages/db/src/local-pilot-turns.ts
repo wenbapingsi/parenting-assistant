@@ -570,9 +570,19 @@ export class PgLocalPilotTurnRepository {
           signal,
         );
         if (row === undefined) return undefined;
-        const revealed = await this.#reveal(row, normalized.principal, undefined, signal);
+        const revealed = await reveal(
+          this.#protector,
+          row,
+          normalized.principal,
+          undefined,
+          signal,
+        );
         signal?.throwIfAborted();
-        const turnId = await this.#turnId(normalized.principal, revealed.requestId);
+        const turnId = await storedTurnId(
+          this.#protector,
+          normalized.principal,
+          revealed.requestId,
+        );
         if (!constantTimeTextEqual(turnId, row.id)) {
           throw new LocalPilotTurnPersistenceError();
         }
@@ -730,7 +740,11 @@ export class PgLocalPilotTurnRepository {
         );
         if (conversation === undefined || !conversation.contextEligible) return undefined;
         signal?.throwIfAborted();
-        const turnId = await this.#turnId(normalized.principal, normalized.requestId);
+        const turnId = await storedTurnId(
+          this.#protector,
+          normalized.principal,
+          normalized.requestId,
+        );
         signal?.throwIfAborted();
         const result = await safeQuery<{
           conversation_id: unknown;
@@ -910,12 +924,17 @@ export class PgLocalPilotTurnRepository {
       async (transaction) => {
         if (!(await lockActiveAuthority(transaction, normalized.principal))) return undefined;
         signal?.throwIfAborted();
-        const turnId = await this.#turnId(normalized.principal, normalized.requestId);
+        const turnId = await storedTurnId(
+          this.#protector,
+          normalized.principal,
+          normalized.requestId,
+        );
         signal?.throwIfAborted();
         const row = await findExactRow(transaction, normalized.principal, turnId);
         signal?.throwIfAborted();
         if (row === undefined) return undefined;
-        const revealed = await this.#reveal(
+        const revealed = await reveal(
+          this.#protector,
           row,
           normalized.principal,
           normalized.requestId,
@@ -933,7 +952,7 @@ export class PgLocalPilotTurnRepository {
     normalized: NormalizedStoreResolvedInput,
     signal?: AbortSignal,
   ): Promise<StoredLocalPilotTurn> {
-    const turnId = await this.#turnId(normalized.principal, normalized.requestId);
+    const turnId = await storedTurnId(this.#protector, normalized.principal, normalized.requestId);
     signal?.throwIfAborted();
     const requestFingerprint = await this.#requestFingerprint(normalized);
     signal?.throwIfAborted();
@@ -1064,7 +1083,8 @@ export class PgLocalPilotTurnRepository {
     const existing = await findExactRow(transaction, normalized.principal, turnId);
     signal?.throwIfAborted();
     if (existing === undefined) throw new LocalPilotTurnReplayConflictError();
-    const revealed = await this.#reveal(
+    const revealed = await reveal(
+      this.#protector,
       existing,
       normalized.principal,
       normalized.requestId,
@@ -1083,20 +1103,6 @@ export class PgLocalPilotTurnRepository {
       throw new LocalPilotTurnReplayConflictError();
     }
     return storedResult(Object.freeze({ ...normalized, reply: revealed.reply }), existing, true);
-  }
-
-  async #turnId(principal: LocalPilotTurnPrincipal, requestId: string): Promise<string> {
-    try {
-      const fingerprint = await this.#protector.keyedFingerprint(
-        JSON.stringify([1, principal.householdId, principal.memberId, requestId]),
-        TURN_ID_FINGERPRINT_PURPOSE,
-      );
-      if (!FINGERPRINT_PATTERN.test(fingerprint)) throw new LocalPilotTurnPersistenceError();
-      return derivedTurnId(requestId, fingerprint);
-    } catch (error) {
-      if (error instanceof LocalPilotTurnPersistenceError) throw error;
-      throw new LocalPilotTurnPersistenceError();
-    }
   }
 
   async #evaluateReply(request: string, signal?: AbortSignal): Promise<string> {
@@ -1204,54 +1210,6 @@ export class PgLocalPilotTurnRepository {
     }
   }
 
-  async #reveal(
-    row: ValidLocalPilotTurnRow,
-    principal: LocalPilotTurnPrincipal,
-    expectedRequestId: string | undefined,
-    signal?: AbortSignal,
-  ): Promise<
-    Readonly<{
-      requestId: string;
-      request: string;
-      reply: string;
-      asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
-      healthExamContext: LocalPilotTurnHealthExamContext | null;
-      childResourceContext: LocalPilotTurnChildResourceContext | null;
-      growthJournalContext: LocalPilotTurnGrowthJournalContext | null;
-    }>
-  > {
-    try {
-      signal?.throwIfAborted();
-      const requestEnvelope = await this.#protector.revealString(
-        row.request_ciphertext,
-        protectionContext(principal, row.id, 'request'),
-      );
-      signal?.throwIfAborted();
-      const reply = await this.#protector.revealString(
-        row.reply_ciphertext,
-        protectionContext(principal, row.id, 'reply'),
-      );
-      signal?.throwIfAborted();
-      const request = parseRequestEnvelope(requestEnvelope, expectedRequestId);
-      return Object.freeze({
-        requestId: request.requestId,
-        request: request.text,
-        reply: validRevealedText(reply),
-        asq3ReportContext: request.asq3ReportContext,
-        healthExamContext: request.healthExamContext,
-        childResourceContext: request.childResourceContext,
-        growthJournalContext: request.growthJournalContext,
-      });
-    } catch (error) {
-      signal?.throwIfAborted();
-      if (error instanceof LocalPilotTurnPersistenceError) throw error;
-      if (error instanceof FieldProtectionIntegrityError) {
-        throw new LocalPilotTurnPersistenceError();
-      }
-      throw new LocalPilotTurnPersistenceError();
-    }
-  }
-
   async #revealRows(
     rows: readonly ValidLocalPilotTurnRow[],
     principal: LocalPilotTurnPrincipal,
@@ -1259,9 +1217,9 @@ export class PgLocalPilotTurnRepository {
   ): Promise<readonly LocalPilotTurn[]> {
     const turns: LocalPilotTurn[] = [];
     for (const row of rows) {
-      const revealed = await this.#reveal(row, principal, undefined, signal);
+      const revealed = await reveal(this.#protector, row, principal, undefined, signal);
       signal?.throwIfAborted();
-      const derivedId = await this.#turnId(principal, revealed.requestId);
+      const derivedId = await storedTurnId(this.#protector, principal, revealed.requestId);
       signal?.throwIfAborted();
       if (!constantTimeTextEqual(derivedId, row.id)) {
         throw new LocalPilotTurnPersistenceError();
@@ -1270,6 +1228,108 @@ export class PgLocalPilotTurnRepository {
     }
     return Object.freeze(turns);
   }
+}
+
+async function storedTurnId(
+  protector: FieldProtector,
+  principal: LocalPilotTurnPrincipal,
+  requestId: string,
+): Promise<string> {
+  try {
+    const fingerprint = await protector.keyedFingerprint(
+      JSON.stringify([1, principal.householdId, principal.memberId, requestId]),
+      TURN_ID_FINGERPRINT_PURPOSE,
+    );
+    if (!FINGERPRINT_PATTERN.test(fingerprint)) throw new LocalPilotTurnPersistenceError();
+    return derivedTurnId(requestId, fingerprint);
+  } catch (error) {
+    if (error instanceof LocalPilotTurnPersistenceError) throw error;
+    throw new LocalPilotTurnPersistenceError();
+  }
+}
+
+async function reveal(
+  protector: FieldProtector,
+  row: ValidLocalPilotTurnRow,
+  principal: LocalPilotTurnPrincipal,
+  expectedRequestId: string | undefined,
+  signal?: AbortSignal,
+): Promise<
+  Readonly<{
+    requestId: string;
+    request: string;
+    reply: string;
+    asq3ReportContext: LocalPilotTurnAsq3ReportContext | null;
+    healthExamContext: LocalPilotTurnHealthExamContext | null;
+    childResourceContext: LocalPilotTurnChildResourceContext | null;
+    growthJournalContext: LocalPilotTurnGrowthJournalContext | null;
+  }>
+> {
+  try {
+    signal?.throwIfAborted();
+    const requestEnvelope = await protector.revealString(
+      row.request_ciphertext,
+      protectionContext(principal, row.id, 'request'),
+    );
+    signal?.throwIfAborted();
+    const reply = await protector.revealString(
+      row.reply_ciphertext,
+      protectionContext(principal, row.id, 'reply'),
+    );
+    signal?.throwIfAborted();
+    const request = parseRequestEnvelope(requestEnvelope, expectedRequestId);
+    return Object.freeze({
+      requestId: request.requestId,
+      request: request.text,
+      reply: validRevealedText(reply),
+      asq3ReportContext: request.asq3ReportContext,
+      healthExamContext: request.healthExamContext,
+      childResourceContext: request.childResourceContext,
+      growthJournalContext: request.growthJournalContext,
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof LocalPilotTurnPersistenceError) throw error;
+    if (error instanceof FieldProtectionIntegrityError) {
+      throw new LocalPilotTurnPersistenceError();
+    }
+    throw new LocalPilotTurnPersistenceError();
+  }
+}
+
+/** Decode only rows already returned by the authenticated human-review function. */
+export async function decodePrivateReviewTurn(
+  protector: FieldProtector,
+  raw: Record<string, unknown>,
+  principal: LocalPilotTurnPrincipal,
+  conversationId: string | undefined,
+  signal: AbortSignal,
+): Promise<LocalPilotTurn> {
+  function bytes(value: unknown): Buffer {
+    if (typeof value !== 'string' || !/^\\x(?:[0-9a-f]{2})+$/u.test(value))
+      throw new LocalPilotTurnPersistenceError();
+    return Buffer.from(value.slice(2), 'hex');
+  }
+  function timestamp(value: unknown): Date {
+    if (typeof value !== 'string') throw new LocalPilotTurnPersistenceError();
+    return new Date(value);
+  }
+  const row = validStoredRow(
+    {
+      ...raw,
+      created_at: timestamp(raw['created_at']),
+      feedback_at: raw['feedback_at'] === null ? null : timestamp(raw['feedback_at']),
+      request_ciphertext: bytes(raw['request_ciphertext']),
+      reply_ciphertext: bytes(raw['reply_ciphertext']),
+    } as LocalPilotTurnRow,
+    principal,
+    undefined,
+    conversationId,
+  );
+  const revealed = await reveal(protector, row, principal, undefined, signal);
+  if (!constantTimeTextEqual(await storedTurnId(protector, principal, revealed.requestId), row.id))
+    throw new LocalPilotTurnPersistenceError();
+  return turnResult(row, revealed);
 }
 
 async function lockActiveAuthority(

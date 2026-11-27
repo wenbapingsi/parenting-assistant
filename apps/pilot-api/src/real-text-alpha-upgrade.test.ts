@@ -16,8 +16,8 @@ const RUNTIME_URL =
 const SECRET_ROOT = join(tmpdir(), 'pa-alpha-upgrade-secret-root');
 
 describe('local real-text Alpha forward upgrade', () => {
-  it('advances an exact 0024 installation to 0025 and disposes loaded runtime material', async () => {
-    const fixture = fakeDependencies(['0025_local_pilot_web_passkeys.up.sql']);
+  it('advances an exact 0025 installation to 0026 and disposes loaded runtime material', async () => {
+    const fixture = fakeDependencies(['0026_local_pilot_admin_conversation_review.up.sql']);
 
     const result = await upgradeLocalRealTextAlpha(
       { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
@@ -65,6 +65,7 @@ describe('local real-text Alpha forward upgrade', () => {
       '0023_local_pilot_member_accounts.up.sql',
       '0024_local_pilot_account_claims.up.sql',
       '0025_local_pilot_web_passkeys.up.sql',
+      '0026_local_pilot_admin_conversation_review.up.sql',
     ]);
 
     await expect(
@@ -72,11 +73,11 @@ describe('local real-text Alpha forward upgrade', () => {
         { adminDatabaseUrl: ADMIN_URL, secretRoot: SECRET_ROOT },
         fixture.dependencies,
       ),
-    ).resolves.toEqual({ status: 'ok', state: 'upgraded', appliedCount: 22 });
+    ).resolves.toEqual({ status: 'ok', state: 'upgraded', appliedCount: 23 });
     expect(fixture.dispose).toHaveBeenCalledOnce();
   });
 
-  it('accepts only each ordered suffix from supported 0003 through 0024 ledgers', async () => {
+  it('accepts only each ordered suffix from supported 0003 through 0025 ledgers', async () => {
     const migrations = [
       '0004_local_pilot_child_profiles.up.sql',
       '0005_local_pilot_conversations.up.sql',
@@ -100,6 +101,7 @@ describe('local real-text Alpha forward upgrade', () => {
       '0023_local_pilot_member_accounts.up.sql',
       '0024_local_pilot_account_claims.up.sql',
       '0025_local_pilot_web_passkeys.up.sql',
+      '0026_local_pilot_admin_conversation_review.up.sql',
     ] as const;
 
     for (let offset = 0; offset < migrations.length; offset += 1) {
@@ -118,7 +120,7 @@ describe('local real-text Alpha forward upgrade', () => {
     }
   });
 
-  it('is an explicit no-op when the exact 0025 contract is already installed', async () => {
+  it('is an explicit no-op when the exact 0026 contract is already installed', async () => {
     const fixture = fakeDependencies([]);
 
     await expect(

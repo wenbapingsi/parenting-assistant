@@ -973,3 +973,8 @@ export * from './local-pilot-deletion.js';
 export * from './local-pilot-proofs.js';
 export * from './local-pilot-turns.js';
 export * from './local-pilot-runtime.js';
+
+export {
+  LocalPilotPrivateReviewError,
+  type PrivateReviewInput,
+} from './local-pilot-private-review.js';

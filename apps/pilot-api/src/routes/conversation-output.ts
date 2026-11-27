@@ -77,7 +77,7 @@ export function publicConversationSummary(
   };
 }
 
-function conversationTitle(requestText: string): string {
+export function conversationTitle(requestText: string): string {
   const normalized = requestText.replace(/\s+/gu, ' ').trim();
   const characters = Array.from(normalized);
   return characters.length <= 32 ? normalized : `${characters.slice(0, 32).join('')}…`;

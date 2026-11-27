@@ -26,6 +26,7 @@ import {
   LOCAL_PILOT_SECRET_FILES,
   localPilotCompleteMarker,
   parseLocalPilotInitializationReceipt,
+  LOCAL_PILOT_RECEIPT_BYTES,
 } from '../infra/local-pilot/bundle-contract.mjs';
 import {
   localPilotVolumeMarker,
@@ -878,7 +879,12 @@ async function validateBundle(root, expectedImageId, initializationNonce) {
     secret.fill(0);
   }
 
-  const receiptBytes = await readStablePrivateFile(resolve(root, 'receipt.json'), uid, gid, 4_096);
+  const receiptBytes = await readStablePrivateFile(
+    resolve(root, 'receipt.json'),
+    uid,
+    gid,
+    LOCAL_PILOT_RECEIPT_BYTES,
+  );
   const completeBytes = await readStablePrivateFile(resolve(root, 'COMPLETE'), uid, gid, 512);
   let husbandProof;
   let husbandUnusedProof;
@@ -1428,7 +1434,7 @@ async function assertKnownPartialBundle(root, uid, gid) {
         }
       }
     } else {
-      const maxBytes = entry === 'COMPLETE' ? 512 : 4_096;
+      const maxBytes = entry === 'COMPLETE' ? 512 : LOCAL_PILOT_RECEIPT_BYTES;
       const ownerAllowed =
         (stats.uid === BigInt(uid) && stats.gid === BigInt(gid)) ||
         (entry === 'COMPLETE' && stats.uid === 0n && stats.gid === 0n);

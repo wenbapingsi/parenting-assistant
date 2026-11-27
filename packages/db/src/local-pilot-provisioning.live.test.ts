@@ -153,6 +153,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0023_local_pilot_member_accounts.up.sql',
             '0024_local_pilot_account_claims.up.sql',
             '0025_local_pilot_web_passkeys.up.sql',
+            '0026_local_pilot_admin_conversation_review.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -321,6 +322,17 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               'utf8',
             );
             // Test the 0023 rollback against its exact catalog without committing the fixture rewind.
+            const privateReviewDown = await readFile(
+              new URL(
+                '../pilot-migrations/0026_local_pilot_admin_conversation_review.down.sql',
+                import.meta.url,
+              ),
+              'utf8',
+            );
+            await owner.query(privateReviewDown.replace(/COMMIT;\s*$/u, ''));
+            await owner.query(
+              "DELETE FROM schema_migrations WHERE name = '0026_local_pilot_admin_conversation_review.up.sql'",
+            );
             const passkeyDown = await readFile(
               new URL(
                 '../pilot-migrations/0025_local_pilot_web_passkeys.down.sql',

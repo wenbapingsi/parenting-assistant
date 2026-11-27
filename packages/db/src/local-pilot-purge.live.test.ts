@@ -179,6 +179,21 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             )
           ).rows[0]?.result;
         try {
+          const review = new LocalPilotPrincipalTransactionPort(
+            new PgIsolatedPrincipalTransactionPort(runtime),
+            pilot.coordinates,
+          );
+          await review.withPrincipalTransaction(
+            { householdId: HOUSEHOLD_ID, memberId: HUSBAND_ID },
+            async (tx) => {
+              const result = await tx.query<{ status: string }>(
+                "SELECT pa_local_pilot_admin_conversation_review('list',$1,null,null)->>'status' AS status",
+                [WIFE_ID],
+              );
+              expect(result.rows[0]?.status).toBe('ok');
+            },
+          );
+          expect((await observeState(pilot.migratorUrl)).private_review_count).toBe(1);
           await issuer.query('SELECT pa_local_pilot_manage_account_claim($1,$2,$3,$4)', [
             HOUSEHOLD_ID,
             WIFE_ID,
@@ -244,6 +259,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             deletion_request_id: RESTORE_DELETION_REQUEST_ID,
             purge_request_id: RESTORE_PURGE_REQUEST_ID,
             role_event_count: 0,
+            private_review_count: 0,
             purge_epoch: '1',
             watermark_sequence: '2',
           });
@@ -313,6 +329,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0023_local_pilot_member_accounts.up.sql',
             '0024_local_pilot_account_claims.up.sql',
             '0025_local_pilot_web_passkeys.up.sql',
+            '0026_local_pilot_admin_conversation_review.up.sql',
           ]);
         } finally {
           await migrationPool.end();
@@ -817,6 +834,7 @@ async function withPilotDatabase(
         '0023_local_pilot_member_accounts.up.sql',
         '0024_local_pilot_account_claims.up.sql',
         '0025_local_pilot_web_passkeys.up.sql',
+        '0026_local_pilot_admin_conversation_review.up.sql',
       ]);
     } finally {
       await migrationPool.end();
@@ -1144,6 +1162,7 @@ type StateRow = Readonly<{
   review_read_count: number;
   review_lease_count: number;
   role_event_count: number;
+  private_review_count: number;
   account_count: number;
   turn_count: number;
   deletion_request_id: string | null;
@@ -1186,6 +1205,7 @@ async function observeState(
             'local_pilot_review_work_items',
             'local_pilot_review_work_item_reads',
             'local_pilot_review_reconcile_leases',
+            'local_pilot_private_review_audit',
             'local_pilot_member_role_events',
             'local_pilot_accounts',
           ]
@@ -1220,6 +1240,7 @@ async function observeState(
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_review_work_items)' : '0::integer'} AS review_item_count,
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_review_work_item_reads)' : '0::integer'} AS review_read_count,
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_review_reconcile_leases)' : '0::integer'} AS review_lease_count,
+         ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_private_review_audit)' : '0::integer'} AS private_review_count,
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_member_role_events)' : '0::integer'} AS role_event_count,
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_accounts)' : '0::integer'} AS account_count,
          (SELECT count(*)::integer FROM local_pilot_turns) AS turn_count,

@@ -9,6 +9,8 @@ import {
   LOCAL_PILOT_VOLUME_NAME,
 } from './volume-contract.mjs';
 
+// Exact canonical ASCII receipt for the current migration manifest and fixed-width identities.
+export const LOCAL_PILOT_RECEIPT_BYTES = 4_120;
 export const LOCAL_PILOT_OUTPUT_CONTRACT = 'local-pilot-synthetic-output-v1';
 export const LOCAL_PILOT_RECEIPT_CONTRACT = 'local-pilot-synthetic-initialization-receipt-v1';
 export const LOCAL_PILOT_SYNTHETIC_PROFILE = 'local-pilot-synthetic-https-v1';
@@ -69,7 +71,12 @@ export function localPilotInitializationReceipt(
 }
 
 export function parseLocalPilotInitializationReceipt(value) {
-  if (typeof value !== 'string' || value.length > 4_096 || value.includes('\n')) invalid();
+  if (
+    typeof value !== 'string' ||
+    value.length !== LOCAL_PILOT_RECEIPT_BYTES ||
+    value.includes('\n')
+  )
+    invalid();
   let parsed;
   try {
     parsed = JSON.parse(value);

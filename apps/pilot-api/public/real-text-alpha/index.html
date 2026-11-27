@@ -503,7 +503,7 @@
                   </div>
                 </div>
                 <p class="conversation-list-note">
-                  对话正文不会写入浏览器存储。切换丈夫或妻子身份时，页面会丢弃上一身份尚未完成的加载结果。
+                  此处显示你自己的对话。本家庭管理员可人工查阅。助手只能调用你自己的对话记录。
                 </p>
               </section>
 
@@ -3611,6 +3611,35 @@
               <p id="member-governance-status" role="status"></p>
               <div id="member-governance-body" class="resource-detail-list"></div>
             </div>
+            <section
+              id="private-review-panel"
+              class="surface"
+              aria-labelledby="private-review-title"
+              hidden
+            >
+              <h2 id="private-review-title">人工查阅家庭私聊</h2>
+              <p>本家庭管理员可人工查阅其他成员的对话。每次查阅会留下记录。</p>
+              <form
+                id="private-review-form"
+                class="private-review-form"
+                method="post"
+                autocomplete="off"
+              >
+                <label>成员<select id="private-review-member"></select></label>
+                <label
+                  >标题或问答关键词<input
+                    id="private-review-keyword"
+                    type="search"
+                    maxlength="120"
+                    autocomplete="off"
+                    placeholder="留空可浏览对话"
+                /></label>
+                <button type="submit" class="secondary-button">查找对话</button>
+              </form>
+              <p id="private-review-status" role="status"></p>
+              <div id="private-review-results" class="resource-detail-list"></div>
+              <div id="private-review-detail" class="resource-detail-list"></div>
+            </section>
           </section>
 
           <section
