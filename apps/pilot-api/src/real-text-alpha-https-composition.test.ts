@@ -319,6 +319,26 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     compositionMocks.openCatalog.mockClear();
   });
 
+  it('passes the configured browser origin to the HTTPS kernel and keeps its physical listener separate', async () => {
+    const config = {
+      ...managedConfig(),
+      PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: false,
+      PA_WEB_AUTH_ORIGIN: 'https://family.example.test:8443',
+      PA_WEB_AUTH_RP_ID: 'family.example.test',
+    };
+    const app = await buildExactLocalPilotRealTextAlphaHttpsApp({
+      config,
+      secrets: fakeSecrets(config.DATABASE_URL),
+    });
+    const call = compositionMocks.buildApp.mock.calls[0];
+    expect(call?.[1]).toMatchObject({
+      audience: 'https://127.0.0.1:3444',
+      webAuthDeployment: { origin: config.PA_WEB_AUTH_ORIGIN, rpId: config.PA_WEB_AUTH_RP_ID },
+    });
+    expect(call?.[4]).toBe(false);
+    await app.close();
+  });
+
   it('builds the keyless managed conversation from the derived vault and transfers ownership', async () => {
     const config = managedConfig();
     const secrets = fakeSecrets(config.DATABASE_URL);

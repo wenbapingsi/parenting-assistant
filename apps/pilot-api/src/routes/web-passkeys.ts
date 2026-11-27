@@ -23,7 +23,6 @@ import type { LocalPilotIssuedSession } from '../session-codec.js';
 const challengeTtl = 120_000;
 const challengeCookieName = (id: string) => '__Host-pa_passkey_browser_' + id;
 const cookieAttributes = '; Path=/; HttpOnly; Secure; SameSite=Strict';
-const rpID = 'localhost';
 const tokenPattern = /^pk1\.[A-Za-z0-9_-]{43}$/u;
 const secret = () => randomBytes(32).toString('base64url');
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -49,8 +48,13 @@ type Pending = {
   registration?: { purpose: RegistrationPurpose; codeDigest: string; accountId: string };
 };
 
-export function webPasskeyOrigin(audience: string): URL {
-  return new URL('https://localhost:' + new URL(audience).port);
+// Existing localhost sessions use the original digest. Deployed sessions are scoped to one origin.
+function sessionDigest(token: string, origin: URL): string {
+  return digest(
+    origin.hostname === 'localhost'
+      ? token
+      : 'web-passkey-session\0' + origin.origin + '\0' + token,
+  );
 }
 
 export function isPasskeyHost(request: FastifyRequest, host: string): boolean {
@@ -81,13 +85,13 @@ function integerField(row: Record<string, unknown>, name: string): number {
   return value;
 }
 
-function replacementSession(request: FastifyRequest): string {
+function replacementSession(request: FastifyRequest, origin: URL): string {
   const token = readSingleCookie(request);
   if (!token || !tokenPattern.test(token)) throw denied();
   if (!hasExactSingleRawHeader(request, 'x-csrf-token', csrfFor(token))) {
     throw new PilotApiError(403, 'forbidden', 'Request forbidden');
   }
-  return digest(token);
+  return sessionDigest(token, origin);
 }
 
 function accountHandle(accountId: string) {
@@ -106,7 +110,11 @@ function csrfFor(token: string) {
   return createHash('sha256').update('web-passkey-csrf\0').update(token).digest('base64url');
 }
 
-export async function resolveWebSession(request: FastifyRequest, db: Database): Promise<void> {
+export async function resolveWebSession(
+  request: FastifyRequest,
+  db: Database,
+  origin: URL,
+): Promise<void> {
   bindWebSession(request, null);
   const token = readSingleCookie(request);
   if (!token || !tokenPattern.test(token)) return;
@@ -119,7 +127,7 @@ export async function resolveWebSession(request: FastifyRequest, db: Database): 
     return;
   let row: Record<string, unknown>;
   try {
-    row = await lookup(db, 'session', { session: digest(token) });
+    row = await lookup(db, 'session', { session: sessionDigest(token, origin) });
   } catch (error) {
     // Invalid cookies share the anonymous rate limit. Protected handlers then return 401.
     if (error instanceof PilotApiError && error.statusCode === 401) return;
@@ -140,17 +148,22 @@ export async function resolveWebSession(request: FastifyRequest, db: Database): 
   });
 }
 
-export async function rotateWebSession(request: FastifyRequest, db: Database, expiresAt: string) {
+export async function rotateWebSession(
+  request: FastifyRequest,
+  db: Database,
+  expiresAt: string,
+  origin: URL,
+) {
   const issued = makeWebSession(expiresAt);
   await lookup(db, 'rotate', {
-    session: digest(readSingleCookie(request)!),
-    nextSession: digest(issued.sessionToken),
+    session: sessionDigest(readSingleCookie(request)!, origin),
+    nextSession: sessionDigest(issued.sessionToken, origin),
   });
   return issued;
 }
 
-export async function revokeWebSession(request: FastifyRequest, db: Database) {
-  await lookup(db, 'logout', { session: digest(readSingleCookie(request)!) });
+export async function revokeWebSession(request: FastifyRequest, db: Database, origin: URL) {
+  await lookup(db, 'logout', { session: sessionDigest(readSingleCookie(request)!, origin) });
 }
 
 function finishCeremony(
@@ -168,7 +181,12 @@ function finishCeremony(
   });
 }
 
-export function registerWebPasskeys(app: FastifyInstance, db: Database, expectedOrigin: URL) {
+export function registerWebPasskeys(
+  app: FastifyInstance,
+  db: Database,
+  expectedOrigin: URL,
+  rpID = expectedOrigin.hostname,
+) {
   const pending = new Map<string, Pending>();
   function remember(
     reply: FastifyReply,
@@ -295,7 +313,7 @@ export function registerWebPasskeys(app: FastifyInstance, db: Database, expected
           publicKey: Buffer.from(credential.publicKey).toString('base64url'),
           counter: credential.counter,
           recovery: digest(recoveryCode),
-          session: digest(issued.sessionToken),
+          session: sessionDigest(issued.sessionToken, expectedOrigin),
           expiresAt: issued.expiresAt,
         };
         if (isRecovery) {
@@ -319,7 +337,7 @@ export function registerWebPasskeys(app: FastifyInstance, db: Database, expected
       async (request, reply) => {
         let replacement: Replacement | undefined;
         if (purpose === 'reissue') {
-          const session = replacementSession(request);
+          const session = replacementSession(request, expectedOrigin);
           const row = await lookup(db, 'replacement', { session });
           replacement = {
             session,
@@ -347,7 +365,8 @@ export function registerWebPasskeys(app: FastifyInstance, db: Database, expected
       { ...hooks, schema: verifySchema },
       async (request, reply) => {
         const { challengeId, credential: response } = request.body;
-        const session = purpose === 'reissue' ? replacementSession(request) : undefined;
+        const session =
+          purpose === 'reissue' ? replacementSession(request, expectedOrigin) : undefined;
         const entry = consume(request, challengeId, purpose);
         const bound = entry.replacement;
         if (bound && (bound.session !== session || bound.credentialId !== response.id))
@@ -404,7 +423,7 @@ export function registerWebPasskeys(app: FastifyInstance, db: Database, expected
           credentialId: response.id,
           previousCounter,
           counter,
-          session: digest(issued.sessionToken),
+          session: sessionDigest(issued.sessionToken, expectedOrigin),
           expiresAt: issued.expiresAt,
         });
         return finishCeremony(reply, challengeId, issued);

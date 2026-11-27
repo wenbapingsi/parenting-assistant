@@ -29,6 +29,47 @@ import {
 } from './index.js';
 
 describe('runtime config', () => {
+  it('accepts the configured HTTPS origin only with its own DNS hostname', () => {
+    for (const origin of ['https://family.example.test', 'https://family.example.test:8443']) {
+      const config = localRealTextAlphaConfig({
+        PA_WEB_AUTH_ORIGIN: origin,
+        PA_WEB_AUTH_RP_ID: 'family.example.test',
+      });
+      expect(config.PA_WEB_AUTH_ORIGIN).toBe(origin);
+      expect(() => assertLocalRealTextAlphaConfiguration(config)).not.toThrow();
+    }
+    for (const [origin, rpId] of [
+      ['https://family.example.test', undefined],
+      [undefined, 'family.example.test'],
+      ['https://family.example.test', 'example.test'],
+      ['http://family.example.test', 'family.example.test'],
+      ['https://example.test/path', 'example.test'],
+      ['https://example.test?x', 'example.test'],
+      ['https://viewer@example.test', 'example.test'],
+      ['https://example.test#x', 'example.test'],
+      ['https://127.0.0.1:3444', '127.0.0.1'],
+      ['https://localhost:3444', 'localhost'],
+      ['https://app.localhost:3444', 'app.localhost'],
+      ['https://[::1]', '[::1]'],
+      ['https://*.example.test', '*.example.test'],
+      ['https://example.test:0', 'example.test'],
+      ['https://FAMILY.EXAMPLE.TEST', 'family.example.test'],
+      ['https://example.test:443', 'example.test'],
+      ['https://example.test/', 'example.test'],
+    ]) {
+      expect(() =>
+        localRealTextAlphaConfig({ PA_WEB_AUTH_ORIGIN: origin, PA_WEB_AUTH_RP_ID: rpId }),
+      ).toThrow();
+    }
+    const deployed = {
+      PA_WEB_AUTH_ORIGIN: 'https://family.example.test',
+      PA_WEB_AUTH_RP_ID: 'family.example.test',
+    };
+    expect(() =>
+      localRealTextAlphaConfig({ ...deployed, PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: 'true' }),
+    ).toThrow();
+    expect(() => loadConfig(deployed)).toThrow();
+  });
   it('keeps high-risk capabilities off by default', () => {
     const config = loadConfig({ NODE_ENV: 'test' });
 

@@ -1,4 +1,4 @@
-import { LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE } from '@parenting-assistant/config';
+import { LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE, loadConfig } from '@parenting-assistant/config';
 
 import { startLocalPilotRealTextAlphaHttpsService } from './real-text-alpha-https-service.js';
 
@@ -14,10 +14,12 @@ process.once('SIGINT', () => void shutdown());
 process.once('SIGTERM', () => void shutdown());
 
 try {
-  service = await startLocalPilotRealTextAlphaHttpsService();
+  const config = loadConfig();
+  service = await startLocalPilotRealTextAlphaHttpsService({ config });
   process.stdout.write(
     `Local real-text Alpha listening at ${LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.audience}\n`,
   );
+  if (config.PA_WEB_AUTH_ORIGIN) process.stdout.write(`Web UI: ${config.PA_WEB_AUTH_ORIGIN}\n`);
 } catch {
   process.stderr.write('LOCAL_REAL_TEXT_ALPHA_STARTUP_FAILED\n');
   process.exitCode = 1;

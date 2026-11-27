@@ -90,6 +90,37 @@ test('start failure identifies the component and forwards only its fixed safe er
   );
 });
 
+test('reports the configured browser origin separately from fixed probes and validates before starting', async () => {
+  const environment = {
+    PA_WEB_AUTH_ORIGIN: 'https://family.example.test:9443',
+    PA_WEB_AUTH_RP_ID: 'family.example.test',
+  };
+  for (const command of ['up', 'status', 'doctor']) {
+    const output = outputBuffer();
+    await runLocalAlphaStackCommand(command, [], dependencies(), output.output, environment);
+    assert.ok(output.value().includes(environment.PA_WEB_AUTH_ORIGIN));
+    assert.ok(!output.value().includes('https://localhost:3444'));
+  }
+  const incomplete = { PA_WEB_AUTH_ORIGIN: environment.PA_WEB_AUTH_ORIGIN };
+  let attemptedStart = false;
+  await assert.rejects(
+    runLocalAlphaStackCommand(
+      'up',
+      [],
+      dependencies({
+        anythingllm: async () => {
+          attemptedStart = true;
+        },
+      }),
+      outputBuffer().output,
+      incomplete,
+    ),
+    { code: 'ALPHA_WEB_AUTH_CONFIGURATION_INVALID' },
+  );
+  assert.equal(attemptedStart, false);
+  await runLocalAlphaStackCommand('stop', [], dependencies(), outputBuffer().output, incomplete);
+});
+
 test('stop attempts every component in reverse order and reports partial failure', async () => {
   const calls = [];
   await assert.rejects(

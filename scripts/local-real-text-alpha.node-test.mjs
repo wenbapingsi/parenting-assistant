@@ -189,6 +189,34 @@ test('web assets expose the server-restored private conversation workspace', asy
   assert.match(styles, /\.danger-button/u);
 });
 
+test('configured Web origin disables quick login before composing and identifies the browser URL', async () => {
+  const site = {
+    PA_WEB_AUTH_ORIGIN: 'https://family.example.test:8450',
+    PA_WEB_AUTH_RP_ID: 'family.example.test',
+  };
+  const source = operatorEnvironment({ ...site, PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: 'true' });
+  const runtime = buildLocalRealTextAlphaRuntimeEnvironment(source, DATABASE_URL, VERSIONS);
+  assert.equal(runtime.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN, 'false');
+  assert.equal(runtime.PA_WEB_AUTH_ORIGIN, site.PA_WEB_AUTH_ORIGIN);
+  assert.equal(runtime.PA_WEB_AUTH_RP_ID, site.PA_WEB_AUTH_RP_ID);
+  const prepared = await prepareLocalRealTextAlphaRuntime(source, {
+    ...fakeDependencies(),
+    assertConfiguration: async (env) =>
+      assert.equal(env.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN, 'false'),
+  });
+  assert.equal(prepared.audience, site.PA_WEB_AUTH_ORIGIN);
+
+  const calls = [];
+  await assert.rejects(
+    prepareLocalRealTextAlphaRuntime(
+      operatorEnvironment({ PA_WEB_AUTH_RP_ID: 'family.example.test' }),
+      fakeDependencies({ calls }),
+    ),
+    { code: 'ALPHA_WEB_AUTH_CONFIGURATION_INVALID' },
+  );
+  assert.ok(!calls.includes('load-secrets'));
+});
+
 test('runtime environment enables browser provider setup and removes injected credentials', () => {
   const environment = buildLocalRealTextAlphaRuntimeEnvironment(
     operatorEnvironment({

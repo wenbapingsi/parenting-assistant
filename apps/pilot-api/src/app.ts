@@ -2,6 +2,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance } from 'fastify';
 
+import { parseWebAuthDeployment } from '@parenting-assistant/config/web-auth-deployment';
 import { LocalPilotRuntimeDatabaseBundle } from '@parenting-assistant/db';
 import type { OcrProvider, RawDocumentProvider } from '@parenting-assistant/providers';
 
@@ -47,12 +48,7 @@ import { registerAdminPrivateReview } from './routes/admin/private-review.js';
 import { registerMemberGovernanceRoutes } from './routes/member-governance.js';
 import { registerLocalAlphaReviewInboxRoutes } from './routes/review-inbox.js';
 import { registerLocalAlphaToyRoutes } from './routes/toys.js';
-import {
-  isPasskeyHost,
-  registerWebPasskeys,
-  resolveWebSession,
-  webPasskeyOrigin,
-} from './routes/web-passkeys.js';
+import { isPasskeyHost, registerWebPasskeys, resolveWebSession } from './routes/web-passkeys.js';
 import { registerLocalAlphaSessionRoutes, registerLocalPilotLoginRoute } from './routes/auth.js';
 import {
   registerLocalAlphaConversationWorkspaceRoutes,
@@ -173,6 +169,10 @@ async function registerLocalPilotApp(
   healthAnswersEnabled = false,
 ): Promise<FastifyInstance> {
   const composition = validComposition(options, turnHandler);
+  const deployment = composition.webAuthDeployment;
+  if (deployment && mode !== 'real_text_alpha_https') {
+    throw new TypeError('A configured Web origin requires the real-text HTTPS kernel');
+  }
   const syntheticHttps = mode === 'synthetic_https';
   const realTextAlpha = mode === 'real_text_alpha_unlistened' || mode === 'real_text_alpha_https';
   if (
@@ -207,11 +207,10 @@ async function registerLocalPilotApp(
     throw new TypeError('Local raw document composition is invalid');
   }
   const listenedHttps = syntheticHttps || mode === 'real_text_alpha_https';
-  const expectedHost = composition.audience.slice('https://'.length);
-  const passkeyOrigin = webPasskeyOrigin(composition.audience);
-  const expectedPort = Number(
-    composition.audience.slice(composition.audience.lastIndexOf(':') + 1),
-  );
+  const listenerOrigin = new URL(composition.audience);
+  const passkeyOrigin = new URL(deployment?.origin ?? 'https://localhost:' + listenerOrigin.port);
+  // Socket identity belongs to the loopback listener, even behind an HTTPS reverse proxy.
+  const expectedPort = Number(listenerOrigin.port || 443);
 
   let compositionDisposed = false;
   const disposeComposition = async () => {
@@ -278,11 +277,13 @@ async function registerLocalPilotApp(
       throw new PilotApiError(403, 'forbidden', 'Request forbidden');
     }
     const usesPasskeys = realTextAlpha && isPasskeyHost(request, passkeyOrigin.host);
+    const acceptedOrigin = deployment || usesPasskeys ? passkeyOrigin.origin : composition.audience;
     requireExactTransportBoundary(
       request,
-      usesPasskeys ? passkeyOrigin.host : expectedHost,
-      usesPasskeys ? passkeyOrigin.origin : composition.audience,
+      acceptedOrigin.slice('https://'.length),
+      acceptedOrigin,
       mode === 'real_text_alpha_https',
+      deployment !== undefined,
     );
     if (usesPasskeys) {
       if (
@@ -291,7 +292,7 @@ async function registerLocalPilotApp(
       ) {
         throw new PilotApiError(404, 'not_found', 'Resource not found');
       }
-      await resolveWebSession(request, composition.runtimeDatabase);
+      await resolveWebSession(request, composition.runtimeDatabase, passkeyOrigin);
     }
   });
   app.addHook('onSend', async (_request, reply, payload) => {
@@ -310,16 +311,16 @@ async function registerLocalPilotApp(
     registerLocalPilotSyntheticReadinessRoute(app);
   }
 
-  registerLocalPilotLoginRoute(app, composition, syntheticHttps);
+  if (!deployment) registerLocalPilotLoginRoute(app, composition, syntheticHttps);
 
   if (realTextAlpha) {
-    registerWebPasskeys(app, composition.runtimeDatabase, passkeyOrigin);
+    registerWebPasskeys(app, composition.runtimeDatabase, passkeyOrigin, deployment?.rpId);
     registerLocalAlphaSessionRoutes(
       app,
       composition,
-      quickLoginEnabled,
+      !deployment && quickLoginEnabled,
       healthAnswersEnabled,
-      passkeyOrigin.host,
+      passkeyOrigin,
     );
 
     if (providerAdmin !== undefined) {
@@ -386,6 +387,7 @@ function validComposition(
     'sessionCodec',
     'requestIdDeriver',
     'runtimeDatabase',
+    'webAuthDeployment',
   ]);
   if (
     !Object.hasOwn(candidate, 'audience') ||
@@ -395,6 +397,15 @@ function validComposition(
     !Object.hasOwn(candidate, 'runtimeDatabase')
   ) {
     throw new TypeError('Local pilot API composition is invalid');
+  }
+  let webAuthDeployment;
+  if (Object.hasOwn(candidate, 'webAuthDeployment')) {
+    const site = exactPlainDataRecord(candidate['webAuthDeployment'], ['origin', 'rpId']);
+    if (typeof site['origin'] !== 'string' || typeof site['rpId'] !== 'string') {
+      throw new TypeError('Invalid configured Web origin');
+    }
+    webAuthDeployment = parseWebAuthDeployment(site['origin'], site['rpId']);
+    if (!webAuthDeployment) throw new TypeError('Invalid configured Web origin');
   }
   const audience = candidate['audience'];
   const proofConsumer = candidate['proofConsumer'];
@@ -422,6 +433,7 @@ function validComposition(
     sessionCodec,
     requestIdDeriver,
     runtimeDatabase,
+    ...(webAuthDeployment && { webAuthDeployment }),
     turns,
   });
 }
