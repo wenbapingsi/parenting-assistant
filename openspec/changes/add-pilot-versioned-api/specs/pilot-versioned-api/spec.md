@@ -6,7 +6,7 @@ For each active `/pilot/v1/*` endpoint the server SHALL accept the matching `/v1
 
 #### Scenario: A client switches prefixes while retrying a write
 
-- **WHEN** an authenticated member resends the same idempotent write through the other prefix with the same business request ID
+- **WHEN** an authenticated member resends the same idempotent write through the other prefix with the same `Idempotency-Key` header
 - **THEN** both requests yield the existing operation result and the operation occurs once
 
 #### Scenario: An endpoint is disabled in the running mode

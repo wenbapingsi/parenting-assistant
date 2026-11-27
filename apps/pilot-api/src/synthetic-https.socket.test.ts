@@ -226,9 +226,15 @@ describe(SYNTHETIC_SOCKET_SUITE, { concurrent: false }, () => {
           acceptsFamilyData: false,
         }),
       });
-      const alias = await request(ca, 'GET', '/v1/synthetic-readiness');
-      expect(alias.statusCode).toBe(readiness.statusCode);
-      expect(alias.body).toBe(readiness.body);
+      for (const path of [
+        '/v1/synthetic-readiness',
+        PROFILE.audience + PROFILE.readinessPath,
+        PROFILE.audience + '/v1/synthetic-readiness',
+      ]) {
+        const equivalent = await request(ca, 'GET', path);
+        expect(equivalent.statusCode).toBe(readiness.statusCode);
+        expect(equivalent.body).toBe(readiness.body);
+      }
       await expect(
         request(ca, 'GET', PROFILE.readinessPath, { tlsVersion: 'TLSv1.2' }),
       ).rejects.toThrow();
