@@ -50,6 +50,7 @@ const MEMBER_AUTHORITY_MIGRATION = '0019_local_pilot_member_authority.up.sql' as
 const REPORT_AUTHORITY_MIGRATION = '0020_local_pilot_report_authority.up.sql' as const;
 const GROWTH_AUTHORITY_MIGRATION = '0021_local_pilot_growth_authority.up.sql' as const;
 const MEMBER_GOVERNANCE_MIGRATION = '0022_local_pilot_member_governance.up.sql' as const;
+const MEMBER_ACCOUNTS_MIGRATION = '0023_local_pilot_member_accounts.up.sql' as const;
 const UPGRADEABLE_MIGRATIONS = Object.freeze([
   CHILD_PROFILE_MIGRATION,
   CONVERSATION_MIGRATION,
@@ -70,6 +71,7 @@ const UPGRADEABLE_MIGRATIONS = Object.freeze([
   REPORT_AUTHORITY_MIGRATION,
   GROWTH_AUTHORITY_MIGRATION,
   MEMBER_GOVERNANCE_MIGRATION,
+  MEMBER_ACCOUNTS_MIGRATION,
 ] as const);
 const CURRENT_MIGRATIONS = Object.freeze([...BASE_MIGRATIONS, ...UPGRADEABLE_MIGRATIONS] as const);
 const COORDINATES = Object.freeze({
@@ -91,7 +93,7 @@ export type LocalRealTextAlphaUpgradeResult = Readonly<{
   status: 'ok';
   state: 'upgraded' | 'current';
   appliedCount:
-    0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19;
+    0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20;
 }>;
 
 type OwnedRuntimeConnection = Readonly<{
@@ -124,8 +126,8 @@ const DEFAULT_DEPENDENCIES = Object.freeze({
 }) satisfies LocalRealTextAlphaUpgradeDependencies;
 
 /**
- * Advances an existing fixed local Alpha installation from migration 0003 through 0021 to 0022.
- * Re-running against the exact 0022 contract is an attested no-op. The result contains no database
+ * Advances an existing fixed local Alpha installation from migration 0003 through 0022 to 0023.
+ * Re-running against the exact 0023 contract is an attested no-op. The result contains no database
  * URL, credential, secret-root path, or family profile data.
  */
 export async function upgradeLocalRealTextAlpha(

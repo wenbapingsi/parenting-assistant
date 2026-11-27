@@ -1,0 +1,149 @@
+// Exact PostgreSQL 17 catalog entries for the account-to-member binding.
+
+export const ACCOUNT_COLUMNS = [
+  ['local_pilot_accounts', '1', 'account_id', 'uuid', 'true', 'gen_random_uuid()', '', ''],
+  ['local_pilot_accounts', '2', 'household_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_accounts', '3', 'member_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_accounts', '4', 'status', 'text', 'true', null, '', ''],
+  ['local_pilot_accounts', '5', 'auth_version', 'integer', 'true', '1', '', ''],
+] as const;
+
+export const ACCOUNT_CONSTRAINTS = [
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_auth_version_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (auth_version > 0)',
+  ],
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_household_member_key',
+    'u',
+    'false',
+    'false',
+    'true',
+    'UNIQUE (household_id, member_id)',
+  ],
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_member_fk',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id, member_id) REFERENCES local_pilot_members(household_id, id) ON DELETE CASCADE',
+  ],
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_pkey',
+    'p',
+    'false',
+    'false',
+    'true',
+    'PRIMARY KEY (account_id)',
+  ],
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_status_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (status = ANY (ARRAY['pending'::text, 'active'::text, 'disabled'::text]))",
+  ],
+] as const;
+
+export const ACCOUNT_INDEXES = [
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_household_member_key',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_accounts_household_member_key ON <schema>.local_pilot_accounts USING btree (household_id, member_id)',
+  ],
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_pkey',
+    'p',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_accounts_pkey ON <schema>.local_pilot_accounts USING btree (account_id)',
+  ],
+] as const;
+
+export const ACCOUNT_POLICIES = [
+  [
+    'account_purge_delete',
+    'local_pilot_accounts',
+    'd',
+    true,
+    '(SESSION_USER = <maintenance>::name)',
+    null,
+  ],
+  [
+    'account_purge_read',
+    'local_pilot_accounts',
+    'r',
+    true,
+    '(SESSION_USER = <maintenance>::name)',
+    null,
+  ],
+  [
+    'account_trigger_disable',
+    'local_pilot_accounts',
+    'w',
+    true,
+    "((pg_trigger_depth() > 0) AND (status <> 'disabled'::text))",
+    "((pg_trigger_depth() > 0) AND (status = 'disabled'::text))",
+  ],
+  [
+    'account_trigger_insert',
+    'local_pilot_accounts',
+    'a',
+    true,
+    null,
+    "((pg_trigger_depth() > 0) AND (status = ANY (ARRAY['pending'::text, 'disabled'::text])) AND (auth_version = 1))",
+  ],
+  ['account_trigger_read', 'local_pilot_accounts', 'r', true, '(pg_trigger_depth() > 0)', null],
+  [
+    'account_provision_household_lock',
+    'local_pilot_households',
+    'w',
+    true,
+    "((pg_trigger_depth() > 0) AND pg_has_role(SESSION_USER, CURRENT_USER, 'USAGE'::text) AND ((id)::text = current_setting('app.local_pilot_account_parent'::text, true)) AND (status = 'active'::text) AND (stop_use_epoch = 0))",
+    'false',
+  ],
+  [
+    'account_provision_household_read',
+    'local_pilot_households',
+    'r',
+    true,
+    "((pg_trigger_depth() > 0) AND pg_has_role(SESSION_USER, CURRENT_USER, 'USAGE'::text) AND ((id)::text = current_setting('app.local_pilot_account_parent'::text, true)) AND (status = 'active'::text) AND (stop_use_epoch = 0))",
+    null,
+  ],
+] as const;
+
+export const ACCOUNT_TRIGGERS = [
+  "CREATE TRIGGER local_pilot_household_accounts_disable AFTER UPDATE OF status ON <schema>.local_pilot_households FOR EACH ROW WHEN (((old.status IS DISTINCT FROM new.status) AND (new.status <> 'active'::text))) EXECUTE FUNCTION pa_local_pilot_sync_member_account()",
+  'CREATE TRIGGER local_pilot_member_account_sync AFTER INSERT OR UPDATE OF status ON <schema>.local_pilot_members FOR EACH ROW EXECUTE FUNCTION pa_local_pilot_sync_member_account()',
+] as const;

@@ -3,6 +3,11 @@ import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath, URL } from 'node:url';
 import { Client, Pool } from 'pg';
+import {
+  verifyAccountUpgrade,
+  rewindAccountFixture,
+  verifyRevocationPreservesBindings,
+} from './ci-managed-pilot-account-bindings.mjs';
 import { verifyMemberGovernance } from './ci-managed-pilot-member-governance.mjs';
 import { verifyGrowthUpgrade } from './ci-managed-pilot-growth-records.mjs';
 import { verifyReportUpgrade } from './ci-managed-pilot-report-upgrade.mjs';
@@ -146,13 +151,13 @@ try {
     'J1: wrong owner, both membership directions, database/schema ACLs and unknown object rejected before the ledger.\n',
   );
 
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 22, committed: 22 });
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 23, committed: 23 });
   const ledger = 'SELECT name, checksum, applied_at FROM schema_migrations ORDER BY name';
   const first = (await owner.query(ledger)).rows;
-  assert.equal(first.length, 22);
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 0, committed: 22 });
+  assert.equal(first.length, 23);
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 0, committed: 23 });
   assert.deepEqual((await owner.query(ledger)).rows, first);
-  process.stdout.write('J1: platform handoff, 22 migrations committed; second run applied zero.\n');
+  process.stdout.write('J1: platform handoff, 23 migrations committed; second run applied zero.\n');
 
   await owner.query(
     `SELECT set_config('app.local_pilot_schema', $1, false),
@@ -172,23 +177,29 @@ try {
     `ALTER POLICY role_events_read ON local_pilot_member_role_events USING (${readPolicy.rows[0].predicate})`,
   );
   assert.deepEqual(runCli({ preflight: true }), { status: 'ok', mode: 'preflight' });
-  await revertFixtureMigration(owner, first[21].name);
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 1, committed: 22 });
-  assert.equal((await owner.query(ledger)).rows[21].checksum, first[21].checksum);
+  await owner.query('GRANT SELECT ON local_pilot_accounts TO j1h_runtime');
+  runCli({ preflight: true, rejection: 'MANAGED_PILOT_CATALOG_INVALID' });
+  await owner.query('REVOKE SELECT ON local_pilot_accounts FROM j1h_runtime');
+  assert.deepEqual(runCli({ preflight: true }), { status: 'ok', mode: 'preflight' });
+  await revertFixtureMigration(owner, first[22].name);
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 1, committed: 23 });
+  assert.equal((await owner.query(ledger)).rows[22].checksum, first[22].checksum);
+  await revertFixtureMigration(owner, first[22].name);
   await revertFixtureMigration(owner, first[21].name);
   await revertFixtureMigration(owner, first[20].name);
   await revertFixtureMigration(owner, first[19].name);
   await revertFixtureMigration(owner, first[18].name);
   await revertFixtureMigration(owner, first[17].name);
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 5, committed: 22 });
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 6, committed: 23 });
   const fromV17 = (await owner.query(ledger)).rows;
   assert.deepEqual(fromV17.slice(0, 17), first.slice(0, 17));
   assert.deepEqual(
     fromV17.map((row) => row.checksum),
     first.map((row) => row.checksum),
   );
-  process.stdout.write('J1: checked V17 state resumed with five migrations.\n');
+  process.stdout.write('J1: checked V17 state resumed with six migrations.\n');
 
+  await revertFixtureMigration(owner, fromV17[22].name);
   await revertFixtureMigration(owner, fromV17[21].name);
   await revertFixtureMigration(owner, fromV17[20].name);
   await revertFixtureMigration(owner, fromV17[19].name);
@@ -241,7 +252,7 @@ try {
         ['revoked', 2],
       ],
     );
-    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 4, committed: 22 });
+    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 5, committed: 23 });
     const after = await authoritySnapshot(owner);
     assert.deepEqual(after.households, before.households);
     assert.deepEqual(
@@ -256,6 +267,8 @@ try {
       { result_status: 'stop_use_committed', result_replayed: true },
     ]);
     await checkRuntimeVisibility(runtime);
+    await rewindAccountFixture(owner);
+    await revertFixtureMigration(owner, fromV17[22].name);
     await revertFixtureMigration(owner, fromV17[21].name);
     await revertFixtureMigration(owner, fromV17[20].name);
     await revertFixtureMigration(owner, fromV17[19].name);
@@ -275,13 +288,15 @@ try {
           assert.deepEqual(runCli(), {
             status: 'ok',
             mode: 'migrate',
-            applied: 3,
-            committed: 22,
+            applied: 4,
+            committed: 23,
           }),
       });
       process.stdout.write(
         'J1: existing V19 ASQ-3 and health reports kept their sources and support cross-guardian corrections.\n',
       );
+      await rewindAccountFixture(owner);
+      await revertFixtureMigration(owner, fromV17[22].name);
       await revertFixtureMigration(owner, fromV17[21].name);
       await revertFixtureMigration(owner, fromV17[20].name);
       await verifyGrowthUpgrade({
@@ -298,25 +313,55 @@ try {
           assert.deepEqual(runCli(), {
             status: 'ok',
             mode: 'migrate',
-            applied: 2,
-            committed: 22,
+            applied: 3,
+            committed: 23,
           }),
       });
       process.stdout.write(
         'J1: populated V20 growth records retained authors, versions and ciphertext, with guardian and caregiver access verified.\n',
       );
-      await verifyMemberGovernance({
-        runtimePool: reportPool,
-        active,
-        coordinates: {
-          schemaName: schema,
-          runtimeRole: roles.RUNTIME,
-          issuerRole: roles.ISSUER,
-          maintenanceRole: roles.MAINTENANCE,
-        },
-      });
+      await verifyRevocationPreservesBindings(owner, '00000000-0000-7000-8000-000000000051', () =>
+        verifyMemberGovernance({
+          runtimePool: reportPool,
+          active,
+          coordinates: {
+            schemaName: schema,
+            runtimeRole: roles.RUNTIME,
+            issuerRole: roles.ISSUER,
+            maintenanceRole: roles.MAINTENANCE,
+          },
+        }),
+      );
       process.stdout.write(
         'J1: member governance permissions, audit history and concurrent edits verified.\n',
+      );
+      await rewindAccountFixture(owner);
+      await revertFixtureMigration(owner, fromV17[22].name);
+      const migrationPool = new Pool(connectionOptions(roles.MIGRATOR));
+      try {
+        await verifyAccountUpgrade({
+          owner,
+          runtime,
+          runtimePool: reportPool,
+          migrationPool,
+          active,
+          stopped,
+          coordinates: {
+            schemaName: schema,
+            runtimeRole: roles.RUNTIME,
+            issuerRole: roles.ISSUER,
+            maintenanceRole: roles.MAINTENANCE,
+          },
+          snapshotAuthority: () => authoritySnapshot(owner),
+          downgrade: (name) => revertFixtureMigration(owner, name),
+          migrate: (applied) =>
+            assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied, committed: 23 }),
+        });
+      } finally {
+        await migrationPool.end();
+      }
+      process.stdout.write(
+        'J1: V22 account backfill preserved private histories, rejected unauthorized access, rejected downgrade of existing bindings, rolled back interrupted writes, and repeated without remapping accounts.\n',
       );
     } finally {
       await reportPool.end();
@@ -346,7 +391,7 @@ try {
 
 // Only on the disposable CI database, reconstruct the exact catalog and matching ledger prefix.
 async function revertFixtureMigration(migrator, name) {
-  assert.match(name, /^00(?:18|19|20|21|22)_[a-z_]+\.up\.sql$/u);
+  assert.match(name, /^00(?:18|19|20|21|22|23)_[a-z_]+\.up\.sql$/u);
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
     new URL('../packages/db/pilot-migrations/' + file, import.meta.url),
