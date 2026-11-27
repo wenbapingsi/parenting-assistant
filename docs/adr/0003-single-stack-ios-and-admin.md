@@ -35,3 +35,5 @@ API 拆分期间，`apps/pilot-api/src/app.ts` 仍负责组装 Fastify，保留�
 服务先提供结构化请求日志和两个健康检查。日志仅记录服务端请求编号、方法、路由模板、状态码、耗时和可选错误码。`/healthz` 报告进程存活，`/readyz` 通过现有运行时连接池检查 PostgreSQL 连通性。公网域名、反向代理及登录凭证绑定在阶段 2 一起设计。
 
 客户端可通过 `/v1/*` 调用现有 API。Fastify 在路由匹配前将该前缀转换成 `/pilot/v1/*`，两个入口共用同一个处理函数、会话、限流和幂等检查。现有管理网页继续使用原路径。应用错误响应携带服务端生成的 `requestId`，客户端可用它关联请求日志，并从公共契约包读取支持的错误码。[客户端接口契约](../../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)
+
+托管 PostgreSQL 的兼容性分两步验收：先用受限账号建立角色及数据库所有权，再由迁移角色直接登录，执行既有迁移。现有本地安装器要求超级用户；PostgreSQL 17 会将新角色的管理权限自动授给普通创建者，而当前迁移器要求产品角色没有成员关系。部署设计需明确由谁建立这些角色与权限，再选定托管方案。[兼容性验收](../../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [PostgreSQL 17 角色属性](https://www.postgresql.org/docs/17/role-attributes.html)
