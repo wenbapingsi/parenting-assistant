@@ -8,6 +8,7 @@ import {
 } from './field-protection.js';
 import type { PrincipalTransactionScope, Queryable } from './index.js';
 import { LocalPilotPrincipalTransactionPort } from './local-pilot-database.js';
+import { createFamilyRecordAuthorityGuard } from './local-pilot-family-record-authority.js';
 
 const PAF2_MAGIC = Buffer.from('PAF2', 'ascii');
 const PAF2_MINIMUM_BYTES = 4 + 1 + 1 + 12 + 16;
@@ -283,7 +284,10 @@ type NormalizedReportEnvelope = Readonly<{
   report: LocalPilotAsq3ReportData;
 }>;
 
-type ActiveAuthority = Readonly<{ relationship: 'husband' | 'wife' }>;
+const requireReportAuthority = createFamilyRecordAuthorityGuard(
+  LocalPilotAsq3ReportAuthorityError,
+  LocalPilotAsq3ReportPersistenceError,
+);
 
 /** Shared, encrypted ASQ-3 reports and original files for the standalone local alpha. */
 export class PgLocalPilotAsq3ReportRepository {
@@ -308,7 +312,7 @@ export class PgLocalPilotAsq3ReportRepository {
     return this.#transactions.withPrincipalTransaction(
       principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, principal, false);
+        await requireReportAuthority(transaction, principal, 'report:read');
         signal?.throwIfAborted();
         const rows = await selectReportRows(transaction, principal);
         const reports = await Promise.all(
@@ -329,7 +333,7 @@ export class PgLocalPilotAsq3ReportRepository {
     return this.#transactions.withPrincipalTransaction(
       principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, principal, false);
+        await requireReportAuthority(transaction, principal, 'report:read');
         signal?.throwIfAborted();
         const rows = await selectReportRows(transaction, principal, true);
         const reports = await Promise.all(
@@ -350,7 +354,7 @@ export class PgLocalPilotAsq3ReportRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false);
+        await requireReportAuthority(transaction, normalized.principal, 'report:read');
         signal?.throwIfAborted();
         const row = await selectReportById(transaction, normalized.principal, normalized.reportId);
         signal?.throwIfAborted();
@@ -372,7 +376,7 @@ export class PgLocalPilotAsq3ReportRepository {
       return await this.#transactions.withPrincipalTransaction(
         normalized.principal,
         async (transaction) => {
-          await requireActiveAuthority(transaction, normalized.principal, true);
+          await requireReportAuthority(transaction, normalized.principal, 'report:edit_draft');
           signal?.throwIfAborted();
           const envelope = Object.freeze({
             filename: normalized.source.filename,
@@ -488,13 +492,19 @@ export class PgLocalPilotAsq3ReportRepository {
       return await this.#transactions.withPrincipalTransaction(
         normalized.principal,
         async (transaction) => {
-          await requireActiveAuthority(transaction, normalized.principal, true);
+          await requireReportAuthority(
+            transaction,
+            normalized.principal,
+            normalized.source === undefined
+              ? 'report:correct_with_saved_source'
+              : 'report:correct_with_new_source',
+          );
           signal?.throwIfAborted();
           const parent = await selectReportById(
             transaction,
             normalized.principal,
             normalized.correctsReportId,
-            true,
+            normalized.source === undefined,
             true,
           );
           if (parent === undefined) throw new LocalPilotAsq3ReportNotFoundError();
@@ -647,7 +657,7 @@ export class PgLocalPilotAsq3ReportRepository {
       return await this.#transactions.withPrincipalTransaction(
         normalized.principal,
         async (transaction) => {
-          await requireActiveAuthority(transaction, normalized.principal, true);
+          await requireReportAuthority(transaction, normalized.principal, 'report:edit_draft');
           signal?.throwIfAborted();
           const current = await requireReportById(transaction, normalized);
           if (current.status !== 'draft') {
@@ -792,8 +802,7 @@ export class PgLocalPilotAsq3ReportRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        const authority = await requireActiveAuthority(transaction, normalized.principal, true);
-        if (authority.relationship !== 'wife') throw new LocalPilotAsq3ReportAuthorityError();
+        await requireReportAuthority(transaction, normalized.principal, 'report:confirm');
         signal?.throwIfAborted();
         const observed = await selectReportById(
           transaction,
@@ -910,7 +919,7 @@ export class PgLocalPilotAsq3ReportRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true);
+        await requireReportAuthority(transaction, normalized.principal, 'report:discard_draft');
         signal?.throwIfAborted();
         const current = await requireReportById(transaction, normalized);
         if (
@@ -964,8 +973,7 @@ export class PgLocalPilotAsq3ReportRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        const authority = await requireActiveAuthority(transaction, normalized.principal, true);
-        if (authority.relationship !== 'wife') throw new LocalPilotAsq3ReportAuthorityError();
+        await requireReportAuthority(transaction, normalized.principal, 'report:deactivate');
         signal?.throwIfAborted();
         const current = await requireReportById(transaction, normalized);
         if (
@@ -1021,8 +1029,7 @@ export class PgLocalPilotAsq3ReportRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        const authority = await requireActiveAuthority(transaction, normalized.principal, true);
-        if (authority.relationship !== 'wife') throw new LocalPilotAsq3ReportAuthorityError();
+        await requireReportAuthority(transaction, normalized.principal, 'report:delete');
         signal?.throwIfAborted();
         const current = await requireReportById(transaction, normalized);
         if (current.version !== normalized.expectedVersion) {
@@ -1083,7 +1090,7 @@ export class PgLocalPilotAsq3ReportRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false);
+        await requireReportAuthority(transaction, normalized.principal, 'report:read_source');
         signal?.throwIfAborted();
         const row = await selectReportById(
           transaction,
@@ -1295,49 +1302,6 @@ export class PgLocalPilotAsq3ReportRepository {
   }
 }
 
-async function requireActiveAuthority(
-  transaction: Queryable,
-  principal: PrincipalTransactionScope,
-  exclusiveHouseholdLock: boolean,
-): Promise<ActiveAuthority> {
-  try {
-    const household = await transaction.query<{ id: string }>(
-      `SELECT household.id
-       FROM local_pilot_households AS household
-       WHERE household.id = $1
-         AND household.status = 'active'
-         AND household.stop_use_epoch = 0
-       ${exclusiveHouseholdLock ? 'FOR UPDATE OF household' : 'FOR SHARE OF household'}`,
-      [principal.householdId],
-    );
-    if (household.rowCount !== 1 || household.rows.length !== 1) {
-      throw new LocalPilotAsq3ReportAuthorityError();
-    }
-    const member = await transaction.query<{ relationship: unknown }>(
-      `SELECT member.relationship
-       FROM local_pilot_members AS member
-       WHERE member.household_id = $1
-         AND member.id = $2
-         AND member.status = 'active'
-         AND member.revoked_at IS NULL
-       FOR SHARE OF member`,
-      [principal.householdId, principal.memberId],
-    );
-    const relationship = member.rows[0]?.relationship;
-    if (
-      member.rowCount !== 1 ||
-      member.rows.length !== 1 ||
-      (relationship !== 'husband' && relationship !== 'wife')
-    ) {
-      throw new LocalPilotAsq3ReportAuthorityError();
-    }
-    return Object.freeze({ relationship });
-  } catch (error) {
-    if (error instanceof LocalPilotAsq3ReportAuthorityError) throw error;
-    throw new LocalPilotAsq3ReportPersistenceError();
-  }
-}
-
 async function selectReportRows(
   transaction: Queryable,
   principal: PrincipalTransactionScope,
@@ -1469,7 +1433,7 @@ async function selectReportById(
       `SELECT household_id, id, lineage_root_id, corrects_id, revision_number,
               is_current, version, status, report_ciphertext,
               source_media_type, source_byte_size, source_fingerprint,
-              ${includeSource ? 'source_ciphertext,' : ''}
+              ${includeSource ? 'pa_local_pilot_read_report_source(id, document_type) AS source_ciphertext,' : ''}
               created_at, updated_at, confirmed_by_member_id, confirmed_at,
               retirement_reason, retired_at, retired_by_member_id
        FROM local_pilot_asq3_reports

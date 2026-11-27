@@ -29,6 +29,16 @@ const WIFE = Object.freeze({
   householdId: HOUSEHOLD_ID,
   memberId: '00000000-0000-7000-8000-000000000012',
 });
+const CAREGIVER = Object.freeze({
+  householdId: HOUSEHOLD_ID,
+  memberId: '00000000-0000-7000-8000-000000000013',
+});
+const memberAuthority = new Map<string, { role: string; system_admin: boolean }>([
+  [WIFE.memberId, { role: 'primary_guardian', system_admin: false }],
+  [HUSBAND.memberId, { role: 'co_guardian', system_admin: true }],
+  [CAREGIVER.memberId, { role: 'caregiver', system_admin: false }],
+]);
+
 const COORDINATES = Object.freeze({
   issuerRole: 'pilot_issuer_test',
   maintenanceRole: 'pilot_maintenance_test',
@@ -49,7 +59,7 @@ const EXAM = Object.freeze({
 }) satisfies LocalPilotHealthExamData;
 
 describe('PgLocalPilotHealthExamRepository deletion', () => {
-  it('lets only the wife delete the exact health-exam version and removes its source row', async () => {
+  it('lets only the primary guardian delete the exact health-exam version and removes its source row', async () => {
     const database = new HealthExamDeletionDatabase();
     const transactionPort = new LocalPilotPrincipalTransactionPort(
       new MemoryPrincipalPort(database),
@@ -102,7 +112,7 @@ describe('PgLocalPilotHealthExamRepository correction lineage', () => {
     const replacementSource = pngSource(96);
     replacementSource[20] = 0x42;
     const correctionInput = {
-      principal: HUSBAND,
+      principal: CAREGIVER,
       examId: CORRECTION_ID,
       correctsExamId: EXAM_ID,
       expectedVersion: root.version,
@@ -117,6 +127,18 @@ describe('PgLocalPilotHealthExamRepository correction lineage', () => {
         bytes: replacementSource,
       },
     } as const;
+    await expect(repository.getSource({ principal: CAREGIVER, examId: EXAM_ID })).rejects.toEqual(
+      new LocalPilotHealthExamAuthorityError(),
+    );
+    await expect(
+      repository.createCorrectionDraft({
+        principal: CAREGIVER,
+        examId: CORRECTION_ID,
+        correctsExamId: EXAM_ID,
+        expectedVersion: root.version,
+        exam: correctionInput.exam,
+      }),
+    ).rejects.toEqual(new LocalPilotHealthExamAuthorityError());
     const correction = await repository.createCorrectionDraft(correctionInput);
     expect(correction).toMatchObject({
       lineageRootId: EXAM_ID,
@@ -129,10 +151,10 @@ describe('PgLocalPilotHealthExamRepository correction lineage', () => {
     database.retainedCountOverride = LOCAL_PILOT_HEALTH_EXAM_MAX_RETAINED_REPORTS;
     await expect(repository.createCorrectionDraft(correctionInput)).resolves.toEqual(correction);
     expect(
-      database.queries.some(
-        (sql) => sql.includes('source_ciphertext,') && sql.includes('FOR UPDATE'),
+      database.queries.some((sql) =>
+        sql.includes('pa_local_pilot_read_report_source(id, document_type)'),
       ),
-    ).toBe(true);
+    ).toBe(false);
     await expect(
       repository.createCorrectionDraft({
         ...correctionInput,
@@ -141,8 +163,15 @@ describe('PgLocalPilotHealthExamRepository correction lineage', () => {
     ).rejects.toEqual(new LocalPilotHealthExamVersionConflictError());
     database.retainedCountOverride = undefined;
 
+    const target = { examId: CORRECTION_ID, expectedVersion: correction.version };
+    await expect(repository.discardDraft({ ...target, principal: HUSBAND })).rejects.toEqual(
+      new LocalPilotHealthExamAuthorityError(),
+    );
+    await expect(repository.confirmDraft({ ...target, principal: CAREGIVER })).rejects.toEqual(
+      new LocalPilotHealthExamAuthorityError(),
+    );
     const confirmed = await repository.confirmDraft({
-      principal: WIFE,
+      principal: HUSBAND,
       examId: CORRECTION_ID,
       expectedVersion: correction.version,
     });
@@ -272,7 +301,7 @@ describe('PgLocalPilotHealthExamRepository correction lineage', () => {
     ).rejects.toEqual(new LocalPilotHealthExamLineageError());
     await expect(
       repository.discardDraft({
-        principal: HUSBAND,
+        principal: WIFE,
         examId: CORRECTION_ID,
         expectedVersion: abandoned.version,
       }),
@@ -336,7 +365,7 @@ describe('PgLocalPilotHealthExamRepository correction lineage', () => {
       exam: { ...EXAM, assessment: '将被永久删除的修正尝试' },
     });
     const discarded = await repository.discardDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       examId: CORRECTION_ID,
       expectedVersion: abandoned.version,
     });
@@ -416,9 +445,8 @@ class HealthExamLineageDatabase implements Queryable {
       return result([{ id: HOUSEHOLD_ID }]) as unknown as QueryResult<R>;
     }
     if (text.includes('FROM local_pilot_members')) {
-      return result([
-        { relationship: values?.[1] === WIFE.memberId ? 'wife' : 'husband' },
-      ]) as unknown as QueryResult<R>;
+      const member = memberAuthority.get(String(values?.[1]));
+      return result(member ? [member] : []) as unknown as QueryResult<R>;
     }
     if (text.includes('count(*)::integer AS retained_count')) {
       return result([
@@ -535,7 +563,9 @@ class HealthExamLineageDatabase implements Queryable {
         )
         .sort((left, right) => right.id.localeCompare(left.id))
         .map((row) =>
-          text.includes('source_ciphertext,') ? { ...row } : withoutHealthSource(row),
+          text.includes('pa_local_pilot_read_report_source(id, document_type)')
+            ? { ...row }
+            : withoutHealthSource(row),
         );
       return result(rows) as unknown as QueryResult<R>;
     }
@@ -574,9 +604,8 @@ class HealthExamDeletionDatabase implements Queryable {
       return result([{ id: HOUSEHOLD_ID }]) as unknown as QueryResult<R>;
     }
     if (text.includes('FROM local_pilot_members')) {
-      return result([
-        { relationship: values?.[1] === WIFE.memberId ? 'wife' : 'husband' },
-      ]) as unknown as QueryResult<R>;
+      const member = memberAuthority.get(String(values?.[1]));
+      return result(member ? [member] : []) as unknown as QueryResult<R>;
     }
     if (text.includes('SELECT household_id, id, lineage_root_id, corrects_id')) {
       return (this.deleted

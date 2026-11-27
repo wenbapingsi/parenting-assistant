@@ -1395,7 +1395,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('alt="ASQ-3 报告原件预览"');
     expect(html).toContain('同一阶段可以重复评测，不会覆盖以前的报告');
     expect(html).toContain('不同阶段题目不同');
-    expect(html).toContain('妻子账号可以永久删除重复报告及其原件');
+    expect(html).toContain('主监护人可以永久删除符合条件的重复报告及其原件');
     for (const result of ['on_schedule', 'above_cutoff', 'monitoring', 'below_cutoff']) {
       expect(html).toContain(`value="${result}"`);
       expect(script).toContain(result);
@@ -1733,6 +1733,153 @@ describe('local real-text Alpha browser assets', () => {
     expect(styles).toContain('.asq-trend-table');
   });
 
+  it.each([
+    [
+      'asq',
+      'asqReportCollectionFromPayload',
+      'formatAsqAssessmentDate',
+      'asqFormValue',
+      'handleAsqSave',
+    ],
+    [
+      'healthExam',
+      'healthExamCollectionFromPayload',
+      'renderHealthExamUnavailable',
+      'healthExamFormValue',
+      'handleHealthExamSave',
+    ],
+  ])(
+    'honors separate source, correction and lifecycle grants in the %s form',
+    async (kind, decode, next, form, save) => {
+      const script = await asset('app.js');
+      const collection = new Script(
+        sourceSection(script, 'function ' + decode + '(', 'function ' + next + '(') + '\n' + decode,
+      ).runInNewContext({
+        isRecord: (value: unknown) => typeof value === 'object' && value !== null,
+        ASQ_REPORT_LIST_LIMIT: 256,
+        validReportLineageCollection: () => true,
+      }) as (input: object) => unknown;
+      const caregiver = {
+        reports: [],
+        canEdit: true,
+        canReadSource: false,
+        canCorrectWithNewSource: true,
+        canCorrectWithSavedSource: false,
+        canConfirm: false,
+        canDeactivate: false,
+        canDiscardDraft: false,
+        canDelete: false,
+      };
+      expect(collection(caregiver)).toMatchObject(caregiver);
+      expect(collection({ ...caregiver, canReadSource: undefined })).toBeUndefined();
+      const guardian = {
+        ...caregiver,
+        canReadSource: true,
+        canCorrectWithSavedSource: true,
+        canConfirm: true,
+        canDeactivate: true,
+      };
+      expect(collection(guardian)).toMatchObject(guardian);
+
+      const fileInput = { files: [] };
+      const result: unknown = new Script(
+        sourceSection(script, 'function ' + form + '(', 'async function ' + save + '(') +
+          '\n' +
+          form +
+          '()',
+      ).runInNewContext({
+        clientState: {
+          [kind + 'EditingReport']: null,
+          [kind + 'CorrectingReport']: { id: 'test' },
+          [kind + 'CanCorrectWithSavedSource']: false,
+        },
+        elements: { [kind + 'SourceFile']: fileInput },
+        invalidAsqForm: (error: string, control: object) => ({ error, control }),
+      });
+      expect(result).toMatchObject({
+        control: fileInput,
+        error: '请选择不超过 8 MiB 的 PDF、JPG 或 PNG 原件。',
+      });
+    },
+  );
+
+  it.each([
+    ['asq', 'handleAsqEdit', 'beginAsqCorrection'],
+    ['healthExam', 'editHealthExam', 'beginHealthExamCorrection'],
+  ])(
+    'opens the %s draft for a caregiver without fetching its saved attachment',
+    async (kind, edit, next) => {
+      const script = await asset('app.js');
+      const form = {
+        status: 'draft',
+        correctedFromId: null,
+        version: 1,
+        exam: {
+          examDate: '2026-01-02',
+          ageMonths: 18,
+          measurements: { heightCm: 80, weightKg: 10 },
+          assessment: '',
+        },
+        report: { assessmentDate: '2026-01-02', questionnaireIntervalMonths: 18, notes: '' },
+      };
+      const clientState = {
+        authenticated: true,
+        [kind + 'CanReadSource']: false,
+        [kind + 'CanEdit']: true,
+        [kind + 'RequestGeneration']: 0,
+      };
+      const noop = () => undefined;
+      const handler = sourceSection(
+        script,
+        'async function ' + edit + '(',
+        'function ' + next + '(',
+      );
+      const elements = Object.fromEntries(
+        Array.from(
+          handler.matchAll(/elements\.\w+/gu),
+          ([reference]) =>
+            [
+              reference.slice('elements.'.length),
+              { value: '', focus: noop, scrollIntoView: noop, setAttribute: noop },
+            ] as const,
+        ),
+      );
+      let sourceRequests = 0;
+      const fetchOriginal = () => {
+        sourceRequests += 1;
+        throw new Error('unexpected source request');
+      };
+      await new Script(handler + '\n' + edit + '(form)').runInNewContext({
+        form,
+        clientState,
+        elements,
+        AbortController,
+        REQUEST_TIMEOUT_MS: 1000,
+        setTimeout,
+        clearTimeout,
+        asqDomainPresentations: [],
+        setText: noop,
+        abortHealthExamRequest: noop,
+        resetAsqEntryForm: noop,
+        resetHealthExamForm: noop,
+        updateHealthExamControlAvailability: noop,
+        updateAsqControlAvailability: noop,
+        updateAsqNotesCount: noop,
+        updateAsqFormMode: noop,
+        updateAsqOcrGuidance: noop,
+        selectRecordWorkspaceView: noop,
+        reportCorrectionParent: noop,
+        fetchAsqSourceBlob: fetchOriginal,
+        fetchHealthExamSourceFile: fetchOriginal,
+      });
+      expect(sourceRequests).toBe(0);
+      expect(clientState).toMatchObject({ [kind + 'EditingReport']: form, [kind + 'Busy']: false });
+      expect(elements[kind === 'asq' ? 'asqAssessmentDate' : 'healthExamDate']?.value).toBe(
+        '2026-01-02',
+      );
+    },
+  );
+
   it('bounds structured-report saves and always detaches the owning busy operation', async () => {
     const script = await asset('app.js');
     const retryMatcher = sourceSection(
@@ -1845,9 +1992,9 @@ describe('local real-text Alpha browser assets', () => {
     expect(clearAsq).toContain('saveController?.abort()');
     expect(clearHealth).toContain('clientState.healthExamSaveAbortController = undefined');
     expect(clearHealth).toContain('saveController?.abort()');
-    expect(script.match(/修正版草稿已保存；正在重新载入原件以继续编辑…/gu)).toHaveLength(2);
+    expect(script.match(/修正版草稿已保存，正在打开编辑表单…/gu)).toHaveLength(2);
     expect(
-      script.match(/修正版草稿已保存，但原件重新载入失败；可从资料库重新打开。/gu),
+      script.match(/修正版草稿已保存，但编辑表单未能载入；可从资料库重新打开。/gu),
     ).toHaveLength(2);
   });
 
@@ -1916,7 +2063,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('handleHealthExamSave');
     expect(html).toContain('本地 Docling 更适合带表格的 PDF');
     expect(html).toContain('保存不会自动确认');
-    expect(html).toContain('妻子账号可以永久删除重复报告及其原件');
+    expect(html).toContain('主监护人可以永久删除符合条件的重复报告及其原件');
     expect(script).toMatch(
       /requestJson\('\/pilot\/v1\/health-exams\/processing\/status',\s*\{\s*method: 'GET',?\s*\}\)/u,
     );

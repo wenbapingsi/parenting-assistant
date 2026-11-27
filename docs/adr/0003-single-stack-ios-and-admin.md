@@ -38,4 +38,4 @@ API 拆分期间，`apps/pilot-api/src/app.ts` 仍负责组装 Fastify，保留�
 
 托管 PostgreSQL 17 由平台预置专用数据库、空模式和四个直接登录账号。离线工具先验证交接条件，再以迁移账号执行结构迁移，运行时 API 只使用运行账号。交付证据包括预置后的成功迁移、租户自行建角触发拒绝的反例及中断恢复。目标云服务的实际操作权限需要在选型时单独验证。[已批准的托管初始化设计](https://github.com/wenbapingsi/parenting-assistant/pull/25) · [验收场景](../../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md)
 
-家庭成员的关系、家庭角色和系统管理职责分别记录。API 在每次宝宝档案操作时读取数据库中的有效角色，服务端与页面分别判断档案身份编辑、观察记录、确认、停用和丢弃草稿。其他业务模块依次接入这份授权表。[角色设计](0004-member-roles-and-permissions.md)
+家庭成员的关系、家庭角色和系统管理职责分别记录。API 在每次宝宝档案操作时读取数据库中的有效角色，服务端与页面分别判断档案身份编辑、观察记录、确认、停用和丢弃草稿。体检与 ASQ-3 共用报告动作表。读取结构化结果时按家庭隔离，读取或沿用已保存原件时另行验证监护人资格。两类报告分别校验逻辑类型、状态与版本。[角色设计](0004-member-roles-and-permissions.md)

@@ -37,6 +37,16 @@ const WIFE = Object.freeze({
   householdId: HOUSEHOLD_ID,
   memberId: '00000000-0000-7000-8000-000000000012',
 });
+const CAREGIVER = Object.freeze({
+  householdId: HOUSEHOLD_ID,
+  memberId: '00000000-0000-7000-8000-000000000013',
+});
+const memberAuthority = new Map<string, { role: string; system_admin: boolean }>([
+  [WIFE.memberId, { role: 'primary_guardian', system_admin: false }],
+  [HUSBAND.memberId, { role: 'co_guardian', system_admin: true }],
+  [CAREGIVER.memberId, { role: 'caregiver', system_admin: false }],
+]);
+
 const REPORT_ID = '00000000-0000-7000-8000-000000000101';
 const SECOND_REPORT_ID = '00000000-0000-7000-8000-000000000102';
 const THIRD_REPORT_ID = '00000000-0000-7000-8000-000000000103';
@@ -377,7 +387,9 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
     );
     expect(
       harness.database.queries.some(
-        (sql) => sql.includes('source_ciphertext,') && sql.includes('FOR UPDATE'),
+        (sql) =>
+          sql.includes('pa_local_pilot_read_report_source(id, document_type)') &&
+          sql.includes('FOR UPDATE'),
       ),
     ).toBe(true);
     await expect(
@@ -543,7 +555,7 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
     ).rejects.toEqual(new LocalPilotAsq3ReportLineageError());
     await expect(
       harness.repository.discardDraft({
-        principal: HUSBAND,
+        principal: WIFE,
         reportId: SECOND_REPORT_ID,
         expectedVersion: abandoned.version,
       }),
@@ -606,7 +618,7 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
       report: { ...REPORT, notes: '将被永久删除的修正尝试' },
     });
     const discarded = await harness.repository.discardDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       reportId: SECOND_REPORT_ID,
       expectedVersion: abandoned.version,
     });
@@ -715,7 +727,7 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
     expect(rowBefore.source_ciphertext).toEqual(sourceBefore);
   });
 
-  it('allows only the wife to confirm or deactivate and makes exact retries idempotent', async () => {
+  it('allows both guardians to confirm or deactivate and makes exact retries idempotent', async () => {
     const harness = repositoryHarness();
     await harness.repository.createDraft({
       principal: HUSBAND,
@@ -726,13 +738,13 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
 
     await expect(
       harness.repository.confirmDraft({
-        principal: HUSBAND,
+        principal: CAREGIVER,
         reportId: REPORT_ID,
         expectedVersion: 1,
       }),
     ).rejects.toEqual(new LocalPilotAsq3ReportAuthorityError());
     const confirmed = await harness.repository.confirmDraft({
-      principal: WIFE,
+      principal: HUSBAND,
       reportId: REPORT_ID,
       expectedVersion: 1,
     });
@@ -747,13 +759,13 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
 
     await expect(
       harness.repository.deactivateConfirmed({
-        principal: HUSBAND,
+        principal: CAREGIVER,
         reportId: REPORT_ID,
         expectedVersion: 2,
       }),
     ).rejects.toEqual(new LocalPilotAsq3ReportAuthorityError());
     const retired = await harness.repository.deactivateConfirmed({
-      principal: WIFE,
+      principal: HUSBAND,
       reportId: REPORT_ID,
       expectedVersion: 2,
     });
@@ -769,6 +781,53 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
         expectedVersion: 2,
       }),
     ).resolves.toEqual(retired);
+  });
+
+  it('allows caregiver corrections with an uploaded file and keeps retained sources behind the guardian grant', async () => {
+    const { repository, database } = repositoryHarness();
+    await repository.createDraft({
+      principal: CAREGIVER,
+      reportId: REPORT_ID,
+      report: REPORT,
+      source: { filename: 'original.png', mediaType: 'image/png', bytes: pngSource() },
+    });
+    const draft = { reportId: REPORT_ID, expectedVersion: 1 };
+    for (const principal of [HUSBAND, CAREGIVER]) {
+      await expect(repository.discardDraft({ ...draft, principal })).rejects.toEqual(
+        new LocalPilotAsq3ReportAuthorityError(),
+      );
+      await expect(repository.deleteReport({ ...draft, principal })).rejects.toEqual(
+        new LocalPilotAsq3ReportAuthorityError(),
+      );
+    }
+    const confirmed = await repository.confirmDraft({ ...draft, principal: HUSBAND });
+    await expect(repository.listCurrentConfirmed({ principal: CAREGIVER })).resolves.toEqual([
+      confirmed,
+    ]);
+    await expect(
+      repository.getSource({ reportId: REPORT_ID, principal: CAREGIVER }),
+    ).rejects.toEqual(new LocalPilotAsq3ReportAuthorityError());
+    const correction = {
+      principal: CAREGIVER,
+      reportId: SECOND_REPORT_ID,
+      correctsReportId: REPORT_ID,
+      expectedVersion: confirmed.version,
+      report: { ...REPORT, notes: '已依据新原件核对' },
+    };
+    await expect(repository.createCorrectionDraft(correction)).rejects.toEqual(
+      new LocalPilotAsq3ReportAuthorityError(),
+    );
+    await expect(
+      repository.createCorrectionDraft({
+        ...correction,
+        source: { filename: 'replacement.jpg', mediaType: 'image/jpeg', bytes: jpegSource() },
+      }),
+    ).resolves.toMatchObject({ status: 'draft', sourceChanged: true });
+    expect(database.queries.some((sql) => sql.includes('pa_local_pilot_read_report_source'))).toBe(
+      false,
+    );
+    const retained = await repository.getSource({ principal: HUSBAND, reportId: SECOND_REPORT_ID });
+    expect(Buffer.from(retained.bytes)).toEqual(jpegSource());
   });
 
   it('returns only the exact currently confirmed report for model-context binding', async () => {
@@ -824,7 +883,7 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('lets only the wife permanently delete an exact report version and removes its source', async () => {
+  it('lets only the primary guardian permanently delete an exact report version and removes its source', async () => {
     const harness = repositoryHarness();
     await harness.repository.createDraft({
       principal: HUSBAND,
@@ -864,7 +923,7 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
     ).not.toContain('status =');
   });
 
-  it('lets either spouse discard a draft while rejecting stale, absent, and wrong-state targets', async () => {
+  it('lets the primary guardian discard a draft while rejecting stale, absent, and wrong-state targets', async () => {
     const harness = repositoryHarness();
     await harness.repository.createDraft({
       principal: WIFE,
@@ -875,13 +934,13 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
 
     await expect(
       harness.repository.discardDraft({
-        principal: HUSBAND,
+        principal: WIFE,
         reportId: REPORT_ID,
         expectedVersion: 2,
       }),
     ).rejects.toEqual(new LocalPilotAsq3ReportVersionConflictError());
     const discarded = await harness.repository.discardDraft({
-      principal: HUSBAND,
+      principal: WIFE,
       reportId: REPORT_ID,
       expectedVersion: 1,
     });
@@ -1089,9 +1148,8 @@ class MemoryAsq3Database implements Queryable {
       return result([{ id: values?.[0] }]) as unknown as QueryResult<R>;
     }
     if (text.includes('FROM local_pilot_members')) {
-      return result([
-        { relationship: values?.[1] === WIFE.memberId ? 'wife' : 'husband' },
-      ]) as unknown as QueryResult<R>;
+      const member = memberAuthority.get(String(values?.[1]));
+      return result(member ? [member] : []) as unknown as QueryResult<R>;
     }
     if (text.includes('count(*)::integer AS retained_count')) {
       const householdId = String(values?.[0]);
@@ -1236,7 +1294,11 @@ class MemoryAsq3Database implements Queryable {
               (row.status === 'confirmed' && row.is_current)),
         )
         .sort((left, right) => right.id.localeCompare(left.id))
-        .map((row) => (text.includes('source_ciphertext,') ? { ...row } : withoutSource(row)));
+        .map((row) =>
+          text.includes('pa_local_pilot_read_report_source(id, document_type)')
+            ? { ...row }
+            : withoutSource(row),
+        );
       return result(selected) as unknown as QueryResult<R>;
     }
     throw new Error('Unexpected ASQ-3 test SQL');

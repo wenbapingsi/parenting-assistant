@@ -1137,6 +1137,10 @@ const clientState = {
   asqCanDeactivate: false,
   asqCanDelete: false,
   asqCanEdit: false,
+  asqCanReadSource: false,
+  asqCanCorrectWithSavedSource: false,
+  asqCanCorrectWithNewSource: false,
+  asqCanDiscardDraft: false,
   asqCorrectingReport: null,
   asqEditingReport: null,
   asqFormSourceFile: undefined,
@@ -1226,6 +1230,10 @@ const clientState = {
   healthExamCanDeactivate: false,
   healthExamCanDelete: false,
   healthExamCanEdit: false,
+  healthExamCanReadSource: false,
+  healthExamCanCorrectWithSavedSource: false,
+  healthExamCanCorrectWithNewSource: false,
+  healthExamCanDiscardDraft: false,
   healthExamCorrectingReport: null,
   healthExamEditingReport: null,
   healthExamLoadState: 'idle',
@@ -4124,8 +4132,8 @@ function reviewInboxActionDetail(action, requiredRole, canAct) {
   else if (action === 'retry_knowledge_cleanup') detail = '检查外部状态并重试清理';
   else if (action === 'repair_knowledge_index') detail = '检查远端状态并修复知识索引';
   if (canAct) return `${detail}；当前账号可以处理`;
-  if (action === 'confirm_child_profile') return `${detail}；需要监护人处理`;
-  return `${detail}；需要${requiredRole === 'system_admin' ? '系统管理员' : '家庭资料管理员'}处理`;
+  if (requiredRole === 'family_steward') return `${detail}；需要监护人处理`;
+  return `${detail}；需要系统管理员处理`;
 }
 
 function reviewInboxRoute(item) {
@@ -5611,8 +5619,11 @@ function updateHealthExamControlAvailability() {
       (formActive &&
         ['edit', 'correct', 'confirm', 'discard', 'deactivate', 'delete'].includes(action)) ||
       (action === 'edit' && !clientState.healthExamCanEdit) ||
-      (action === 'correct' && !clientState.healthExamCanEdit) ||
-      (action === 'discard' && !clientState.healthExamCanEdit) ||
+      (action === 'correct' &&
+        !clientState.healthExamCanCorrectWithNewSource &&
+        !clientState.healthExamCanCorrectWithSavedSource) ||
+      ((action === 'preview' || action === 'download') && !clientState.healthExamCanReadSource) ||
+      (action === 'discard' && !clientState.healthExamCanDiscardDraft) ||
       (action === 'confirm' && !clientState.healthExamCanConfirm) ||
       (action === 'confirm' &&
         button.dataset.correctionReviewRequired === 'true' &&
@@ -5693,6 +5704,10 @@ function clearHealthExam() {
   clientState.healthExamCanDeactivate = false;
   clientState.healthExamCanDelete = false;
   clientState.healthExamCanEdit = false;
+  clientState.healthExamCanReadSource = false;
+  clientState.healthExamCanCorrectWithSavedSource = false;
+  clientState.healthExamCanCorrectWithNewSource = false;
+  clientState.healthExamCanDiscardDraft = false;
   clientState.healthExamCorrectingReport = null;
   clientState.healthExamEditingReport = null;
   clientState.healthExamLoadState = 'idle';
@@ -5794,9 +5809,12 @@ function updateHealthExamSelectedFile() {
     if (clientState.healthExamCorrectingReport !== null) {
       setText(
         elements.healthExamSelectedFile,
-        `默认沿用第 ${clientState.healthExamCorrectingReport.revisionNumber} 版原件：${clientState.healthExamCorrectingReport.source.fileName}；可选择新文件替换。`,
+        reportCorrectionSourceLabel(
+          clientState.healthExamCorrectingReport,
+          clientState.healthExamCanCorrectWithSavedSource,
+        ),
       );
-      setText(elements.healthExamFormStatus, '沿用原件时无需重新上传；请核对修正字段。');
+      setText(elements.healthExamFormStatus, '请核对修正字段并保存草稿。');
     } else {
       setText(elements.healthExamSelectedFile, '尚未选择体检报告');
       setText(elements.healthExamFormStatus, '请选择不超过 8 MiB 的 PDF、JPG 或 PNG。');
@@ -6152,6 +6170,12 @@ function validReportLineageCollection(reports) {
   return true;
 }
 
+function reportCorrectionSourceLabel(report, canUseSavedSource) {
+  return canUseSavedSource
+    ? `默认沿用第 ${report.revisionNumber} 版原件：${report.source.fileName}；可选择新文件替换。`
+    : '请为修正版选择新的 PDF、JPG 或 PNG 原件。';
+}
+
 function reportCorrectionParent(kind, report) {
   if (report.correctedFromId === null) return undefined;
   const reports = kind === 'asq' ? clientState.asqReports : clientState.healthExamReports;
@@ -6272,6 +6296,10 @@ function healthExamCollectionFromPayload(value) {
     typeof value.canConfirm !== 'boolean' ||
     typeof value.canDeactivate !== 'boolean' ||
     typeof value.canDelete !== 'boolean' ||
+    typeof value.canReadSource !== 'boolean' ||
+    typeof value.canCorrectWithSavedSource !== 'boolean' ||
+    typeof value.canCorrectWithNewSource !== 'boolean' ||
+    typeof value.canDiscardDraft !== 'boolean' ||
     !Array.isArray(value.reports) ||
     value.reports.length > ASQ_REPORT_LIST_LIMIT
   ) {
@@ -6295,6 +6323,10 @@ function healthExamCollectionFromPayload(value) {
     canConfirm: value.canConfirm,
     canDeactivate: value.canDeactivate,
     canDelete: value.canDelete,
+    canReadSource: value.canReadSource,
+    canCorrectWithSavedSource: value.canCorrectWithSavedSource,
+    canCorrectWithNewSource: value.canCorrectWithNewSource,
+    canDiscardDraft: value.canDiscardDraft,
     reports: Object.freeze(reports),
   });
 }
@@ -6441,7 +6473,7 @@ function healthExamStatusBadge(report) {
     `asq-result-badge ${statusClass}`,
     report.status === 'draft'
       ? report.correctedFromId === null
-        ? '待妻子确认'
+        ? '待监护人确认'
         : '修正版草稿'
       : report.status === 'confirmed'
         ? report.isCurrent
@@ -6525,7 +6557,12 @@ function renderHealthExamReports() {
     if (report.status === 'draft') {
       for (const [action, label, className, handler] of [
         ['edit', '编辑草稿', 'secondary-button', () => void editHealthExam(report)],
-        ['confirm', '妻子确认', 'secondary-button', () => void mutateHealthExam(report, 'confirm')],
+        [
+          'confirm',
+          '监护人确认',
+          'secondary-button',
+          () => void mutateHealthExam(report, 'confirm'),
+        ],
         ['discard', '放弃草稿', 'danger-button', () => void discardHealthExam(report)],
       ]) {
         const button = createElement('button', className, label);
@@ -6591,7 +6628,7 @@ function renderHealthExamTrend() {
     const empty = createElement('div', 'child-profile-empty child-profile-empty--compact');
     empty.append(
       createElement('strong', undefined, '还没有已确认记录'),
-      createElement('span', undefined, '妻子确认后，这里会展示生长测量轨迹。'),
+      createElement('span', undefined, '监护人确认后，这里会展示生长测量轨迹。'),
     );
     elements.healthExamTrendContainer.replaceChildren(empty);
     return;
@@ -6642,12 +6679,16 @@ function renderHealthExamTrend() {
 function applyHealthExamCollection(collection) {
   clearReportCorrectionReview('health');
   clientState.healthExamCanEdit = collection.canEdit;
+  clientState.healthExamCanReadSource = collection.canReadSource;
+  clientState.healthExamCanCorrectWithSavedSource = collection.canCorrectWithSavedSource;
+  clientState.healthExamCanCorrectWithNewSource = collection.canCorrectWithNewSource;
+  clientState.healthExamCanDiscardDraft = collection.canDiscardDraft;
   clientState.healthExamCanConfirm = collection.canConfirm;
   clientState.healthExamCanDeactivate = collection.canDeactivate;
   clientState.healthExamCanDelete = collection.canDelete;
   clientState.healthExamReports = collection.reports;
   clientState.healthExamLoadState = 'ready';
-  setText(elements.healthExamAccessState, collection.canConfirm ? '妻子 · 可确认' : '可保存草稿');
+  setText(elements.healthExamAccessState, collection.canConfirm ? '可确认报告' : '可保存草稿');
   elements.healthExamAccessState.className = 'connection-state is-ready';
   renderHealthExamReports();
   renderAdminPendingSummary();
@@ -6678,6 +6719,13 @@ async function loadHealthExamReports(announce = false) {
     if (normalized.status === 401) clearSession(true);
     else {
       clientState.healthExamLoadState = 'error';
+      clientState.healthExamCanEdit = false;
+      clientState.healthExamCanReadSource = false;
+      clientState.healthExamCanCorrectWithSavedSource = false;
+      clientState.healthExamCanCorrectWithNewSource = false;
+      clientState.healthExamCanDiscardDraft = false;
+      clientState.healthExamCanConfirm = false;
+      clientState.healthExamCanDeactivate = false;
       clientState.healthExamCanDelete = false;
       setText(elements.healthExamFormStatus, `${normalized.publicMessage} 请重新载入体检报告。`);
       renderHealthExamUnavailable('无法读取体检报告', normalized.publicMessage);
@@ -6697,7 +6745,8 @@ function healthExamFormValue() {
   if (
     (file === undefined &&
       clientState.healthExamEditingReport === null &&
-      clientState.healthExamCorrectingReport === null) ||
+      (clientState.healthExamCorrectingReport === null ||
+        !clientState.healthExamCanCorrectWithSavedSource)) ||
     (file !== undefined && !validAsqSourceFile(file))
   ) {
     return Object.freeze({
@@ -6705,6 +6754,15 @@ function healthExamFormValue() {
       control: elements.healthExamSourceFile,
     });
   }
+  if (
+    clientState.healthExamCorrectingReport !== null &&
+    file !== undefined &&
+    !clientState.healthExamCanCorrectWithNewSource
+  )
+    return Object.freeze({
+      error: '当前账号不能上传替换原件。',
+      control: elements.healthExamSourceFile,
+    });
   const examDate = elements.healthExamDate.value;
   const ageMonths = Number(elements.healthExamAgeMonths.value);
   const heightCm = Number(elements.healthExamHeight.value);
@@ -6861,8 +6919,8 @@ async function handleHealthExamSave(event) {
     applyHealthExamCollection(collection);
     resetHealthExamForm(
       correcting === null
-        ? '体检报告草稿已加密保存；需要妻子确认后才会用于后续问答。'
-        : '修正版草稿已保存；请在资料库核对差异，再由妻子确认切换。',
+        ? '体检报告草稿已加密保存；需要监护人确认后才会用于后续问答。'
+        : '修正版草稿已保存；请在资料库核对差异，再由监护人确认切换。',
     );
     selectRecordWorkspaceView('health', 'library');
     showToast(correcting === null ? '体检报告草稿已保存。' : '体检报告修正版草稿已保存。');
@@ -6908,6 +6966,7 @@ async function handleHealthExamSave(event) {
 }
 
 async function mutateHealthExam(report, action) {
+  if (action === 'confirm' && !clientState.healthExamCanConfirm) return;
   if (!clientState.authenticated || clientState.healthExamBusy) return;
   const correctionParent =
     action === 'confirm' && report.correctedFromId !== null
@@ -7044,6 +7103,7 @@ async function fetchHealthExamSourceFile(report, signal) {
 }
 
 async function previewHealthExamSource(report) {
+  if (!clientState.healthExamCanReadSource) return;
   if (!clientState.authenticated || clientState.healthExamBusy) return;
   abortHealthExamRequest();
   const generation = ++clientState.healthExamRequestGeneration;
@@ -7088,6 +7148,7 @@ async function previewHealthExamSource(report) {
 }
 
 async function downloadHealthExamSource(report) {
+  if (!clientState.healthExamCanReadSource) return;
   if (!clientState.authenticated || clientState.healthExamBusy) return;
   abortHealthExamRequest();
   const generation = ++clientState.healthExamRequestGeneration;
@@ -7157,13 +7218,13 @@ async function editHealthExam(report, afterCorrectionSave = false) {
   elements.healthExamPanel.setAttribute('aria-busy', 'true');
   setText(
     elements.healthExamFormStatus,
-    afterCorrectionSave
-      ? '修正版草稿已保存；正在重新载入原件以继续编辑…'
-      : '正在载入已保存的体检草稿与原件…',
+    afterCorrectionSave ? '修正版草稿已保存，正在打开编辑表单…' : '正在载入草稿…',
   );
   updateHealthExamControlAvailability();
   try {
-    const file = await fetchHealthExamSourceFile(report, controller.signal);
+    const file = clientState.healthExamCanReadSource
+      ? await fetchHealthExamSourceFile(report, controller.signal)
+      : undefined;
     if (
       !clientState.authenticated ||
       generation !== clientState.healthExamRequestGeneration ||
@@ -7187,9 +7248,11 @@ async function editHealthExam(report, afterCorrectionSave = false) {
     elements.healthExamFollowUpDate.value = report.exam.followUpDate ?? '';
     setText(
       elements.healthExamSelectedFile,
-      editingCorrection
-        ? `沿用第 ${report.revisionNumber} 版修正版原件：${file.name}；主动选择新文件才会替换。`
-        : `沿用已保存原件：${file.name}；主动选择新文件才会替换。`,
+      file === undefined
+        ? '可核对并编辑草稿字段，也可选择替换文件。'
+        : editingCorrection
+          ? `沿用第 ${report.revisionNumber} 版修正版原件：${file.name}；主动选择新文件才会替换。`
+          : `沿用已保存原件：${file.name}；主动选择新文件才会替换。`,
     );
     setText(
       elements.healthExamFormTitle,
@@ -7211,12 +7274,12 @@ async function editHealthExam(report, afterCorrectionSave = false) {
     setText(
       elements.healthExamFormStatus,
       afterCorrectionSave
-        ? '修正版草稿已保存，原件已重新载入；继续修改后请再次逐项核对。'
+        ? '修正版草稿已保存，继续修改后请再次逐项核对。'
         : editingCorrection
           ? '正在编辑待确认修正版；其前一版保持只读，保存后需重新核对差异。'
-          : '体检报告草稿和原件已载入；修改后请再次核对。',
+          : '体检报告草稿已载入；修改后请再次核对。',
     );
-    showHealthExamPreview(file);
+    if (file !== undefined) showHealthExamPreview(file);
     selectRecordWorkspaceView('health', 'import');
     elements.healthExamForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
     updateHealthExamControlAvailability();
@@ -7233,7 +7296,7 @@ async function editHealthExam(report, afterCorrectionSave = false) {
       setText(
         elements.healthExamFormStatus,
         afterCorrectionSave
-          ? '修正版草稿已保存，但原件重新载入失败；可从资料库重新打开。'
+          ? '修正版草稿已保存，但编辑表单未能载入；可从资料库重新打开。'
           : `${normalized.publicMessage} 无法开始编辑体检草稿。`,
       );
       showToast(normalized.publicMessage, true);
@@ -7253,7 +7316,8 @@ function beginHealthExamCorrection(report) {
   if (
     report.status !== 'confirmed' ||
     !report.isCurrent ||
-    !clientState.healthExamCanEdit ||
+    (!clientState.healthExamCanCorrectWithNewSource &&
+      !clientState.healthExamCanCorrectWithSavedSource) ||
     clientState.healthExamBusy
   ) {
     return;
@@ -7270,7 +7334,7 @@ function beginHealthExamCorrection(report) {
   elements.healthExamFollowUpDate.value = report.exam.followUpDate ?? '';
   setText(
     elements.healthExamSelectedFile,
-    `默认沿用第 ${report.revisionNumber} 版原件：${report.source.fileName}；选择新文件才会替换。`,
+    reportCorrectionSourceLabel(report, clientState.healthExamCanCorrectWithSavedSource),
   );
   setText(elements.healthExamFormTitle, '创建体检报告修正版');
   setText(elements.healthExamFormVersion, `新修正版 · 修正第 ${report.revisionNumber} 版`);
@@ -7283,11 +7347,13 @@ function beginHealthExamCorrection(report) {
 }
 
 async function discardHealthExam(report) {
+  if (!clientState.healthExamCanDiscardDraft) return;
   if (globalThis.confirm(`确定放弃 ${report.exam.ageMonths} 月龄的体检报告草稿吗？`))
     await mutateHealthExam(report, 'discard');
 }
 
 async function deactivateHealthExam(report) {
+  if (!clientState.healthExamCanDeactivate) return;
   if (report.isCurrent && globalThis.confirm('确定停用这份当前有效体检报告吗？历史记录仍会保留。'))
     await mutateHealthExam(report, 'deactivate');
 }
@@ -8784,11 +8850,11 @@ function updateAsqFormMode() {
   setText(
     elements.asqFormHelp,
     correcting !== null
-      ? '基于当前有效报告创建新版本；保存后先核对差异，再由妻子确认切换。'
+      ? '基于当前有效报告创建新版本；保存后先核对差异，再由监护人确认切换。'
       : editingCorrection
         ? `正在编辑第 ${editing.revisionNumber} 版待确认修正版；其前一版保持只读，保存后需重新核对差异。`
         : editing === null
-          ? '保存前请逐项对照原件；妻子确认后才会进入成长轨迹。'
+          ? '保存前请逐项对照原件；监护人确认后才会进入成长轨迹。'
           : '正在编辑既有草稿；默认沿用已保存原件，仅主动选择新文件时替换。',
   );
   setText(
@@ -8841,7 +8907,10 @@ function updateAsqSelectedFile() {
       clientState.asqEditingReport !== null && clientState.asqRetainedSourceFile !== undefined
         ? `沿用已保存原件：${clientState.asqRetainedSourceFile.name}；可重新选择 PDF、JPG 或 PNG 替换。`
         : clientState.asqCorrectingReport !== null
-          ? `默认沿用第 ${clientState.asqCorrectingReport.revisionNumber} 版原件：${clientState.asqCorrectingReport.source.fileName}；可选择新文件替换。`
+          ? reportCorrectionSourceLabel(
+              clientState.asqCorrectingReport,
+              clientState.asqCanCorrectWithSavedSource,
+            )
           : '尚未选择报告原件',
     );
     if (file !== undefined) {
@@ -9059,6 +9128,10 @@ function asqReportCollectionFromPayload(payload) {
     typeof payload.canConfirm !== 'boolean' ||
     typeof payload.canDeactivate !== 'boolean' ||
     typeof payload.canDelete !== 'boolean' ||
+    typeof payload.canReadSource !== 'boolean' ||
+    typeof payload.canCorrectWithSavedSource !== 'boolean' ||
+    typeof payload.canCorrectWithNewSource !== 'boolean' ||
+    typeof payload.canDiscardDraft !== 'boolean' ||
     !Array.isArray(payload.reports) ||
     payload.reports.length > ASQ_REPORT_LIST_LIMIT
   ) {
@@ -9084,6 +9157,10 @@ function asqReportCollectionFromPayload(payload) {
     canConfirm: payload.canConfirm,
     canDeactivate: payload.canDeactivate,
     canDelete: payload.canDelete,
+    canReadSource: payload.canReadSource,
+    canCorrectWithSavedSource: payload.canCorrectWithSavedSource,
+    canCorrectWithNewSource: payload.canCorrectWithNewSource,
+    canDiscardDraft: payload.canDiscardDraft,
     reports: Object.freeze(reports),
   });
 }
@@ -9103,7 +9180,7 @@ function createAsqReportStatusBadge(report) {
     return createElement(
       'span',
       'asq-result-badge is-monitoring',
-      report.correctedFromId === null ? '待妻子确认' : '修正版草稿',
+      report.correctedFromId === null ? '待监护人确认' : '修正版草稿',
     );
   }
   if (report.status === 'confirmed') {
@@ -9220,7 +9297,7 @@ function renderAsqReports() {
       );
       editButton.disabled = !clientState.asqCanEdit;
       editButton.addEventListener('click', () => void handleAsqEdit(report));
-      const confirmButton = createElement('button', 'secondary-button', '妻子确认报告');
+      const confirmButton = createElement('button', 'secondary-button', '监护人确认报告');
       confirmButton.type = 'button';
       confirmButton.dataset.asqAction = 'confirm';
       confirmButton.setAttribute(
@@ -9237,7 +9314,7 @@ function renderAsqReports() {
         'aria-label',
         `放弃 ${report.report.questionnaireIntervalMonths} 月龄 ASQ-3 报告草稿`,
       );
-      discardButton.disabled = !clientState.asqCanEdit;
+      discardButton.disabled = !clientState.asqCanDiscardDraft;
       discardButton.addEventListener('click', () => void handleAsqDiscard(report));
       actions.append(editButton, confirmButton, discardButton);
     } else if (report.status === 'confirmed' && report.isCurrent) {
@@ -9253,7 +9330,8 @@ function renderAsqReports() {
           'aria-label',
           `为 ${report.report.questionnaireIntervalMonths} 月龄 ASQ-3 报告创建修正版`,
         );
-        correctionButton.disabled = !clientState.asqCanEdit;
+        correctionButton.disabled =
+          !clientState.asqCanCorrectWithNewSource && !clientState.asqCanCorrectWithSavedSource;
         correctionButton.addEventListener('click', () => beginAsqCorrection(report));
         actions.append(correctionButton);
       }
@@ -9306,7 +9384,7 @@ function renderAsqTrend() {
     const empty = createElement('div', 'child-profile-empty child-profile-empty--compact');
     empty.append(
       createElement('strong', undefined, '还没有已确认报告'),
-      createElement('span', undefined, '妻子确认报告后，这里会按评测日期显示五领域轨迹。'),
+      createElement('span', undefined, '监护人确认报告后，这里会按评测日期显示五领域轨迹。'),
     );
     elements.asqTrendContainer.replaceChildren(empty);
     return;
@@ -9372,6 +9450,10 @@ function renderAsqUnavailable(title, description) {
 function applyAsqReportCollection(collection) {
   clearReportCorrectionReview('asq');
   clientState.asqCanEdit = collection.canEdit;
+  clientState.asqCanReadSource = collection.canReadSource;
+  clientState.asqCanCorrectWithSavedSource = collection.canCorrectWithSavedSource;
+  clientState.asqCanCorrectWithNewSource = collection.canCorrectWithNewSource;
+  clientState.asqCanDiscardDraft = collection.canDiscardDraft;
   clientState.asqCanConfirm = collection.canConfirm;
   clientState.asqCanDeactivate = collection.canDeactivate;
   clientState.asqCanDelete = collection.canDelete;
@@ -9379,7 +9461,7 @@ function applyAsqReportCollection(collection) {
   clientState.asqLoadState = 'ready';
   setText(
     elements.asqAccessState,
-    collection.canConfirm ? '妻子 · 可确认' : collection.canEdit ? '可保存草稿' : '当前为只读',
+    collection.canConfirm ? '可确认报告' : collection.canEdit ? '可保存草稿' : '当前为只读',
   );
   elements.asqAccessState.className = `connection-state${
     collection.canEdit || collection.canConfirm ? ' is-ready' : ''
@@ -9409,6 +9491,10 @@ function clearAsqReports() {
   clientState.asqCanDeactivate = false;
   clientState.asqCanDelete = false;
   clientState.asqCanEdit = false;
+  clientState.asqCanReadSource = false;
+  clientState.asqCanCorrectWithSavedSource = false;
+  clientState.asqCanCorrectWithNewSource = false;
+  clientState.asqCanDiscardDraft = false;
   clientState.asqCorrectingReport = null;
   clientState.asqLoadState = 'idle';
   clientState.asqReports = Object.freeze([]);
@@ -9490,9 +9576,12 @@ function updateAsqControlAvailability() {
       (action === 'confirm' &&
         button.dataset.correctionReviewRequired === 'true' &&
         button.dataset.correctionReviewCurrent !== 'true') ||
-      (action === 'correct' && !clientState.asqCanEdit) ||
+      (action === 'correct' &&
+        !clientState.asqCanCorrectWithNewSource &&
+        !clientState.asqCanCorrectWithSavedSource) ||
       (action === 'edit' && !clientState.asqCanEdit) ||
-      (action === 'discard' && !clientState.asqCanEdit) ||
+      ((action === 'preview' || action === 'download') && !clientState.asqCanReadSource) ||
+      (action === 'discard' && !clientState.asqCanDiscardDraft) ||
       (action === 'deactivate' && !clientState.asqCanDeactivate) ||
       (action === 'delete' &&
         (!clientState.asqCanDelete || button.dataset.canPermanentlyDelete !== 'true'));
@@ -9529,6 +9618,10 @@ async function loadAsqReports(announce = false) {
     }
     clientState.asqLoadState = 'error';
     clientState.asqCanEdit = false;
+    clientState.asqCanReadSource = false;
+    clientState.asqCanCorrectWithSavedSource = false;
+    clientState.asqCanCorrectWithNewSource = false;
+    clientState.asqCanDiscardDraft = false;
     clientState.asqCanConfirm = false;
     clientState.asqCanDeactivate = false;
     clientState.asqCanDelete = false;
@@ -9556,11 +9649,17 @@ function asqFormValue() {
   if (
     (file === undefined &&
       clientState.asqEditingReport === null &&
-      clientState.asqCorrectingReport === null) ||
+      (clientState.asqCorrectingReport === null || !clientState.asqCanCorrectWithSavedSource)) ||
     (file !== undefined && !validAsqSourceFile(file))
   ) {
     return invalidAsqForm('请选择不超过 8 MiB 的 PDF、JPG 或 PNG 原件。', elements.asqSourceFile);
   }
+  if (
+    clientState.asqCorrectingReport !== null &&
+    file !== undefined &&
+    !clientState.asqCanCorrectWithNewSource
+  )
+    return invalidAsqForm('当前账号不能上传替换原件。', elements.asqSourceFile);
   const questionnaireIntervalMonths = Number(elements.asqStage.value);
   if (!ASQ_INTERVALS.has(questionnaireIntervalMonths)) {
     return invalidAsqForm('请选择报告对应的 ASQ-3 问卷阶段。', elements.asqStage);
@@ -9794,10 +9893,10 @@ async function handleAsqSave(event) {
     setText(
       elements.asqFormStatus,
       correctingReport !== null
-        ? '修正版草稿已保存；请在资料库核对差异，再由妻子确认切换。'
+        ? '修正版草稿已保存；请在资料库核对差异，再由监护人确认切换。'
         : editingReport === null
-          ? '报告草稿已保存；需要妻子确认后才会进入成长轨迹。'
-          : '报告草稿修改已保存；需要妻子确认后才会进入成长轨迹。',
+          ? '报告草稿已保存；需要监护人确认后才会进入成长轨迹。'
+          : '报告草稿修改已保存；需要监护人确认后才会进入成长轨迹。',
     );
     showToast(
       correctingReport !== null
@@ -9986,6 +10085,7 @@ async function fetchAsqSourceBlob(report, signal) {
 }
 
 async function previewAsqSource(report) {
+  if (!clientState.asqCanReadSource) return;
   if (clientState.asqBusy || !clientState.authenticated) return;
   const generation = ++clientState.asqRequestGeneration;
   clientState.asqBusy = true;
@@ -10031,19 +10131,22 @@ async function handleAsqEdit(report, afterCorrectionSave = false) {
   elements.asqPanel.setAttribute('aria-busy', 'true');
   setText(
     elements.asqFormStatus,
-    afterCorrectionSave
-      ? '修正版草稿已保存；正在重新载入原件以继续编辑…'
-      : '正在载入报告草稿与原件…',
+    afterCorrectionSave ? '修正版草稿已保存，正在打开编辑表单…' : '正在载入草稿…',
   );
   updateAsqControlAvailability();
   const controller = new globalThis.AbortController();
   const timeout = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const blob = await fetchAsqSourceBlob(report, controller.signal);
+    const blob = clientState.asqCanReadSource
+      ? await fetchAsqSourceBlob(report, controller.signal)
+      : undefined;
     if (!clientState.authenticated || generation !== clientState.asqRequestGeneration) return;
-    const sourceFile = new globalThis.File([blob], report.source.fileName, {
-      type: report.source.mimeType,
-    });
+    const sourceFile =
+      blob === undefined
+        ? undefined
+        : new globalThis.File([blob], report.source.fileName, {
+            type: report.source.mimeType,
+          });
     resetAsqEntryForm();
     clientState.asqEditingReport = report;
     clientState.asqRetainedSourceFile = sourceFile;
@@ -10057,17 +10160,19 @@ async function handleAsqEdit(report, afterCorrectionSave = false) {
     elements.asqReviewedAgainstSource.checked = false;
     setText(
       elements.asqSelectedFile,
-      `沿用已保存原件：${sourceFile.name}；只有主动选择新文件才会在保存时替换。`,
+      sourceFile === undefined
+        ? '可核对并编辑草稿字段，也可选择替换文件。'
+        : `沿用已保存原件：${sourceFile.name}；只有主动选择新文件才会在保存时替换。`,
     );
     updateAsqNotesCount();
-    showAsqSourcePreview(sourceFile, sourceFile.name);
+    if (sourceFile !== undefined) showAsqSourcePreview(sourceFile, sourceFile.name);
     updateAsqFormMode();
     updateAsqOcrGuidance();
     setText(
       elements.asqFormStatus,
       afterCorrectionSave
-        ? '修正版草稿已保存，原件已重新载入；继续修改后请再次逐项核对。'
-        : '草稿字段和原件已载入。修改后请再次逐项核对，并保存草稿修改。',
+        ? '修正版草稿已保存，继续修改后请再次逐项核对。'
+        : '草稿字段已载入。修改后请再次逐项核对，并保存草稿修改。',
     );
     selectRecordWorkspaceView('asq', 'import');
     elements.asqReportForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -10080,7 +10185,7 @@ async function handleAsqEdit(report, afterCorrectionSave = false) {
       setText(
         elements.asqFormStatus,
         afterCorrectionSave
-          ? '修正版草稿已保存，但原件重新载入失败；可从资料库重新打开。'
+          ? '修正版草稿已保存，但编辑表单未能载入；可从资料库重新打开。'
           : `${normalized.publicMessage} 无法开始编辑草稿。`,
       );
     }
@@ -10100,7 +10205,7 @@ function beginAsqCorrection(report) {
   if (
     clientState.asqBusy ||
     !clientState.authenticated ||
-    !clientState.asqCanEdit ||
+    (!clientState.asqCanCorrectWithNewSource && !clientState.asqCanCorrectWithSavedSource) ||
     report.status !== 'confirmed' ||
     !report.isCurrent
   ) {
@@ -10118,7 +10223,7 @@ function beginAsqCorrection(report) {
   elements.asqReviewedAgainstSource.checked = false;
   setText(
     elements.asqSelectedFile,
-    `默认沿用第 ${report.revisionNumber} 版原件：${report.source.fileName}；选择新文件才会替换。`,
+    reportCorrectionSourceLabel(report, clientState.asqCanCorrectWithSavedSource),
   );
   updateAsqNotesCount();
   updateAsqFormMode();
@@ -10136,7 +10241,7 @@ async function handleAsqConfirm(report) {
 }
 
 async function handleAsqDiscard(report) {
-  if (!clientState.asqCanEdit || report.status !== 'draft') return;
+  if (!clientState.asqCanDiscardDraft || report.status !== 'draft') return;
   if (
     typeof globalThis.confirm === 'function' &&
     !globalThis.confirm(
@@ -10175,6 +10280,7 @@ async function handleAsqDelete(report) {
 }
 
 async function downloadAsqSource(report) {
+  if (!clientState.asqCanReadSource) return;
   if (clientState.asqBusy || !clientState.authenticated) return;
   const generation = ++clientState.asqRequestGeneration;
   clientState.asqBusy = true;

@@ -141,13 +141,13 @@ try {
     'J1: wrong owner, both membership directions, database/schema ACLs and unknown object rejected before the ledger.\n',
   );
 
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 19, committed: 19 });
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 20, committed: 20 });
   const ledger = 'SELECT name, checksum, applied_at FROM schema_migrations ORDER BY name';
   const first = (await owner.query(ledger)).rows;
-  assert.equal(first.length, 19);
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 0, committed: 19 });
+  assert.equal(first.length, 20);
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 0, committed: 20 });
   assert.deepEqual((await owner.query(ledger)).rows, first);
-  process.stdout.write('J1: platform handoff, 19 migrations committed; second run applied zero.\n');
+  process.stdout.write('J1: platform handoff, 20 migrations committed; second run applied zero.\n');
 
   await owner.query(
     `SELECT set_config('app.local_pilot_schema', $1, false),
@@ -156,17 +156,22 @@ try {
             set_config('app.local_pilot_maintenance_role', $4, false)`,
     [schema, roles.RUNTIME, roles.ISSUER, roles.MAINTENANCE],
   );
+  await revertFixtureMigration(owner, first[19].name);
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 1, committed: 20 });
+  assert.equal((await owner.query(ledger)).rows[19].checksum, first[19].checksum);
+  await revertFixtureMigration(owner, first[19].name);
   await revertFixtureMigration(owner, first[18].name);
   await revertFixtureMigration(owner, first[17].name);
-  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 2, committed: 19 });
+  assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 3, committed: 20 });
   const fromV17 = (await owner.query(ledger)).rows;
   assert.deepEqual(fromV17.slice(0, 17), first.slice(0, 17));
   assert.deepEqual(
     fromV17.map((row) => row.checksum),
     first.map((row) => row.checksum),
   );
-  process.stdout.write('J1: checked V17 state resumed with two migrations.\n');
+  process.stdout.write('J1: checked V17 state resumed with three migrations.\n');
 
+  await revertFixtureMigration(owner, fromV17[19].name);
   await revertFixtureMigration(owner, fromV17[18].name);
   await owner.query('INSERT INTO local_pilot_households (id) VALUES ($1), ($2)', [
     active.household,
@@ -216,7 +221,7 @@ try {
         ['revoked', 2],
       ],
     );
-    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 1, committed: 19 });
+    assert.deepEqual(runCli(), { status: 'ok', mode: 'migrate', applied: 2, committed: 20 });
     const after = await authoritySnapshot(owner);
     assert.deepEqual(after.households, before.households);
     assert.deepEqual(
@@ -256,7 +261,7 @@ try {
 
 // Only on the disposable CI database, reconstruct the exact catalog and matching ledger prefix.
 async function revertFixtureMigration(migrator, name) {
-  assert.match(name, /^00(?:18|19)_[a-z_]+\.up\.sql$/u);
+  assert.match(name, /^00(?:18|19|20)_[a-z_]+\.up\.sql$/u);
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
     new URL('../packages/db/pilot-migrations/' + file, import.meta.url),

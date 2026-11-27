@@ -27,7 +27,6 @@ import {
   requireFamilyMemberAction,
   isProviderAdministrator,
   requireActiveAlphaMember,
-  isLegacyReportConfirmer,
 } from './member-access.js';
 
 export function registerLocalAlphaReviewInboxRoutes(
@@ -228,7 +227,7 @@ function canActOnReviewInboxItem(
       return can(member, 'child_profile:confirm', member);
     case 'asq3_report':
     case 'health_exam':
-      return isLegacyReportConfirmer(member);
+      return can(member, 'report:confirm', member);
     case 'knowledge_source':
       return isProviderAdministrator(member);
   }

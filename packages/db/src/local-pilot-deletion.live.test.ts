@@ -23,7 +23,10 @@ import {
   PgLocalPilotTurnRepository,
   provisionLocalPilotHousehold,
 } from './index.js';
-import { rollbackMemberAuthority } from './local-pilot-member-authority.test-support.js';
+import {
+  rollbackMemberAuthority,
+  rollbackReportAuthority,
+} from './local-pilot-member-authority.test-support.js';
 
 declare const LOCAL_LIVE_URL: unique symbol;
 declare const SAFE_SQL_IDENTIFIER: unique symbol;
@@ -180,6 +183,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0017_local_pilot_structured_document_lineage.up.sql',
             '0018_local_pilot_review_work_items.up.sql',
             '0019_local_pilot_member_authority.up.sql',
+            '0020_local_pilot_report_authority.up.sql',
           ]);
         } finally {
           await migrationPool.end();
@@ -408,6 +412,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0017_local_pilot_structured_document_lineage.up.sql',
             '0018_local_pilot_review_work_items.up.sql',
             '0019_local_pilot_member_authority.up.sql',
+            '0020_local_pilot_report_authority.up.sql',
           ]);
         } finally {
           await purgeMigrationPool.end();
@@ -1456,6 +1461,7 @@ async function provePristineDownAndReinstall(
       '0017_local_pilot_structured_document_lineage.up.sql',
       '0018_local_pilot_review_work_items.up.sql',
       '0019_local_pilot_member_authority.up.sql',
+      '0020_local_pilot_report_authority.up.sql',
     ]);
   } finally {
     await pool.end();
@@ -1570,6 +1576,7 @@ async function removeLatestGrowthJournalMigrations(
   presentationFailureCodeDownSql: string,
   healthExamDeletionDownSql: string,
 ): Promise<void> {
+  await rollbackReportAuthority(client);
   await rollbackMemberAuthority(client);
   const reviewWorkItemsDownSql = await readFile(
     new URL('../pilot-migrations/0018_local_pilot_review_work_items.down.sql', import.meta.url),

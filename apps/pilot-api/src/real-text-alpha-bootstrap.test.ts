@@ -203,7 +203,7 @@ describe('local real-text Alpha bootstrap', () => {
     expect(cleanup).not.toContain('.catch(() =>');
   });
 
-  it('pins the fresh-install migration contract through 0019', async () => {
+  it('pins the fresh-install migration contract through 0020', async () => {
     const source = await readFile(
       new URL('./real-text-alpha-bootstrap.ts', import.meta.url),
       'utf8',
@@ -212,8 +212,8 @@ describe('local real-text Alpha bootstrap', () => {
       /const EXPECTED_MIGRATIONS = Object\.freeze\(\[([\s\S]*?)\] as const\);/u.exec(source)?.[1];
 
     expect(migrations).toBeDefined();
-    expect(migrations?.match(/\.up\.sql/g)).toHaveLength(19);
-    expect(migrations).toContain("'0019_local_pilot_member_authority.up.sql'");
+    expect(migrations?.match(/\.up\.sql/g)).toHaveLength(20);
+    expect(migrations).toContain("'0020_local_pilot_report_authority.up.sql'");
   });
 
   it('pins named-curve EC encoding for browser-compatible TLS handshakes', async () => {

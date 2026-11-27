@@ -1,3 +1,4 @@
+import type { FamilyMemberAuthority } from '@parenting-assistant/domain';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   LocalPilotHealthExamPersistenceError,
@@ -31,7 +32,12 @@ import {
   isAsq3SourceMimeType,
   isValidAsq3SourceFileName,
 } from './document-input.js';
-import { requireActiveAlphaMember, isLegacyReportConfirmer } from './member-access.js';
+import { requireFamilyMemberAction } from './member-access.js';
+import {
+  authorizedReportCollection,
+  reportCollectionResponseSchema,
+  reportCorrectionAction,
+} from './report-authority.js';
 
 import { hasValidPublicReportLineages, publicReportLineage } from './report-lineage.js';
 import { deriveLocalPilotRequestId } from './request-id.js';
@@ -40,10 +46,14 @@ export function registerLocalAlphaHealthExamRoutes(
   app: FastifyInstance,
   composition: ValidLocalPilotAppComposition,
 ): void {
-  const collection = async (principal: LocalPilotPrincipal, signal: AbortSignal) =>
+  const collection = async (
+    principal: LocalPilotPrincipal,
+    member: FamilyMemberAuthority,
+    signal: AbortSignal,
+  ) =>
     publicHealthExamCollection(
       await composition.runtimeDatabase.healthExams.list({ principal }, signal),
-      principal,
+      member,
     );
 
   app.get(
@@ -57,8 +67,13 @@ export function registerLocalAlphaHealthExamRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        return await collection(session.principal, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:read',
+          operation.signal,
+        );
+        return await collection(session.principal, member, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -79,7 +94,12 @@ export function registerLocalAlphaHealthExamRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:edit_draft',
+          operation.signal,
+        );
         const examId = await deriveLocalPilotRequestId(
           composition,
           session.principal,
@@ -107,7 +127,9 @@ export function registerLocalAlphaHealthExamRoutes(
         } finally {
           draft.source.bytes.fill(0);
         }
-        return reply.status(201).send(await collection(session.principal, operation.signal));
+        return reply
+          .status(201)
+          .send(await collection(session.principal, member, operation.signal));
       } finally {
         operation.dispose();
       }
@@ -129,7 +151,12 @@ export function registerLocalAlphaHealthExamRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          reportCorrectionAction(request.body),
+          operation.signal,
+        );
         const examId = await deriveLocalPilotRequestId(
           composition,
           session.principal,
@@ -160,7 +187,9 @@ export function registerLocalAlphaHealthExamRoutes(
         } finally {
           draft.source?.bytes.fill(0);
         }
-        return reply.status(201).send(await collection(session.principal, operation.signal));
+        return reply
+          .status(201)
+          .send(await collection(session.principal, member, operation.signal));
       } finally {
         operation.dispose();
       }
@@ -182,7 +211,12 @@ export function registerLocalAlphaHealthExamRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:edit_draft',
+          operation.signal,
+        );
         const draft = requiredHealthExamDraft(request, true);
         try {
           await composition.runtimeDatabase.healthExams.updateDraft(
@@ -206,7 +240,7 @@ export function registerLocalAlphaHealthExamRoutes(
         } finally {
           draft.source?.bytes.fill(0);
         }
-        return await collection(session.principal, operation.signal);
+        return await collection(session.principal, member, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -231,10 +265,12 @@ export function registerLocalAlphaHealthExamRoutes(
         try {
           const session = requireSession(request, composition.sessionCodec);
           requireCsrf(request, composition.sessionCodec, session);
-          await requireActiveAlphaMember(composition, session, operation.signal);
-          if (!isLegacyReportConfirmer(session.principal)) {
-            throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-          }
+          const member = await requireFamilyMemberAction(
+            composition,
+            session,
+            `report:${action}`,
+            operation.signal,
+          );
           const examId = requiredHealthExamId(request);
           if (action === 'confirm') {
             const reportsBeforeConfirm = await composition.runtimeDatabase.healthExams.list(
@@ -261,7 +297,7 @@ export function registerLocalAlphaHealthExamRoutes(
               operation.signal,
             );
           }
-          return await collection(session.principal, operation.signal);
+          return await collection(session.principal, member, operation.signal);
         } finally {
           operation.dispose();
         }
@@ -285,7 +321,12 @@ export function registerLocalAlphaHealthExamRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:discard_draft',
+          operation.signal,
+        );
         await composition.runtimeDatabase.healthExams.discardDraft(
           {
             principal: session.principal,
@@ -294,7 +335,7 @@ export function registerLocalAlphaHealthExamRoutes(
           },
           operation.signal,
         );
-        return await collection(session.principal, operation.signal);
+        return await collection(session.principal, member, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -315,10 +356,12 @@ export function registerLocalAlphaHealthExamRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        if (!isLegacyReportConfirmer(session.principal)) {
-          throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-        }
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:delete',
+          operation.signal,
+        );
         requiredBodyBoolean(request, 'confirmPermanentDeletion', true);
         await composition.runtimeDatabase.healthExams.deleteExam(
           {
@@ -328,7 +371,7 @@ export function registerLocalAlphaHealthExamRoutes(
           },
           operation.signal,
         );
-        return await collection(session.principal, operation.signal);
+        return await collection(session.principal, member, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -342,7 +385,12 @@ export function registerLocalAlphaHealthExamRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:read_source',
+          operation.signal,
+        );
         const examId = requiredHealthExamId(request);
         const source = publicHealthExamSource(
           await composition.runtimeDatabase.healthExams.getSource(
@@ -533,17 +581,7 @@ const HEALTH_EXAM_CORRECTION_FIELD_PATHS = new Set([
   'followUpDate',
 ]);
 
-function publicHealthExamCollection(
-  value: unknown,
-  principal: LocalPilotPrincipal,
-): Readonly<{
-  canEdit: true;
-  canConfirm: boolean;
-  canDeactivate: boolean;
-  canDelete: boolean;
-  reports: readonly (ReturnType<typeof publicHealthExam> &
-    Readonly<{ canPermanentlyDelete: boolean }>)[];
-}> {
+function publicHealthExamCollection(value: unknown, member: FamilyMemberAuthority) {
   if (!Array.isArray(value)) throw new LocalPilotHealthExamPersistenceError();
   const snapshots = (value as readonly unknown[]).map((report) => publicHealthExam(report));
   if (
@@ -552,27 +590,7 @@ function publicHealthExamCollection(
   ) {
     throw new LocalPilotHealthExamPersistenceError();
   }
-  const canManageLifecycle = isLegacyReportConfirmer(principal);
-  const referencedIds = new Set(
-    snapshots.flatMap(({ correctedFromId }) => (correctedFromId === null ? [] : [correctedFromId])),
-  );
-  const reports = snapshots.map((report) =>
-    Object.freeze({
-      ...report,
-      canPermanentlyDelete:
-        canManageLifecycle &&
-        !referencedIds.has(report.id) &&
-        (report.correctedFromId === null ||
-          (report.status === 'superseded' && report.confirmedAt === null)),
-    }),
-  );
-  return Object.freeze({
-    canEdit: true as const,
-    canConfirm: canManageLifecycle,
-    canDeactivate: canManageLifecycle,
-    canDelete: canManageLifecycle,
-    reports: Object.freeze(reports),
-  });
+  return authorizedReportCollection(member, snapshots);
 }
 
 function publicHealthExam(value: unknown): Readonly<{
@@ -851,13 +869,8 @@ const healthExamResponseSchema = strictObjectSchema(
   },
 );
 
-const healthExamCollectionResponseSchema = strictObjectSchema(
-  ['canEdit', 'canConfirm', 'canDeactivate', 'canDelete', 'reports'],
-  {
-    canEdit: { type: 'boolean', const: true },
-    canConfirm: { type: 'boolean' },
-    canDeactivate: { type: 'boolean' },
-    canDelete: { type: 'boolean' },
-    reports: { type: 'array', maxItems: 256, items: healthExamResponseSchema },
-  },
-);
+const healthExamCollectionResponseSchema = reportCollectionResponseSchema({
+  type: 'array',
+  maxItems: 256,
+  items: healthExamResponseSchema,
+});

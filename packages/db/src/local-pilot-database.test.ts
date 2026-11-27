@@ -61,6 +61,7 @@ describe('standalone local-pilot database primitives', () => {
       '0017_local_pilot_structured_document_lineage.up.sql',
       '0018_local_pilot_review_work_items.up.sql',
       '0019_local_pilot_member_authority.up.sql',
+      '0020_local_pilot_report_authority.up.sql',
     ]);
 
     expect(connect).toHaveBeenCalledOnce();
@@ -263,7 +264,9 @@ describe('standalone local-pilot database primitives', () => {
         expect.stringContaining('created_by_member_id = pa_local_pilot_current_member_id()'),
         expect.stringContaining("status = 'draft'::text"),
         expect.stringContaining("retirement_reason = 'discarded_draft'::text"),
-        expect.stringContaining("member.relationship = 'wife'::text"),
+        expect.stringContaining(
+          "member.role = ANY (ARRAY['primary_guardian'::text, 'co_guardian'::text])",
+        ),
         expect.stringContaining("retirement_reason = 'deactivated_confirmed'::text"),
         true,
         expect.stringContaining("status = 'draft'::text"),
@@ -286,6 +289,8 @@ describe('standalone local-pilot database primitives', () => {
         expect.stringContaining('local_pilot_review_work_items_runtime_insert'),
         true,
         'local_pilot_child_profiles_guardian_confirm',
+        true,
+        expect.stringContaining('SELECT report.source_ciphertext'),
       ],
     );
     const attestationCall = passing.query.mock.calls[0] as unknown as readonly [
@@ -476,6 +481,7 @@ describe('standalone local-pilot database primitives', () => {
       '0017_local_pilot_structured_document_lineage.up.sql',
       '0018_local_pilot_review_work_items.up.sql',
       '0019_local_pilot_member_authority.up.sql',
+      '0020_local_pilot_report_authority.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('pg_advisory_lock');
   });
@@ -504,6 +510,7 @@ describe('standalone local-pilot database primitives', () => {
       '0017_local_pilot_structured_document_lineage.up.sql',
       '0018_local_pilot_review_work_items.up.sql',
       '0019_local_pilot_member_authority.up.sql',
+      '0020_local_pilot_report_authority.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('AS contract_ok');
     expect(client.commands[3]?.text).toContain('AS ledger_ok');
@@ -531,6 +538,7 @@ describe('standalone local-pilot database primitives', () => {
       false,
       false,
       false,
+      false,
       true,
     );
 
@@ -539,9 +547,13 @@ describe('standalone local-pilot database primitives', () => {
     ).resolves.toEqual({ state: 'created', ...PROVISIONING });
 
     const catalogCalls = client.commands.filter(({ text }) => text.includes('AS contract_ok'));
-    expect(catalogCalls.slice(0, 2).map(({ values }) => values?.[66])).toEqual([true, false]);
+    expect(catalogCalls.slice(0, 3).map(({ values }) => [values?.[66], values?.[68]])).toEqual([
+      [true, true],
+      [true, false],
+      [false, false],
+    ]);
     const catalogFeatureVectors = catalogCalls
-      .slice(1, 18)
+      .slice(2, 19)
       .map(({ values }) =>
         [16, 21, 24, 31, 36, 38, 39, 47, 50, 51, 53, 55, 56, 58, 60].map(
           (index) => values?.[index],

@@ -1,3 +1,4 @@
+import type { FamilyMemberAuthority } from '@parenting-assistant/domain';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   LOCAL_PILOT_ASQ3_INTERVAL_MONTHS,
@@ -9,7 +10,6 @@ import {
 import type { OcrProvider, RawDocumentProvider } from '@parenting-assistant/providers';
 import type { LocalAlphaProviderAdmin } from '../local-provider-admin.js';
 import { beginLocalPilotOperation } from '../operation-signal.js';
-import type { LocalPilotPrincipal } from '../session-codec.js';
 import { PilotApiError } from '../http/errors.js';
 import { errorResponseSchemas, strictObjectSchema } from '../http/schema.js';
 import {
@@ -34,7 +34,12 @@ import {
   isAsq3SourceMimeType,
   isValidAsq3SourceFileName,
 } from './document-input.js';
-import { requireActiveAlphaMember, isLegacyReportConfirmer } from './member-access.js';
+import { requireFamilyMemberAction } from './member-access.js';
+import {
+  authorizedReportCollection,
+  reportCollectionResponseSchema,
+  reportCorrectionAction,
+} from './report-authority.js';
 
 import { registerLocalAlphaAsq3OcrRoutes } from './asq3-ocr.js';
 
@@ -90,12 +95,17 @@ export function registerLocalAlphaAsq3ReportRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:read',
+          operation.signal,
+        );
         const reports = await composition.runtimeDatabase.asq3Reports.list(
           { principal: session.principal },
           operation.signal,
         );
-        return publicAsq3ReportCollection(reports, session.principal);
+        return publicAsq3ReportCollection(reports, member);
       } finally {
         operation.dispose();
       }
@@ -116,7 +126,12 @@ export function registerLocalAlphaAsq3ReportRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:edit_draft',
+          operation.signal,
+        );
         const reportId = await deriveLocalPilotRequestId(
           composition,
           session.principal,
@@ -148,7 +163,7 @@ export function registerLocalAlphaAsq3ReportRoutes(
           { principal: session.principal },
           operation.signal,
         );
-        return reply.status(201).send(publicAsq3ReportCollection(reports, session.principal));
+        return reply.status(201).send(publicAsq3ReportCollection(reports, member));
       } finally {
         operation.dispose();
       }
@@ -170,7 +185,12 @@ export function registerLocalAlphaAsq3ReportRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          reportCorrectionAction(request.body),
+          operation.signal,
+        );
         const reportId = await deriveLocalPilotRequestId(
           composition,
           session.principal,
@@ -205,7 +225,7 @@ export function registerLocalAlphaAsq3ReportRoutes(
           { principal: session.principal },
           operation.signal,
         );
-        return reply.status(201).send(publicAsq3ReportCollection(reports, session.principal));
+        return reply.status(201).send(publicAsq3ReportCollection(reports, member));
       } finally {
         operation.dispose();
       }
@@ -227,7 +247,12 @@ export function registerLocalAlphaAsq3ReportRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:edit_draft',
+          operation.signal,
+        );
         const draft = requiredAsq3ReportDraft(request, true);
         try {
           await composition.runtimeDatabase.asq3Reports.updateDraft(
@@ -255,7 +280,7 @@ export function registerLocalAlphaAsq3ReportRoutes(
           { principal: session.principal },
           operation.signal,
         );
-        return publicAsq3ReportCollection(reports, session.principal);
+        return publicAsq3ReportCollection(reports, member);
       } finally {
         operation.dispose();
       }
@@ -276,10 +301,12 @@ export function registerLocalAlphaAsq3ReportRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        if (!isLegacyReportConfirmer(session.principal)) {
-          throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-        }
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:confirm',
+          operation.signal,
+        );
         const reportId = requiredAsq3ReportId(request);
         const reportsBeforeConfirm = await composition.runtimeDatabase.asq3Reports.list(
           { principal: session.principal },
@@ -303,7 +330,7 @@ export function registerLocalAlphaAsq3ReportRoutes(
           { principal: session.principal },
           operation.signal,
         );
-        return publicAsq3ReportCollection(reports, session.principal);
+        return publicAsq3ReportCollection(reports, member);
       } finally {
         operation.dispose();
       }
@@ -324,7 +351,12 @@ export function registerLocalAlphaAsq3ReportRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:discard_draft',
+          operation.signal,
+        );
         await composition.runtimeDatabase.asq3Reports.discardDraft(
           {
             principal: session.principal,
@@ -337,7 +369,7 @@ export function registerLocalAlphaAsq3ReportRoutes(
           { principal: session.principal },
           operation.signal,
         );
-        return publicAsq3ReportCollection(reports, session.principal);
+        return publicAsq3ReportCollection(reports, member);
       } finally {
         operation.dispose();
       }
@@ -358,10 +390,12 @@ export function registerLocalAlphaAsq3ReportRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        if (!isLegacyReportConfirmer(session.principal)) {
-          throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-        }
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:deactivate',
+          operation.signal,
+        );
         await composition.runtimeDatabase.asq3Reports.deactivateConfirmed(
           {
             principal: session.principal,
@@ -374,7 +408,7 @@ export function registerLocalAlphaAsq3ReportRoutes(
           { principal: session.principal },
           operation.signal,
         );
-        return publicAsq3ReportCollection(reports, session.principal);
+        return publicAsq3ReportCollection(reports, member);
       } finally {
         operation.dispose();
       }
@@ -395,10 +429,12 @@ export function registerLocalAlphaAsq3ReportRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        if (!isLegacyReportConfirmer(session.principal)) {
-          throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-        }
+        const member = await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:delete',
+          operation.signal,
+        );
         requiredBodyBoolean(request, 'confirmPermanentDeletion', true);
         await composition.runtimeDatabase.asq3Reports.deleteReport(
           {
@@ -412,7 +448,7 @@ export function registerLocalAlphaAsq3ReportRoutes(
           { principal: session.principal },
           operation.signal,
         );
-        return publicAsq3ReportCollection(reports, session.principal);
+        return publicAsq3ReportCollection(reports, member);
       } finally {
         operation.dispose();
       }
@@ -431,7 +467,12 @@ export function registerLocalAlphaAsq3ReportRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'report:read_source',
+          operation.signal,
+        );
         const reportId = requiredAsq3ReportId(request);
         const source = publicAsq3ReportSource(
           await composition.runtimeDatabase.asq3Reports.getSource(
@@ -625,17 +666,7 @@ const ASQ3_CORRECTION_FIELD_PATHS = new Set([
   'notes',
 ]);
 
-function publicAsq3ReportCollection(
-  value: unknown,
-  principal: LocalPilotPrincipal,
-): Readonly<{
-  canEdit: true;
-  canConfirm: boolean;
-  canDeactivate: boolean;
-  canDelete: boolean;
-  reports: readonly (ReturnType<typeof publicAsq3Report> &
-    Readonly<{ canPermanentlyDelete: boolean }>)[];
-}> {
+function publicAsq3ReportCollection(value: unknown, member: FamilyMemberAuthority) {
   if (!Array.isArray(value)) {
     throw new LocalPilotAsq3ReportPersistenceError();
   }
@@ -646,27 +677,7 @@ function publicAsq3ReportCollection(
   ) {
     throw new LocalPilotAsq3ReportPersistenceError();
   }
-  const canManageLifecycle = isLegacyReportConfirmer(principal);
-  const referencedIds = new Set(
-    snapshots.flatMap(({ correctedFromId }) => (correctedFromId === null ? [] : [correctedFromId])),
-  );
-  const reports = snapshots.map((report) =>
-    Object.freeze({
-      ...report,
-      canPermanentlyDelete:
-        canManageLifecycle &&
-        !referencedIds.has(report.id) &&
-        (report.correctedFromId === null ||
-          (report.status === 'superseded' && report.confirmedAt === null)),
-    }),
-  );
-  return Object.freeze({
-    canEdit: true as const,
-    canConfirm: canManageLifecycle,
-    canDeactivate: canManageLifecycle,
-    canDelete: canManageLifecycle,
-    reports: Object.freeze(reports),
-  });
+  return authorizedReportCollection(member, snapshots);
 }
 
 function publicAsq3Report(value: unknown): Readonly<{
@@ -1027,13 +1038,7 @@ const asq3ReportResponseSchema = strictObjectSchema(
   },
 );
 
-const asq3ReportCollectionResponseSchema = strictObjectSchema(
-  ['canEdit', 'canConfirm', 'canDeactivate', 'canDelete', 'reports'],
-  {
-    canEdit: { type: 'boolean', const: true },
-    canConfirm: { type: 'boolean' },
-    canDeactivate: { type: 'boolean' },
-    canDelete: { type: 'boolean' },
-    reports: { type: 'array', items: asq3ReportResponseSchema },
-  },
-);
+const asq3ReportCollectionResponseSchema = reportCollectionResponseSchema({
+  type: 'array',
+  items: asq3ReportResponseSchema,
+});
