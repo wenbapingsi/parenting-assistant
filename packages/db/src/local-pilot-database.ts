@@ -17,6 +17,10 @@ import {
   CLAIM_POLICIES,
   CLAIM_COLUMNS,
   CLAIM_TRIGGERS,
+  WEB_COLUMNS,
+  WEB_CONSTRAINTS,
+  WEB_INDEXES,
+  WEB_POLICIES,
 } from './local-pilot-account-catalog.js';
 import type {
   IsolatedPrincipalTransactionPort,
@@ -60,6 +64,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0022_local_pilot_member_governance.up.sql',
   '0023_local_pilot_member_accounts.up.sql',
   '0024_local_pilot_account_claims.up.sql',
+  '0025_local_pilot_web_passkeys.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -3668,6 +3673,15 @@ async function bindMigrationSession(
     return;
   }
 
+  const claimsV24 = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'account-claims'),
+  );
+  if (claimsV24.rows.length === 1 && claimsV24.rows[0]?.contract_ok === true) {
+    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 24));
+    return;
+  }
+
   const accountsV23 = await client.query<{ contract_ok: boolean }>(
     runtimeAttestationSql(),
     runtimeAttestationValues(coordinates, false, 'member-accounts'),
@@ -4503,9 +4517,11 @@ function runtimeAttestationValues(
     | 'growth-authority'
     | 'member-governance'
     | 'member-accounts'
-    | 'account-claims' = 'account-claims',
+    | 'account-claims'
+    | 'web-passkeys' = 'web-passkeys',
 ): readonly unknown[] {
-  const hasAccountClaims = contractVersion === 'account-claims';
+  const hasWebPasskeys = contractVersion === 'web-passkeys';
+  const hasAccountClaims = contractVersion === 'account-claims' || hasWebPasskeys;
   const hasMemberAccounts = contractVersion === 'member-accounts' || hasAccountClaims;
   const hasMemberGovernance = contractVersion === 'member-governance' || hasMemberAccounts;
   const hasGrowthAuthority = contractVersion === 'growth-authority' || hasMemberGovernance;
@@ -4601,6 +4617,7 @@ function runtimeAttestationValues(
         ...GOVERNANCE_COLUMNS,
         ...(hasMemberAccounts ? ACCOUNT_COLUMNS : []),
         ...(hasAccountClaims ? CLAIM_COLUMNS : []),
+        ...(hasWebPasskeys ? WEB_COLUMNS : []),
       ].sort(compareColumnCatalogEntries)
     : hasMemberAuthority
       ? MEMBER_AUTHORITY_COLUMNS
@@ -4633,6 +4650,7 @@ function runtimeAttestationValues(
         ...GOVERNANCE_CONSTRAINTS,
         ...(hasMemberAccounts ? ACCOUNT_CONSTRAINTS : []),
         ...(hasAccountClaims ? CLAIM_CONSTRAINTS : []),
+        ...(hasWebPasskeys ? WEB_CONSTRAINTS : []),
       ].sort(compareNamedCatalogEntries)
     : hasMemberAuthority
       ? MEMBER_AUTHORITY_CONSTRAINTS
@@ -4667,6 +4685,7 @@ function runtimeAttestationValues(
         ...GOVERNANCE_INDEXES,
         ...(hasMemberAccounts ? ACCOUNT_INDEXES : []),
         ...(hasAccountClaims ? CLAIM_INDEXES : []),
+        ...(hasWebPasskeys ? WEB_INDEXES : []),
       ].sort(compareNamedCatalogEntries)
     : hasMemberAuthority
       ? MEMBER_AUTHORITY_INDEXES
@@ -4739,6 +4758,7 @@ function runtimeAttestationValues(
       hasMemberGovernance,
       hasMemberAccounts,
       hasAccountClaims,
+      hasWebPasskeys,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -4837,9 +4857,16 @@ END;
     `),
     hasMemberGovernance,
     hasMemberAccounts,
-    JSON.stringify(hasAccountClaims ? [...CLAIM_POLICIES, ...ACCOUNT_POLICIES] : ACCOUNT_POLICIES),
+    JSON.stringify(
+      [
+        ...ACCOUNT_POLICIES,
+        ...(hasAccountClaims ? CLAIM_POLICIES : []),
+        ...(hasWebPasskeys ? WEB_POLICIES : []),
+      ].sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0])),
+    ),
     hasAccountClaims ? [...ACCOUNT_TRIGGERS, ...CLAIM_TRIGGERS] : ACCOUNT_TRIGGERS,
     hasAccountClaims,
+    hasWebPasskeys,
   ];
 }
 
@@ -5057,7 +5084,9 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasMemberGovernance = false,
   hasMemberAccounts = false,
   hasAccountClaims = false,
+  hasWebPasskeys = false,
 ): string {
+  if (hasWebPasskeys) return '2e23da7e78913c0a959910b5289d0f5dd855e9c9e343e899e70408628b69a655';
   if (hasAccountClaims) return 'acec0173925e776c5a81c287c7820e15c6a271fa4c33f0679fe5fcb4d1f39ad8';
   if (hasMemberAccounts) return '9f5f3f9f1eec6157668b3550499d60b4a05f3080a861a2787ab38cf140fae7de';
   if (hasMemberGovernance)
@@ -6293,7 +6322,7 @@ function runtimeAttestationSql(): string {
               WHERE type_row.typowner = maintenance.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $77::boolean THEN 82 WHEN $74::boolean THEN 81 WHEN $73::boolean THEN 78 WHEN $67::boolean THEN 76 WHEN $65::boolean THEN 75 WHEN $61::boolean THEN 67 WHEN $59::boolean THEN 64 WHEN $54::boolean THEN 60 WHEN $40::boolean THEN 32 WHEN $32::boolean THEN 29 WHEN $25::boolean THEN 24 WHEN $22::boolean THEN 20 WHEN $17::boolean THEN 17 ELSE 14 END
+              SELECT count(*) = CASE WHEN $78::boolean THEN 84 WHEN $77::boolean THEN 82 WHEN $74::boolean THEN 81 WHEN $73::boolean THEN 78 WHEN $67::boolean THEN 76 WHEN $65::boolean THEN 75 WHEN $61::boolean THEN 67 WHEN $59::boolean THEN 64 WHEN $54::boolean THEN 60 WHEN $40::boolean THEN 32 WHEN $32::boolean THEN 29 WHEN $25::boolean THEN 24 WHEN $22::boolean THEN 20 WHEN $17::boolean THEN 17 ELSE 14 END
                      AND bool_and(relation.relowner = schema.nspowner)
                      AND bool_and(relation.relpersistence = 'p')
                      AND count(*) FILTER (
@@ -6357,7 +6386,7 @@ function runtimeAttestationSql(): string {
                                SELECT 1 FROM child_resource_relations AS child_table
                                WHERE child_table.name = resource.name
                              )
-                         )) OR ($77::boolean AND relation.relname='local_pilot_accounts_claim_digest_idx') OR ($74::boolean AND relation.relname IN ('local_pilot_accounts_pkey','local_pilot_accounts_household_member_key')) OR ($73::boolean AND relation.relname = 'local_pilot_member_role_events_pkey') OR ($67::boolean AND relation.relname = 'local_pilot_members_active_primary_idx') OR ($65::boolean AND EXISTS (
+                         )) OR ($78::boolean AND relation.relname IN ('local_pilot_accounts_credential_idx','local_pilot_accounts_device_sessions_idx')) OR ($77::boolean AND relation.relname='local_pilot_accounts_claim_digest_idx') OR ($74::boolean AND relation.relname IN ('local_pilot_accounts_pkey','local_pilot_accounts_household_member_key')) OR ($73::boolean AND relation.relname = 'local_pilot_member_role_events_pkey') OR ($67::boolean AND relation.relname = 'local_pilot_members_active_primary_idx') OR ($65::boolean AND EXISTS (
                            SELECT 1 FROM review_objects AS review
                            WHERE review.name = relation.relname
                              AND NOT EXISTS (
@@ -6403,7 +6432,7 @@ function runtimeAttestationSql(): string {
                              'local_pilot_asq3_reports_household_created_idx'
                            )
                          )
-                     ) = CASE WHEN $77::boolean THEN 59 WHEN $74::boolean THEN 58 WHEN $73::boolean THEN 56 WHEN $67::boolean THEN 55 WHEN $65::boolean THEN 54 WHEN $61::boolean THEN 49 WHEN $59::boolean THEN 46 WHEN $54::boolean THEN 43 WHEN $40::boolean THEN 22 WHEN $32::boolean THEN 20 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 13 WHEN $17::boolean THEN 11 ELSE 9 END
+                     ) = CASE WHEN $78::boolean THEN 61 WHEN $77::boolean THEN 59 WHEN $74::boolean THEN 58 WHEN $73::boolean THEN 56 WHEN $67::boolean THEN 55 WHEN $65::boolean THEN 54 WHEN $61::boolean THEN 49 WHEN $59::boolean THEN 46 WHEN $54::boolean THEN 43 WHEN $40::boolean THEN 22 WHEN $32::boolean THEN 20 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 13 WHEN $17::boolean THEN 11 ELSE 9 END
               FROM pg_catalog.pg_class AS relation
               WHERE relation.relnamespace = schema.oid
             )
@@ -6580,7 +6609,7 @@ function runtimeAttestationSql(): string {
                      CROSS JOIN LATERAL pg_catalog.aclexplode(attr.attacl) acl
                      WHERE attr.attrelid = a.oid AND acl.grantee = schema.nspowner
                        AND acl.privilege_type = 'UPDATE' AND NOT acl.is_grantable)
-                    = CASE WHEN $77::boolean THEN ARRAY['auth_version','claim_digest','claim_expires_at','claim_generation','status'] ELSE ARRAY['auth_version','status'] END
+                    = CASE WHEN $78::boolean THEN ARRAY['auth_version','claim_digest','claim_expires_at','claim_generation','credential_counter','credential_id','credential_key','device_sessions','recovery_digest','status'] WHEN $77::boolean THEN ARRAY['auth_version','claim_digest','claim_expires_at','claim_generation','status'] ELSE ARRAY['auth_version','status'] END
                 AND NOT EXISTS (
                   SELECT FROM pg_catalog.pg_attribute attr
                   CROSS JOIN LATERAL pg_catalog.aclexplode(attr.attacl) acl
@@ -6767,10 +6796,22 @@ function runtimeAttestationSql(): string {
                 ))
             )
             AND (
-              SELECT count(*) = CASE WHEN $77::boolean THEN 21 WHEN $74::boolean THEN 19 WHEN $73::boolean THEN 18 WHEN $71::boolean THEN 16 WHEN $69::boolean THEN 15 WHEN $61::boolean THEN 14 WHEN $59::boolean THEN 12 WHEN $40::boolean THEN 11 WHEN $37::boolean THEN 10 WHEN $22::boolean THEN 9 WHEN $17::boolean THEN 7 ELSE 4 END
+              SELECT count(*) = CASE WHEN $78::boolean THEN 22 WHEN $77::boolean THEN 21 WHEN $74::boolean THEN 19 WHEN $73::boolean THEN 18 WHEN $71::boolean THEN 16 WHEN $69::boolean THEN 15 WHEN $61::boolean THEN 14 WHEN $59::boolean THEN 12 WHEN $40::boolean THEN 11 WHEN $37::boolean THEN 10 WHEN $22::boolean THEN 9 WHEN $17::boolean THEN 7 ELSE 4 END
                      AND bool_and(routine.proowner = schema.nspowner)
                      AND bool_and(routine.prokind = 'f')
                      AND bool_and(NOT routine.proleakproof)
+                     AND (NOT $78::boolean OR count(*) FILTER (
+                       WHERE routine.proname='pa_local_pilot_web_passkey' AND routine.prosecdef
+                         AND language.lanname='plpgsql' AND routine.provolatile='v' AND routine.proparallel='u'
+                         AND NOT routine.proretset AND NOT routine.proisstrict AND routine.pronargdefaults=0
+                         AND routine.prorettype='jsonb'::pg_catalog.regtype AND pg_catalog.cardinality(routine.proacl)=1
+                         AND pg_catalog.pg_get_function_identity_arguments(routine.oid)='action text, args jsonb'
+                         AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+                           pg_catalog.replace(pg_catalog.replace(pg_catalog.btrim(pg_catalog.regexp_replace(
+                             routine.prosrc,'[[:space:]]+',' ','g')), $2 || '.', '<schema>.'),
+                             pg_catalog.quote_literal(role.rolname), '<runtime>'), 'UTF8')), 'hex') =
+                             '68438d23d38ad1831533db6c1caae5845417694226bc630c33e79f54d9ae6d51'
+                     ) = 1)
                      AND (NOT $77::boolean OR count(*) FILTER (
                        WHERE routine.proname IN ('pa_local_pilot_manage_account_claim','pa_local_pilot_clear_account_claim')
                          AND language.lanname='plpgsql' AND routine.provolatile='v' AND routine.proparallel='u'
@@ -7327,14 +7368,16 @@ function runtimeAttestationSql(): string {
                  OR parent_relation.relnamespace = schema.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $77::boolean THEN 136 WHEN $74::boolean THEN 134 WHEN $73::boolean THEN 127 WHEN $69::boolean THEN 122 WHEN $65::boolean THEN 121 WHEN $61::boolean THEN 106 WHEN $59::boolean THEN 105 WHEN $57::boolean THEN 99 WHEN $54::boolean THEN 98 WHEN $52::boolean THEN 56 WHEN $48::boolean THEN 55 WHEN $40::boolean THEN 54 WHEN $39::boolean THEN 48 WHEN $32::boolean THEN 47 WHEN $25::boolean THEN 41 WHEN $22::boolean THEN 35 WHEN $17::boolean THEN 21 ELSE 15 END
+              SELECT count(*) = CASE WHEN $78::boolean THEN 138 WHEN $77::boolean THEN 136 WHEN $74::boolean THEN 134 WHEN $73::boolean THEN 127 WHEN $69::boolean THEN 122 WHEN $65::boolean THEN 121 WHEN $61::boolean THEN 106 WHEN $59::boolean THEN 105 WHEN $57::boolean THEN 99 WHEN $54::boolean THEN 98 WHEN $52::boolean THEN 56 WHEN $48::boolean THEN 55 WHEN $40::boolean THEN 54 WHEN $39::boolean THEN 48 WHEN $32::boolean THEN 47 WHEN $25::boolean THEN 41 WHEN $22::boolean THEN 35 WHEN $17::boolean THEN 21 ELSE 15 END
                      AND bool_and(policy.polpermissive)
                      AND (NOT $74::boolean OR (
                        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
                          p.polname, r.relname, p.polcmd::text, p.polroles = ARRAY[schema.nspowner]::oid[],
-                         pg_catalog.replace(pg_catalog.replace(pg_catalog.pg_get_expr(p.polqual, p.polrelid),
+                         pg_catalog.replace(pg_catalog.replace(pg_catalog.replace(pg_catalog.pg_get_expr(p.polqual, p.polrelid),
+                           pg_catalog.quote_literal(role.rolname), '<runtime>'),
                            pg_catalog.quote_literal(maintenance.rolname), '<maintenance>'), pg_catalog.quote_literal(issuer.rolname), '<issuer>'),
-                         pg_catalog.replace(pg_catalog.replace(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid),
+                         pg_catalog.replace(pg_catalog.replace(pg_catalog.replace(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid),
+                           pg_catalog.quote_literal(role.rolname), '<runtime>'),
                            pg_catalog.quote_literal(maintenance.rolname), '<maintenance>'), pg_catalog.quote_literal(issuer.rolname), '<issuer>'))
                          ORDER BY r.relname, p.polname) = $75::jsonb
                        FROM pg_catalog.pg_policy AS p JOIN pg_catalog.pg_class AS r ON r.oid = p.polrelid
@@ -8724,11 +8767,12 @@ function runtimeAttestationSql(): string {
                 AND privilege.grantee <> relation.relowner
             )
             AND (
-              SELECT count(*) = CASE WHEN $77::boolean THEN 10 WHEN $73::boolean THEN 9 WHEN $69::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
+              SELECT count(*) = CASE WHEN $78::boolean THEN 11 WHEN $77::boolean THEN 10 WHEN $73::boolean THEN 9 WHEN $69::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
                      AND bool_and(privilege.grantee IN (
                        role.oid, issuer.oid, maintenance.oid
                      ))
                      AND bool_and(privilege.privilege_type = 'EXECUTE')
+                     AND (NOT $78::boolean OR count(*) FILTER (WHERE privilege.grantee=role.oid AND routine.proname='pa_local_pilot_web_passkey')=1)
                      AND (NOT $77::boolean OR count(*) FILTER (WHERE privilege.grantee=issuer.oid AND routine.proname='pa_local_pilot_manage_account_claim')=1)
                      AND (NOT $73::boolean OR count(*) FILTER (WHERE privilege.grantee=role.oid
                        AND routine.proname IN ('pa_local_pilot_member_governance_state','pa_local_pilot_apply_member_governance')) = 2)

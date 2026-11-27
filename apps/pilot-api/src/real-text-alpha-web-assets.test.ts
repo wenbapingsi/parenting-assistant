@@ -35,7 +35,7 @@ describe('local real-text Alpha browser assets', () => {
     const script = await asset('app.js');
     const bytes = Buffer.byteLength(script, 'utf8');
 
-    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(904 * 1_024);
+    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(912 * 1_024);
     expect(bytes).toBeLessThanOrEqual(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES);
     expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES - bytes).toBeLessThan(64 * 1_024);
   });
@@ -106,7 +106,10 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('href="/assets/styles.css"');
     expect(html).toContain('src="/app.js"');
     expect(html).not.toMatch(/<(?:script|style)(?:\s[^>]*)?>\s*[^<\s]/u);
-    expect(html).not.toMatch(/https?:\/\/(?!127\.0\.0\.1)/u);
+    expect(html).toContain('href="https://localhost:3444/#/assistant"');
+    expect(html.replace('href="https://localhost:3444/#/assistant"', '')).not.toMatch(
+      /https?:\/\/(?!127\.0\.0\.1)/u,
+    );
   });
 
   it('separates management, testing and settings behind restorable admin routes', async () => {
@@ -231,6 +234,203 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).not.toMatch(/\bconsole\./u);
   });
 
+  it('uses the advertised login modes and shows an actionable alternative on the IP address or older browsers', async () => {
+    const script = await asset('app.js');
+    const elements = {
+      passkeyControls: { hidden: true },
+      passkeyLocalhost: { hidden: true, port: '' },
+      passkeyStatus: { textContent: '' },
+      proofLoginDetails: { hidden: true, open: false },
+      quickLoginPanel: { hidden: true },
+      healthAnswerState: { textContent: '' },
+    };
+    class Credential {
+      static parseRequestOptionsFromJSON() {}
+      static parseCreationOptionsFromJSON() {}
+      toJSON() {}
+    }
+    const host = { hostname: 'localhost', port: '45001' };
+    const browser = {
+      isSecureContext: true,
+      PublicKeyCredential: Credential,
+      navigator: { credentials: { create() {}, get() {} } },
+      location: host,
+      clientState: {},
+      elements,
+      setText: (item: { textContent: string }, message: string) => {
+        item.textContent = message;
+      },
+      updateLoginMethodAvailability() {},
+      updateConversationAvailability() {},
+    };
+    const apply = new Script(
+      sourceSection(
+        script,
+        'function browserSupportsPasskeys(',
+        'async function loadLoginOptions(',
+      ) + 'applyLoginOptions',
+    ).runInNewContext(browser) as (options: object) => void;
+    const official = {
+      passkeyLogin: true,
+      proofLogin: false,
+      quickLogin: false,
+      healthAnswers: false,
+    };
+    apply(official);
+    expect(elements.passkeyControls.hidden).toBe(false);
+    expect(elements.quickLoginPanel.hidden).toBe(true);
+    expect(elements.proofLoginDetails.hidden).toBe(true);
+    browser.isSecureContext = false;
+    apply(official);
+    expect(elements.passkeyControls.hidden).toBe(true);
+    expect(elements.passkeyStatus.textContent).toContain('新版浏览器');
+    host.hostname = '127.0.0.1';
+    apply({ ...official, passkeyLogin: false, proofLogin: true, quickLogin: true });
+    expect(elements.quickLoginPanel.hidden).toBe(false);
+    expect(elements.proofLoginDetails.hidden).toBe(false);
+    expect(elements.passkeyLocalhost).toEqual({ hidden: false, port: '45001' });
+  });
+
+  it('keeps a cancelled claim for retry and exposes the recovery code only on the successful registration', async () => {
+    const script = await asset('app.js');
+    const claim = 'C'.repeat(43);
+    const recovery = 'R'.repeat(43);
+    const state = { passkeyEnabled: true, authenticated: false, busy: false };
+    const dialog = {
+      open: false,
+      showModal() {
+        this.open = true;
+      },
+      close() {
+        this.open = false;
+      },
+    };
+    const elements = {
+      passkeyClaimCode: { value: claim },
+      passkeyRecoveryCode: { value: '' },
+      passkeyStatus: { textContent: '' },
+      passkeyRecoveryDialog: dialog,
+      passkeyCopyStatus: { textContent: '' },
+    };
+    const credential = { toJSON: () => ({ id: 'credential' }) };
+    const create = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException('Cancelled', 'NotAllowedError'))
+      .mockResolvedValue(credential);
+    const get = vi.fn().mockResolvedValue(credential);
+    const requestJson = vi
+      .fn()
+      .mockResolvedValueOnce({ challengeId: 'first', options: {} })
+      .mockResolvedValueOnce({ challengeId: 'second', options: {} })
+      .mockResolvedValueOnce({ csrfToken: 'csrf', expiresAt: 'later', recoveryCode: recovery })
+      .mockResolvedValueOnce({ challengeId: 'login', options: {} })
+      .mockResolvedValueOnce({ csrfToken: 'next', expiresAt: 'later' });
+    const browser = {
+      elements,
+      clientState: state,
+      AbortController,
+      navigator: { credentials: { create, get } },
+      PublicKeyCredential: {
+        parseCreationOptionsFromJSON: vi.fn().mockReturnValue({ create: true }),
+        parseRequestOptionsFromJSON: vi.fn().mockReturnValue({ get: true }),
+      },
+      requestJson,
+      isRecord: (value: unknown) => !!value && typeof value === 'object',
+      validSession: (value: unknown) => value,
+      setText: (item: { textContent: string }, message: string) => {
+        item.textContent = message;
+      },
+      activateSession: vi.fn(),
+      setBusy: (busy: boolean) => {
+        state.busy = busy;
+      },
+      showToast() {},
+      postHeaders() {},
+    };
+    const api = new Script(
+      sourceSection(script, 'function sessionFromPayload(', 'function loginOptionsFromPayload(') +
+        sourceSection(script, 'function clearPasskeySecrets(', 'async function handleQuickLogin(') +
+        '({ handlePasskey, clearPasskeySecrets })',
+    ).runInNewContext(browser) as {
+      handlePasskey: (registering: boolean) => Promise<void>;
+      clearPasskeySecrets: () => void;
+    };
+    browser.activateSession.mockImplementation(() => {
+      api.clearPasskeySecrets();
+      state.authenticated = true;
+    });
+    await api.handlePasskey(true);
+    expect(elements.passkeyClaimCode.value).toBe(claim);
+    expect(elements.passkeyStatus.textContent).toContain('领取码已保留');
+    expect(requestJson).toHaveBeenCalledTimes(1);
+    expect(browser.activateSession).not.toHaveBeenCalled();
+    await api.handlePasskey(true);
+    expect(requestJson).toHaveBeenNthCalledWith(
+      2,
+      '/pilot/v1/auth/passkeys/registration/options',
+      expect.objectContaining({ body: JSON.stringify({ claimCode: claim }) }),
+    );
+    expect(create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ publicKey: { create: true } }),
+    );
+    expect(requestJson).toHaveBeenNthCalledWith(
+      3,
+      '/pilot/v1/auth/passkeys/registration/verify',
+      expect.objectContaining({
+        body: JSON.stringify({ challengeId: 'second', credential: { id: 'credential' } }),
+      }),
+    );
+    expect(browser.activateSession).toHaveBeenCalledWith(
+      { csrfToken: 'csrf', expiresAt: 'later', memberLabel: '已登录成员' },
+      'passkey',
+    );
+    expect(elements.passkeyClaimCode.value).toBe('');
+    expect(dialog.open).toBe(true);
+    expect(elements.passkeyRecoveryCode.value).toBe(recovery);
+    api.clearPasskeySecrets();
+    expect(elements.passkeyRecoveryCode.value).toBe('');
+    expect(dialog.open).toBe(false);
+    state.authenticated = false;
+    await api.handlePasskey(false);
+    expect(requestJson).toHaveBeenNthCalledWith(
+      4,
+      '/pilot/v1/auth/passkeys/authentication/options',
+      expect.objectContaining({ body: '{}' }),
+    );
+    expect(get).toHaveBeenCalledWith(expect.objectContaining({ publicKey: { get: true } }));
+    expect(requestJson).toHaveBeenNthCalledWith(
+      5,
+      '/pilot/v1/auth/passkeys/authentication/verify',
+      expect.objectContaining({
+        body: JSON.stringify({ challengeId: 'login', credential: { id: 'credential' } }),
+      }),
+    );
+    expect(dialog.open).toBe(false);
+    expect(elements.passkeyRecoveryCode.value).toBe('');
+    expect(script).toContain("globalThis.addEventListener('pagehide', clearPasskeySecrets)");
+    for (const method of ['activateSession(session, source)', 'clearSession(showExpired)']) {
+      expect(script).toContain(`function ${method} {\n  clearPasskeySecrets();`);
+    }
+  });
+
+  it('explains an interrupted registration verification without assuming whether the claim was used', async () => {
+    const script = await asset('app.js');
+    class RequestError extends Error {
+      status = 503;
+      networkFailure = false;
+    }
+    const explain = new Script(
+      sourceSection(script, 'function passkeyErrorMessage(', 'async function handlePasskey(') +
+        'passkeyErrorMessage',
+    ).runInNewContext({ AlphaRequestError: RequestError }) as (
+      error: Error,
+      registering: boolean,
+      verifying: boolean,
+    ) => string;
+    expect(explain(new RequestError(), true, true)).toContain('先尝试使用刚创建的通行密钥登录');
+    expect(explain(new RequestError(), true, false)).toContain('服务暂时不可用');
+  });
+
   it('offers explicit loopback quick login while retaining proof as the advanced path', async () => {
     const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
 
@@ -238,7 +438,9 @@ describe('local real-text Alpha browser assets', () => {
     expect(html).toContain('id="quick-login-husband"');
     expect(html).toContain('id="quick-login-wife"');
     expect(html).toContain('id="health-answer-state"');
-    expect(html).toContain('<details class="proof-login-details" id="proof-login-details" open>');
+    expect(html).toContain(
+      '<details class="proof-login-details" id="proof-login-details" open hidden>',
+    );
     expect(html).toContain('高级：使用一次性成员 proof');
     expect(html).toContain('任何能访问本机服务的进程都可能选择丈夫或妻子身份');
     expect(script).toContain("'/pilot/v1/auth/login-options'");
@@ -247,7 +449,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain("handleQuickLogin('husband')");
     expect(script).toContain("handleQuickLogin('wife')");
     expect(script).toContain('elements.proofLoginDetails.open = !quickLoginEnabled');
-    expect(script).toContain('applyLoginOptions(false, false)');
+    expect(script).toContain("proofLogin: globalThis.location.hostname === '127.0.0.1'");
     expect(script).toContain("'实验性健康回答：已开启'");
     expect(script).toContain('elements.quickLoginHusband.disabled = quickLoginDisabled');
     expect(script).toContain('elements.quickLoginWife.disabled = quickLoginDisabled');

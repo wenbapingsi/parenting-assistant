@@ -66,6 +66,7 @@ describe('standalone local-pilot database primitives', () => {
       '0022_local_pilot_member_governance.up.sql',
       '0023_local_pilot_member_accounts.up.sql',
       '0024_local_pilot_account_claims.up.sql',
+      '0025_local_pilot_web_passkeys.up.sql',
     ]);
 
     expect(connect).toHaveBeenCalledOnce();
@@ -302,6 +303,7 @@ describe('standalone local-pilot database primitives', () => {
         expect.stringContaining('account_provision_household_lock'),
         expect.arrayContaining([expect.stringContaining('local_pilot_member_account_sync')]),
         true,
+        true,
       ],
     );
     const attestationCall = passing.query.mock.calls[0] as unknown as readonly [
@@ -497,6 +499,7 @@ describe('standalone local-pilot database primitives', () => {
       '0022_local_pilot_member_governance.up.sql',
       '0023_local_pilot_member_accounts.up.sql',
       '0024_local_pilot_account_claims.up.sql',
+      '0025_local_pilot_web_passkeys.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('pg_advisory_lock');
   });
@@ -530,6 +533,7 @@ describe('standalone local-pilot database primitives', () => {
       '0022_local_pilot_member_governance.up.sql',
       '0023_local_pilot_member_accounts.up.sql',
       '0024_local_pilot_account_claims.up.sql',
+      '0025_local_pilot_web_passkeys.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('AS contract_ok');
     expect(client.commands[3]?.text).toContain('AS ledger_ok');
@@ -539,8 +543,8 @@ describe('standalone local-pilot database primitives', () => {
   it('admits only the exact stop-use predecessor plus its two-row ledger for an upgrade bind', async () => {
     const client = new RecordingMigrationClient();
     client.emptySchema = false;
-    // v24 through v3 are refused before the exact v2 contract is recognized.
-    client.installedContractResults.push(...Array.from({ length: 22 }, () => false), true);
+    // v25 through v3 are refused before the exact v2 contract is recognized.
+    client.installedContractResults.push(...Array.from({ length: 23 }, () => false), true);
 
     await expect(
       provisionLocalPilotHousehold(providerFor(client), COORDINATES, PROVISIONING),
@@ -549,7 +553,7 @@ describe('standalone local-pilot database primitives', () => {
     const catalogCalls = client.commands.filter(({ text }) => text.includes('AS contract_ok'));
     expect(
       catalogCalls
-        .slice(0, 7)
+        .slice(0, 8)
         .map(({ values }) => [
           values?.[66],
           values?.[68],
@@ -557,18 +561,20 @@ describe('standalone local-pilot database primitives', () => {
           values?.[72],
           values?.[73],
           values?.[76],
+          values?.[77],
         ]),
     ).toEqual([
-      [true, true, true, true, true, true],
-      [true, true, true, true, true, false],
-      [true, true, true, true, false, false],
-      [true, true, true, false, false, false],
-      [true, true, false, false, false, false],
-      [true, false, false, false, false, false],
-      [false, false, false, false, false, false],
+      [true, true, true, true, true, true, true],
+      [true, true, true, true, true, true, false],
+      [true, true, true, true, true, false, false],
+      [true, true, true, true, false, false, false],
+      [true, true, true, false, false, false, false],
+      [true, true, false, false, false, false, false],
+      [true, false, false, false, false, false, false],
+      [false, false, false, false, false, false, false],
     ]);
     const catalogFeatureVectors = catalogCalls
-      .slice(6, 23)
+      .slice(7, 24)
       .map(({ values }) =>
         [16, 21, 24, 31, 36, 38, 39, 47, 50, 51, 53, 55, 56, 58, 60].map(
           (index) => values?.[index],

@@ -17,65 +17,13 @@ const PROFILE = LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE;
 const ADMIN_DATABASE = 'postgres';
 const MIGRATOR_ROLE = 'parenting_alpha_migrator_v1';
 const INPUT_KEYS = ['adminDatabaseUrl', 'secretRoot'] as const;
+import { LOCAL_PILOT_MIGRATION_NAMES } from './local-pilot-migration-manifest.js';
+
 const DATABASE_IDENTIFIER = /^[a-z][a-z0-9_]{0,62}$/u;
 const BASE64URL_32 = /^[A-Za-z0-9_-]{43}$/u;
 const UPGRADE_ADVISORY_LOCK = 'parenting-assistant.local-real-text-alpha-upgrade.v1';
-const BASE_MIGRATIONS = Object.freeze([
-  '0001_local_pilot_rls_contract.up.sql',
-  '0002_local_pilot_deletion_stop_use.up.sql',
-  '0003_local_pilot_purge_restore.up.sql',
-] as const);
-const CHILD_PROFILE_MIGRATION = '0004_local_pilot_child_profiles.up.sql' as const;
-const CONVERSATION_MIGRATION = '0005_local_pilot_conversations.up.sql' as const;
-const CHILD_PROFILE_LIFECYCLE_MIGRATION =
-  '0006_local_pilot_child_profile_lifecycle.up.sql' as const;
-const CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION =
-  '0007_local_pilot_conversation_row_lock_privilege.up.sql' as const;
-const ASQ3_REPORTS_MIGRATION = '0008_local_pilot_asq3_reports.up.sql' as const;
-const ASQ3_GUIDED_WORKFLOW_MIGRATION = '0009_local_pilot_asq3_guided_workflow.up.sql' as const;
-const STRUCTURED_DOCUMENT_KINDS_MIGRATION =
-  '0010_local_pilot_structured_document_kinds.up.sql' as const;
-const ASQ3_REPORT_DELETION_MIGRATION = '0011_local_pilot_asq3_report_deletion.up.sql' as const;
-const CHILD_TOYS_AND_BOOKS_MIGRATION = '0012_local_pilot_child_toys_and_books.up.sql' as const;
-const CHILD_RESOURCE_OWNER_PRIVILEGES_MIGRATION =
-  '0013_local_pilot_child_resource_owner_privileges.up.sql' as const;
-const HEALTH_EXAM_DELETION_MIGRATION = '0014_local_pilot_health_exam_deletion.up.sql' as const;
-const PRESENTATION_FAILURE_CODE_MIGRATION =
-  '0015_local_pilot_presentation_failure_code.up.sql' as const;
-const CHILD_GROWTH_JOURNALS_MIGRATION = '0016_local_pilot_child_growth_journals.up.sql' as const;
-const STRUCTURED_DOCUMENT_LINEAGE_MIGRATION =
-  '0017_local_pilot_structured_document_lineage.up.sql' as const;
-const REVIEW_WORK_ITEMS_MIGRATION = '0018_local_pilot_review_work_items.up.sql' as const;
-const MEMBER_AUTHORITY_MIGRATION = '0019_local_pilot_member_authority.up.sql' as const;
-const REPORT_AUTHORITY_MIGRATION = '0020_local_pilot_report_authority.up.sql' as const;
-const GROWTH_AUTHORITY_MIGRATION = '0021_local_pilot_growth_authority.up.sql' as const;
-const MEMBER_GOVERNANCE_MIGRATION = '0022_local_pilot_member_governance.up.sql' as const;
-const MEMBER_ACCOUNTS_MIGRATION = '0023_local_pilot_member_accounts.up.sql' as const;
-const ACCOUNT_CLAIMS_MIGRATION = '0024_local_pilot_account_claims.up.sql' as const;
-const UPGRADEABLE_MIGRATIONS = Object.freeze([
-  CHILD_PROFILE_MIGRATION,
-  CONVERSATION_MIGRATION,
-  CHILD_PROFILE_LIFECYCLE_MIGRATION,
-  CONVERSATION_ROW_LOCK_PRIVILEGE_MIGRATION,
-  ASQ3_REPORTS_MIGRATION,
-  ASQ3_GUIDED_WORKFLOW_MIGRATION,
-  STRUCTURED_DOCUMENT_KINDS_MIGRATION,
-  ASQ3_REPORT_DELETION_MIGRATION,
-  CHILD_TOYS_AND_BOOKS_MIGRATION,
-  CHILD_RESOURCE_OWNER_PRIVILEGES_MIGRATION,
-  HEALTH_EXAM_DELETION_MIGRATION,
-  PRESENTATION_FAILURE_CODE_MIGRATION,
-  CHILD_GROWTH_JOURNALS_MIGRATION,
-  STRUCTURED_DOCUMENT_LINEAGE_MIGRATION,
-  REVIEW_WORK_ITEMS_MIGRATION,
-  MEMBER_AUTHORITY_MIGRATION,
-  REPORT_AUTHORITY_MIGRATION,
-  GROWTH_AUTHORITY_MIGRATION,
-  MEMBER_GOVERNANCE_MIGRATION,
-  MEMBER_ACCOUNTS_MIGRATION,
-  ACCOUNT_CLAIMS_MIGRATION,
-] as const);
-const CURRENT_MIGRATIONS = Object.freeze([...BASE_MIGRATIONS, ...UPGRADEABLE_MIGRATIONS] as const);
+const BASE_MIGRATIONS = LOCAL_PILOT_MIGRATION_NAMES.slice(0, 3);
+const [, , , ...UPGRADEABLE_MIGRATIONS] = LOCAL_PILOT_MIGRATION_NAMES;
 const COORDINATES = Object.freeze({
   issuerRole: PROFILE.coordinates.issuerRole,
   maintenanceRole: PROFILE.coordinates.maintenanceRole,
@@ -116,7 +64,8 @@ export type LocalRealTextAlphaUpgradeResult = Readonly<{
     | 18
     | 19
     | 20
-    | 21;
+    | 21
+    | 22;
 }>;
 
 type OwnedRuntimeConnection = Readonly<{
@@ -149,8 +98,8 @@ const DEFAULT_DEPENDENCIES = Object.freeze({
 }) satisfies LocalRealTextAlphaUpgradeDependencies;
 
 /**
- * Advances an existing fixed local Alpha installation from migration 0003 through 0023 to 0024.
- * Re-running against the exact 0024 contract is an attested no-op. The result contains no database
+ * Advances an existing fixed local Alpha installation from migration 0003 through 0024 to 0025.
+ * Re-running against the exact 0025 contract is an attested no-op. The result contains no database
  * URL, credential, secret-root path, or family profile data.
  */
 export async function upgradeLocalRealTextAlpha(
@@ -316,7 +265,7 @@ async function assertSupportedMigrationLedger(admin: Client): Promise<readonly s
   const names = result.rows.map((row) => row.name);
   if (
     names.length < BASE_MIGRATIONS.length ||
-    names.length > CURRENT_MIGRATIONS.length ||
+    names.length > LOCAL_PILOT_MIGRATION_NAMES.length ||
     !exactStringArray(names.slice(0, BASE_MIGRATIONS.length), BASE_MIGRATIONS)
   ) {
     invalid();

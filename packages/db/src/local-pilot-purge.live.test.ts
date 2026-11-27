@@ -166,54 +166,93 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await provisionFixture(pilot);
         await seedPayload(pilot.migratorUrl, 1);
         await grantAdminFixture(pilot);
-        const stoppedAt = await databaseMillisecondNow(pilot.migratorUrl);
-        const purgedAt = await databaseMillisecondNow(pilot.migratorUrl);
-        const watermark = Object.freeze({
-          purgeRequestId: RESTORE_PURGE_REQUEST_ID,
-          householdId: HOUSEHOLD_ID,
-          deletionRequestId: RESTORE_DELETION_REQUEST_ID,
-          requestedByMemberId: HUSBAND_ID,
-          stopUseEpoch: 1 as const,
-          purgeEpoch: 1,
-          watermarkSequence: 2 as const,
-          stoppedAt,
-          purgedAt,
-        });
+        // Restore an active snapshot that still contains a registered credential and a live browser cookie.
+        const issuer = new Pool({ connectionString: pilot.issuerUrl, max: 1 });
+        const runtime = new Pool({ connectionString: pilot.runtimeUrl, max: 1 });
+        const claim = randomBytes(32).toString('hex');
+        const session = randomBytes(32).toString('hex');
+        const web = async (action: string, args: Record<string, unknown>) =>
+          (
+            await runtime.query<{ result: { accountId: string; memberId: string } | null }>(
+              'SELECT pa_local_pilot_web_passkey($1, $2) AS result',
+              [action, args],
+            )
+          ).rows[0]?.result;
+        try {
+          await issuer.query('SELECT pa_local_pilot_manage_account_claim($1,$2,$3,$4)', [
+            HOUSEHOLD_ID,
+            WIFE_ID,
+            'issue',
+            Buffer.from(claim, 'hex'),
+          ]);
+          const principal = await web('claim', { claim });
+          expect(
+            await web('register', {
+              claim,
+              accountId: principal?.accountId,
+              credentialId: 'restored-id',
+              publicKey: 'restored-key',
+              counter: 0,
+              recovery: randomBytes(32).toString('hex'),
+              session,
+              expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            }),
+          ).toMatchObject({ memberId: WIFE_ID });
+          expect(await web('session', { session })).toMatchObject({ memberId: WIFE_ID });
+          const stoppedAt = await databaseMillisecondNow(pilot.migratorUrl);
+          const purgedAt = await databaseMillisecondNow(pilot.migratorUrl);
+          const watermark = Object.freeze({
+            purgeRequestId: RESTORE_PURGE_REQUEST_ID,
+            householdId: HOUSEHOLD_ID,
+            deletionRequestId: RESTORE_DELETION_REQUEST_ID,
+            requestedByMemberId: HUSBAND_ID,
+            stopUseEpoch: 1 as const,
+            purgeEpoch: 1,
+            watermarkSequence: 2 as const,
+            stoppedAt,
+            purgedAt,
+          });
 
-        await expectRawWrongActorRejected(pilot, watermark);
-        expect(await observeState(pilot.migratorUrl)).toMatchObject({
-          household_status: 'active',
-          stop_use_epoch: '0',
-          deletion_count: 0,
-          purge_count: 0,
-          proof_count: 1,
-          turn_count: 1,
-        });
+          await expectRawWrongActorRejected(pilot, watermark);
+          expect(await observeState(pilot.migratorUrl)).toMatchObject({
+            household_status: 'active',
+            stop_use_epoch: '0',
+            deletion_count: 0,
+            purge_count: 0,
+            proof_count: 1,
+            turn_count: 1,
+          });
 
-        const purged = await applyThroughMaintenance(pilot, watermark);
-        expect(purged).toMatchObject({
-          purgeRequestId: RESTORE_PURGE_REQUEST_ID,
-          deletionRequestId: RESTORE_DELETION_REQUEST_ID,
-          status: 'active_payload_purged',
-          watermarkSequence: 2,
-        });
-        const final = await observeState(pilot.migratorUrl);
-        expect(final).toMatchObject({
-          household_status: 'deleted',
-          stop_use_epoch: '1',
-          member_count: 2,
-          revoked_count: 2,
-          version_two_count: 2,
-          deletion_count: 1,
-          purge_count: 1,
-          proof_count: 0,
-          turn_count: 0,
-          deletion_request_id: RESTORE_DELETION_REQUEST_ID,
-          purge_request_id: RESTORE_PURGE_REQUEST_ID,
-          role_event_count: 0,
-          purge_epoch: '1',
-          watermark_sequence: '2',
-        });
+          const purged = await applyThroughMaintenance(pilot, watermark);
+          expect(purged).toMatchObject({
+            purgeRequestId: RESTORE_PURGE_REQUEST_ID,
+            deletionRequestId: RESTORE_DELETION_REQUEST_ID,
+            status: 'active_payload_purged',
+            watermarkSequence: 2,
+          });
+          const final = await observeState(pilot.migratorUrl);
+          expect(final).toMatchObject({
+            household_status: 'deleted',
+            stop_use_epoch: '1',
+            member_count: 2,
+            revoked_count: 2,
+            version_two_count: 2,
+            deletion_count: 1,
+            purge_count: 1,
+            proof_count: 0,
+            turn_count: 0,
+            deletion_request_id: RESTORE_DELETION_REQUEST_ID,
+            purge_request_id: RESTORE_PURGE_REQUEST_ID,
+            role_event_count: 0,
+            purge_epoch: '1',
+            watermark_sequence: '2',
+          });
+          expect(final.account_count).toBe(0);
+          expect(await web('credential', { credentialId: 'restored-id' })).toBeNull();
+          expect(await web('session', { session })).toBeNull();
+        } finally {
+          await Promise.all([issuer.end(), runtime.end()]);
+        }
       });
     });
 
@@ -273,6 +312,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           ).resolves.toEqual([
             '0023_local_pilot_member_accounts.up.sql',
             '0024_local_pilot_account_claims.up.sql',
+            '0025_local_pilot_web_passkeys.up.sql',
           ]);
         } finally {
           await migrationPool.end();
@@ -776,6 +816,7 @@ async function withPilotDatabase(
         '0022_local_pilot_member_governance.up.sql',
         '0023_local_pilot_member_accounts.up.sql',
         '0024_local_pilot_account_claims.up.sql',
+        '0025_local_pilot_web_passkeys.up.sql',
       ]);
     } finally {
       await migrationPool.end();

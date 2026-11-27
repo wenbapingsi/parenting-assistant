@@ -28,22 +28,54 @@ export function clearSessionCookie(reply: FastifyReply): void {
   );
 }
 
+const webSessions = new WeakMap<FastifyRequest, LocalPilotAuthenticatedSession | null>();
+const accountSessions = new WeakSet<LocalPilotAuthenticatedSession>();
+
+// On the Passkey origin every business route resolves its principal from this request's DB lookup.
+export function bindWebSession(
+  request: FastifyRequest,
+  session: LocalPilotAuthenticatedSession | null,
+): void {
+  if (session) accountSessions.add(session);
+  webSessions.set(request, session);
+}
+
+export function webRateLimitKey(request: FastifyRequest): string {
+  const session = webSessions.get(request);
+  const route = request.routeOptions.url;
+  if (session && route?.startsWith('/pilot/v1/') && !route.startsWith('/pilot/v1/auth/')) {
+    return 'member:' + session.principal.householdId + ':' + session.principal.memberId;
+  }
+  return 'ip:' + request.ip;
+}
+
+export function isAccountSession(session: LocalPilotAuthenticatedSession): boolean {
+  return accountSessions.has(session);
+}
+
+export function readSingleCookie(
+  request: FastifyRequest,
+  name = SESSION_COOKIE_NAME,
+): string | undefined {
+  const headers = rawHeaderValues(request, 'cookie');
+  if (headers.length !== 1 || headers[0]!.length > 8192) return undefined;
+  const matches = headers[0]!
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith(name + '='));
+  return matches.length === 1 ? matches[0]!.slice(name.length + 1) : undefined;
+}
+
 export function requireSession(
   request: FastifyRequest,
   codec: LocalPilotSessionCodec,
 ): LocalPilotAuthenticatedSession {
-  const cookieHeaders = rawHeaderValues(request, 'cookie');
-  if (cookieHeaders.length !== 1 || (cookieHeaders[0]?.length ?? 0) > 8_192) {
-    throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
+  if (webSessions.has(request)) {
+    const session = webSessions.get(request);
+    if (!session) throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
+    return session;
   }
-  const matches = (cookieHeaders[0] ?? '')
-    .split(';')
-    .map((part) => part.trim())
-    .filter((part) => part.startsWith(`${SESSION_COOKIE_NAME}=`));
-  if (matches.length !== 1) {
-    throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
-  }
-  const token = matches[0]?.slice(SESSION_COOKIE_NAME.length + 1) ?? '';
+  const token = readSingleCookie(request) ?? '';
   let session: LocalPilotAuthenticatedSession | undefined;
   try {
     session = codec.authenticate(token);
