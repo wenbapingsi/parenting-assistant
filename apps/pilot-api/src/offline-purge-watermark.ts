@@ -138,6 +138,7 @@ export type LocalPilotPurgeWatermarkMigrations = readonly [
   LocalPilotPurgeWatermarkMigration,
   LocalPilotPurgeWatermarkMigration,
   LocalPilotPurgeWatermarkMigration,
+  LocalPilotPurgeWatermarkMigration,
 ];
 
 export type LocalPilotDeletionWatermarkReceipt = Readonly<{

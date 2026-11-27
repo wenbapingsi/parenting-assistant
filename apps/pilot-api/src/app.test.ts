@@ -45,6 +45,7 @@ import {
   type LocalPilotAsq3ReportLifecycleInput,
   type LocalPilotAsq3ReportSource,
   type LocalPilotHealthExam,
+  type LocalPilotMemberAuthority,
   type LocalPilotHealthExamChangedField,
   type LocalPilotHealthExamData,
   type LocalPilotHealthExamLifecycleInput,
@@ -8092,6 +8093,16 @@ describe('local Alpha ASQ-3 reports', () => {
     };
   }
 
+  it('requires a new upload when a caregiver corrects a confirmed report', async () => {
+    const harness = await createAsq3Harness(alphaPrincipal('wife'), new MemoryAsq3Reports());
+    await checkCaregiverReportAccess(harness, 'asq3-reports', {
+      source: uploadPayload().source,
+      report,
+      reviewedAgainstSource: true,
+    });
+    await harness.app.close();
+  });
+
   it('supports a shared longitudinal lifecycle and authenticated source download', async () => {
     const reports = new MemoryAsq3Reports();
     const husband = await createAsq3Harness(alphaPrincipal('husband'), reports);
@@ -8107,9 +8118,13 @@ describe('local Alpha ASQ-3 reports', () => {
     expect(empty.statusCode).toBe(200);
     expect(empty.json()).toEqual({
       canEdit: true,
-      canConfirm: false,
-      canDeactivate: false,
+      canConfirm: true,
+      canDeactivate: true,
       canDelete: false,
+      canReadSource: true,
+      canDiscardDraft: false,
+      canCorrectWithSavedSource: true,
+      canCorrectWithNewSource: true,
       reports: [],
     });
 
@@ -8132,8 +8147,8 @@ describe('local Alpha ASQ-3 reports', () => {
     );
     expect(created.json()).toMatchObject({
       canEdit: true,
-      canConfirm: false,
-      canDeactivate: false,
+      canConfirm: true,
+      canDeactivate: true,
       canDelete: false,
       reports: [
         {
@@ -8183,40 +8198,24 @@ describe('local Alpha ASQ-3 reports', () => {
     );
     expect(downloaded.rawPayload).toEqual(sourceBytes);
 
-    const husbandConfirm = await husband.app.inject({
+    const confirmed = await husband.app.inject({
       method: 'POST',
       url: `/pilot/v1/asq3-reports/${reportId}/confirm`,
       headers: providerMutationHeaders(husbandCredentials),
-      payload: { expectedVersion: 1 },
-    });
-    expect(husbandConfirm.statusCode).toBe(403);
-
-    const confirmed = await wife.app.inject({
-      method: 'POST',
-      url: `/pilot/v1/asq3-reports/${reportId}/confirm`,
-      headers: providerMutationHeaders(wifeCredentials),
       payload: { expectedVersion: 1 },
     });
     expect(confirmed.statusCode).toBe(200);
     expect(confirmed.json()).toMatchObject({
       canConfirm: true,
       canDeactivate: true,
-      canDelete: true,
+      canDelete: false,
       reports: [{ id: reportId, version: 2, status: 'confirmed' }],
     });
 
-    const husbandDeactivate = await husband.app.inject({
+    const deactivated = await husband.app.inject({
       method: 'POST',
       url: `/pilot/v1/asq3-reports/${reportId}/deactivate`,
       headers: providerMutationHeaders(husbandCredentials),
-      payload: { expectedVersion: 2 },
-    });
-    expect(husbandDeactivate.statusCode).toBe(403);
-
-    const deactivated = await wife.app.inject({
-      method: 'POST',
-      url: `/pilot/v1/asq3-reports/${reportId}/deactivate`,
-      headers: providerMutationHeaders(wifeCredentials),
       payload: { expectedVersion: 2 },
     });
     expect(deactivated.statusCode).toBe(200);
@@ -8266,10 +8265,17 @@ describe('local Alpha ASQ-3 reports', () => {
     expect(second.statusCode).toBe(201);
     expect(secondReport).toBeDefined();
 
-    const discarded = await husband.app.inject({
+    const forbiddenDiscard = await husband.app.inject({
+      method: 'DELETE',
+      url: `/v1/asq3-reports/${secondReport?.id ?? ''}/draft`,
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 1 },
+    });
+    expect(forbiddenDiscard.statusCode).toBe(403);
+    const discarded = await wife.app.inject({
       method: 'DELETE',
       url: `/pilot/v1/asq3-reports/${secondReport?.id ?? ''}/draft`,
-      headers: providerMutationHeaders(husbandCredentials),
+      headers: providerMutationHeaders(wifeCredentials),
       payload: { expectedVersion: 1 },
     });
     expect(discarded.statusCode).toBe(200);
@@ -8938,6 +8944,16 @@ describe('local Alpha child health exam records', () => {
     };
   }
 
+  it('requires a new upload when a caregiver corrects a confirmed report', async () => {
+    const harness = await createHealthExamHarness(alphaPrincipal('wife'), new MemoryHealthExams());
+    await checkCaregiverReportAccess(harness, 'health-exams', {
+      source: uploadPayload().source,
+      exam,
+      reviewedAgainstSource: true,
+    });
+    await harness.app.close();
+  });
+
   it('persists an encrypted-source lifecycle shared by both parents', async () => {
     const exams = new MemoryHealthExams();
     const husband = await createHealthExamHarness(alphaPrincipal('husband'), exams);
@@ -8953,9 +8969,13 @@ describe('local Alpha child health exam records', () => {
     expect(empty.statusCode).toBe(200);
     expect(empty.json()).toEqual({
       canEdit: true,
-      canConfirm: false,
-      canDeactivate: false,
+      canConfirm: true,
+      canDeactivate: true,
       canDelete: false,
+      canReadSource: true,
+      canDiscardDraft: false,
+      canCorrectWithSavedSource: true,
+      canCorrectWithNewSource: true,
       reports: [],
     });
 
@@ -8975,7 +8995,7 @@ describe('local Alpha child health exam records', () => {
       /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
     );
     expect(created.json()).toMatchObject({
-      canConfirm: false,
+      canConfirm: true,
       reports: [
         {
           id: createdExam.id,
@@ -9024,25 +9044,17 @@ describe('local Alpha child health exam records', () => {
     );
     expect(downloaded.rawPayload).toEqual(sourceBytes);
 
-    const husbandConfirm = await husband.app.inject({
+    const confirmed = await husband.app.inject({
       method: 'POST',
       url: `/pilot/v1/health-exams/${createdExam.id}/confirm`,
       headers: providerMutationHeaders(husbandCredentials),
-      payload: { expectedVersion: 2 },
-    });
-    expect(husbandConfirm.statusCode).toBe(403);
-
-    const confirmed = await wife.app.inject({
-      method: 'POST',
-      url: `/pilot/v1/health-exams/${createdExam.id}/confirm`,
-      headers: providerMutationHeaders(wifeCredentials),
       payload: { expectedVersion: 2 },
     });
     expect(confirmed.statusCode, confirmed.body).toBe(200);
     expect(confirmed.json()).toMatchObject({
       canConfirm: true,
       canDeactivate: true,
-      canDelete: true,
+      canDelete: false,
       reports: [{ id: createdExam.id, version: 3, status: 'confirmed' }],
     });
 
@@ -10939,6 +10951,46 @@ describe('local Alpha review inbox', () => {
     await harness.app.close();
   });
 
+  it.each(['co_guardian', 'caregiver'] as const)(
+    'derives report confirmation work from the current %s role',
+    async (role) => {
+      const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+      const credentials = credentialsFrom(await login(harness.app));
+      vi.spyOn(harness.repository, 'getActiveMemberAuthority').mockResolvedValue({
+        role,
+        systemAdmin: false,
+      });
+      const items = (
+        [
+          ['asq3_report', 'review_asq3_report'],
+          ['health_exam', 'review_health_exam'],
+        ] as const
+      ).map(([subjectKind, action], index) => ({
+        itemId: `0199f106-96c0-7000-8000-00000000000${index}`,
+        subjectKind,
+        subjectId: `0199f106-96c0-7001-8000-00000000000${index}`,
+        subjectVersion: 1,
+        action,
+        requiredRole: 'family_steward' as const,
+        status: 'open' as const,
+        isRead: false,
+        createdAt: '2026-10-19T01:00:00.000Z',
+        updatedAt: '2026-10-19T01:00:00.000Z',
+      }));
+      vi.mocked(harness.runtimeDatabase.reviewWorkItems).list.mockResolvedValueOnce({ items });
+      const response = await harness.app.inject({
+        method: 'GET',
+        url: '/v1/review-inbox',
+        headers: { ...transportHeaders(false), cookie: credentials.cookie },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        items: items.map(({ subjectKind }) => ({ subjectKind, canAct: role === 'co_guardian' })),
+      });
+      await harness.app.close();
+    },
+  );
+
   it('persists one member read state without resolving the source action', async () => {
     const principal = alphaPrincipal('wife');
     const ocrProvider = new TestOcrProvider({
@@ -11445,6 +11497,127 @@ async function createChildGrowthJournalHarness(
   return { app, childGrowthJournals };
 }
 
+async function checkCaregiverReportAccess(
+  harness: Pick<Awaited<ReturnType<typeof createAsq3Harness>>, 'app' | 'repository'>,
+  collection: 'asq3-reports' | 'health-exams',
+  payload: {
+    source: { fileName: string; mimeType: string; dataBase64: string };
+    report?: LocalPilotAsq3ReportData;
+    exam?: LocalPilotHealthExamData;
+    reviewedAgainstSource: true;
+  },
+) {
+  const credentials = credentialsFrom(await login(harness.app));
+  const headers = providerMutationHeaders(credentials);
+  const authority = vi.spyOn(harness.repository, 'getActiveMemberAuthority');
+  authority.mockResolvedValue({ role: 'caregiver', systemAdmin: false });
+  const created = await harness.app.inject({
+    method: 'POST',
+    url: `/v1/${collection}`,
+    headers: { ...headers, 'idempotency-key': IDEMPOTENCY_KEY },
+    payload,
+  });
+  expect(created.statusCode).toBe(201);
+  expect(created.json()).toMatchObject({
+    canEdit: true,
+    canConfirm: false,
+    canDeactivate: false,
+    canDelete: false,
+    canReadSource: false,
+    canCorrectWithSavedSource: false,
+    canCorrectWithNewSource: true,
+    canDiscardDraft: false,
+    reports: [{ canPermanentlyDelete: false }],
+  });
+  const id = created.json<{ reports: Array<{ id: string }> }>().reports[0]!.id;
+  const path = `/v1/${collection}/${id}`;
+  const version = { expectedVersion: 1 };
+  for (const response of [
+    await harness.app.inject({ method: 'GET', url: path + '/source', headers }),
+    await harness.app.inject({ method: 'POST', url: path + '/confirm', headers, payload: version }),
+    await harness.app.inject({
+      method: 'POST',
+      url: path + '/deactivate',
+      headers,
+      payload: version,
+    }),
+    await harness.app.inject({ method: 'DELETE', url: path + '/draft', headers, payload: version }),
+    await harness.app.inject({
+      method: 'DELETE',
+      url: path,
+      headers,
+      payload: { ...version, confirmPermanentDeletion: true },
+    }),
+  ])
+    expect(response.statusCode).toBe(403);
+
+  authority.mockResolvedValueOnce({ role: 'co_guardian', systemAdmin: false });
+  const confirmed = await harness.app.inject({
+    method: 'POST',
+    url: path + '/confirm',
+    headers,
+    payload: version,
+  });
+  expect(confirmed.statusCode).toBe(200);
+
+  const correction = payload.report
+    ? { report: { ...payload.report, notes: '已重新核对。' } }
+    : { exam: { ...payload.exam, assessment: '已重新核对。' } };
+  const corrected = { ...correction, expectedVersion: 2, reviewedAgainstSource: true };
+  const correctionHeaders = {
+    ...headers,
+    'idempotency-key': Buffer.alloc(32, 93).toString('base64url'),
+  };
+  const savedSource = await harness.app.inject({
+    method: 'POST',
+    url: path + '/corrections',
+    headers: correctionHeaders,
+    payload: corrected,
+  });
+  expect(savedSource.statusCode).toBe(403);
+  const newSource = await harness.app.inject({
+    method: 'POST',
+    url: path + '/corrections',
+    headers: correctionHeaders,
+    payload: { ...corrected, source: { ...payload.source, fileName: 'correction.png' } },
+  });
+  expect(newSource.statusCode, newSource.body).toBe(201);
+  const correctedDraft = newSource
+    .json<{
+      reports: Array<{
+        id: string;
+        version: number;
+        correctedFromId: string | null;
+        status: string;
+      }>;
+    }>()
+    .reports.find((entry) => entry.correctedFromId === id);
+  expect(correctedDraft).toMatchObject({ status: 'draft', version: 1 });
+  if (!correctedDraft) throw new Error('expected a correction draft');
+  authority.mockResolvedValue({ role: 'co_guardian', systemAdmin: false });
+  const confirmUrl = `/v1/${collection}/${correctedDraft.id}/confirm`;
+  const missingReview = await harness.app.inject({
+    method: 'POST',
+    url: confirmUrl,
+    headers,
+    payload: { expectedVersion: correctedDraft.version },
+  });
+  expect(missingReview.statusCode).toBe(400);
+  const reviewed = await harness.app.inject({
+    method: 'POST',
+    url: confirmUrl,
+    headers,
+    payload: { expectedVersion: correctedDraft.version, reviewedCorrectionDiff: true },
+  });
+  expect(reviewed.statusCode, reviewed.body).toBe(200);
+  expect(reviewed.json<{ reports: unknown[] }>().reports).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id, isCurrent: false }),
+      expect.objectContaining({ id: correctedDraft.id, status: 'confirmed', isCurrent: true }),
+    ]),
+  );
+}
+
 async function createAsq3Harness(principal: LocalPilotPrincipal, asq3Reports: MemoryAsq3Reports) {
   const repository = new MemoryTurns();
   const profiles = new MemoryChildProfiles();
@@ -11478,7 +11651,7 @@ async function createAsq3Harness(principal: LocalPilotPrincipal, asq3Reports: Me
     conversation,
   );
   APP_PROOFS.set(app, proof.proof);
-  return { app, asq3Reports, providerCalls: provider.calls };
+  return { app, repository, asq3Reports, providerCalls: provider.calls };
 }
 
 async function createHealthExamHarness(
@@ -11524,7 +11697,7 @@ async function createHealthExamHarness(
     conversation,
   );
   APP_PROOFS.set(app, proof.proof);
-  return { app, healthExams, providerCalls: provider.calls };
+  return { app, repository, healthExams, providerCalls: provider.calls };
 }
 
 async function createOcrHarness(ocrProvider: OcrProvider) {
@@ -12546,7 +12719,10 @@ class MemoryAsq3Reports {
     signal?: AbortSignal,
   ): Promise<LocalPilotAsq3Report> {
     signal?.throwIfAborted();
-    if (input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {
+    if (
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId &&
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
+    ) {
       throw new LocalPilotAsq3ReportAuthorityError();
     }
     const entry = this.#requiredEntry(input);
@@ -12602,7 +12778,10 @@ class MemoryAsq3Reports {
     signal?: AbortSignal,
   ): Promise<LocalPilotAsq3Report> {
     signal?.throwIfAborted();
-    if (input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {
+    if (
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId &&
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
+    ) {
       throw new LocalPilotAsq3ReportAuthorityError();
     }
     const entry = this.#requiredEntry(input);
@@ -12972,7 +13151,10 @@ class MemoryHealthExams {
     signal?: AbortSignal,
   ): Promise<LocalPilotHealthExam> {
     signal?.throwIfAborted();
-    if (input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {
+    if (
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId &&
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
+    ) {
       throw new LocalPilotHealthExamAuthorityError();
     }
     const entry = this.#requiredEntry(input);
@@ -13028,7 +13210,10 @@ class MemoryHealthExams {
     signal?: AbortSignal,
   ): Promise<LocalPilotHealthExam> {
     signal?.throwIfAborted();
-    if (input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {
+    if (
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId &&
+      input.principal.memberId !== LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
+    ) {
       throw new LocalPilotHealthExamAuthorityError();
     }
     const entry = this.#requiredEntry(input);
@@ -13708,7 +13893,10 @@ class MemoryTurns implements LocalPilotTurnRepositoryPort {
     return stored;
   }
 
-  async getActiveMemberAuthority(principal: LocalPilotPrincipal, signal?: AbortSignal) {
+  async getActiveMemberAuthority(
+    principal: LocalPilotPrincipal,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotMemberAuthority | undefined> {
     signal?.throwIfAborted();
     if (!this.#active) return undefined;
     if (principal.memberId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId) {

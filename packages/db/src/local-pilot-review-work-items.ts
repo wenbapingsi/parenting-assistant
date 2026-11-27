@@ -3,10 +3,10 @@ import { randomBytes } from 'node:crypto';
 import type { QueryResultRow } from 'pg';
 
 import type { PrincipalTransactionScope } from './index.js';
+import { createFamilyRecordAuthorityGuard } from './local-pilot-family-record-authority.js';
 import { LocalPilotPrincipalTransactionPort } from './local-pilot-database.js';
 import {
   exactRecord,
-  requireActiveAuthority,
   validExpectedVersion,
   validLimit,
   validOpaqueId,
@@ -138,6 +138,11 @@ export class LocalPilotReviewWorkItemPersistenceError extends Error {
   }
 }
 
+const requireInboxAuthority = createFamilyRecordAuthorityGuard(
+  LocalPilotReviewWorkItemAuthorityError,
+  LocalPilotReviewWorkItemPersistenceError,
+);
+
 const ERRORS: ResourceErrors = Object.freeze({
   authority: () => new LocalPilotReviewWorkItemAuthorityError(),
   persistence: () => new LocalPilotReviewWorkItemPersistenceError(),
@@ -196,7 +201,7 @@ export class PgLocalPilotReviewWorkItemRepository {
     return await this.#transactions.withPrincipalTransaction(
       principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, principal, true, ERRORS);
+        await requireInboxAuthority(transaction, principal, 'review_inbox:read', true);
         signal?.throwIfAborted();
         try {
           const result = await transaction.query<{ generation: unknown } & QueryResultRow>(
@@ -230,7 +235,7 @@ export class PgLocalPilotReviewWorkItemRepository {
     return await this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireInboxAuthority(transaction, normalized.principal, 'review_inbox:read', true);
         signal?.throwIfAborted();
         const payload = normalized.candidates.map((candidate) => ({
           item_id: createUuidV7(),
@@ -341,7 +346,7 @@ export class PgLocalPilotReviewWorkItemRepository {
     return await this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireInboxAuthority(transaction, normalized.principal, 'review_inbox:read');
         try {
           const result = await transaction.query<ReviewRow>(
             `SELECT item.household_id, item.item_id, item.subject_kind, item.subject_id,
@@ -407,7 +412,7 @@ export class PgLocalPilotReviewWorkItemRepository {
     return await this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireInboxAuthority(transaction, normalized.principal, 'review_inbox:mark_read');
         try {
           const result = await transaction.query(
             `INSERT INTO local_pilot_review_work_item_reads (

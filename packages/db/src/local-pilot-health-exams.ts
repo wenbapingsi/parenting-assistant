@@ -8,6 +8,7 @@ import {
 } from './field-protection.js';
 import type { PrincipalTransactionScope, Queryable } from './index.js';
 import { LocalPilotPrincipalTransactionPort } from './local-pilot-database.js';
+import { createFamilyRecordAuthorityGuard } from './local-pilot-family-record-authority.js';
 
 const DOCUMENT_TYPE = 'child_health_exam';
 export const LOCAL_PILOT_HEALTH_EXAM_SCHEMA_ID = 'child-health-exam/v1' as const;
@@ -264,7 +265,10 @@ type ValidHealthExamRow = Readonly<{
 }>;
 
 type NormalizedEnvelope = Readonly<{ filename: string; exam: LocalPilotHealthExamData }>;
-type ActiveAuthority = Readonly<{ relationship: 'husband' | 'wife' }>;
+const requireReportAuthority = createFamilyRecordAuthorityGuard(
+  LocalPilotHealthExamAuthorityError,
+  LocalPilotHealthExamPersistenceError,
+);
 
 /** Encrypted lifecycle repository for child-health-exam/v1 structured documents. */
 export class PgLocalPilotHealthExamRepository {
@@ -289,7 +293,7 @@ export class PgLocalPilotHealthExamRepository {
     return this.#transactions.withPrincipalTransaction(
       principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, principal, false);
+        await requireReportAuthority(transaction, principal, 'report:read');
         const rows = await selectRows(transaction, principal);
         const reports = await Promise.all(
           rows.map((row) => this.#revealExam(transaction, row, signal)),
@@ -309,7 +313,7 @@ export class PgLocalPilotHealthExamRepository {
     return this.#transactions.withPrincipalTransaction(
       principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, principal, false);
+        await requireReportAuthority(transaction, principal, 'report:read');
         const rows = await selectRows(transaction, principal, true);
         const reports = await Promise.all(
           rows.map((row) => this.#revealExam(transaction, row, signal)),
@@ -329,7 +333,7 @@ export class PgLocalPilotHealthExamRepository {
     return this.#transactions.withPrincipalTransaction(
       principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, principal, false);
+        await requireReportAuthority(transaction, principal, 'report:read');
         const rows = await selectRows(transaction, principal, true);
         const reports = await Promise.all(
           rows.map((row) => this.#revealExam(transaction, row, signal)),
@@ -352,7 +356,7 @@ export class PgLocalPilotHealthExamRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false);
+        await requireReportAuthority(transaction, normalized.principal, 'report:read');
         const row = await selectById(transaction, normalized.principal, normalized.examId);
         if (row === undefined || row.status !== 'confirmed' || row.version !== normalized.version) {
           return undefined;
@@ -372,7 +376,7 @@ export class PgLocalPilotHealthExamRepository {
       return await this.#transactions.withPrincipalTransaction(
         normalized.principal,
         async (transaction) => {
-          await requireActiveAuthority(transaction, normalized.principal, true);
+          await requireReportAuthority(transaction, normalized.principal, 'report:edit_draft');
           signal?.throwIfAborted();
           if (
             (await countRetained(transaction, normalized.principal)) >=
@@ -454,12 +458,18 @@ export class PgLocalPilotHealthExamRepository {
       return await this.#transactions.withPrincipalTransaction(
         normalized.principal,
         async (transaction) => {
-          await requireActiveAuthority(transaction, normalized.principal, true);
+          await requireReportAuthority(
+            transaction,
+            normalized.principal,
+            normalized.source === undefined
+              ? 'report:correct_with_saved_source'
+              : 'report:correct_with_new_source',
+          );
           const parent = await selectById(
             transaction,
             normalized.principal,
             normalized.correctsExamId,
-            true,
+            normalized.source === undefined,
             true,
           );
           if (parent === undefined) throw new LocalPilotHealthExamNotFoundError();
@@ -608,7 +618,7 @@ export class PgLocalPilotHealthExamRepository {
       return await this.#transactions.withPrincipalTransaction(
         normalized.principal,
         async (transaction) => {
-          await requireActiveAuthority(transaction, normalized.principal, true);
+          await requireReportAuthority(transaction, normalized.principal, 'report:edit_draft');
           const current = await requireById(transaction, normalized);
           if (current.status !== 'draft' || current.version !== normalized.expectedVersion) {
             throw new LocalPilotHealthExamVersionConflictError();
@@ -735,8 +745,7 @@ export class PgLocalPilotHealthExamRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        const authority = await requireActiveAuthority(transaction, normalized.principal, true);
-        if (authority.relationship !== 'wife') throw new LocalPilotHealthExamAuthorityError();
+        await requireReportAuthority(transaction, normalized.principal, 'report:delete');
         signal?.throwIfAborted();
         const current = await requireById(transaction, normalized);
         if (current.version !== normalized.expectedVersion) {
@@ -804,13 +813,15 @@ export class PgLocalPilotHealthExamRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        const authority = await requireActiveAuthority(transaction, normalized.principal, true);
-        if (
-          (action === 'confirm' || action === 'deactivate') &&
-          authority.relationship !== 'wife'
-        ) {
-          throw new LocalPilotHealthExamAuthorityError();
-        }
+        await requireReportAuthority(
+          transaction,
+          normalized.principal,
+          action === 'discard'
+            ? 'report:discard_draft'
+            : action === 'confirm'
+              ? 'report:confirm'
+              : 'report:deactivate',
+        );
         const observed = await selectById(transaction, normalized.principal, normalized.examId);
         if (observed === undefined) throw new LocalPilotHealthExamNotFoundError();
         let parent: ValidHealthExamRow | undefined;
@@ -958,7 +969,7 @@ export class PgLocalPilotHealthExamRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false);
+        await requireReportAuthority(transaction, normalized.principal, 'report:read_source');
         const row = await selectById(transaction, normalized.principal, normalized.examId, true);
         if (row === undefined) throw new LocalPilotHealthExamNotFoundError();
         const envelope = await this.#revealEnvelope(row, signal);
@@ -1127,45 +1138,6 @@ export class PgLocalPilotHealthExamRepository {
   }
 }
 
-async function requireActiveAuthority(
-  transaction: Queryable,
-  principal: PrincipalTransactionScope,
-  exclusive: boolean,
-): Promise<ActiveAuthority> {
-  try {
-    const household = await transaction.query<{ id: string }>(
-      `SELECT household.id
-       FROM local_pilot_households AS household
-       WHERE household.id = $1 AND household.status = 'active' AND household.stop_use_epoch = 0
-       ${exclusive ? 'FOR UPDATE OF household' : 'FOR SHARE OF household'}`,
-      [principal.householdId],
-    );
-    if (household.rowCount !== 1 || household.rows.length !== 1) {
-      throw new LocalPilotHealthExamAuthorityError();
-    }
-    const member = await transaction.query<{ relationship: unknown }>(
-      `SELECT member.relationship
-       FROM local_pilot_members AS member
-       WHERE member.household_id = $1 AND member.id = $2
-         AND member.status = 'active' AND member.revoked_at IS NULL
-       FOR SHARE OF member`,
-      [principal.householdId, principal.memberId],
-    );
-    const relationship = member.rows[0]?.relationship;
-    if (
-      member.rowCount !== 1 ||
-      member.rows.length !== 1 ||
-      (relationship !== 'husband' && relationship !== 'wife')
-    ) {
-      throw new LocalPilotHealthExamAuthorityError();
-    }
-    return Object.freeze({ relationship });
-  } catch (error) {
-    if (error instanceof LocalPilotHealthExamAuthorityError) throw error;
-    throw new LocalPilotHealthExamPersistenceError();
-  }
-}
-
 const rowProjection = `household_id, id, lineage_root_id, corrects_id, revision_number,
                         is_current, version, status, report_ciphertext,
                         source_media_type, source_byte_size, source_fingerprint,
@@ -1206,7 +1178,7 @@ async function selectById(
       `SELECT household_id, id, lineage_root_id, corrects_id, revision_number,
               is_current, version, status, report_ciphertext,
               source_media_type, source_byte_size, source_fingerprint,
-              ${includeSource ? 'source_ciphertext,' : ''}
+              ${includeSource ? 'pa_local_pilot_read_report_source(id, document_type) AS source_ciphertext,' : ''}
               created_at, updated_at, confirmed_by_member_id, confirmed_at,
               retirement_reason, retired_at, retired_by_member_id
        FROM local_pilot_asq3_reports

@@ -150,6 +150,7 @@ test('the pinned ordered migration ledger and minimal production closure cannot 
       '0017_local_pilot_structured_document_lineage.up.sql',
       '0018_local_pilot_review_work_items.up.sql',
       '0019_local_pilot_member_authority.up.sql',
+      '0020_local_pilot_report_authority.up.sql',
     ],
   );
   for (const migration of hostContract.MIGRATIONS) {

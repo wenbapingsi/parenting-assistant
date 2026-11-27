@@ -20,7 +20,10 @@ import {
   LocalPilotRuntimeAttestationError,
   type LocalPilotDatabaseCoordinates,
 } from './local-pilot-database.js';
-import { rollbackMemberAuthority } from './local-pilot-member-authority.test-support.js';
+import {
+  rollbackMemberAuthority,
+  rollbackReportAuthority,
+} from './local-pilot-member-authority.test-support.js';
 
 const configuredLiveDatabaseUrl = process.env['PA_DB_MIGRATION_TEST_URL']?.trim();
 const liveDatabaseUrl = configuredLiveDatabaseUrl === '' ? undefined : configuredLiveDatabaseUrl;
@@ -37,6 +40,9 @@ const TURN_A_OTHER = '00000000-0000-7000-8000-000000000102';
 const TURN_OWN_INSERT = '00000000-0000-7000-8000-000000000103';
 const TURN_CROSS_INSERT = '00000000-0000-7000-8000-000000000104';
 const ASQ_REPORT_A = '00000000-0000-7000-8000-000000000105';
+const HEALTH_CORRECTION_ROOT = '00000000-0000-7000-8000-000000000114';
+const HEALTH_CORRECTION = '00000000-0000-7000-8000-000000000115';
+const HEALTH_REPORT = '00000000-0000-7000-8000-000000000113';
 const ASQ_REPORT_A_RETEST = '00000000-0000-7000-8000-000000000106';
 const BOOK_A = '00000000-0000-7000-8000-000000000107';
 const READING_EVENT_A = '00000000-0000-7000-8000-000000000108';
@@ -337,6 +343,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0017_local_pilot_structured_document_lineage.up.sql',
             '0018_local_pilot_review_work_items.up.sql',
             '0019_local_pilot_member_authority.up.sql',
+            '0020_local_pilot_report_authority.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -392,7 +399,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: '8cddebf4bb3e13c58e8cf1e0770887aa99eba0260f0b1fd9ab6b4c1b3d6012d0',
+            normalized_sha256: 'ae448a8c7406b4710007ea7c9c0139fa5a048b45703fd582d928d167d938480e',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -544,6 +551,10 @@ describe.skipIf(liveDatabaseUrl === undefined)(
                 },
               }),
             ).resolves.toMatchObject({ reportId: ASQ_REPORT_A, version: 1, status: 'draft' });
+            await fixtureAdmin.query(
+              "UPDATE local_pilot_members SET role = 'caregiver', system_admin = false WHERE id = $1",
+              [MEMBER_A],
+            );
             await expect(
               runtimeBundle.asq3Reports.confirmDraft({
                 principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
@@ -551,6 +562,13 @@ describe.skipIf(liveDatabaseUrl === undefined)(
                 expectedVersion: 1,
               }),
             ).rejects.toMatchObject({ code: 'LOCAL_PILOT_ASQ3_REPORT_AUTHORITY_UNAVAILABLE' });
+            await expect(
+              runtimeBundle.asq3Reports.getSource({ principal: own, reportId: ASQ_REPORT_A }),
+            ).rejects.toMatchObject({ code: 'LOCAL_PILOT_ASQ3_REPORT_AUTHORITY_UNAVAILABLE' });
+            await fixtureAdmin.query(
+              "UPDATE local_pilot_members SET role = 'co_guardian', system_admin = true WHERE id = $1",
+              [MEMBER_A],
+            );
             await expect(
               runtimeBundle.asq3Reports.list({
                 principal: { householdId: HOUSEHOLD_B, memberId: MEMBER_B },
@@ -563,7 +581,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               }),
             ).rejects.toMatchObject({ code: 'LOCAL_PILOT_ASQ3_REPORT_NOT_FOUND' });
             const confirmedAsq = await runtimeBundle.asq3Reports.confirmDraft({
-              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
               reportId: ASQ_REPORT_A,
               expectedVersion: 1,
             });
@@ -580,7 +598,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             expect(Buffer.from(downloadedAsq.bytes)).toEqual(asqSource);
             await expect(
               runtimeBundle.asq3Reports.deactivateConfirmed({
-                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
                 reportId: ASQ_REPORT_A,
                 expectedVersion: 2,
               }),
@@ -598,6 +616,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             await expect(
               runtimeBundle.asq3Reports.discardDraft({
                 principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+                reportId: ASQ_REPORT_A_RETEST,
+                expectedVersion: 1,
+              }),
+            ).rejects.toMatchObject({ code: 'LOCAL_PILOT_ASQ3_REPORT_AUTHORITY_UNAVAILABLE' });
+
+            await expect(
+              runtimeBundle.asq3Reports.discardDraft({
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
                 reportId: ASQ_REPORT_A_RETEST,
                 expectedVersion: 1,
               }),
@@ -622,19 +648,35 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               reportId: ASQ_CORRECTION_ROOT,
               expectedVersion: correctionRootDraft.version,
             });
-            const abandonedCorrection = await runtimeBundle.asq3Reports.createCorrectionDraft({
-              principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+            await fixtureAdmin.query(
+              "UPDATE local_pilot_members SET role = 'caregiver', system_admin = false WHERE id = $1",
+              [MEMBER_A],
+            );
+            const correctionInput = {
+              principal: own,
               reportId: ASQ_CORRECTION_ABANDONED,
               correctsReportId: ASQ_CORRECTION_ROOT,
               expectedVersion: correctionRoot.version,
-              report: {
-                ...correctionRoot.report,
-                notes: '丈夫创建后放弃的第一次修正',
+              report: { ...correctionRoot.report, notes: '新原件对应的观察' },
+            };
+            await expect(
+              runtimeBundle.asq3Reports.createCorrectionDraft(correctionInput),
+            ).rejects.toMatchObject({ code: 'LOCAL_PILOT_ASQ3_REPORT_AUTHORITY_UNAVAILABLE' });
+            const abandonedCorrection = await runtimeBundle.asq3Reports.createCorrectionDraft({
+              ...correctionInput,
+              source: {
+                filename: 'replacement.png',
+                mediaType: 'image/png',
+                bytes: new Uint8Array(asqSource),
               },
             });
+            await fixtureAdmin.query(
+              "UPDATE local_pilot_members SET role = 'co_guardian', system_admin = true WHERE id = $1",
+              [MEMBER_A],
+            );
             await expect(
               runtimeBundle.asq3Reports.discardDraft({
-                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A },
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
                 reportId: ASQ_CORRECTION_ABANDONED,
                 expectedVersion: abandonedCorrection.version,
               }),
@@ -651,7 +693,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               expectedVersion: correctionRoot.version,
               report: {
                 ...correctionRoot.report,
-                notes: '妻子创建并确认的第二次修正',
+                notes: '主监护人创建、辅助监护人确认的第二次修正',
               },
             });
             expect(retryCorrection).toMatchObject({
@@ -661,9 +703,12 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               status: 'draft',
               isCurrent: false,
             });
+            // A successor can be confirmed by someone other than the predecessor's confirmer.
+            const originalAsq = await readReportEvidence(fixtureAdmin, ASQ_CORRECTION_ROOT);
+            expect(originalAsq).toMatchObject({ confirmer: MEMBER_A_OTHER, is_current: true });
             await expect(
               runtimeBundle.asq3Reports.confirmDraft({
-                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+                principal: own,
                 reportId: ASQ_CORRECTION_RETRY,
                 expectedVersion: retryCorrection.version,
               }),
@@ -674,6 +719,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               status: 'confirmed',
               isCurrent: true,
             });
+            await expect(readReportEvidence(fixtureAdmin, ASQ_CORRECTION_ROOT)).resolves.toEqual({
+              ...originalAsq,
+              is_current: false,
+            });
+            await expect(
+              readReportEvidence(fixtureAdmin, ASQ_CORRECTION_RETRY),
+            ).resolves.toMatchObject({ confirmer: MEMBER_A, is_current: true });
+
             const lineageGuardPool = new Pool({
               connectionString: credentialDatabaseUrl(
                 liveDatabaseUrl,
@@ -689,6 +742,55 @@ describe.skipIf(liveDatabaseUrl === undefined)(
                 new PgIsolatedPrincipalTransactionPort(lineageGuardPool),
                 coordinates,
               );
+              const otherHousehold = { householdId: HOUSEHOLD_B, memberId: MEMBER_B };
+              const primary = { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER };
+              const sourceAvailable = (principal: typeof own, documentType: string) =>
+                lineageTransactions.withPrincipalTransaction(
+                  principal,
+                  async (transaction) =>
+                    (
+                      await transaction.query<{ visible: boolean }>(
+                        'SELECT pa_local_pilot_read_report_source($1,$2) IS NOT NULL AS visible',
+                        [ASQ_CORRECTION_ROOT, documentType],
+                      )
+                    ).rows[0]?.visible,
+                );
+              for (const guardian of [own, primary]) {
+                await expect(sourceAvailable(guardian, 'asq3_report')).resolves.toBe(true);
+                await expect(
+                  lineageTransactions.withPrincipalTransaction(guardian, (transaction) =>
+                    transaction.query(
+                      'SELECT source_ciphertext FROM local_pilot_asq3_reports WHERE id = $1',
+                      [ASQ_CORRECTION_ROOT],
+                    ),
+                  ),
+                ).rejects.toMatchObject({ code: '42501' });
+              }
+              await expect(sourceAvailable(own, 'child_health_exam')).resolves.toBe(false);
+              await expect(sourceAvailable(otherHousehold, 'asq3_report')).resolves.toBe(false);
+              await fixtureAdmin.query(
+                "UPDATE local_pilot_members SET role = 'caregiver', system_admin = false WHERE id = $1",
+                [own.memberId],
+              );
+              await expect(sourceAvailable(own, 'asq3_report')).resolves.toBe(false);
+              await fixtureAdmin.query(
+                "UPDATE local_pilot_members SET role = 'co_guardian', system_admin = true, status = 'revoked', revoked_at = now() WHERE id = $1",
+                [own.memberId],
+              );
+              await expect(sourceAvailable(own, 'asq3_report')).resolves.toBe(false);
+              await fixtureAdmin.query(
+                "UPDATE local_pilot_members SET status = 'active', revoked_at = null WHERE id = $1",
+                [own.memberId],
+              );
+              const directLeafDelete = await lineageTransactions.withPrincipalTransaction(
+                primary,
+                (transaction) =>
+                  transaction.query(
+                    'DELETE FROM local_pilot_asq3_reports WHERE id = $1 RETURNING id',
+                    [ASQ_CORRECTION_RETRY],
+                  ),
+              );
+              expect(directLeafDelete.rowCount).toBe(0);
               const historicalDeactivationFailure = await captureFailure(
                 lineageTransactions.withPrincipalTransaction(
                   { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
@@ -710,6 +812,89 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             } finally {
               await lineageGuardPool.end();
             }
+
+            const healthDraft = await runtimeBundle.healthExams.createDraft({
+              principal: own,
+              examId: HEALTH_REPORT,
+              exam: {
+                examDate: '2025-06-01',
+                ageMonths: 12,
+                measurements: {
+                  heightCm: 75,
+                  weightKg: 9.5,
+                  headCircumferenceCm: 45,
+                  teethCount: 6,
+                },
+                assessment: '合成体检记录',
+                followUpDate: null,
+              },
+              source: {
+                filename: 'exam.png',
+                mediaType: 'image/png',
+                bytes: new Uint8Array(asqSource),
+              },
+            });
+            const healthConfirmed = await runtimeBundle.healthExams.confirmDraft({
+              principal: own,
+              examId: HEALTH_REPORT,
+              expectedVersion: healthDraft.version,
+            });
+            const primaryGuardian = { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER };
+            const healthRoot = await runtimeBundle.healthExams.createDraft({
+              principal: own,
+              examId: HEALTH_CORRECTION_ROOT,
+              exam: healthDraft.exam,
+              source: {
+                filename: 'initial.png',
+                mediaType: 'image/png',
+                bytes: new Uint8Array(asqSource),
+              },
+            });
+            const oldExam = await runtimeBundle.healthExams.confirmDraft({
+              principal: own,
+              examId: healthRoot.examId,
+              expectedVersion: healthRoot.version,
+            });
+            const originalExam = await readReportEvidence(fixtureAdmin, oldExam.examId);
+            expect(originalExam).toMatchObject({ confirmer: MEMBER_A, is_current: true });
+            const correctedExam = await runtimeBundle.healthExams.createCorrectionDraft({
+              principal: primaryGuardian,
+              examId: HEALTH_CORRECTION,
+              correctsExamId: oldExam.examId,
+              expectedVersion: oldExam.version,
+              exam: { ...oldExam.exam, assessment: '合成体检修订' },
+            });
+            await runtimeBundle.healthExams.confirmDraft({
+              principal: primaryGuardian,
+              examId: correctedExam.examId,
+              expectedVersion: correctedExam.version,
+            });
+            await expect(readReportEvidence(fixtureAdmin, oldExam.examId)).resolves.toEqual({
+              ...originalExam,
+              is_current: false,
+            });
+            await expect(
+              readReportEvidence(fixtureAdmin, correctedExam.examId),
+            ).resolves.toMatchObject({ confirmer: MEMBER_A_OTHER, is_current: true });
+            const healthInactive = await runtimeBundle.healthExams.deactivateConfirmed({
+              principal: own,
+              examId: HEALTH_REPORT,
+              expectedVersion: healthConfirmed.version,
+            });
+            await expect(
+              runtimeBundle.healthExams.deleteExam({
+                principal: own,
+                examId: HEALTH_REPORT,
+                expectedVersion: healthInactive.version,
+              }),
+            ).rejects.toMatchObject({ code: 'LOCAL_PILOT_HEALTH_EXAM_AUTHORITY_UNAVAILABLE' });
+            await expect(
+              runtimeBundle.healthExams.deleteExam({
+                principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
+                examId: HEALTH_REPORT,
+                expectedVersion: healthInactive.version,
+              }),
+            ).resolves.toBeUndefined();
 
             const profileDraft = await runtimeBundle.childProfiles.saveDraft({
               principal: { householdId: HOUSEHOLD_A, memberId: MEMBER_A_OTHER },
@@ -1314,6 +1499,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
              pg_catalog.set_config('app.local_pilot_maintenance_role', $4, false)`,
           [schemaName, runtimeRole, issuerRole, maintenanceRole],
         );
+        await rollbackReportAuthority(migrator);
         // Only a lossless projection may restore the former two-member schema.
         await fixtureAdmin.query(
           'UPDATE local_pilot_members SET system_admin = true WHERE id = $1',
@@ -1365,7 +1551,10 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           );
           await expect(
             applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
-          ).resolves.toEqual(['0019_local_pilot_member_authority.up.sql']);
+          ).resolves.toEqual([
+            '0019_local_pilot_member_authority.up.sql',
+            '0020_local_pilot_report_authority.up.sql',
+          ]);
           await expect(
             applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
           ).resolves.toEqual([]);
@@ -1390,6 +1579,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         } finally {
           await upgradeFrom18Pool.end();
         }
+        await rollbackReportAuthority(migrator);
         await rollbackMemberAuthority(migrator);
         await migrator.query(reviewWorkItemsDownSql);
         await migrator.query(
@@ -1412,10 +1602,12 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           ).resolves.toEqual([
             '0018_local_pilot_review_work_items.up.sql',
             '0019_local_pilot_member_authority.up.sql',
+            '0020_local_pilot_report_authority.up.sql',
           ]);
         } finally {
           await upgradeFrom17Pool.end();
         }
+        await rollbackReportAuthority(migrator);
         await rollbackMemberAuthority(migrator);
         await migrator.query(reviewWorkItemsDownSql);
         await migrator.query(
@@ -1566,6 +1758,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0017_local_pilot_structured_document_lineage.up.sql',
             '0018_local_pilot_review_work_items.up.sql',
             '0019_local_pilot_member_authority.up.sql',
+            '0020_local_pilot_report_authority.up.sql',
           ]);
         } finally {
           await restoreCurrentPool.end();
@@ -2264,6 +2457,18 @@ describe.skipIf(liveDatabaseUrl === undefined)(
     }, 120_000);
   },
 );
+
+// Compare every stored predecessor field except the current-version marker without logging payloads.
+async function readReportEvidence(client: Client, id: string) {
+  const result = await client.query<{ confirmer: string; is_current: boolean; digest: string }>(
+    `SELECT confirmed_by_member_id AS confirmer, is_current,
+            pg_catalog.md5((pg_catalog.to_jsonb(report) - 'is_current')::text) AS digest
+     FROM local_pilot_asq3_reports AS report WHERE household_id = $1 AND id = $2`,
+    [HOUSEHOLD_A, id],
+  );
+  expect(result.rowCount).toBe(1);
+  return result.rows[0]!;
+}
 
 async function seedPilotData(migrator: Client): Promise<void> {
   await migrator.query(

@@ -41,7 +41,7 @@ import {
   isAsq3SourceMimeType,
   isValidAsq3SourceFileName,
 } from './document-input.js';
-import { requireActiveAlphaMember } from './member-access.js';
+import { requireFamilyMemberAction } from './member-access.js';
 
 import {
   type LOCAL_PILOT_ASQ3_OCR_SOURCE_MIME_TYPES,
@@ -74,7 +74,12 @@ export function registerLocalAlphaDocumentIntakeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'document:intake_preview',
+          operation.signal,
+        );
         const preview = requiredDocumentIntakePreview(request);
         source = preview.source;
         const selectedParser =

@@ -89,10 +89,3 @@ export function isProviderAdministrator(principal: LocalPilotPrincipal): boolean
     principal.memberId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
   );
 }
-
-export function isLegacyReportConfirmer(principal: LocalPilotPrincipal): boolean {
-  return (
-    principal.householdId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId &&
-    principal.memberId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.wifeMemberId
-  );
-}

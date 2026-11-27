@@ -48,6 +48,7 @@ const MIGRATION_14_SHA256 = '17d3c73080b67e980691887ab89cb52f861f5ae0392ef167bfa
 const MIGRATION_15_SHA256 = '199ccc186cd6bb7920ee819e581cbea8dce03850e99a4ba5f7c20efd2054c6da';
 const MIGRATION_16_SHA256 = 'd1ad4210d051db9d0f7469b67397f358617969ef6ec9cd2003dca939d5f521c3';
 const MIGRATION_17_SHA256 = '3ca14b7cfa9c4fa4eef8c4da4dc1d80d64109e313dc6fe425a67d94ce7805033';
+const MIGRATION_20_SHA256 = 'd6af9da35dc656c7a0b2d2cc065499d2690da612f1d42a01185248661d29cf2c';
 const MIGRATION_19_SHA256 = '7cffebd0ccbe994ba634960ad170d9f5b5f40d89111cd91c8a4661f44787e5b3';
 const MIGRATION_18_SHA256 = 'e556de01a918ed67608dad741bf36f7338e4419fd2bf811ea631bb2cd3b15c51';
 const REQUEST_ID = '00000000-0000-7000-8000-000000000099';
@@ -131,6 +132,10 @@ const MIGRATIONS: LocalPilotPurgeFenceMigrations = Object.freeze([
     name: '0019_local_pilot_member_authority.up.sql',
     sha256: MIGRATION_19_SHA256,
   }),
+  Object.freeze({
+    name: '0020_local_pilot_report_authority.up.sql',
+    sha256: MIGRATION_20_SHA256,
+  }),
 ]);
 const INPUT: LocalPilotOfflinePurgeFenceInput = Object.freeze({
   initializerImageId: IMAGE_ID,
@@ -183,7 +188,9 @@ const CANONICAL =
   '{"name":"0018_local_pilot_review_work_items.up.sql",' +
   `"sha256":"${MIGRATION_18_SHA256}"},` +
   '{"name":"0019_local_pilot_member_authority.up.sql",' +
-  `"sha256":"${MIGRATION_19_SHA256}"}],` +
+  `"sha256":"${MIGRATION_19_SHA256}"},` +
+  '{"name":"0020_local_pilot_report_authority.up.sql",' +
+  `"sha256":"${MIGRATION_20_SHA256}"}],` +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -208,7 +215,7 @@ describe('offline purge target-state fence contract', () => {
     expect(Object.isFrozen(createLocalPilotOfflinePurgeFence(INPUT).principals)).toBe(true);
   });
 
-  it('requires exact 0001 through 0019 evidence', () => {
+  it('requires exact 0001 through 0020 evidence', () => {
     for (const migrations of [
       INPUT.migrations.slice(0, 3),
       [...INPUT.migrations, INPUT.migrations[3]],

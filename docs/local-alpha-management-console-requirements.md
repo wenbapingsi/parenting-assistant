@@ -131,7 +131,7 @@ UI-A 保留旧页面锚点的本机兼容映射：宝宝资料指向 `#/child/ba
 
 E1.1B1 后，新建成长日志使用独立的加密记录、UUID、乐观版本和 `active | archived` 生命周期。夫妻任一活动
 成员均可直接新增、编辑、归档、恢复和显式永久删除；这些动作不得创建、替换、确认或停用宝宝基础资料
-revision，也不进入妻子确认流程。新增或编辑要求已有确认的基础资料，并根据其中出生日期校验观察日期以及
+revision，也不进入档案确认流程。新增或编辑要求已有确认的基础资料，并根据其中出生日期校验观察日期以及
 计算显示月龄。基础资料修改同样不得改变任何原生日志 ID、版本、内容或数量。
 
 原生日志列表默认只显示 active 记录，并支持状态、起止日期、稳定游标和加载更多；详情、新增和编辑是独立
@@ -421,12 +421,12 @@ UI-C1 继续沿用当前无构建单文件 Web。为容纳 strict decoder、瞬�
 17. 分别从一份当前已确认 ASQ-3 和体检点击创建修正版；确认页面先打开本地修正编辑器而不保存 child，
     parent 仍为只读当前版，打开编辑器本身不调用 OCR、Docling、模型或知识引擎。修改至少一个字段或
     原件后保存，才创建非空 correction draft；完全未变的保存应被拒绝。
-18. 修改一个结构字段并分别测试保留、替换原件；妻子确认前必须看到服务端生成的中文前后差异和原件变化，
+18. 修改一个结构字段并分别测试保留、替换原件；监护人确认前必须看到服务端生成的中文前后差异和原件变化，
     任一编辑、换原件、冲突、重新载入、退出或账号切换都会清除“已复核差异”。
-19. 妻子提交 `reviewedCorrectionDiff` 后，确认 parent 与 child 原子切换：列表只把 child 标成当前版，parent
+19. 任一监护人提交 `reviewedCorrectionDiff` 后，确认 parent 与 child 原子切换：列表只把 child 标成当前版，parent
     作为修正历史保留；ASQ 趋势、体检测量和新会话只用 child，旧回答仍显示原 exact 版本且不跳转 successor。
 20. 对已确认修正链的任一节点尝试单行永久删除，确认操作被拒绝且旧 predecessor 不会复活；独立、未链接
-    的误传报告仍按既有妻子权限和精确版本合同删除。
+    的误传报告仍由主监护人按精确版本删除。
 21. 使用专门创建的合成知识资料和新版本完成生命周期验收，不得用现有真实且唯一的知识资料做破坏性
     canary。分别用管理员与妻子账号确认：两者都能查看、下载可用原件；只有管理员看到并能执行 mutation。
 22. 删除一份未发布草稿，确认 AnythingLLM 没有收到请求；再创建两个引用相同内容对象的草稿，删除其一
@@ -461,10 +461,14 @@ UI-C1 继续沿用当前无构建单文件 Web。为容纳 strict decoder、瞬�
 
 ## 8. E1.1 资料维护可信闭环
 
+### 报告维护的角色权限
+
+基础资料、ASQ-3 和体检的确认待办均由两位监护人处理。两种报告列表分别返回 `canEdit`、`canConfirm`、`canDeactivate`、`canDelete`、`canDiscardDraft`、`canReadSource`、`canCorrectWithSavedSource`、`canCorrectWithNewSource`。文件预览和下载使用 `canReadSource`；仅当前选择的本地文件可直接预览。照护者编辑共享草稿时可保留既有附件，创建更正版本时必须提供新文件。永久删除还要满足每行的 `canPermanentlyDelete`。切换账号后以新响应设置控件。
+
 ### 8.1 已实现：体检单报告永久删除
 
 健康体检列表中尚未进入已确认修正链的独立草稿、已确认或历史记录提供“永久删除”动作，但只有当前活动
-妻子/家庭主理人可以执行。页面必须先明确说明结构化字段和报告原件都会从本地 Alpha 活动数据库移除且
+主监护人可以执行。页面必须先明确说明结构化字段和报告原件都会从本地 Alpha 活动数据库移除且
 无法恢复；用户
 确认后，请求仍必须携带当前 `expectedVersion`、CSRF 和字面值 `confirmPermanentDeletion: true`。
 服务端权限校验、repository authority lock 与只允许 `child_health_exam` / `child-health-exam/v1` 的 RLS
@@ -516,11 +520,12 @@ E1.5 后，只要某个 predecessor/successor 已形成已确认修正链，该�
 
 ### 8.5 已实现：E1.5 ASQ-3 / 体检不可变修正版
 
+修正时，从报告表单或统一导入入口选取新原件应保留已填的测量值、评分和手工修改。保存使用本次选中的文件。两位监护人可分工复核不同版本。后一位确认更正版时，历史版本保留前一位监护人的确认记录。
+
 ASQ-3 与健康体检的每个现有报告在 `0017_local_pilot_structured_document_lineage` 升级时都成为自己的
 lineage root；系统不按阶段、日期、文件名、
-原件 fingerprint 或字段相似度猜测旧报告关系。夫妻可从精确的 `confirmed + current` 报告创建一个新的
-correction 编辑器。用户提交至少一个字段或原件变化后，服务端才在有界内存中解密并校验 parent
-payload/原件、创建 child draft，再按新 child 坐标重新执行 PAF2 保护；不能直接复制绑定 parent ID 的
+原件 fingerprint 或字段相似度猜测旧报告关系。活动成员可从精确的 `confirmed + current` 报告创建一个新的
+correction 编辑器。监护人可沿用库内原件。照护者须选取新文件，系统按上传文件和结构化差异创建更正草稿。服务端对新 child 按其坐标执行 PAF2 保护；不能直接复制绑定 parent ID 的
 ciphertext，也不会因为打开修正版而调用 OCR、Docling、模型或知识库。payload 与有效原件都未改变时
 直接冲突，不保存空修正版。
 
@@ -528,7 +533,7 @@ ciphertext，也不会因为打开修正版而调用 OCR、Docling、模型或�
 若使全部变化归零同样被拒绝。确认页展示由
 服务端严格 Business Schema 计算的 typed diff：ASQ-3 比较阶段、日期、五领域 score/result 和备注；体检
 比较日期、月龄、各测量值、报告结论和复查日期，并单独说明原件是否变化。浏览器不是差异权威；任何修改、
-冲突或身份变化都使旧复核失效。只有妻子提交 path child、精确 child `expectedVersion` 和字面
+冲突或身份变化都使旧复核失效。监护人提交 path child、精确 child `expectedVersion` 和字面
 `reviewedCorrectionDiff: true` 后，服务端才从 child 的不可变 `corrects_id` 锁定 current parent，并在
 同一事务只把 parent 切为 `is_current=false`，再把 child 变为唯一 `status=confirmed`、
 `is_current=true`。parent 的 confirmed status、version、payload/source、确认时间和更新时间保持不变；

@@ -20,11 +20,14 @@ const REPORT_ID = '00000000-0000-7000-8000-000000000221';
 const KNOWLEDGE_VERSION_ID = '00000000-0000-4000-8000-000000000222';
 
 describe('local-pilot review work-item repository', () => {
-  it('claims a bounded household snapshot generation before enumeration', async () => {
+  it('lets an active caregiver claim a bounded household snapshot before enumeration', async () => {
     const repository = reviewHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members')) {
+        expect(text).toContain('member.role, member.system_admin');
+        return rows([{ role: 'caregiver', system_admin: false }]);
+      }
       if (text.includes('INSERT INTO local_pilot_review_reconcile_leases')) {
         expect(values).toEqual([PRINCIPAL.householdId]);
         expect(text).toContain('generation = local_pilot_review_reconcile_leases.generation + 1');
@@ -42,7 +45,8 @@ describe('local-pilot review work-item repository', () => {
     const repository = reviewHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('WITH current_lease AS MATERIALIZED')) {
         return rows([{ applied: false, changed_count: 0, closed_count: 0 }]);
       }
@@ -139,7 +143,8 @@ describe('local-pilot review work-item repository', () => {
     const repository = reviewHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('WITH current_lease AS MATERIALIZED')) {
         reconcileSql = text;
         reconcileValues = values;
@@ -201,7 +206,8 @@ describe('local-pilot review work-item repository', () => {
     const repository = reviewHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('WITH current_lease AS MATERIALIZED')) {
         payload = JSON.parse(String(values?.[1]));
         return rows([{ applied: true, changed_count: 0, closed_count: 0 }]);
@@ -241,7 +247,8 @@ describe('local-pilot review work-item repository', () => {
     const repository = reviewHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_review_work_items AS item')) {
         listValues = values;
         expect(text).toContain('marker.member_id = $2');
@@ -299,7 +306,8 @@ describe('local-pilot review work-item repository', () => {
     const repository = reviewHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_review_work_items AS item')) {
         listValues.push(values ?? []);
         expect(text).toContain(
@@ -330,7 +338,8 @@ describe('local-pilot review work-item repository', () => {
     const repository = reviewHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_review_work_items AS item')) {
         return rows([workItemRow({ read_at: null, is_read: true })]);
       }
@@ -357,7 +366,8 @@ describe('local-pilot review work-item repository', () => {
     const repository = reviewHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_review_work_items AS item')) {
         return rows([
           workItemRow({
@@ -389,7 +399,8 @@ describe('local-pilot review work-item repository', () => {
         if (text.includes('FROM local_pilot_households')) {
           return rows([{ id: PRINCIPAL.householdId }]);
         }
-        if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+        if (text.includes('FROM local_pilot_members'))
+          return rows([{ role: 'primary_guardian', system_admin: false }]);
         if (text.includes('FROM local_pilot_review_work_items AS item')) {
           return rows([workItemRow(corrupt)]);
         }
@@ -407,7 +418,8 @@ describe('local-pilot review work-item repository', () => {
     const found = reviewHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'caregiver', system_admin: false }]);
       if (text.includes('INSERT INTO local_pilot_review_work_item_reads')) {
         markValues = values;
         expect(text).toContain('ON CONFLICT (household_id, item_id, member_id)');
@@ -424,7 +436,8 @@ describe('local-pilot review work-item repository', () => {
     const missing = reviewHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('INSERT INTO local_pilot_review_work_item_reads')) {
         return mutation('INSERT', 0, []);
       }
