@@ -54,7 +54,8 @@
     "prepare-local-real-text-pilot",
     "reorganize-local-alpha-management-console",
     "run-synthetic-only-local-pilot-shell",
-    "stabilize-local-alpha-operator-baseline"
+    "stabilize-local-alpha-operator-baseline",
+    "verify-managed-postgres-migrations"
   ],
   "warnings": [
     {

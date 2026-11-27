@@ -35,3 +35,5 @@ API 拆分期间，`apps/pilot-api/src/app.ts` 仍负责组装 Fastify，保留�
 服务先提供结构化请求日志和两个健康检查。日志仅记录服务端请求编号、方法、路由模板、状态码、耗时和可选错误码。`/healthz` 报告进程存活，`/readyz` 通过现有运行时连接池检查 PostgreSQL 连通性。公网域名、反向代理及登录凭证绑定在阶段 2 一起设计。
 
 客户端可通过 `/v1/*` 调用现有 API。Fastify 在路由匹配前将该前缀转换成 `/pilot/v1/*`，两个入口共用同一个处理函数、会话、限流和幂等检查。现有管理网页继续使用原路径。应用错误响应携带服务端生成的 `requestId`，客户端可用它关联请求日志，并从公共契约包读取支持的错误码。[客户端接口契约](../../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)
+
+托管 PostgreSQL 17 由平台预置专用数据库、空模式和四个直接登录账号。离线工具先验证交接条件，再以迁移账号执行结构迁移，运行时 API 只使用运行账号。交付证据包括预置后的成功迁移、租户自行建角触发拒绝的反例及中断恢复。目标云服务的实际操作权限需要在选型时单独验证。[已批准的托管初始化设计](https://github.com/wenbapingsi/parenting-assistant/pull/25) · [验收场景](../../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md)

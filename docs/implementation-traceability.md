@@ -6,6 +6,8 @@
 
 ## 1. 范围与状态口径
 
+J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 18 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
+
 F2/F3 为现有 API 提供 `/v1/*` 入口。验收覆盖新旧前缀的认证、读写、跨前缀幂等重试、限流与关闭的功能，以及使用错误响应的 `requestId` 定位同一条日志。公共错误码由 `@parenting-assistant/contracts` 导出。[需求与验收场景](../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)
 
 B2/B4 在 API 的进程输出中记录请求摘要，并在原有监听地址提供 `GET /healthz` 和 `GET /readyz`。接口测试覆盖数据库不可用与恢复，日志测试用合成标记核对隐私边界，CI 使用临时 PostgreSQL 验证就绪检查。[需求与验收场景](../openspec/changes/add-pilot-http-observability/specs/pilot-http-observability/spec.md)

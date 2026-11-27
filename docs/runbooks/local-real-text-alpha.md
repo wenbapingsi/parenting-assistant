@@ -508,6 +508,8 @@ Qwen3.5-OCR 文档解析复用已配置批准的 Qwen 条目，但只有在独�
 PostgreSQL 17 必须只在 `127.0.0.1:5432` 可达；bootstrap、版本升级和 proof 补发要求一个仅供离线
 管理操作使用的本地 PostgreSQL superuser。
 
+托管 PostgreSQL 的首次安装使用单独的[平台交接和迁移手册](managed-postgres-migrations.md)。本机 Alpha 继续使用本节的安装与升级流程。
+
 已有 Alpha 安装继续使用原 PostgreSQL 实例、原端口和数据卷。此前如通过旧 Compose 提供数据库，保留原项目：单独运行 PostgreSQL 使用 `parenting-assistant-local`，经 gateway 访问则使用 `parenting-assistant-local-durable`。可用 `docker compose ls` 或 `docker ps -a` 只读核对；需要查阅原配置和运维命令时，可在独立目录检出 `pre-unification`（见 [ADR-0003](../adr/0003-single-stack-ios-and-admin.md)）。切换代码版本无需重建数据库或启动第二个 PostgreSQL。
 
 全新安装可以使用独立的本机 PostgreSQL 17。先用 `pg_isready -h 127.0.0.1 -p 5432` 检查监听状态。离线管理员 DSN 必须使用 `postgresql://`、字面量 `127.0.0.1:5432` 和 `/postgres` maintenance database，且不得带 query 或 fragment。用户名必须是小写 PostgreSQL identifier，密码中的 URL 保留字符必须百分号编码。该角色必须是本地 superuser，并具有 `CREATEDB` 和 `CREATEROLE` 属性。下例的用户名和密码需替换为本机 PostgreSQL 的实际值。
