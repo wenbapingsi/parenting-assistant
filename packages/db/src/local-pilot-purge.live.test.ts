@@ -1,6 +1,7 @@
 import {
   rollbackMemberAuthority,
   rollbackGrowthAuthority,
+  rollbackMemberGovernance,
   rollbackReportAuthority,
 } from './local-pilot-member-authority.test-support.js';
 import { randomBytes } from 'node:crypto';
@@ -15,6 +16,7 @@ import {
   LocalPilotPrincipalTransactionPort,
   PgIsolatedPrincipalTransactionPort,
   PgLocalPilotHouseholdDeletionRepository,
+  PgLocalPilotMemberGovernanceRepository,
   provisionLocalPilotHousehold,
 } from './index.js';
 import {
@@ -55,12 +57,14 @@ describe.skipIf(liveDatabaseUrl === undefined)(
       await withPilotDatabase(liveDatabaseUrl, 'normal', async (pilot) => {
         await provisionFixture(pilot);
         await seedPayload(pilot.migratorUrl, 1);
+        await grantAdminFixture(pilot, true);
         expect(await observeState(pilot.migratorUrl)).toMatchObject({
           profile_count: 1,
           asq_report_count: 1,
           review_item_count: 1,
           review_read_count: 1,
           review_lease_count: 1,
+          role_event_count: 2,
         });
 
         const runtimePool = new Pool({ connectionString: pilot.runtimeUrl, max: 1 });
@@ -111,6 +115,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           review_item_count: 0,
           review_read_count: 0,
           review_lease_count: 0,
+          role_event_count: 0,
         });
         await expectImmutableTruncatesRejected(pilot.migratorUrl);
 
@@ -130,6 +135,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           review_item_count: 1,
           review_read_count: 1,
           review_lease_count: 1,
+          role_event_count: 1,
         });
         expect(new Date(afterConflict.purged_at ?? 0).toISOString()).toBe(first.purgedAt);
 
@@ -145,6 +151,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           review_item_count: 0,
           review_read_count: 0,
           review_lease_count: 0,
+          role_event_count: 0,
         });
         await expectPurgedDownRefused(pilot);
       });
@@ -155,6 +162,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
       await withPilotDatabase(liveDatabaseUrl, 'restore', async (pilot) => {
         await provisionFixture(pilot);
         await seedPayload(pilot.migratorUrl, 1);
+        await grantAdminFixture(pilot);
         const stoppedAt = await databaseMillisecondNow(pilot.migratorUrl);
         const purgedAt = await databaseMillisecondNow(pilot.migratorUrl);
         const watermark = Object.freeze({
@@ -199,6 +207,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           turn_count: 0,
           deletion_request_id: RESTORE_DELETION_REQUEST_ID,
           purge_request_id: RESTORE_PURGE_REQUEST_ID,
+          role_event_count: 0,
           purge_epoch: '1',
           watermark_sequence: '2',
         });
@@ -443,6 +452,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         await client.connect();
         try {
           await bindDownSession(client, pilot.coordinates);
+          await rollbackMemberGovernance(client);
           await rollbackGrowthAuthority(client);
           await rollbackReportAuthority(client);
           await rollbackMemberAuthority(client);
@@ -684,6 +694,7 @@ async function withPilotDatabase(
         '0019_local_pilot_member_authority.up.sql',
         '0020_local_pilot_report_authority.up.sql',
         '0021_local_pilot_growth_authority.up.sql',
+        '0022_local_pilot_member_governance.up.sql',
       ]);
     } finally {
       await migrationPool.end();
@@ -826,6 +837,33 @@ async function replacePurgeRoutineWithReceiptShapedNoop(pilot: PilotHarness): Pr
   }
 }
 
+async function grantAdminFixture(pilot: PilotHarness, restoreInitialRoles = false): Promise<void> {
+  const pool = new Pool({ connectionString: pilot.runtimeUrl });
+  try {
+    const repository = new PgLocalPilotMemberGovernanceRepository(
+      new LocalPilotPrincipalTransactionPort(
+        new PgIsolatedPrincipalTransactionPort(pool),
+        pilot.coordinates,
+      ),
+    );
+    const principal = { householdId: HOUSEHOLD_ID, memberId: HUSBAND_ID };
+    const signal = new AbortController().signal;
+    expect((await repository.read(principal, null, signal)).revision).toBe(0);
+    await expect(
+      repository.apply(principal, 'remove_admin', HUSBAND_ID, 0, signal),
+    ).rejects.toMatchObject({ reason: 'denied' });
+    await expect(repository.apply(principal, 'grant_admin', WIFE_ID, 0, signal)).resolves.toBe(1);
+    if (restoreInitialRoles) {
+      // The normal-path fixture subsequently checks 0019 down against its original role mapping.
+      await expect(repository.apply(principal, 'remove_admin', WIFE_ID, 1, signal)).resolves.toBe(
+        2,
+      );
+    }
+  } finally {
+    await pool.end();
+  }
+}
+
 async function seedPayload(migratorUrl: string, memberVersion: 1 | 2): Promise<void> {
   const client = new Client({ connectionString: migratorUrl });
   await client.connect();
@@ -840,6 +878,16 @@ async function seedPayload(migratorUrl: string, memberVersion: 1 | 2): Promise<v
          local_pilot_review_reconcile_leases
        IN ACCESS EXCLUSIVE MODE`,
     );
+    if (memberVersion === 2) {
+      // Reintroduce a synthetic audit row to model restored residual data on exact replay.
+      await client.query('ALTER TABLE local_pilot_member_role_events NO FORCE ROW LEVEL SECURITY');
+      await client.query(
+        `INSERT INTO local_pilot_member_role_events(household_id,revision,actor_member_id,target_member_id,action)
+        VALUES ($1,1,$2,$3,'grant_admin')`,
+        [HOUSEHOLD_ID, HUSBAND_ID, WIFE_ID],
+      );
+      await client.query('ALTER TABLE local_pilot_member_role_events FORCE ROW LEVEL SECURITY');
+    }
     await client.query('ALTER TABLE local_pilot_login_proofs NO FORCE ROW LEVEL SECURITY');
     await client.query('ALTER TABLE local_pilot_conversations NO FORCE ROW LEVEL SECURITY');
     await client.query('ALTER TABLE local_pilot_turns NO FORCE ROW LEVEL SECURITY');
@@ -973,6 +1021,7 @@ type StateRow = Readonly<{
   review_item_count: number;
   review_read_count: number;
   review_lease_count: number;
+  role_event_count: number;
   turn_count: number;
   deletion_request_id: string | null;
   purge_request_id: string | null;
@@ -1014,6 +1063,7 @@ async function observeState(
             'local_pilot_review_work_items',
             'local_pilot_review_work_item_reads',
             'local_pilot_review_reconcile_leases',
+            'local_pilot_member_role_events',
           ]
         : []),
       ...(asqReportsExpected ? ['local_pilot_asq3_reports'] : []),
@@ -1046,6 +1096,7 @@ async function observeState(
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_review_work_items)' : '0::integer'} AS review_item_count,
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_review_work_item_reads)' : '0::integer'} AS review_read_count,
          ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_review_reconcile_leases)' : '0::integer'} AS review_lease_count,
+         ${profilesExpected ? '(SELECT count(*)::integer FROM local_pilot_member_role_events)' : '0::integer'} AS role_event_count,
          (SELECT count(*)::integer FROM local_pilot_turns) AS turn_count,
          (SELECT request_id::text FROM local_pilot_deletion_requests) AS deletion_request_id,
          (SELECT purge_request_id::text FROM local_pilot_purge_receipts) AS purge_request_id,
@@ -1319,6 +1370,7 @@ async function expectPurgedDownRefused(pilot: PilotHarness): Promise<void> {
   await client.connect();
   try {
     await bindDownSession(client, pilot.coordinates);
+    await rollbackMemberGovernance(client);
     await rollbackGrowthAuthority(client);
     await rollbackReportAuthority(client);
     await rollbackMemberAuthority(client);

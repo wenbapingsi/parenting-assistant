@@ -10,7 +10,7 @@ const MAX_STYLESHEET_BYTES = 256 * 1_024;
 // The reviewed, code-owned management console remains one no-build script.
 // Keep a narrow headroom above the current asset while retaining a startup
 // fail-closed bound against accidental bundling or generated payloads.
-export const LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES = 896 * 1_024;
+export const LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES = 904 * 1_024;
 
 type LoadedAsset = Readonly<{
   content: string;

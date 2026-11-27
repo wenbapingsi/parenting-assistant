@@ -26,6 +26,7 @@ import {
 import {
   rollbackMemberAuthority,
   rollbackGrowthAuthority,
+  rollbackMemberGovernance,
   rollbackReportAuthority,
 } from './local-pilot-member-authority.test-support.js';
 
@@ -186,6 +187,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0019_local_pilot_member_authority.up.sql',
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
+            '0022_local_pilot_member_governance.up.sql',
           ]);
         } finally {
           await migrationPool.end();
@@ -416,6 +418,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0019_local_pilot_member_authority.up.sql',
             '0020_local_pilot_report_authority.up.sql',
             '0021_local_pilot_growth_authority.up.sql',
+            '0022_local_pilot_member_governance.up.sql',
           ]);
         } finally {
           await purgeMigrationPool.end();
@@ -1466,6 +1469,7 @@ async function provePristineDownAndReinstall(
       '0019_local_pilot_member_authority.up.sql',
       '0020_local_pilot_report_authority.up.sql',
       '0021_local_pilot_growth_authority.up.sql',
+      '0022_local_pilot_member_governance.up.sql',
     ]);
   } finally {
     await pool.end();
@@ -1580,6 +1584,7 @@ async function removeLatestGrowthJournalMigrations(
   presentationFailureCodeDownSql: string,
   healthExamDeletionDownSql: string,
 ): Promise<void> {
+  await rollbackMemberGovernance(client);
   await rollbackGrowthAuthority(client);
   await rollbackReportAuthority(client);
   await rollbackMemberAuthority(client);

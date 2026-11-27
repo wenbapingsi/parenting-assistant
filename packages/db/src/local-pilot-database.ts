@@ -45,6 +45,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0019_local_pilot_member_authority.up.sql',
   '0020_local_pilot_report_authority.up.sql',
   '0021_local_pilot_growth_authority.up.sql',
+  '0022_local_pilot_member_governance.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -2537,6 +2538,89 @@ const MEMBER_AUTHORITY_INDEXES = Object.freeze(
   ].sort(compareNamedCatalogEntries),
 );
 
+const GOVERNANCE_COLUMNS: readonly (readonly (string | null)[])[] = [
+  ['local_pilot_member_role_events', '1', 'household_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_member_role_events', '2', 'revision', 'integer', 'true', null, '', ''],
+  ['local_pilot_member_role_events', '3', 'actor_member_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_member_role_events', '4', 'target_member_id', 'uuid', 'true', null, '', ''],
+  ['local_pilot_member_role_events', '5', 'action', 'text', 'true', null, '', ''],
+  [
+    'local_pilot_member_role_events',
+    '6',
+    'occurred_at',
+    'timestamp with time zone',
+    'true',
+    'clock_timestamp()',
+    '',
+    '',
+  ],
+];
+const GOVERNANCE_CONSTRAINTS: readonly (readonly string[])[] = [
+  [
+    'local_pilot_member_role_events',
+    'local_pilot_member_role_event_household_id_actor_member_id_fkey',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id, actor_member_id) REFERENCES local_pilot_members(household_id, id)',
+  ],
+  [
+    'local_pilot_member_role_events',
+    'local_pilot_member_role_event_household_id_target_member_i_fkey',
+    'f',
+    'false',
+    'false',
+    'true',
+    'FOREIGN KEY (household_id, target_member_id) REFERENCES local_pilot_members(household_id, id)',
+  ],
+  [
+    'local_pilot_member_role_events',
+    'local_pilot_member_role_events_action_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (action = ANY (ARRAY['set_co_guardian'::text, 'set_caregiver'::text, 'grant_admin'::text, 'remove_admin'::text, 'revoke'::text, 'propose_primary'::text, 'confirm_primary'::text]))",
+  ],
+  [
+    'local_pilot_member_role_events',
+    'local_pilot_member_role_events_pkey',
+    'p',
+    'false',
+    'false',
+    'true',
+    'PRIMARY KEY (household_id, revision)',
+  ],
+  [
+    'local_pilot_member_role_events',
+    'local_pilot_member_role_events_revision_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    'CHECK (revision > 0)',
+  ],
+];
+const GOVERNANCE_INDEXES: readonly (readonly string[])[] = [
+  [
+    'local_pilot_member_role_events',
+    'local_pilot_member_role_events_pkey',
+    'p',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_member_role_events_pkey ON <schema>.local_pilot_member_role_events USING btree (household_id, revision)',
+  ],
+];
+
 function compareColumnCatalogEntries(left: readonly unknown[], right: readonly unknown[]): number {
   const relation = String(left[0]).localeCompare(String(right[0]));
   return relation === 0 ? Number(left[1]) - Number(right[1]) : relation;
@@ -2930,7 +3014,8 @@ export async function provisionLocalPilotHousehold(
          local_pilot_child_books,
          local_pilot_child_book_goals,
          local_pilot_child_book_reading_events,
-         local_pilot_child_growth_journals
+         local_pilot_child_growth_journals,
+         local_pilot_member_role_events
        IN ACCESS EXCLUSIVE MODE`,
     );
     await assertInstalledSchemaContract(client, normalizedCoordinates);
@@ -3347,6 +3432,7 @@ async function setPilotForceRls(client: MigrationClient, force: boolean): Promis
     'local_pilot_review_work_items',
     'local_pilot_review_work_item_reads',
     'local_pilot_review_reconcile_leases',
+    'local_pilot_member_role_events',
   ] as const) {
     const altered = await client.query(`ALTER TABLE ${relation} ${action} ROW LEVEL SECURITY`);
     if (altered.command !== 'ALTER') throw UNSAFE_CONNECTION;
@@ -3376,6 +3462,7 @@ async function assertEmptyPilotAuthority(client: MigrationClient): Promise<void>
        AND NOT EXISTS (SELECT 1 FROM local_pilot_review_work_items LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM local_pilot_review_work_item_reads LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM local_pilot_review_reconcile_leases LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_member_role_events LIMIT 1)
        AS empty_boundary`,
   );
   if (empty.rows.length !== 1 || empty.rows[0]?.empty_boundary !== true) {
@@ -3433,6 +3520,7 @@ async function assertExactProvisionedAuthority(
        AND NOT EXISTS (SELECT 1 FROM local_pilot_review_work_items LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM local_pilot_review_work_item_reads LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM local_pilot_review_reconcile_leases LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM local_pilot_member_role_events LIMIT 1)
        AS exact_authority`,
     [descriptor.householdId, descriptor.husbandMemberId, descriptor.wifeMemberId],
   );
@@ -3553,6 +3641,15 @@ async function bindMigrationSession(
   );
   if (current.rows.length === 1 && current.rows[0]?.contract_ok === true) {
     await assertExactPilotMigrationLedger(client);
+    return;
+  }
+
+  const growthAuthorityV21 = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'growth-authority'),
+  );
+  if (growthAuthorityV21.rows.length === 1 && growthAuthorityV21.rows[0]?.contract_ok === true) {
+    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 21));
     return;
   }
 
@@ -4361,9 +4458,11 @@ function runtimeAttestationValues(
     | 'review-work-items'
     | 'member-authority'
     | 'report-authority'
-    | 'growth-authority' = 'growth-authority',
+    | 'growth-authority'
+    | 'member-governance' = 'member-governance',
 ): readonly unknown[] {
-  const hasGrowthAuthority = contractVersion === 'growth-authority';
+  const hasMemberGovernance = contractVersion === 'member-governance';
+  const hasGrowthAuthority = contractVersion === 'growth-authority' || hasMemberGovernance;
   const hasReportAuthority = contractVersion === 'report-authority' || hasGrowthAuthority;
   const hasMemberAuthority = contractVersion === 'member-authority' || hasReportAuthority;
   const hasReviewWorkItems = contractVersion === 'review-work-items' || hasMemberAuthority;
@@ -4450,79 +4549,85 @@ function runtimeAttestationValues(
     contractVersion === 'asq3-deletion' ||
     hasChildResources;
   const hasAsq3Deletion = contractVersion === 'asq3-deletion' || hasChildResources;
-  const expectedColumns = hasMemberAuthority
-    ? MEMBER_AUTHORITY_COLUMNS
-    : hasReviewWorkItems
-      ? REVIEW_WORK_ITEM_EXPECTED_COLUMNS
-      : hasStructuredDocumentLineage
-        ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_COLUMNS
-        : hasChildGrowthJournals
-          ? CHILD_GROWTH_JOURNAL_EXPECTED_COLUMNS
-          : hasChildResources
-            ? CHILD_RESOURCE_EXPECTED_COLUMNS
-            : hasStructuredDocuments
-              ? STRUCTURED_DOCUMENT_EXPECTED_COLUMNS
-              : hasAsq3
-                ? ASQ3_EXPECTED_COLUMNS
-                : hasLifecycle
-                  ? EXPECTED_COLUMNS
-                  : hasConversations
-                    ? CONVERSATION_EXPECTED_COLUMNS
-                    : hasProfiles
-                      ? PROFILE_EXPECTED_COLUMNS
-                      : hasPurge
-                        ? PURGE_EXPECTED_COLUMNS
-                        : hasStopUse
-                          ? STOP_USE_EXPECTED_COLUMNS
-                          : LEGACY_EXPECTED_COLUMNS;
-  const expectedConstraints = hasMemberAuthority
-    ? MEMBER_AUTHORITY_CONSTRAINTS
-    : hasReviewWorkItems
-      ? REVIEW_WORK_ITEM_EXPECTED_CONSTRAINTS
-      : hasStructuredDocumentLineage
-        ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_CONSTRAINTS
-        : hasChildGrowthJournals
-          ? CHILD_GROWTH_JOURNAL_EXPECTED_CONSTRAINTS
-          : hasPresentationFailureCode
-            ? PRESENTATION_FAILURE_EXPECTED_CONSTRAINTS
+  const expectedColumns = hasMemberGovernance
+    ? [...MEMBER_AUTHORITY_COLUMNS, ...GOVERNANCE_COLUMNS].sort(compareColumnCatalogEntries)
+    : hasMemberAuthority
+      ? MEMBER_AUTHORITY_COLUMNS
+      : hasReviewWorkItems
+        ? REVIEW_WORK_ITEM_EXPECTED_COLUMNS
+        : hasStructuredDocumentLineage
+          ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_COLUMNS
+          : hasChildGrowthJournals
+            ? CHILD_GROWTH_JOURNAL_EXPECTED_COLUMNS
             : hasChildResources
-              ? CHILD_RESOURCE_EXPECTED_CONSTRAINTS
+              ? CHILD_RESOURCE_EXPECTED_COLUMNS
               : hasStructuredDocuments
-                ? STRUCTURED_DOCUMENT_EXPECTED_CONSTRAINTS
+                ? STRUCTURED_DOCUMENT_EXPECTED_COLUMNS
                 : hasAsq3
-                  ? ASQ3_EXPECTED_CONSTRAINTS
+                  ? ASQ3_EXPECTED_COLUMNS
                   : hasLifecycle
-                    ? EXPECTED_CONSTRAINTS
+                    ? EXPECTED_COLUMNS
                     : hasConversations
-                      ? CONVERSATION_EXPECTED_CONSTRAINTS
+                      ? CONVERSATION_EXPECTED_COLUMNS
                       : hasProfiles
-                        ? PROFILE_EXPECTED_CONSTRAINTS
+                        ? PROFILE_EXPECTED_COLUMNS
                         : hasPurge
-                          ? PURGE_EXPECTED_CONSTRAINTS
+                          ? PURGE_EXPECTED_COLUMNS
                           : hasStopUse
-                            ? STOP_USE_EXPECTED_CONSTRAINTS
-                            : LEGACY_EXPECTED_CONSTRAINTS;
-  const expectedIndexes = hasMemberAuthority
-    ? MEMBER_AUTHORITY_INDEXES
-    : hasReviewWorkItems
-      ? REVIEW_WORK_ITEM_EXPECTED_INDEXES
-      : hasStructuredDocumentLineage
-        ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_INDEXES
-        : hasChildGrowthJournals
-          ? CHILD_GROWTH_JOURNAL_EXPECTED_INDEXES
-          : hasChildResources
-            ? CHILD_RESOURCE_EXPECTED_INDEXES
-            : hasAsq3
-              ? ASQ3_EXPECTED_INDEXES
-              : hasConversations
-                ? EXPECTED_INDEXES
-                : hasProfiles
-                  ? PROFILE_EXPECTED_INDEXES
-                  : hasPurge
-                    ? PURGE_EXPECTED_INDEXES
-                    : hasStopUse
-                      ? STOP_USE_EXPECTED_INDEXES
-                      : LEGACY_EXPECTED_INDEXES;
+                            ? STOP_USE_EXPECTED_COLUMNS
+                            : LEGACY_EXPECTED_COLUMNS;
+  const expectedConstraints = hasMemberGovernance
+    ? [...MEMBER_AUTHORITY_CONSTRAINTS, ...GOVERNANCE_CONSTRAINTS].sort(compareNamedCatalogEntries)
+    : hasMemberAuthority
+      ? MEMBER_AUTHORITY_CONSTRAINTS
+      : hasReviewWorkItems
+        ? REVIEW_WORK_ITEM_EXPECTED_CONSTRAINTS
+        : hasStructuredDocumentLineage
+          ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_CONSTRAINTS
+          : hasChildGrowthJournals
+            ? CHILD_GROWTH_JOURNAL_EXPECTED_CONSTRAINTS
+            : hasPresentationFailureCode
+              ? PRESENTATION_FAILURE_EXPECTED_CONSTRAINTS
+              : hasChildResources
+                ? CHILD_RESOURCE_EXPECTED_CONSTRAINTS
+                : hasStructuredDocuments
+                  ? STRUCTURED_DOCUMENT_EXPECTED_CONSTRAINTS
+                  : hasAsq3
+                    ? ASQ3_EXPECTED_CONSTRAINTS
+                    : hasLifecycle
+                      ? EXPECTED_CONSTRAINTS
+                      : hasConversations
+                        ? CONVERSATION_EXPECTED_CONSTRAINTS
+                        : hasProfiles
+                          ? PROFILE_EXPECTED_CONSTRAINTS
+                          : hasPurge
+                            ? PURGE_EXPECTED_CONSTRAINTS
+                            : hasStopUse
+                              ? STOP_USE_EXPECTED_CONSTRAINTS
+                              : LEGACY_EXPECTED_CONSTRAINTS;
+  const expectedIndexes = hasMemberGovernance
+    ? [...MEMBER_AUTHORITY_INDEXES, ...GOVERNANCE_INDEXES].sort(compareNamedCatalogEntries)
+    : hasMemberAuthority
+      ? MEMBER_AUTHORITY_INDEXES
+      : hasReviewWorkItems
+        ? REVIEW_WORK_ITEM_EXPECTED_INDEXES
+        : hasStructuredDocumentLineage
+          ? STRUCTURED_DOCUMENT_LINEAGE_EXPECTED_INDEXES
+          : hasChildGrowthJournals
+            ? CHILD_GROWTH_JOURNAL_EXPECTED_INDEXES
+            : hasChildResources
+              ? CHILD_RESOURCE_EXPECTED_INDEXES
+              : hasAsq3
+                ? ASQ3_EXPECTED_INDEXES
+                : hasConversations
+                  ? EXPECTED_INDEXES
+                  : hasProfiles
+                    ? PROFILE_EXPECTED_INDEXES
+                    : hasPurge
+                      ? PURGE_EXPECTED_INDEXES
+                      : hasStopUse
+                        ? STOP_USE_EXPECTED_INDEXES
+                        : LEGACY_EXPECTED_INDEXES;
   return [
     coordinates.runtimeRole,
     coordinates.schemaName,
@@ -4545,6 +4650,7 @@ function runtimeAttestationValues(
       coordinates.schemaName,
       coordinates.runtimeRole,
       hasMemberAuthority,
+      hasMemberGovernance,
     ),
     expectedRejectDeletionReceiptMutationBody(),
     expectedValidateStopUseTransitionBody(),
@@ -4569,6 +4675,7 @@ function runtimeAttestationValues(
       hasMemberAuthority,
       hasReportAuthority,
       hasGrowthAuthority,
+      hasMemberGovernance,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -4665,6 +4772,7 @@ BEGIN
   RETURN NEW;
 END;
     `),
+    hasMemberGovernance,
   ];
 }
 
@@ -4733,6 +4841,7 @@ function expectedRequestDeletionFunctionBody(
   schemaName: string,
   runtimeRole: string,
   hasMemberAuthority: boolean,
+  hasMemberGovernance: boolean,
 ): string {
   return compactExpectedSql(`
     DECLARE
@@ -4817,7 +4926,7 @@ function expectedRequestDeletionFunctionBody(
         WHERE member.household_id = household_scope AND member.status = 'active'
         ORDER BY member.id FOR UPDATE
       ) AS locked;
-      IF locked_member_count <> 2 OR locked_husband_count <> 1
+      IF locked_member_count <> 2${hasMemberGovernance ? ` OR (SELECT count(*) FROM ${schemaName}.local_pilot_members WHERE household_id = household_scope) <> 2` : ''} OR locked_husband_count <> 1
         OR locked_wife_count <> 1 OR actor_husband_count <> 1 THEN RETURN; END IF;
       stopped_at_value := clock_timestamp();
       UPDATE ${schemaName}.local_pilot_households AS household
@@ -4878,7 +4987,10 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasMemberAuthority = false,
   hasReportAuthority = false,
   hasGrowthAuthority = false,
+  hasMemberGovernance = false,
 ): string {
+  if (hasMemberGovernance)
+    return 'bab797067640e9b16249c966dd16f06724356d0f3a6511dcacd39d75554d3896';
   if (hasGrowthAuthority) return '8e51ea5748fd0e65d450bdd5e74da5572b776e6616e71c1c55c1aebc4eddf9ef';
   if (hasReportAuthority) return 'ae448a8c7406b4710007ea7c9c0139fa5a048b45703fd582d928d167d938480e';
   if (hasMemberAuthority) {
@@ -6110,7 +6222,7 @@ function runtimeAttestationSql(): string {
               WHERE type_row.typowner = maintenance.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $67::boolean THEN 76 WHEN $65::boolean THEN 75 WHEN $61::boolean THEN 67 WHEN $59::boolean THEN 64 WHEN $54::boolean THEN 60 WHEN $40::boolean THEN 32 WHEN $32::boolean THEN 29 WHEN $25::boolean THEN 24 WHEN $22::boolean THEN 20 WHEN $17::boolean THEN 17 ELSE 14 END
+              SELECT count(*) = CASE WHEN $73::boolean THEN 78 WHEN $67::boolean THEN 76 WHEN $65::boolean THEN 75 WHEN $61::boolean THEN 67 WHEN $59::boolean THEN 64 WHEN $54::boolean THEN 60 WHEN $40::boolean THEN 32 WHEN $32::boolean THEN 29 WHEN $25::boolean THEN 24 WHEN $22::boolean THEN 20 WHEN $17::boolean THEN 17 ELSE 14 END
                      AND bool_and(relation.relowner = schema.nspowner)
                      AND bool_and(relation.relpersistence = 'p')
                      AND count(*) FILTER (
@@ -6126,7 +6238,7 @@ function runtimeAttestationSql(): string {
                            'local_pilot_members',
                            'local_pilot_purge_receipts',
                            'local_pilot_turns'
-                         ]::text[]) OR ($54::boolean AND EXISTS (
+                         ]::text[]) OR ($73::boolean AND relation.relname = 'local_pilot_member_role_events') OR ($54::boolean AND EXISTS (
                            SELECT 1 FROM child_resource_relations AS resource
                            WHERE resource.name = relation.relname
                          )) OR ($65::boolean AND EXISTS (
@@ -6138,7 +6250,7 @@ function runtimeAttestationSql(): string {
                          AND ($25::boolean OR relation.relname <> 'local_pilot_child_profile_revisions')
                          AND ($32::boolean OR relation.relname <> 'local_pilot_conversations')
                          AND ($40::boolean OR relation.relname <> 'local_pilot_asq3_reports')
-                     ) = CASE WHEN $65::boolean THEN 21 WHEN $59::boolean THEN 18 WHEN $54::boolean THEN 17 WHEN $40::boolean THEN 10 WHEN $32::boolean THEN 9 WHEN $25::boolean THEN 8 WHEN $22::boolean THEN 7 WHEN $17::boolean THEN 6 ELSE 5 END
+                     ) = CASE WHEN $73::boolean THEN 22 WHEN $65::boolean THEN 21 WHEN $59::boolean THEN 18 WHEN $54::boolean THEN 17 WHEN $40::boolean THEN 10 WHEN $32::boolean THEN 9 WHEN $25::boolean THEN 8 WHEN $22::boolean THEN 7 WHEN $17::boolean THEN 6 ELSE 5 END
                      AND count(*) FILTER (
                        WHERE relation.relkind = 'i'
                          AND (relation.relname = ANY(ARRAY[
@@ -6174,7 +6286,7 @@ function runtimeAttestationSql(): string {
                                SELECT 1 FROM child_resource_relations AS child_table
                                WHERE child_table.name = resource.name
                              )
-                         )) OR ($67::boolean AND relation.relname = 'local_pilot_members_active_primary_idx') OR ($65::boolean AND EXISTS (
+                         )) OR ($73::boolean AND relation.relname = 'local_pilot_member_role_events_pkey') OR ($67::boolean AND relation.relname = 'local_pilot_members_active_primary_idx') OR ($65::boolean AND EXISTS (
                            SELECT 1 FROM review_objects AS review
                            WHERE review.name = relation.relname
                              AND NOT EXISTS (
@@ -6220,12 +6332,12 @@ function runtimeAttestationSql(): string {
                              'local_pilot_asq3_reports_household_created_idx'
                            )
                          )
-                     ) = CASE WHEN $67::boolean THEN 55 WHEN $65::boolean THEN 54 WHEN $61::boolean THEN 49 WHEN $59::boolean THEN 46 WHEN $54::boolean THEN 43 WHEN $40::boolean THEN 22 WHEN $32::boolean THEN 20 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 13 WHEN $17::boolean THEN 11 ELSE 9 END
+                     ) = CASE WHEN $73::boolean THEN 56 WHEN $67::boolean THEN 55 WHEN $65::boolean THEN 54 WHEN $61::boolean THEN 49 WHEN $59::boolean THEN 46 WHEN $54::boolean THEN 43 WHEN $40::boolean THEN 22 WHEN $32::boolean THEN 20 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 13 WHEN $17::boolean THEN 11 ELSE 9 END
               FROM pg_catalog.pg_class AS relation
               WHERE relation.relnamespace = schema.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $65::boolean THEN 42 WHEN $59::boolean THEN 36 WHEN $54::boolean THEN 34 WHEN $40::boolean THEN 20 WHEN $32::boolean THEN 18 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 14 WHEN $17::boolean THEN 12 ELSE 10 END
+              SELECT count(*) = CASE WHEN $73::boolean THEN 44 WHEN $65::boolean THEN 42 WHEN $59::boolean THEN 36 WHEN $54::boolean THEN 34 WHEN $40::boolean THEN 20 WHEN $32::boolean THEN 18 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 14 WHEN $17::boolean THEN 12 ELSE 10 END
                      AND bool_and(type_row.typowner = schema.nspowner)
                      AND bool_and(type_row.typname = ANY(ARRAY[
                        'schema_migrations', '_schema_migrations',
@@ -6239,7 +6351,7 @@ function runtimeAttestationSql(): string {
                        'local_pilot_members', '_local_pilot_members',
                        'local_pilot_purge_receipts', '_local_pilot_purge_receipts',
                        'local_pilot_turns', '_local_pilot_turns'
-                     ]::text[]) OR ($54::boolean AND EXISTS (
+                     ]::text[]) OR ($73::boolean AND type_row.typname IN ('local_pilot_member_role_events','_local_pilot_member_role_events')) OR ($54::boolean AND EXISTS (
                        SELECT 1 FROM child_resource_types AS resource
                        WHERE resource.name = type_row.typname
                      )) OR ($65::boolean AND EXISTS (
@@ -6520,7 +6632,7 @@ function runtimeAttestationSql(): string {
               WHERE table_relation.relnamespace = schema.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $65::boolean THEN 20 WHEN $59::boolean THEN 17 WHEN $54::boolean THEN 16 WHEN $40::boolean THEN 9 WHEN $32::boolean THEN 8 WHEN $25::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
+              SELECT count(*) = CASE WHEN $73::boolean THEN 21 WHEN $65::boolean THEN 20 WHEN $59::boolean THEN 17 WHEN $54::boolean THEN 16 WHEN $40::boolean THEN 9 WHEN $32::boolean THEN 8 WHEN $25::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
                      AND bool_and(relation.relrowsecurity)
                      AND bool_and(relation.relforcerowsecurity)
                      AND bool_and(relation.relowner = schema.nspowner)
@@ -6546,8 +6658,10 @@ function runtimeAttestationSql(): string {
                   'local_pilot_child_growth_journals',
                   'local_pilot_review_work_items',
                   'local_pilot_review_work_item_reads',
-                  'local_pilot_review_reconcile_leases'
+                  'local_pilot_review_reconcile_leases',
+                  'local_pilot_member_role_events'
                 )
+                AND ($73::boolean OR relation.relname <> 'local_pilot_member_role_events')
                 AND ($17::boolean OR relation.relname <> 'local_pilot_deletion_requests')
                 AND ($22::boolean OR relation.relname <> 'local_pilot_purge_receipts')
                 AND ($25::boolean OR relation.relname <> 'local_pilot_child_profile_revisions')
@@ -6560,10 +6674,27 @@ function runtimeAttestationSql(): string {
                 ))
             )
             AND (
-              SELECT count(*) = CASE WHEN $71::boolean THEN 16 WHEN $69::boolean THEN 15 WHEN $61::boolean THEN 14 WHEN $59::boolean THEN 12 WHEN $40::boolean THEN 11 WHEN $37::boolean THEN 10 WHEN $22::boolean THEN 9 WHEN $17::boolean THEN 7 ELSE 4 END
+              SELECT count(*) = CASE WHEN $73::boolean THEN 18 WHEN $71::boolean THEN 16 WHEN $69::boolean THEN 15 WHEN $61::boolean THEN 14 WHEN $59::boolean THEN 12 WHEN $40::boolean THEN 11 WHEN $37::boolean THEN 10 WHEN $22::boolean THEN 9 WHEN $17::boolean THEN 7 ELSE 4 END
                      AND bool_and(routine.proowner = schema.nspowner)
                      AND bool_and(routine.prokind = 'f')
                      AND bool_and(NOT routine.proleakproof)
+                     AND (NOT $73::boolean OR count(*) FILTER (
+                       WHERE routine.proname IN ('pa_local_pilot_member_governance_state','pa_local_pilot_apply_member_governance')
+                         AND routine.prosecdef AND NOT routine.proretset AND NOT routine.proisstrict AND routine.provolatile='v'
+                         AND language.lanname='plpgsql' AND routine.proparallel='u'
+                         AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+                           pg_catalog.replace(pg_catalog.replace(pg_catalog.btrim(pg_catalog.regexp_replace(
+                             routine.prosrc, '[[:space:]]+', ' ', 'g')), $2 || '.', '<schema>.'),
+                             pg_catalog.quote_literal(role.rolname), '<runtime>'), 'UTF8')), 'hex') =
+                           CASE WHEN routine.proname = 'pa_local_pilot_member_governance_state' THEN '17d89b8afdb1d0aaccba31ef0a99ca1ff294198579f352c16547ba0db128ac4e' ELSE '67c580d04c12752801bc04fb83ca974739bcc876d118c73112ed686738e5540e' END
+                         AND ((routine.proname='pa_local_pilot_member_governance_state'
+                               AND pg_catalog.pg_get_function_identity_arguments(routine.oid)='p_before integer'
+                               AND routine.pronargdefaults=1 AND pg_catalog.pg_get_expr(routine.proargdefaults,0)='NULL::integer'
+                               AND routine.prorettype='jsonb'::pg_catalog.regtype)
+                              OR (routine.proname='pa_local_pilot_apply_member_governance'
+                               AND pg_catalog.pg_get_function_identity_arguments(routine.oid)='p_action text, p_target uuid, p_expected integer'
+                               AND routine.pronargdefaults=0 AND routine.prorettype='integer'::pg_catalog.regtype))
+                     ) = 2)
                      AND bool_and(
                        (
                          routine.proname IN (
@@ -7068,8 +7199,20 @@ function runtimeAttestationSql(): string {
                  OR parent_relation.relnamespace = schema.oid
             )
             AND (
-              SELECT count(*) = CASE WHEN $69::boolean THEN 122 WHEN $65::boolean THEN 121 WHEN $61::boolean THEN 106 WHEN $59::boolean THEN 105 WHEN $57::boolean THEN 99 WHEN $54::boolean THEN 98 WHEN $52::boolean THEN 56 WHEN $48::boolean THEN 55 WHEN $40::boolean THEN 54 WHEN $39::boolean THEN 48 WHEN $32::boolean THEN 47 WHEN $25::boolean THEN 41 WHEN $22::boolean THEN 35 WHEN $17::boolean THEN 21 ELSE 15 END
+              SELECT count(*) = CASE WHEN $73::boolean THEN 127 WHEN $69::boolean THEN 122 WHEN $65::boolean THEN 121 WHEN $61::boolean THEN 106 WHEN $59::boolean THEN 105 WHEN $57::boolean THEN 99 WHEN $54::boolean THEN 98 WHEN $52::boolean THEN 56 WHEN $48::boolean THEN 55 WHEN $40::boolean THEN 54 WHEN $39::boolean THEN 48 WHEN $32::boolean THEN 47 WHEN $25::boolean THEN 41 WHEN $22::boolean THEN 35 WHEN $17::boolean THEN 21 ELSE 15 END
                      AND bool_and(policy.polpermissive)
+                     AND (NOT $73::boolean OR (
+                       SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+                         pg_catalog.replace(pg_catalog.replace(pg_catalog.replace(pg_catalog.string_agg(
+                           pg_catalog.jsonb_build_array(r.relname, p.polname, p.polcmd, p.polroles = ARRAY[schema.nspowner]::oid[],
+                             pg_catalog.pg_get_expr(p.polqual,p.polrelid),pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid))::text,
+                           E'\\n' ORDER BY r.relname, p.polname), pg_catalog.quote_literal(role.rolname), '<runtime>'),
+                             pg_catalog.quote_literal(maintenance.rolname), '<maintenance>'),
+                             pg_catalog.quote_literal(owner.rolname), '<owner>'), 'UTF8')), 'hex') = 'c9e9378b6efa5ccf1683de51069439cefa46b63bc56039a2529ede00da454a66'
+                       FROM pg_catalog.pg_policy AS p JOIN pg_catalog.pg_class AS r ON r.oid=p.polrelid
+                       WHERE r.relnamespace=schema.oid AND (r.relname='local_pilot_member_role_events'
+                         OR (r.relname='local_pilot_members' AND p.polname='member_governance_update'))
+                     ))
                      AND bool_and(
                        policy.polroles = ARRAY[role.oid]::oid[]
                        OR policy.polroles = ARRAY[schema.nspowner]::oid[]
@@ -8440,11 +8583,13 @@ function runtimeAttestationSql(): string {
                 AND privilege.grantee <> relation.relowner
             )
             AND (
-              SELECT count(*) = CASE WHEN $69::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
+              SELECT count(*) = CASE WHEN $73::boolean THEN 9 WHEN $69::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
                      AND bool_and(privilege.grantee IN (
                        role.oid, issuer.oid, maintenance.oid
                      ))
                      AND bool_and(privilege.privilege_type = 'EXECUTE')
+                     AND (NOT $73::boolean OR count(*) FILTER (WHERE privilege.grantee=role.oid
+                       AND routine.proname IN ('pa_local_pilot_member_governance_state','pa_local_pilot_apply_member_governance')) = 2)
                      AND bool_and(NOT privilege.is_grantable)
                      AND count(*) FILTER (
                        WHERE privilege.grantee = role.oid

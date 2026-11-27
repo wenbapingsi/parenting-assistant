@@ -45,10 +45,9 @@ function requireLocalAlphaPrincipal(principal: LocalPilotPrincipal): void {
   }
 }
 
-export async function requireFamilyMemberAction(
+export async function requireFamilyMemberAuthority(
   composition: ValidLocalPilotAppComposition,
   session: LocalPilotAuthenticatedSession,
-  action: FamilyMemberAction,
   signal: AbortSignal,
 ): Promise<FamilyMemberAuthority> {
   const principal = session.principal;
@@ -63,8 +62,6 @@ export async function requireFamilyMemberAction(
     if (authority === undefined)
       throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
     const member = { ...principal, role: authority.role, systemAdmin: authority.systemAdmin };
-    if (!can(member, action, principal))
-      throw new PilotApiError(403, 'forbidden', 'Request forbidden');
     return member;
   } catch (error) {
     if (error instanceof PilotApiError) throw error;
@@ -72,20 +69,21 @@ export async function requireFamilyMemberAction(
   }
 }
 
+export async function requireFamilyMemberAction(
+  composition: ValidLocalPilotAppComposition,
+  session: LocalPilotAuthenticatedSession,
+  action: FamilyMemberAction,
+  signal: AbortSignal,
+): Promise<FamilyMemberAuthority> {
+  const member = await requireFamilyMemberAuthority(composition, session, signal);
+  if (!can(member, action, member)) throw new PilotApiError(403, 'forbidden', 'Request forbidden');
+  return member;
+}
+
 export async function requireProviderAdministrator(
   composition: ValidLocalPilotAppComposition,
   session: LocalPilotAuthenticatedSession,
   signal: AbortSignal,
 ): Promise<void> {
-  await requireActiveAlphaMember(composition, session, signal);
-  if (!isProviderAdministrator(session.principal)) {
-    throw new PilotApiError(403, 'forbidden', 'Request forbidden');
-  }
-}
-
-export function isProviderAdministrator(principal: LocalPilotPrincipal): boolean {
-  return (
-    principal.householdId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId &&
-    principal.memberId === LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.husbandMemberId
-  );
+  await requireFamilyMemberAction(composition, session, 'provider:configure', signal);
 }

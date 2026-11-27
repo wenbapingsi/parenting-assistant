@@ -153,7 +153,7 @@ async function run(args, env) {
       `SELECT count(*)::integer AS committed FROM "${schemaName}".schema_migrations`,
     );
     const committed = ledger.rows[0].committed;
-    if (committed !== 21) throw new CommandFailure(stage, 'MANAGED_PILOT_LEDGER_INVALID');
+    if (committed !== 22) throw new CommandFailure(stage, 'MANAGED_PILOT_LEDGER_INVALID');
 
     stage = 'verify-runtime';
     await db.assertLocalPilotRuntimeContract(pools.runtime, coordinates);

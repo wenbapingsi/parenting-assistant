@@ -42,6 +42,7 @@ import {
 } from './routes/document-providers.js';
 import { registerLocalAlphaHealthExamRoutes } from './routes/health-exams.js';
 import { registerLocalPilotHealthRoutes } from './routes/health.js';
+import { registerMemberGovernanceRoutes } from './routes/member-governance.js';
 import { registerLocalAlphaReviewInboxRoutes } from './routes/review-inbox.js';
 import { registerLocalAlphaToyRoutes } from './routes/toys.js';
 import { registerLocalAlphaSessionRoutes, registerLocalPilotLoginRoute } from './routes/auth.js';
@@ -298,6 +299,7 @@ async function registerLocalPilotApp(
       registerLocalAlphaProviderAdminRoutes(app, composition, providerAdmin, rawDocumentProvider);
       registerLocalAlphaConversationWorkspaceRoutes(app, composition, providerAdmin);
     }
+    registerMemberGovernanceRoutes(app, composition);
     registerLocalAlphaReviewInboxRoutes(app, composition, providerAdmin);
     registerLocalAlphaChildProfileRoutes(app, composition);
     registerLocalAlphaChildGrowthJournalRoutes(app, composition);

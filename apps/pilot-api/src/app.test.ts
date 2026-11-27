@@ -13,6 +13,7 @@ import {
   LocalPilotAsq3ReportNotFoundError,
   LocalPilotAsq3ReportValidationError,
   LocalPilotAsq3ReportVersionConflictError,
+  LocalPilotGovernanceError,
   LocalPilotBookProfileRequiredError,
   LocalPilotBookPersistenceError,
   LocalPilotChildGrowthJournalAuthorityError,
@@ -173,6 +174,7 @@ const proofDbMocks = vi.hoisted(() => {
     readonly healthExams: unknown;
     readonly toys: unknown;
     readonly books: unknown;
+    readonly memberGovernance = Object.freeze({ read: vi.fn(), apply: vi.fn() });
     readonly reviewWorkItems: unknown;
 
     constructor(
@@ -3864,7 +3866,7 @@ describe('local Alpha generation provider administration', () => {
     });
   });
 
-  it('keeps provider mutation routes husband-only', async () => {
+  it('refuses provider and knowledge mutations for members without the administrator duty', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
     const credentials = credentialsFrom(await login(harness.app));
     const headers = providerMutationHeaders(credentials);
@@ -3933,6 +3935,39 @@ describe('local Alpha generation provider administration', () => {
     expect(harness.providerAdmin.publicState(false).providers).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: 'minimax', configured: false })]),
     );
+  });
+
+  it('uses current administrator grants for existing provider, catalog and knowledge sessions', async () => {
+    for (const identity of ['wife', 'husband'] as const) {
+      const harness = await createProviderAdminHarness(alphaPrincipal(identity));
+      const headers = providerMutationHeaders(credentialsFrom(await login(harness.app)));
+      const authority = vi.spyOn(harness.repository, 'getActiveMemberAuthority');
+      const role = identity === 'wife' ? 'primary_guardian' : 'co_guardian';
+      for (const systemAdmin of [true, false]) {
+        authority.mockResolvedValue({ role, systemAdmin });
+        for (const endpoint of [
+          'admin/generation-providers',
+          'admin/knowledge-engine',
+          'admin/knowledge-sources',
+          'catalog-lookup/status',
+        ]) {
+          const state = await harness.app.inject({
+            method: 'GET',
+            url: '/v1/' + endpoint,
+            headers,
+          });
+          expect(state.statusCode).toBe(200);
+          expect(state.json()).toMatchObject({ canManage: systemAdmin });
+        }
+        const write = await harness.app.inject({
+          method: 'PUT',
+          url: '/v1/admin/generation-providers/minimax',
+          headers,
+          payload: validProviderConfiguration('minimax'),
+        });
+        expect(write.statusCode).toBe(systemAdmin ? 200 : 403);
+      }
+    }
   });
 
   it('requires both exact Origin and matching CSRF on every provider mutation route', async () => {
@@ -11042,6 +11077,119 @@ function expectNoReviewInboxExternalEffects(
   expect(ocrProvider.calls).toHaveLength(0);
   expect(rawDocumentProvider.calls).toHaveLength(0);
 }
+
+describe('local Alpha member governance', () => {
+  it.each(['/pilot/v1', '/v1'])(
+    'uses the current role, CSRF, exact revision and actor for %s',
+    async (prefix) => {
+      const actor = alphaPrincipal('husband'),
+        target = alphaPrincipal('wife').memberId;
+      const harness = await createProviderAdminHarness(actor);
+      try {
+        const headers = providerMutationHeaders(credentialsFrom(await login(harness.app)));
+        const url = prefix + '/member-governance';
+        const repo = vi.mocked(harness.runtimeDatabase.memberGovernance);
+        const current = vi.spyOn(harness.repository, 'getActiveMemberAuthority');
+        const read = () =>
+          harness.app.inject({ method: 'GET', url: url + '?beforeRevision=3', headers });
+        const change = (
+          action: string,
+          targetMemberId = target,
+          expectedRevision: unknown = 3,
+          sendHeaders = headers,
+        ) =>
+          harness.app.inject({
+            method: 'POST',
+            url: url + '/actions',
+            headers: sendHeaders,
+            payload: { action, targetMemberId, expectedRevision },
+          });
+        const pending = {
+          revision: 3,
+          targetMemberId: target,
+          relationship: 'wife' as const,
+          role: 'co_guardian' as const,
+        };
+        const adminState = {
+          viewerMemberId: actor.memberId,
+          role: 'co_guardian' as const,
+          systemAdmin: true,
+          revision: 3,
+          members: [
+            {
+              memberId: target,
+              relationship: 'wife' as const,
+              role: 'primary_guardian' as const,
+              systemAdmin: false,
+              status: 'active' as const,
+            },
+          ],
+          audit: [
+            {
+              revision: 1,
+              actorMemberId: actor.memberId,
+              targetMemberId: target,
+              action: 'grant_admin' as const,
+              occurredAt: '2026-11-27T00:00:00Z',
+            },
+          ],
+          pendingHandoff: pending,
+          nextBeforeRevision: 1,
+        };
+        repo.read.mockResolvedValue(adminState);
+        expect((await read()).json()).toMatchObject({
+          canManage: true,
+          canConfirmHandoff: false,
+          members: adminState.members,
+          audit: adminState.audit,
+          nextBeforeRevision: 1,
+        });
+        expect(repo.read.mock.calls).toContainEqual([actor, 3, expect.any(AbortSignal)]);
+        expect((await change('set_co_guardian', actor.memberId)).statusCode).toBe(403);
+        expect((await change('confirm_primary')).statusCode).toBe(403);
+        expect((await change('propose_primary', actor.memberId, null)).statusCode).toBe(400);
+        const noCsrf = { ...headers };
+        delete noCsrf['x-csrf-token'];
+        expect((await change('propose_primary', actor.memberId, 3, noCsrf)).statusCode).toBe(403);
+        expect(repo.apply.mock.calls).toHaveLength(0);
+        repo.apply.mockResolvedValue(4);
+        expect((await change('propose_primary', actor.memberId)).json()).toEqual({ revision: 4 });
+        expect(repo.apply.mock.calls).toContainEqual([
+          actor,
+          'propose_primary',
+          actor.memberId,
+          3,
+          expect.any(AbortSignal),
+        ]);
+        repo.apply.mockRejectedValueOnce(new LocalPilotGovernanceError('conflict'));
+        expect((await change('grant_admin')).statusCode).toBe(409);
+        current.mockResolvedValue({ role: 'primary_guardian', systemAdmin: false });
+        repo.read.mockResolvedValue({
+          ...adminState,
+          role: 'primary_guardian',
+          systemAdmin: false,
+        });
+        expect((await read()).json()).toMatchObject({
+          canManage: false,
+          canConfirmHandoff: true,
+          members: [],
+          audit: [],
+          pending,
+          nextBeforeRevision: null,
+        });
+        expect((await change('grant_admin')).statusCode).toBe(403);
+        expect((await change('confirm_primary')).json()).toEqual({ revision: 4 });
+        current.mockResolvedValue({ role: 'caregiver', systemAdmin: false });
+        expect((await read()).statusCode).toBe(403);
+        expect((await change('confirm_primary')).statusCode).toBe(403);
+        current.mockResolvedValue(undefined);
+        expect((await read()).statusCode).toBe(401);
+      } finally {
+        await harness.app.close();
+      }
+    },
+  );
+});
 
 describe('local Alpha review inbox', () => {
   it.each(['husband', 'wife'] as const)('reconciles profile work for %s', async (identity) => {

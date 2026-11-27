@@ -614,6 +614,10 @@ const asqDoclingFailurePresentations = Object.freeze({
 });
 
 const elements = Object.freeze({
+  governancePanel: requiredElement('member-governance-panel'),
+  governanceStatus: requiredElement('member-governance-status'),
+  governanceBody: requiredElement('member-governance-body'),
+  governanceReload: requiredElement('member-governance-reload'),
   adminImportAction: requiredElement('admin-import-action'),
   adminPendingCount: requiredElement('admin-pending-count'),
   adminPendingList: requiredElement('admin-pending-list'),
@@ -1129,6 +1133,9 @@ const healthExamControls = Object.freeze({
 });
 
 const clientState = {
+  governanceGeneration: 0,
+  governanceAdmin: undefined,
+  governanceSaving: false,
   adminRoutePath: null,
   authenticated: false,
   activeConversation: null,
@@ -4607,6 +4614,7 @@ function loadAdminRouteData(route, options = {}) {
     return;
   }
   if (route.module === 'settings') {
+    void loadMemberGovernance();
     if (clientState.providerLoadState !== 'ready') void loadProviderSettings();
     if (clientState.knowledgeLoadState !== 'ready') void loadKnowledgeSettings();
   }
@@ -4647,6 +4655,7 @@ function applyAdminRoute(route, options = {}) {
   ) {
     cancelKnowledgeSourceRouteOperation();
   }
+  if (routeChanged && previousRoutePath === 'settings') clearMemberGovernance();
   clientState.adminRoutePath = resolved.path;
 
   if (resolved.module === 'child-profile') {
@@ -11237,8 +11246,8 @@ function updateConversationGate(provider) {
     setConversationGateCopy(
       '等待管理员选择模型',
       configuredProviders.length === 0
-        ? '当前没有可用模型；请由丈夫管理员完成配置并选择后再开始对话。'
-        : '模型已配置，但当前身份没有选择权限；请由丈夫管理员设为当前模型。',
+        ? '当前没有可用模型；请由系统管理员完成配置并选择后再开始对话。'
+        : '模型已配置，但当前身份没有选择权限；请由系统管理员设为当前模型。',
     );
     return;
   }
@@ -11319,6 +11328,279 @@ function handleConversationGateAction() {
     return;
   }
   void handleProviderSelection(providerId, elements.conversationGateAction);
+}
+
+const governanceRoleLabels = {
+  primary_guardian: '主监护人',
+  co_guardian: '辅助监护人',
+  caregiver: '照护者',
+};
+const governanceActions = {
+  set_co_guardian: '设为辅助监护人',
+  set_caregiver: '设为照护者',
+  grant_admin: '授予管理员职责',
+  remove_admin: '收回管理员职责',
+  revoke: '撤销成员资格',
+  propose_primary: '发起主监护人交接',
+  confirm_primary: '确认主监护人交接',
+};
+
+function governanceMemberLabel(memberId, relationship) {
+  const relation = { wife: '妻子', husband: '丈夫' }[relationship];
+  return relation ?? '家庭成员 · ' + memberId.slice(-8);
+}
+
+function availableGovernanceActions(state, member) {
+  if (!state.canManage || member.status !== 'active') return [];
+  const actions = [];
+  if (member.memberId !== state.actorMemberId) {
+    if (member.role === 'caregiver') actions.push('set_co_guardian');
+    if (member.role === 'co_guardian' && !member.systemAdmin) actions.push('set_caregiver');
+    if (member.role !== 'caregiver')
+      actions.push(member.systemAdmin ? 'remove_admin' : 'grant_admin');
+    if (member.role !== 'primary_guardian' && !member.systemAdmin) actions.push('revoke');
+  }
+  if (member.role !== 'primary_guardian' && state.pending?.targetMemberId !== member.memberId)
+    actions.push('propose_primary');
+  return actions;
+}
+
+function clearMemberGovernance() {
+  clientState.governanceGeneration += 1;
+  elements.governanceBody.replaceChildren();
+  elements.governancePanel.hidden = true;
+  setText(elements.governanceStatus, '');
+}
+
+function syncMemberAdminAccess(canManage) {
+  if (clientState.governanceAdmin === canManage) return;
+  const previous = clientState.governanceAdmin;
+  clientState.governanceAdmin = canManage;
+  if (
+    previous === undefined &&
+    !clientState.providerCanManage &&
+    !clientState.knowledgeSourceCanManage &&
+    !clientState.catalogLookupCanManage
+  )
+    return;
+  clearProviderSettings();
+  clearKnowledgeSettings();
+  clientState.catalogLookupStatusGeneration += 1;
+  clientState.catalogLookupCanManage = false;
+  elements.googleBooksApiKey.value = '';
+  updateResourceLibraryAvailability();
+  void loadProviderSettings();
+  void loadKnowledgeSettings();
+  void loadKnowledgeSources();
+  void loadCatalogLookupStatus();
+}
+
+function renderMemberGovernance(state, previousAudit = []) {
+  syncMemberAdminAccess(state.canManage);
+  const body = elements.governanceBody;
+  body.replaceChildren();
+  elements.governancePanel.hidden = false;
+  const members = new Map(state.members.map((member) => [member.memberId, member]));
+  const name = (id) => governanceMemberLabel(id, members.get(id)?.relationship);
+  const pending = state.pending;
+  if (pending) {
+    const label = governanceMemberLabel(pending.targetMemberId, pending.relationship);
+    const row = createElement('div', 'resource-subrecord-card');
+    row.append(
+      createElement(
+        'strong',
+        undefined,
+        '待交接给' + label + '（' + governanceRoleLabels[pending.role] + '）',
+      ),
+    );
+    if (state.canConfirmHandoff)
+      row.append(
+        actionButton(
+          '确认交接',
+          'primary-button',
+          () =>
+            void submitMemberGovernance(
+              'confirm_primary',
+              pending.targetMemberId,
+              pending.revision,
+              label,
+            ),
+        ),
+      );
+    else row.append(createElement('small', undefined, '等待现任主监护人确认。'));
+    body.append(row);
+  }
+  if (!state.canManage) {
+    setText(elements.governanceStatus, pending ? '' : '当前没有需要你确认的交接。');
+    return;
+  }
+  setText(elements.governanceStatus, '');
+  for (const member of state.members) {
+    const row = createElement('div', 'resource-subrecord-card');
+    const label = name(member.memberId);
+    row.append(
+      createElement(
+        'strong',
+        undefined,
+        label + (state.actorMemberId === member.memberId ? '（本人）' : ''),
+      ),
+      createElement(
+        'span',
+        undefined,
+        [
+          governanceRoleLabels[member.role],
+          member.systemAdmin && '系统管理员',
+          member.status !== 'active' && '已撤销',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      ),
+    );
+    const actions = availableGovernanceActions(state, member);
+    if (actions.length) {
+      const group = createElement('div', 'resource-subrecord-card__actions');
+      const select = createElement('select');
+      select.setAttribute('aria-label', label + '的成员操作');
+      const prompt = createElement('option', undefined, '选择操作');
+      prompt.value = '';
+      select.append(prompt);
+      for (const action of actions) {
+        const option = createElement('option', undefined, governanceActions[action]);
+        option.value = action;
+        select.append(option);
+      }
+      const apply = actionButton('执行', 'secondary-button', () => {
+        if (actions.includes(select.value))
+          void submitMemberGovernance(select.value, member.memberId, state.revision, label);
+      });
+      apply.disabled = true;
+      select.addEventListener('change', () => {
+        apply.disabled = !actions.includes(select.value);
+      });
+      group.append(select, apply);
+      row.append(group);
+    }
+    body.append(row);
+  }
+  body.append(createElement('h3', undefined, '授权记录'));
+  const audit = [...previousAudit, ...state.audit];
+  if (!audit.length) body.append(createElement('p', undefined, '暂无授权变更。'));
+  for (const item of audit) {
+    body.append(
+      createElement(
+        'p',
+        undefined,
+        formatProfileTimestamp(item.occurredAt) +
+          ' · ' +
+          name(item.actorMemberId) +
+          ' → ' +
+          name(item.targetMemberId) +
+          ' · ' +
+          governanceActions[item.action],
+      ),
+    );
+  }
+  if (state.nextBeforeRevision !== null)
+    body.append(
+      actionButton(
+        '查看更早记录',
+        'secondary-button',
+        () =>
+          void loadMemberGovernance({
+            before: state.nextBeforeRevision,
+            revision: state.revision,
+            previousAudit: audit,
+          }),
+      ),
+    );
+}
+
+async function loadMemberGovernance({ before, revision, previousAudit } = {}) {
+  if (
+    !clientState.authenticated ||
+    globalThis.document.hidden ||
+    clientState.adminRoutePath !== 'settings' ||
+    clientState.governanceSaving
+  )
+    return;
+  const generation = ++clientState.governanceGeneration;
+  const panel = elements.governancePanel;
+  const body = elements.governanceBody;
+  body.replaceChildren();
+  panel.hidden = false;
+  setText(elements.governanceStatus, '正在读取成员权限…');
+  try {
+    const path =
+      '/pilot/v1/member-governance' +
+      (before === undefined ? '' : '?beforeRevision=' + encodeURIComponent(before));
+    const state = await requestJson(path, { method: 'GET' });
+    if (generation !== clientState.governanceGeneration) return;
+    if (before !== undefined && state.revision !== revision) {
+      await loadMemberGovernance();
+      return;
+    }
+    renderMemberGovernance(state, previousAudit);
+  } catch (error) {
+    if (generation !== clientState.governanceGeneration) return;
+    const failure = normalizeError(error);
+    if (failure.status === 401) {
+      clearSession(true);
+      return;
+    }
+    if (failure.status === 403) {
+      syncMemberAdminAccess(false);
+      clearMemberGovernance();
+      return;
+    }
+    setText(elements.governanceStatus, '成员权限读取失败，请重新载入。');
+  }
+}
+
+async function submitMemberGovernance(action, targetMemberId, expectedRevision, label) {
+  if (
+    !clientState.authenticated ||
+    clientState.adminRoutePath !== 'settings' ||
+    clientState.governanceSaving
+  )
+    return;
+  const question =
+    action === 'revoke'
+      ? '确定撤销' + label + '的成员资格吗？该成员将失去家庭访问权限，当前页面无法恢复其资格。'
+      : '确定对' + label + '执行“' + governanceActions[action] + '”吗？';
+  if (!globalThis.confirm(question)) return;
+  const generation = ++clientState.governanceGeneration;
+  const sessionGeneration = clientState.sessionGeneration;
+  clientState.governanceSaving = true;
+  elements.governanceBody.replaceChildren();
+  setText(elements.governanceStatus, '正在提交…');
+  try {
+    await requestJson('/pilot/v1/member-governance/actions', {
+      method: 'POST',
+      headers: postHeaders(clientState.csrfToken),
+      body: JSON.stringify({ action, targetMemberId, expectedRevision }),
+    });
+    if (generation === clientState.governanceGeneration) showToast('成员权限已更新。');
+  } catch (error) {
+    if (generation !== clientState.governanceGeneration) return;
+    const failure = normalizeError(error);
+    if (failure.status === 401) {
+      clearSession(true);
+      return;
+    }
+    showToast(
+      failure.status === 409
+        ? '成员权限已变化，请核对最新记录。'
+        : failure.status === 403
+          ? '当前账号无法执行此操作。'
+          : '请重新核对授权记录，确认操作结果。',
+      true,
+    );
+  } finally {
+    if (sessionGeneration === clientState.sessionGeneration) {
+      clientState.governanceSaving = false;
+      if (clientState.adminRoutePath === 'settings') await loadMemberGovernance();
+    }
+  }
 }
 
 function clearProviderSettings() {
@@ -15043,6 +15325,9 @@ async function restoreSession() {
 }
 
 function activateSession(session, source) {
+  clearMemberGovernance();
+  clientState.governanceAdmin = undefined;
+  clientState.governanceSaving = false;
   clientState.sessionGeneration += 1;
   clientState.authenticated = true;
   clientState.csrfToken = session.csrfToken;
@@ -15090,6 +15375,7 @@ function activateSession(session, source) {
   if (clientState.timer !== undefined) globalThis.clearInterval(clientState.timer);
   clientState.timer = globalThis.setInterval(updateCountdown, 1_000);
   void loadProviderSettings();
+  if (clientState.adminRoutePath === 'settings') void loadMemberGovernance();
   if (clientState.adminRoutePath === 'lab') void loadQualityDiagnosticSnapshot();
   void loadKnowledgeSettings();
   void loadKnowledgeSources();
@@ -15105,6 +15391,9 @@ function activateSession(session, source) {
 }
 
 function clearSession(showExpired) {
+  clearMemberGovernance();
+  clientState.governanceAdmin = undefined;
+  clientState.governanceSaving = false;
   clientState.sessionGeneration += 1;
   clientState.authenticated = false;
   clientState.csrfToken = '';
@@ -22740,6 +23029,12 @@ elements.knowledgeSourceApproval.addEventListener('change', () => {
   ) {
     void handleKnowledgeSourceMetadataPreview();
   }
+});
+elements.governanceReload.addEventListener('click', () => void loadMemberGovernance());
+globalThis.document.addEventListener('visibilitychange', () => {
+  if (clientState.adminRoutePath !== 'settings') return;
+  if (globalThis.document.hidden) clearMemberGovernance();
+  else void loadMemberGovernance();
 });
 globalThis.addEventListener('beforeunload', handleChildProfileBeforeUnload);
 globalThis.addEventListener('pagehide', clearAsqTransientBrowserState);

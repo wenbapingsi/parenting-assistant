@@ -64,11 +64,7 @@ manager and does not make the feature remotely administrable or production-ready
 
 ### Authorization comes from the authenticated principal
 
-Both fixed adult members may view the redacted provider state. Only the authenticated husband/admin
-principal with active database authority may save a credential, run a connection test or select a
-provider. The wife receives the same non-secret projection with read-only controls. Mutations require
-the existing same-origin request boundary and CSRF token; a role or member ID supplied by browser
-input is never trusted.
+Active members can view the redacted provider state. Saving a credential, running a connection test and selecting a provider require the current system administrator duty. Each request resolves that duty from the database. Mutations also require the same-origin boundary and the session CSRF token. The two local login identities retain their family relationships after a change of duties. [Member governance](0004-member-roles-and-permissions.md)
 
 The connection test sends only a fixed synthetic fixture using the complete Alpha response shape.
 Its success demonstrates connectivity and response-contract compatibility, not permission to process family data. Saving a provider also

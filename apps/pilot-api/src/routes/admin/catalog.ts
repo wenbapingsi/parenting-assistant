@@ -54,7 +54,7 @@ import { mapProviderConfigurationError } from './provider-errors.js';
 import type { ValidLocalPilotAppComposition } from '../composition.js';
 import { exactAsq3RequestRecord } from '../document-input.js';
 import {
-  isProviderAdministrator,
+  requireFamilyMemberAuthority,
   requireActiveAlphaMember,
   requireFamilyMemberAction,
   requireProviderAdministrator,
@@ -83,8 +83,8 @@ export function registerLocalAlphaCatalogRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        return providerAdmin.publicCatalogLookupState(isProviderAdministrator(session.principal));
+        const member = await requireFamilyMemberAuthority(composition, session, operation.signal);
+        return providerAdmin.publicCatalogLookupState(member.systemAdmin);
       } finally {
         operation.dispose();
       }

@@ -40,6 +40,8 @@
     ["POST /pilot/v1/private-conversations/:conversationId/turns", "admin"],
     ["PUT /pilot/v1/private-conversations/:conversationId/turns/:requestId/feedback", "admin"],
     ["DELETE /pilot/v1/private-conversations/:conversationId", "admin"],
+    ["GET /pilot/v1/member-governance"],
+    ["POST /pilot/v1/member-governance/actions"],
     ["GET /pilot/v1/review-inbox"],
     ["POST /pilot/v1/review-inbox/:itemId/read"],
     ["GET /pilot/v1/child-profile"],

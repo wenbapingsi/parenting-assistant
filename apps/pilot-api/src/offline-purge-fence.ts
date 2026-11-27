@@ -78,6 +78,7 @@ export type LocalPilotPurgeFenceMigrations = readonly [
   LocalPilotPurgeFenceMigration,
   LocalPilotPurgeFenceMigration,
   LocalPilotPurgeFenceMigration,
+  LocalPilotPurgeFenceMigration,
 ];
 
 export type LocalPilotOfflinePurgeFenceInput = Readonly<{

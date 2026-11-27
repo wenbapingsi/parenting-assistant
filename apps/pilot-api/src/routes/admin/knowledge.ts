@@ -67,9 +67,9 @@ import {
   mapAsq3OcrError,
 } from '../document-input.js';
 import {
-  isProviderAdministrator,
+  requireFamilyMemberAuthority,
   requireActiveAlphaMember,
-  requireProviderAdministrator,
+  requireFamilyMemberAction,
 } from '../member-access.js';
 
 const LOCAL_PILOT_KNOWLEDGE_METADATA_LAST_PAGE = 4;
@@ -99,8 +99,8 @@ export function registerLocalAlphaKnowledgeRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        return providerAdmin.publicKnowledgeState(isProviderAdministrator(session.principal));
+        const member = await requireFamilyMemberAuthority(composition, session, operation.signal);
+        return providerAdmin.publicKnowledgeState(member.systemAdmin);
       } finally {
         operation.dispose();
       }
@@ -120,7 +120,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'knowledge_engine:configure',
+          operation.signal,
+        );
         const configuration: ConfigureLocalAlphaKnowledgeEngineInput = Object.freeze({
           engineId: requiredBodyString(request, 'engineId', 1, 32) as 'anythingllm' | 'ragflow',
           apiKey: requiredBodyString(request, 'apiKey', 1, 4_096),
@@ -152,7 +157,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'knowledge_engine:configure',
+          operation.signal,
+        );
         const target: RetargetLocalAlphaKnowledgeEngineInput = Object.freeze({
           engineId: requiredBodyString(request, 'engineId', 1, 32) as 'anythingllm' | 'ragflow',
           targetId: requiredBodyString(request, 'targetId', 1, 128),
@@ -183,7 +193,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'knowledge_engine:configure',
+          operation.signal,
+        );
         try {
           await providerAdmin.testKnowledgeEngine(operation.signal);
         } catch (error) {
@@ -248,8 +263,8 @@ export function registerLocalAlphaKnowledgeRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        return knowledgeSourceCollection(providerAdmin, isProviderAdministrator(session.principal));
+        const member = await requireFamilyMemberAuthority(composition, session, operation.signal);
+        return knowledgeSourceCollection(providerAdmin, member.systemAdmin);
       } finally {
         operation.dispose();
       }
@@ -275,7 +290,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'reference_knowledge:manage',
+          operation.signal,
+        );
         const preview = requiredKnowledgeSourceMetadataPreview(request);
         source = preview.source;
         let evidenceLines: readonly Readonly<{ text: string; page: number | null }>[];
@@ -377,7 +397,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'reference_knowledge:manage',
+          operation.signal,
+        );
         const draft = requiredKnowledgeSourceDraft(request);
         bytes = draft.bytes;
         try {
@@ -411,7 +436,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'reference_knowledge:publish',
+          operation.signal,
+        );
         requiredBodyTrue(request, 'approvedForPublication');
         try {
           await providerAdmin.publishKnowledgeSource(
@@ -491,7 +521,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'reference_knowledge:manage',
+          operation.signal,
+        );
         requireKnowledgeSourceConfirmation(request, '永久删除知识资料草稿');
         try {
           await providerAdmin.deleteKnowledgeSourceDraft(
@@ -526,7 +561,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'reference_knowledge:manage',
+          operation.signal,
+        );
         requireKnowledgeSourceConfirmation(request, '撤回并清理知识资料');
         try {
           await providerAdmin.withdrawKnowledgeSource(
@@ -562,7 +602,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'reference_knowledge:manage',
+          operation.signal,
+        );
         requireKnowledgeSourceConfirmation(request, '重试并清理知识资料');
         try {
           await providerAdmin.retryKnowledgeSourceCleanup(
@@ -598,7 +643,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'reference_knowledge:manage',
+          operation.signal,
+        );
         try {
           await providerAdmin.checkKnowledgeSourceSync(
             requiredKnowledgeSourceVersionId(request),
@@ -633,7 +683,12 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireProviderAdministrator(composition, session, operation.signal);
+        await requireFamilyMemberAction(
+          composition,
+          session,
+          'reference_knowledge:manage',
+          operation.signal,
+        );
         requiredBodyTrue(request, 'approvedForRebuild');
         try {
           await providerAdmin.rebuildKnowledgeSource(

@@ -36,3 +36,15 @@ export async function rollbackGrowthAuthority(client: Client): Promise<void> {
   );
   if (ledger.rowCount !== 1) throw new Error('growth authority test ledger drift');
 }
+
+export async function rollbackMemberGovernance(client: Client): Promise<void> {
+  const sql = await readFile(
+    new URL('../pilot-migrations/0022_local_pilot_member_governance.down.sql', import.meta.url),
+    'utf8',
+  );
+  await client.query(sql);
+  const ledger = await client.query(
+    "DELETE FROM schema_migrations WHERE name = '0022_local_pilot_member_governance.up.sql'",
+  );
+  if (ledger.rowCount !== 1) throw new Error('member governance test ledger drift');
+}
