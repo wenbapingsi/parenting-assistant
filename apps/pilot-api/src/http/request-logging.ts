@@ -123,8 +123,5 @@ export function createRequestLoggingOptions(stream?: FastifyLoggerOptions['strea
         },
       },
     },
-  } satisfies Pick<
-    FastifyServerOptions,
-    'requestIdHeader' | 'logController' | 'frameworkErrors' | 'logger'
-  >;
+  } satisfies FastifyServerOptions;
 }

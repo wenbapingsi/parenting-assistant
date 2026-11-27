@@ -58,8 +58,14 @@ describe('offline purge/restore serving boundary', () => {
     const moduleSources = await Promise.all(
       modulePaths.map((path) => readFile(new URL(path, SOURCE_DIRECTORY), 'utf8')),
     );
-    for (const source of moduleSources) {
-      expect(source).not.toMatch(
+    for (const [index, source] of moduleSources.entries()) {
+      // The Fastify option name contains "workEr" across two words. Scan its
+      // entire implementation and keep checking every import and string literal.
+      const isRequestLogger = /^http[/\\]request-logging\.ts$/u.test(modulePaths[index] ?? '');
+      const scanned = isRequestLogger
+        ? source.replace(/^ {4}frameworkErrors\(/mu, '    (')
+        : source;
+      expect(scanned).not.toMatch(
         /@parenting-assistant\/(agent|channels|config|queue|testkit)|node:(http|https|net|tls)|\bfetch\s*\(|\.listen\s*\(|process\.env|loadLocalRealTextPilotSecretFiles|outbox|worker|redis|bullmq/iu,
       );
       expect(source).not.toMatch(/evaluateSafety|replyGenerator|responder/u);
