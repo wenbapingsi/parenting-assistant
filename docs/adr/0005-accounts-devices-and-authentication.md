@@ -52,3 +52,5 @@
 - 三成员家庭（含已撤销者）可停用和恢复并重放双成员旧回执；从旧备份还原后已撤销成员、设备和凭据不可复活。第三位成员无法访问他人私聊，任何角色都不能让模型检索他人对话。实施批次同步需求、产品架构、OpenSpec、运维和追踪，并分别提交合成验收证据。
 
 账号绑定基础由迁移 0023 实现，覆盖历史成员、新初始化成员及整户清理。账号领取、设备会话、Passkey 和 Apple 登录属于后续交付。[本批验收](../../openspec/changes/bind-existing-family-accounts/specs/family-account-bindings/spec.md)
+
+迁移 0024 及离线签发工具交付首次领取的发码步骤，持久化摘要、截止时间和签发代次。将来登记凭据时，须在写入凭据及首个设备会话的同一事务内，对当前待领取账号重新核验摘要、数据库时间与有效成员状态，并原子消费本次码。当前发码不会激活账号。[签发规格](../../openspec/changes/issue-existing-account-claim-codes/specs/existing-account-claim-codes/spec.md)

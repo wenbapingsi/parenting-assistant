@@ -147,3 +147,72 @@ export const ACCOUNT_TRIGGERS = [
   "CREATE TRIGGER local_pilot_household_accounts_disable AFTER UPDATE OF status ON <schema>.local_pilot_households FOR EACH ROW WHEN (((old.status IS DISTINCT FROM new.status) AND (new.status <> 'active'::text))) EXECUTE FUNCTION pa_local_pilot_sync_member_account()",
   'CREATE TRIGGER local_pilot_member_account_sync AFTER INSERT OR UPDATE OF status ON <schema>.local_pilot_members FOR EACH ROW EXECUTE FUNCTION pa_local_pilot_sync_member_account()',
 ] as const;
+
+export const CLAIM_CONSTRAINTS = [
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_claim_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (claim_generation >= 0 AND (claim_digest IS NULL AND claim_expires_at IS NULL OR status = 'pending'::text AND claim_generation > 0 AND claim_digest IS NOT NULL AND octet_length(claim_digest) = 32 AND claim_expires_at IS NOT NULL AND isfinite(claim_expires_at)))",
+  ],
+] as const;
+
+export const CLAIM_INDEXES = [
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_claim_digest_idx',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_accounts_claim_digest_idx ON <schema>.local_pilot_accounts USING btree (claim_digest) WHERE (claim_digest IS NOT NULL)',
+  ],
+] as const;
+
+export const CLAIM_POLICIES = [
+  [
+    'account_claim_read',
+    'local_pilot_accounts',
+    'r',
+    true,
+    "((SESSION_USER = <issuer>::name) AND (status = 'pending'::text) AND ((household_id)::text = current_setting('app.household_id'::text, true)) AND ((member_id)::text = current_setting('app.member_id'::text, true)))",
+    null,
+  ],
+  [
+    'account_claim_update',
+    'local_pilot_accounts',
+    'w',
+    true,
+    "((SESSION_USER = <issuer>::name) AND (status = 'pending'::text) AND ((household_id)::text = current_setting('app.household_id'::text, true)) AND ((member_id)::text = current_setting('app.member_id'::text, true)))",
+    "((SESSION_USER = <issuer>::name) AND (status = 'pending'::text) AND ((household_id)::text = current_setting('app.household_id'::text, true)) AND ((member_id)::text = current_setting('app.member_id'::text, true)))",
+  ],
+] as const;
+
+export const CLAIM_COLUMNS = [
+  ['local_pilot_accounts', '6', 'claim_digest', 'bytea', 'false', null, '', ''],
+  [
+    'local_pilot_accounts',
+    '7',
+    'claim_expires_at',
+    'timestamp with time zone',
+    'false',
+    null,
+    '',
+    '',
+  ],
+  ['local_pilot_accounts', '8', 'claim_generation', 'bigint', 'true', '0', '', ''],
+] as const;
+
+export const CLAIM_TRIGGERS = [
+  "CREATE TRIGGER local_pilot_clear_account_claim BEFORE UPDATE OF status ON <schema>.local_pilot_accounts FOR EACH ROW WHEN (((new.status <> 'pending'::text) AND (old.claim_digest IS NOT NULL))) EXECUTE FUNCTION pa_local_pilot_clear_account_claim()",
+] as const;

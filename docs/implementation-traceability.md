@@ -6,6 +6,8 @@
 
 ## 1. 范围与状态口径
 
+阶段 2.2 第二批增加离线领取码签发工具。0024 允许独立签发账号针对待领取成员补发或撤回，在同一事务中处理失去资格时的失效。网页登记通行密钥和正式登录在后续接入。[本批验收](../openspec/changes/issue-existing-account-claim-codes/specs/existing-account-claim-codes/spec.md) · [运维流程](runbooks/managed-postgres-migrations.md#已有成员的账号领取码)
+
 阶段 2.2 首批以 0023 为历史成员及新初始化成员建立一对一账号绑定，保留原私聊归属。既有登录继续服务，正式领取及多设备登录另行交付。[设计](adr/0005-accounts-devices-and-authentication.md) · [验收场景](../openspec/changes/bind-existing-family-accounts/specs/family-account-bindings/spec.md)
 
 D1 首批交付成员角色的迁移与宝宝档案授权。由同一套动作表驱动档案 API、审核待办及 Web 能力提示。仅主监护人可填写身份字段或丢弃草稿，两位监护人都可按版本确认或停用档案。管理员人工查阅私聊另行接入。[权限矩阵](adr/0004-member-roles-and-permissions.md) · [本批规格](../openspec/changes/apply-family-authority-to-child-profiles/specs/family-member-authority/spec.md)
@@ -16,7 +18,7 @@ D1 第三批接入成长日志、玩具、图书、挑战、目标、能力关�
 
 D1 第四批交付现有成员的角色管理。数据库按家庭版本串行写入角色、管理员职责、撤销和主监护人交接事件。系统设置按当前职责展示成员和分页审计记录，主监护人可独立确认提案。供应商、知识库和待办按已保存的管理员职责授权。[治理规格](../openspec/changes/manage-family-member-roles/specs/member-governance/spec.md) · [数据库迁移](../packages/db/pilot-migrations/0022_local_pilot_member_governance.up.sql)
 
-J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 23 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
+J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 24 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
 
 F2/F3 为现有 API 提供 `/v1/*` 入口。验收覆盖新旧前缀的认证、读写、跨前缀幂等重试、限流与关闭的功能，以及使用错误响应的 `requestId` 定位同一条日志。公共错误码由 `@parenting-assistant/contracts` 导出。[需求与验收场景](../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)
 

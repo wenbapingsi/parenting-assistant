@@ -190,6 +190,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0021_local_pilot_growth_authority.up.sql',
             '0022_local_pilot_member_governance.up.sql',
             '0023_local_pilot_member_accounts.up.sql',
+            '0024_local_pilot_account_claims.up.sql',
           ]);
         } finally {
           await migrationPool.end();
@@ -422,6 +423,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0021_local_pilot_growth_authority.up.sql',
             '0022_local_pilot_member_governance.up.sql',
             '0023_local_pilot_member_accounts.up.sql',
+            '0024_local_pilot_account_claims.up.sql',
           ]);
         } finally {
           await purgeMigrationPool.end();
@@ -1474,6 +1476,7 @@ async function provePristineDownAndReinstall(
       '0021_local_pilot_growth_authority.up.sql',
       '0022_local_pilot_member_governance.up.sql',
       '0023_local_pilot_member_accounts.up.sql',
+      '0024_local_pilot_account_claims.up.sql',
     ]);
   } finally {
     await pool.end();

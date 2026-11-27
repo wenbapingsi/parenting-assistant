@@ -52,6 +52,15 @@ export async function rollbackMemberGovernance(client: Client): Promise<void> {
 // Earlier migration suites build historical fixtures from populated, disposable test databases.
 // An original 0022 fixture has members and conversations but no durable account identifiers.
 export async function restorePreAccountTestFixture(client: Client): Promise<void> {
+  await client.query(
+    await readFile(
+      new URL('../pilot-migrations/0024_local_pilot_account_claims.down.sql', import.meta.url),
+      'utf8',
+    ),
+  );
+  await client.query(
+    "DELETE FROM schema_migrations WHERE name = '0024_local_pilot_account_claims.up.sql'",
+  );
   const sql = await readFile(
     new URL('../pilot-migrations/0023_local_pilot_member_accounts.down.sql', import.meta.url),
     'utf8',

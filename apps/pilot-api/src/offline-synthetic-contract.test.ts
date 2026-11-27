@@ -65,7 +65,9 @@ const RECEIPT =
   '{"name":"0022_local_pilot_member_governance.up.sql",' +
   '"sha256":"29254f4312730ca72249012e97c2a6e34426ebe25aca636ac323c8e9078ba1cb"},' +
   '{"name":"0023_local_pilot_member_accounts.up.sql",' +
-  '"sha256":"7c52dc8784c78502d01bbe69298dd685a395a502fff29f00ba22df98b2bb7075"}],' +
+  '"sha256":"7c52dc8784c78502d01bbe69298dd685a395a502fff29f00ba22df98b2bb7075"},' +
+  '{"name":"0024_local_pilot_account_claims.up.sql",' +
+  '"sha256":"b8e16559aac9b393ab70de85320380a77028d1cbd30f2c9a817f77f8ceec4415"}],' +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -88,7 +90,7 @@ describe('offline synthetic initialization contract', () => {
     expect(receipt).toBe(RECEIPT);
     expect(parseLocalPilotOfflineReceipt(receipt, IMAGE_ID, NONCE)).toEqual(JSON.parse(RECEIPT));
     expect(localPilotReceiptSha256(receipt)).toBe(
-      'c662e265790c0570081e5584c40b1f4ffdc9bc8f26c72fd0ecb7ed1e82afa98b',
+      '3af91b660b3fb0a8decffa73288f90580fff993985634e56376f9c747cdc8990',
     );
   });
 
@@ -146,7 +148,9 @@ describe('offline synthetic initialization contract', () => {
         '{"name":"0022_local_pilot_member_governance.up.sql",' +
         '"sha256":"29254f4312730ca72249012e97c2a6e34426ebe25aca636ac323c8e9078ba1cb"},' +
         '{"name":"0023_local_pilot_member_accounts.up.sql",' +
-        '"sha256":"7c52dc8784c78502d01bbe69298dd685a395a502fff29f00ba22df98b2bb7075"}],' +
+        '"sha256":"7c52dc8784c78502d01bbe69298dd685a395a502fff29f00ba22df98b2bb7075"},' +
+        '{"name":"0024_local_pilot_account_claims.up.sql",' +
+        '"sha256":"b8e16559aac9b393ab70de85320380a77028d1cbd30f2c9a817f77f8ceec4415"}],' +
         `"receiptSha256":"${DIGEST}",` +
         '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
         '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +

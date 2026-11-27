@@ -185,10 +185,10 @@ export async function verifyAccountUpgrade({
   );
   assert.deepEqual(await snapshotAuthority(), before);
 
-  migrate(1);
+  migrate(2);
   const upgradedLedger = (await owner.query(ledger)).rows;
   assert.deepEqual(upgradedLedger.slice(0, 22), previousLedger);
-  assert.equal(upgradedLedger.at(-1).name, migrationName);
+  assert.equal(upgradedLedger.at(-2).name, migrationName);
   const bindings = await readBindings(owner);
   assert.equal(bindings.length, before.members.length);
   assert.equal(new Set(bindings.map((b) => b.account_id)).size, before.members.length);
@@ -217,6 +217,7 @@ export async function verifyAccountUpgrade({
   await assert.rejects(runtime.query("UPDATE local_pilot_accounts SET status='active'"), {
     code: '42501',
   });
+  await downgrade(upgradedLedger.at(-1).name);
   try {
     await assert.rejects(downgrade(migrationName), {
       code: '55000',
@@ -226,7 +227,8 @@ export async function verifyAccountUpgrade({
     await owner.query('ROLLBACK');
   }
   assert.deepEqual(await readBindings(owner), bindings);
-  assert.deepEqual((await owner.query(ledger)).rows, upgradedLedger);
+  assert.deepEqual((await owner.query(ledger)).rows, upgradedLedger.slice(0, -1));
+  migrate(1);
   migrate(0);
   assert.deepEqual(await readBindings(owner), bindings);
   assert.deepEqual(await snapshotAuthority(), before);

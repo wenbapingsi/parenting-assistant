@@ -51,6 +51,7 @@
     "implement-local-pilot-durable-auth",
     "initialize-and-exercise-synthetic-local-pilot",
     "integrate-local-ragflow-knowledge-preview",
+    "issue-existing-account-claim-codes",
     "maintain-local-alpha-knowledge-source-lifecycle",
     "manage-family-member-roles",
     "manage-local-alpha-knowledge-sources",
