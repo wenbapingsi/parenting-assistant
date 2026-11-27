@@ -13,6 +13,7 @@ import {
   type LocalPilotPurgeExistingRootIdentity,
   type LocalPilotPurgeRootBinding,
 } from './offline-purge-root-binding.js';
+import type { LocalPilotMigrationTuple } from './local-pilot-migration-manifest.js';
 import { LOCAL_PILOT_MIGRATIONS } from './offline-synthetic-contract.js';
 
 export const LOCAL_PILOT_OFFLINE_PURGE_WATERMARK_CONTRACT =
@@ -118,32 +119,8 @@ export type LocalPilotPurgeWatermarkMigration = Readonly<{
   sha256: string;
 }>;
 
-export type LocalPilotPurgeWatermarkMigrations = readonly [
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-  LocalPilotPurgeWatermarkMigration,
-];
+export type LocalPilotPurgeWatermarkMigrations =
+  LocalPilotMigrationTuple<LocalPilotPurgeWatermarkMigration>;
 
 export type LocalPilotDeletionWatermarkReceipt = Readonly<{
   deletionRequestId: string;

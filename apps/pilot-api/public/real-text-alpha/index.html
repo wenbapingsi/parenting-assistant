@@ -132,7 +132,7 @@
               <span class="admin-context-pill__avatar" id="admin-member-avatar" aria-hidden="true"
                 >员</span
               >
-              <span id="admin-member-label">尚未登录</span>
+              <span id="admin-member-label">登录账号</span>
             </a>
           </div>
         </header>
@@ -263,7 +263,7 @@
               <div class="section-heading">
                 <div>
                   <p class="section-kicker">01 · 登录</p>
-                  <h2>选择本地身份</h2>
+                  <h2>成员登录</h2>
                 </div>
                 <span class="connection-state" id="connection-state">等待登录</span>
               </div>
@@ -277,6 +277,33 @@
               </div>
 
               <div class="login-methods" id="login-methods">
+                <section class="passkey-panel" aria-labelledby="passkey-title">
+                  <h3 id="passkey-title">通行密钥</h3>
+                  <p class="form-help" id="passkey-status" role="status">正在检查登录方式…</p>
+                  <a id="passkey-localhost" href="https://localhost:3444/#/assistant" hidden>
+                    打开通行密钥登录页
+                  </a>
+                  <div class="passkey-controls" id="passkey-controls" hidden>
+                    <button class="primary-button" type="button" id="passkey-login" disabled>
+                      使用通行密钥登录
+                    </button>
+                    <form class="passkey-claim-form" id="passkey-claim-form">
+                      <label for="passkey-claim-code">首次登录 · 账号领取码</label>
+                      <input
+                        id="passkey-claim-code"
+                        type="password"
+                        autocomplete="off"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        required
+                        disabled
+                      />
+                      <button class="secondary-button" type="submit" id="passkey-register" disabled>
+                        领取账号并创建通行密钥
+                      </button>
+                    </form>
+                  </div>
+                </section>
                 <section
                   class="quick-login-panel"
                   id="quick-login-panel"
@@ -326,7 +353,7 @@
                   </div>
                 </section>
 
-                <details class="proof-login-details" id="proof-login-details" open>
+                <details class="proof-login-details" id="proof-login-details" open hidden>
                   <summary>
                     <span>
                       <strong>高级：使用一次性成员 proof</strong>
@@ -367,6 +394,35 @@
                   </form>
                 </details>
               </div>
+
+              <dialog
+                class="passkey-recovery-dialog"
+                id="passkey-recovery-dialog"
+                aria-labelledby="passkey-recovery-title"
+                aria-describedby="passkey-recovery-help"
+              >
+                <h2 id="passkey-recovery-title">保存一次性恢复码</h2>
+                <p id="passkey-recovery-help">
+                  此码只显示这一次，请保存在自己的密码管理器或其他私密位置。
+                </p>
+                <label for="passkey-recovery-code">恢复码</label>
+                <input
+                  id="passkey-recovery-code"
+                  type="text"
+                  readonly
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <p class="form-help" id="passkey-copy-status" role="status"></p>
+                <div class="passkey-recovery-actions">
+                  <button class="secondary-button" type="button" id="passkey-recovery-copy">
+                    复制恢复码
+                  </button>
+                  <button class="primary-button" type="button" id="passkey-recovery-done">
+                    我已保存
+                  </button>
+                </div>
+              </dialog>
 
               <div class="control-divider"></div>
 

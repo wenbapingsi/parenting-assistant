@@ -43,3 +43,5 @@ API 拆分期间，`apps/pilot-api/src/app.ts` 仍负责组装 Fastify，保留�
 自迁移 0023 起，数据库用独立账号标识绑定原家庭与成员。业务和私聊继续使用原成员标识，运行服务沿用现有登录。新账号由成员生命周期维护，供后续多端认证使用。[账号架构](0005-accounts-devices-and-authentication.md)
 
 首次领取从离线签发入口开始。迁移 0024 为每个待领取账号保存最新的码摘要、期限和代次，服务端按原成员归属判断资格。部署操作者独立直连数据库完成交付，浏览器登记凭据与会话签发在后续批次接入。[账号认证](0005-accounts-devices-and-authentication.md)
+
+Web 管理后台的 localhost 入口通过 WebAuthn 在既有成员账号上登记通行密钥，成员数据继续由同一套家庭权限和私聊范围约束。[账号与设备设计](0005-accounts-devices-and-authentication.md)

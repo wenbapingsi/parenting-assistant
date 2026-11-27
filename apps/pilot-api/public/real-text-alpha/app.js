@@ -1058,6 +1058,18 @@ const elements = Object.freeze({
   providerGrid: requiredElement('provider-grid'),
   providerPanelNote: requiredElement('provider-panel-note'),
   providerSection: requiredElement('provider-section'),
+  passkeyClaimCode: requiredElement('passkey-claim-code'),
+  passkeyClaimForm: requiredElement('passkey-claim-form'),
+  passkeyControls: requiredElement('passkey-controls'),
+  passkeyLocalhost: requiredElement('passkey-localhost'),
+  passkeyLogin: requiredElement('passkey-login'),
+  passkeyRegister: requiredElement('passkey-register'),
+  passkeyStatus: requiredElement('passkey-status'),
+  passkeyRecoveryDialog: requiredElement('passkey-recovery-dialog'),
+  passkeyRecoveryCode: requiredElement('passkey-recovery-code'),
+  passkeyRecoveryCopy: requiredElement('passkey-recovery-copy'),
+  passkeyRecoveryDone: requiredElement('passkey-recovery-done'),
+  passkeyCopyStatus: requiredElement('passkey-copy-status'),
   proofFile: requiredElement('proof-file'),
   proofForm: requiredElement('proof-form'),
   proofLoginDetails: requiredElement('proof-login-details'),
@@ -1278,6 +1290,9 @@ const clientState = {
   memberLabel: '已登录成员',
   newConversation: false,
   newConversationAsq3Report: null,
+  passkeyEnabled: false,
+  passkeyAttempt: undefined,
+  proofLoginEnabled: false,
   quickLoginEnabled: false,
   providerBusy: false,
   providerCanManage: false,
@@ -1476,17 +1491,54 @@ function loginOptionsFromPayload(payload) {
     !isRecord(payload) ||
     typeof payload.quickLogin !== 'boolean' ||
     typeof payload.healthAnswers !== 'boolean' ||
-    payload.proofLogin !== true
+    typeof payload.proofLogin !== 'boolean' ||
+    (payload.passkeyLogin !== undefined && typeof payload.passkeyLogin !== 'boolean')
   ) {
     return undefined;
   }
   return Object.freeze({
+    passkeyLogin: payload.passkeyLogin === true,
+    proofLogin: payload.proofLogin,
     quickLogin: payload.quickLogin,
     healthAnswers: payload.healthAnswers,
   });
 }
 
-function applyLoginOptions(quickLoginEnabled, healthAnswersEnabled) {
+function browserSupportsPasskeys() {
+  const credential = globalThis.PublicKeyCredential;
+  return (
+    globalThis.isSecureContext === true &&
+    typeof globalThis.navigator?.credentials?.create === 'function' &&
+    typeof globalThis.navigator?.credentials?.get === 'function' &&
+    typeof credential?.parseCreationOptionsFromJSON === 'function' &&
+    typeof credential?.parseRequestOptionsFromJSON === 'function' &&
+    typeof credential?.prototype.toJSON === 'function'
+  );
+}
+
+function applyLoginOptions({
+  quickLogin: quickLoginEnabled,
+  healthAnswers: healthAnswersEnabled,
+  proofLogin,
+  passkeyLogin,
+}) {
+  const legacyHost = globalThis.location.hostname === '127.0.0.1';
+  clientState.passkeyEnabled = passkeyLogin && browserSupportsPasskeys();
+  clientState.proofLoginEnabled = proofLogin;
+  elements.proofLoginDetails.hidden = !proofLogin;
+  elements.passkeyControls.hidden = !clientState.passkeyEnabled;
+  elements.passkeyLocalhost.hidden = !legacyHost;
+  if (legacyHost) elements.passkeyLocalhost.port = globalThis.location.port;
+  setText(
+    elements.passkeyStatus,
+    legacyHost
+      ? '请在 localhost 入口使用通行密钥。'
+      : !passkeyLogin
+        ? '服务暂未提供通行密钥登录。'
+        : !clientState.passkeyEnabled
+          ? '请在支持通行密钥的新版浏览器中打开此 HTTPS 页面。'
+          : '已有通行密钥可直接登录。首次登录请使用管理员提供的领取码。',
+  );
   clientState.quickLoginEnabled = quickLoginEnabled;
   clientState.healthAnswersEnabled = healthAnswersEnabled;
   elements.quickLoginPanel.hidden = !quickLoginEnabled;
@@ -1506,10 +1558,15 @@ async function loadLoginOptions() {
     if (options === undefined) {
       throw new AlphaRequestError(500, 'invalid_response', '登录方式响应缺少必要字段。');
     }
-    applyLoginOptions(options.quickLogin, options.healthAnswers);
+    applyLoginOptions(options);
   } catch {
     // Older or temporarily unavailable services can still use the proof login path.
-    applyLoginOptions(false, false);
+    applyLoginOptions({
+      quickLogin: false,
+      healthAnswers: false,
+      passkeyLogin: false,
+      proofLogin: globalThis.location.hostname === '127.0.0.1',
+    });
   }
 }
 
@@ -4048,7 +4105,7 @@ function updateAdminMemberSummary(memberLabel) {
   const label = globalThis.document.getElementById('admin-member-label');
   const authenticated = typeof memberLabel === 'string' && memberLabel.length > 0;
   if (avatar !== null) setText(avatar, authenticated ? memberLabel.slice(0, 1) : '员');
-  if (label !== null) setText(label, authenticated ? memberLabel : '尚未登录');
+  if (label !== null) setText(label, authenticated ? memberLabel : '登录账号');
 }
 
 function reviewInboxItemFromPayload(value) {
@@ -11085,7 +11142,7 @@ function updateConversationAvailability() {
       !clientState.authenticated
         ? clientState.quickLoginEnabled
           ? '先选择本地身份登录'
-          : '先用成员 proof 登录'
+          : '先登录成员账号'
         : clientState.newConversation
           ? '开始一个新对话'
           : clientState.conversationLoadState === 'loading'
@@ -15216,6 +15273,133 @@ function validProofText(value) {
   );
 }
 
+function clearPasskeySecrets() {
+  clientState.passkeyAttempt?.abort();
+  clientState.passkeyAttempt = undefined;
+  elements.passkeyClaimCode.value = '';
+  elements.passkeyRecoveryCode.value = '';
+  setText(elements.passkeyCopyStatus, '');
+  if (elements.passkeyRecoveryDialog.open) elements.passkeyRecoveryDialog.close();
+}
+
+async function copyPasskeyRecoveryCode() {
+  if (!elements.passkeyRecoveryDialog.open || !elements.passkeyRecoveryCode.value) return;
+  try {
+    await globalThis.navigator.clipboard.writeText(elements.passkeyRecoveryCode.value);
+    if (elements.passkeyRecoveryDialog.open)
+      setText(elements.passkeyCopyStatus, '已复制，请保存到私密位置。');
+  } catch {
+    if (!elements.passkeyRecoveryDialog.open) return;
+    elements.passkeyRecoveryCode.focus();
+    elements.passkeyRecoveryCode.select();
+    setText(elements.passkeyCopyStatus, '已选中恢复码，请使用系统复制命令。');
+  }
+}
+
+function passkeyErrorMessage(error, registering, verifying) {
+  if (error?.name === 'NotAllowedError' || error?.name === 'AbortError') {
+    return registering
+      ? '未完成设备验证。领取码已保留，可重新创建通行密钥。'
+      : '未完成设备验证，请重新登录或选择其他已登记的通行密钥。';
+  }
+  if (error?.name === 'InvalidStateError') return '设备已有此通行密钥，请尝试直接登录。';
+  if (error?.name === 'NotSupportedError' || error?.name === 'SecurityError')
+    return '浏览器或设备无法使用此通行密钥。请检查 localhost HTTPS 地址，或使用另一设备。';
+  if (error instanceof AlphaRequestError) {
+    if (error.status === 401 || error.status === 403)
+      return registering
+        ? '领取码或本次验证无效，请检查领取码并重试。已领取的账号可直接使用通行密钥登录。'
+        : '通行密钥验证失败，请选择已登记的通行密钥并重试。';
+    if (verifying && registering && (error.networkFailure || error.status >= 500))
+      return '服务未能确认领取结果。请先尝试使用刚创建的通行密钥登录，再决定是否重新领取。';
+    if (error.status >= 500) return '通行密钥服务暂时不可用，请稍后重试。';
+    return error.publicMessage;
+  }
+  return '未能使用通行密钥，请重试。';
+}
+
+async function handlePasskey(registering) {
+  if (clientState.busy || clientState.authenticated || !clientState.passkeyEnabled) return;
+  const claimCode = registering ? elements.passkeyClaimCode.value.trim() : '';
+  if (registering && !/^[A-Za-z0-9_-]{43}$/u.test(claimCode)) {
+    setText(elements.passkeyStatus, '请输入管理员提供的完整领取码。');
+    elements.passkeyClaimCode.focus();
+    return;
+  }
+  const attempt = new globalThis.AbortController();
+  const signal = attempt.signal;
+  clientState.passkeyAttempt = attempt;
+  const action = registering ? 'registration' : 'authentication';
+  let verifying = false;
+  setBusy(true, 'login');
+  setText(elements.passkeyStatus, '请按照浏览器或设备的提示完成验证。');
+  try {
+    const ceremony = await requestJson(`/pilot/v1/auth/passkeys/${action}/options`, {
+      method: 'POST',
+      headers: postHeaders('', undefined),
+      body: JSON.stringify(registering ? { claimCode } : {}),
+      signal,
+    });
+    if (signal.aborted) return;
+    if (typeof ceremony.challengeId !== 'string' || !isRecord(ceremony.options))
+      throw new AlphaRequestError(
+        500,
+        'invalid_response',
+        '服务未能准备本次通行密钥验证，请重试。',
+      );
+    const credential = registering
+      ? await globalThis.navigator.credentials.create({
+          publicKey: globalThis.PublicKeyCredential.parseCreationOptionsFromJSON(ceremony.options),
+          signal,
+        })
+      : await globalThis.navigator.credentials.get({
+          publicKey: globalThis.PublicKeyCredential.parseRequestOptionsFromJSON(ceremony.options),
+          signal,
+        });
+    if (signal.aborted) return;
+    if (!credential) throw new globalThis.DOMException('No credential', 'NotAllowedError');
+    verifying = true;
+    const payload = await requestJson(`/pilot/v1/auth/passkeys/${action}/verify`, {
+      method: 'POST',
+      headers: postHeaders('', undefined),
+      body: JSON.stringify({ challengeId: ceremony.challengeId, credential: credential.toJSON() }),
+      signal,
+    });
+    if (signal.aborted) return;
+    const session = sessionFromPayload(payload, '已登录成员');
+    if (session === undefined)
+      throw new AlphaRequestError(
+        500,
+        'invalid_response',
+        '会话响应无效，请刷新页面或使用通行密钥登录。',
+      );
+    activateSession(session, 'passkey');
+    if (
+      registering &&
+      !(
+        typeof payload.recoveryCode === 'string' &&
+        /^[A-Za-z0-9_-]{43}$/u.test(payload.recoveryCode)
+      )
+    ) {
+      setText(elements.sessionNote, '本次登记未取得有效恢复码。请保留设备上的通行密钥。');
+      showToast('已登录。请保留设备上的通行密钥。', true);
+      return;
+    }
+    if (registering) {
+      elements.passkeyRecoveryCode.value = payload.recoveryCode;
+      elements.passkeyRecoveryDialog.showModal();
+    }
+    setText(elements.passkeyStatus, '请使用已登记的通行密钥登录。首次登录的成员可使用领取码。');
+    showToast(registering ? '账号已领取，通行密钥已创建。' : '通行密钥登录成功。');
+  } catch (error) {
+    if (!signal.aborted)
+      setText(elements.passkeyStatus, passkeyErrorMessage(error, registering, verifying));
+  } finally {
+    if (clientState.passkeyAttempt === attempt) clientState.passkeyAttempt = undefined;
+    setBusy(false, 'login');
+  }
+}
+
 async function handleQuickLogin(identity) {
   if (clientState.busy || clientState.authenticated || !clientState.quickLoginEnabled) return;
   const fallbackLabel = localIdentityLabel(identity);
@@ -15248,7 +15432,7 @@ async function handleQuickLogin(identity) {
 
 async function handleLogin(event) {
   event.preventDefault();
-  if (clientState.busy || clientState.authenticated) return;
+  if (clientState.busy || clientState.authenticated || !clientState.proofLoginEnabled) return;
   const file = elements.proofFile.files?.[0];
   if (file === undefined || !validProofFile(file)) {
     showToast('请选择 bootstrap 生成的有效 proof 文件（32–2048 字节）。', true);
@@ -15325,6 +15509,7 @@ async function restoreSession() {
 }
 
 function activateSession(session, source) {
+  clearPasskeySecrets();
   clearMemberGovernance();
   clientState.governanceAdmin = undefined;
   clientState.governanceSaving = false;
@@ -15356,11 +15541,13 @@ function activateSession(session, source) {
   updateAdminMemberSummary(session.memberLabel);
   setText(
     elements.sessionDescription,
-    source === 'proof'
-      ? '一次性 proof 已兑换'
-      : source === 'quick'
-        ? '本地快速身份已选择'
-        : '短会话已恢复并轮换',
+    source === 'passkey'
+      ? '通行密钥已验证'
+      : source === 'proof'
+        ? '一次性 proof 已兑换'
+        : source === 'quick'
+          ? '本地快速身份已选择'
+          : '短会话已恢复并轮换',
   );
   setText(elements.credentialState, persisted ? '当前标签页' : '仅当前内存');
   setText(
@@ -15391,6 +15578,7 @@ function activateSession(session, source) {
 }
 
 function clearSession(showExpired) {
+  clearPasskeySecrets();
   clearMemberGovernance();
   clientState.governanceAdmin = undefined;
   clientState.governanceSaving = false;
@@ -15430,9 +15618,11 @@ function clearSession(showExpired) {
   if (showExpired) {
     setText(
       elements.sessionNote,
-      clientState.quickLoginEnabled
-        ? '可以重新选择本地身份建立短会话；如需严格身份验证，也可以展开并使用新的 proof。'
-        : '一次性 proof 已使用，不能再次登录；需要由本地操作者恢复有效会话或补发 proof。',
+      clientState.passkeyEnabled
+        ? '会话已到期，可使用通行密钥重新登录。'
+        : clientState.quickLoginEnabled
+          ? '可以重新选择本地身份建立短会话；如需严格身份验证，也可以展开并使用新的 proof。'
+          : '一次性 proof 已使用，不能再次登录；需要由本地操作者恢复有效会话或补发 proof。',
     );
   }
 }
@@ -15460,9 +15650,11 @@ async function handleLogout() {
     setText(elements.replyState, '回复来源待验证');
     setText(elements.sessionNote, '浏览器会话凭据已清除；已写入本地数据库的请求与回复没有被删除。');
     showToast(
-      clientState.quickLoginEnabled
-        ? '已结束这个浏览器的登录，可以选择另一位本地身份。'
-        : '已结束这个浏览器的登录，可以选择另一位成员的 proof。',
+      clientState.passkeyEnabled
+        ? '已退出。可以使用通行密钥重新登录。'
+        : clientState.quickLoginEnabled
+          ? '已结束这个浏览器的登录，可以选择另一位本地身份。'
+          : '已结束这个浏览器的登录，可以选择另一位成员的 proof。',
     );
   } catch (error) {
     const normalized = normalizeError(error);
@@ -15498,8 +15690,12 @@ function setConnection(label, state) {
 function updateLoginMethodAvailability() {
   elements.loginMethods.hidden = clientState.authenticated;
   elements.loginMethods.setAttribute('aria-busy', String(clientState.busy));
-  elements.proofFile.disabled = clientState.busy || clientState.authenticated;
-  elements.loginButton.disabled = clientState.busy || clientState.authenticated;
+  const loginBusy = clientState.busy || clientState.authenticated;
+  elements.proofFile.disabled = loginBusy || !clientState.proofLoginEnabled;
+  elements.loginButton.disabled = loginBusy || !clientState.proofLoginEnabled;
+  elements.passkeyClaimCode.disabled = loginBusy || !clientState.passkeyEnabled;
+  elements.passkeyRegister.disabled = elements.passkeyClaimCode.disabled;
+  elements.passkeyLogin.disabled = elements.passkeyClaimCode.disabled;
   const quickLoginDisabled =
     clientState.busy || clientState.authenticated || !clientState.quickLoginEnabled;
   elements.quickLoginHusband.disabled = quickLoginDisabled;
@@ -16674,7 +16870,7 @@ function clearConversationWorkspace(loadState) {
       ? '正在恢复最近对话'
       : clientState.quickLoginEnabled
         ? '先选择本地身份登录'
-        : '先用成员 proof 登录',
+        : '先登录成员账号',
     loadState === 'loading'
       ? '正文只从当前认证的本地服务读取，不会写入浏览器存储。'
       : '登录后会从服务端恢复当前成员的私有对话。',
@@ -22697,6 +22893,14 @@ function showToast(message, isError = false) {
 }
 
 elements.proofFile.addEventListener('change', updateSelectedFile);
+elements.passkeyClaimForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  void handlePasskey(true);
+});
+elements.passkeyLogin.addEventListener('click', () => void handlePasskey(false));
+elements.passkeyRecoveryCopy.addEventListener('click', () => void copyPasskeyRecoveryCode());
+elements.passkeyRecoveryDone.addEventListener('click', clearPasskeySecrets);
+elements.passkeyRecoveryDialog.addEventListener('cancel', (event) => event.preventDefault());
 elements.proofForm.addEventListener('submit', handleLogin);
 elements.quickLoginHusband.addEventListener('click', () => void handleQuickLogin('husband'));
 elements.quickLoginWife.addEventListener('click', () => void handleQuickLogin('wife'));
@@ -23041,6 +23245,7 @@ globalThis.addEventListener('pagehide', clearAsqTransientBrowserState);
 globalThis.addEventListener('pagehide', clearHealthExamTransientBrowserState);
 globalThis.addEventListener('pagehide', clearAllResourcePhotoIntake);
 globalThis.addEventListener('pagehide', clearDocumentIntake);
+globalThis.addEventListener('pagehide', clearPasskeySecrets);
 globalThis.addEventListener('pagehide', () => {
   clearLookupCandidates('toy');
   clearLookupCandidates('book');

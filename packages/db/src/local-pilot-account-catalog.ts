@@ -216,3 +216,77 @@ export const CLAIM_COLUMNS = [
 export const CLAIM_TRIGGERS = [
   "CREATE TRIGGER local_pilot_clear_account_claim BEFORE UPDATE OF status ON <schema>.local_pilot_accounts FOR EACH ROW WHEN (((new.status <> 'pending'::text) AND (old.claim_digest IS NOT NULL))) EXECUTE FUNCTION pa_local_pilot_clear_account_claim()",
 ] as const;
+
+export const WEB_COLUMNS = [
+  ['local_pilot_accounts', '9', 'credential_id', 'text', 'false', null, '', ''],
+  ['local_pilot_accounts', '10', 'credential_key', 'text', 'false', null, '', ''],
+  ['local_pilot_accounts', '11', 'credential_counter', 'bigint', 'false', null, '', ''],
+  ['local_pilot_accounts', '12', 'recovery_digest', 'bytea', 'false', null, '', ''],
+  ['local_pilot_accounts', '13', 'device_sessions', 'jsonb', 'true', "'{}'::jsonb", '', ''],
+] as const;
+
+export const WEB_CONSTRAINTS = [
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_web_passkey_check',
+    'c',
+    'false',
+    'false',
+    'true',
+    "CHECK (jsonb_typeof(device_sessions) = 'object'::text AND (credential_id IS NULL AND credential_key IS NULL AND credential_counter IS NULL AND recovery_digest IS NULL AND device_sessions = '{}'::jsonb OR status <> 'pending'::text AND credential_id IS NOT NULL AND length(credential_id) <= 1366 AND credential_id ~ '^[A-Za-z0-9_-]+$'::text AND credential_key IS NOT NULL AND credential_key ~ '^[A-Za-z0-9_-]+$'::text AND length(credential_key) <= 8192 AND credential_counter IS NOT NULL AND credential_counter >= 0 AND credential_counter <= '4294967295'::bigint AND recovery_digest IS NOT NULL AND octet_length(recovery_digest) = 32))",
+  ],
+] as const;
+
+export const WEB_INDEXES = [
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_credential_idx',
+    'p',
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE UNIQUE INDEX local_pilot_accounts_credential_idx ON <schema>.local_pilot_accounts USING btree (credential_id) WHERE (credential_id IS NOT NULL)',
+  ],
+  [
+    'local_pilot_accounts',
+    'local_pilot_accounts_device_sessions_idx',
+    'p',
+    'false',
+    'false',
+    'true',
+    'true',
+    'true',
+    'false',
+    'true',
+    'false',
+    'false',
+    'false',
+    'CREATE INDEX local_pilot_accounts_device_sessions_idx ON <schema>.local_pilot_accounts USING gin (device_sessions)',
+  ],
+] as const;
+
+export const WEB_POLICIES = [
+  [
+    'account_web_read',
+    'local_pilot_accounts',
+    'r',
+    true,
+    "(((SESSION_USER = <runtime>::name) AND ((account_id)::text = current_setting('app.web_account'::text, true))) OR ((SESSION_USER = <runtime>::name) AND ((encode(claim_digest, 'hex'::text) = current_setting('app.web_claim'::text, true)) OR (credential_id = current_setting('app.web_credential'::text, true)) OR (device_sessions ? current_setting('app.web_session'::text, true)))))",
+    null,
+  ],
+  [
+    'account_web_update',
+    'local_pilot_accounts',
+    'w',
+    true,
+    "((SESSION_USER = <runtime>::name) AND ((account_id)::text = current_setting('app.web_account'::text, true)))",
+    "((SESSION_USER = <runtime>::name) AND ((account_id)::text = current_setting('app.web_account'::text, true)))",
+  ],
+] as const;

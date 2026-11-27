@@ -111,7 +111,9 @@ export async function runLocalAlphaStackCommand(
       '启动命令已完成，但至少一个固定本地端点尚未就绪。',
     );
   }
-  output.write('本地真实数据测试栈已就绪，请打开 https://127.0.0.1:3444。\n');
+  output.write(
+    '本地真实数据测试栈已就绪，请打开 https://127.0.0.1:3444。成员通行密钥登录请打开 https://localhost:3444/。\n',
+  );
   return 0;
 }
 

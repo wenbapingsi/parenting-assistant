@@ -24,6 +24,7 @@ import { rewritePilotApiUrl } from './http/api-path.js';
 import { PilotApiError, mapError } from './http/errors.js';
 import { createRequestLoggingOptions, recordRequestError } from './http/request-logging.js';
 import { requireExactTransportBoundary } from './http/transport.js';
+import { webRateLimitKey } from './http/session.js';
 import { exactPlainDataRecord } from './http/request.js';
 
 import { registerLocalAlphaProviderAdminRoutes } from './routes/admin/index.js';
@@ -45,6 +46,12 @@ import { registerLocalPilotHealthRoutes } from './routes/health.js';
 import { registerMemberGovernanceRoutes } from './routes/member-governance.js';
 import { registerLocalAlphaReviewInboxRoutes } from './routes/review-inbox.js';
 import { registerLocalAlphaToyRoutes } from './routes/toys.js';
+import {
+  isPasskeyHost,
+  registerWebPasskeys,
+  resolveWebSession,
+  webPasskeyOrigin,
+} from './routes/web-passkeys.js';
 import { registerLocalAlphaSessionRoutes, registerLocalPilotLoginRoute } from './routes/auth.js';
 import {
   registerLocalAlphaConversationWorkspaceRoutes,
@@ -200,6 +207,7 @@ async function registerLocalPilotApp(
   }
   const listenedHttps = syntheticHttps || mode === 'real_text_alpha_https';
   const expectedHost = composition.audience.slice('https://'.length);
+  const passkeyOrigin = webPasskeyOrigin(composition.audience);
   const expectedPort = Number(
     composition.audience.slice(composition.audience.lastIndexOf(':') + 1),
   );
@@ -249,7 +257,8 @@ async function registerLocalPilotApp(
       global: true,
       max: 60,
       timeWindow: '1 minute',
-      errorResponseBuilder: () => ({ code: 'rate_limited', message: 'Request rejected' }),
+      keyGenerator: webRateLimitKey,
+      errorResponseBuilder: () => new PilotApiError(429, 'rate_limited', 'Request rejected'),
     });
   } catch (error) {
     try {
@@ -267,12 +276,22 @@ async function registerLocalPilotApp(
     if (listenedHttps && !isExactLocalPilotTlsSocket(request.raw.socket, expectedPort)) {
       throw new PilotApiError(403, 'forbidden', 'Request forbidden');
     }
+    const usesPasskeys = realTextAlpha && isPasskeyHost(request, passkeyOrigin.host);
     requireExactTransportBoundary(
       request,
-      expectedHost,
-      composition.audience,
+      usesPasskeys ? passkeyOrigin.host : expectedHost,
+      usesPasskeys ? passkeyOrigin.origin : composition.audience,
       mode === 'real_text_alpha_https',
     );
+    if (usesPasskeys) {
+      if (
+        request.routeOptions.url === '/pilot/v1/auth/sessions' ||
+        request.routeOptions.url === '/pilot/v1/auth/local-identity-sessions'
+      ) {
+        throw new PilotApiError(404, 'not_found', 'Resource not found');
+      }
+      await resolveWebSession(request, composition.runtimeDatabase);
+    }
   });
   app.addHook('onSend', async (_request, reply, payload) => {
     reply.header('cache-control', 'no-store');
@@ -293,7 +312,14 @@ async function registerLocalPilotApp(
   registerLocalPilotLoginRoute(app, composition, syntheticHttps);
 
   if (realTextAlpha) {
-    registerLocalAlphaSessionRoutes(app, composition, quickLoginEnabled, healthAnswersEnabled);
+    registerWebPasskeys(app, composition.runtimeDatabase, passkeyOrigin);
+    registerLocalAlphaSessionRoutes(
+      app,
+      composition,
+      quickLoginEnabled,
+      healthAnswersEnabled,
+      passkeyOrigin.host,
+    );
 
     if (providerAdmin !== undefined) {
       registerLocalAlphaProviderAdminRoutes(app, composition, providerAdmin, rawDocumentProvider);

@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -156,6 +157,7 @@ const PROVIDER_ADMIN_TEST_RESOURCES = new Set<
 
 const proofDbMocks = vi.hoisted(() => {
   const issue = vi.fn();
+  const webPasskey = vi.fn();
   const consume =
     vi.fn<
       (
@@ -167,6 +169,7 @@ const proofDbMocks = vi.hoisted(() => {
     >();
   const active = new WeakSet<object>();
   class ExactTestRuntimeDatabase {
+    readonly webPasskey = webPasskey;
     readonly turns: unknown;
     readonly childProfiles: unknown;
     readonly childGrowthJournals: unknown;
@@ -320,7 +323,7 @@ const proofDbMocks = vi.hoisted(() => {
       return typeof value === 'object' && value !== null && active.has(value);
     }
   }
-  return { issue, consume, ExactTestRuntimeDatabase };
+  return { issue, consume, webPasskey, ExactTestRuntimeDatabase };
 });
 
 vi.mock('@parenting-assistant/db', async (importOriginal) => {
@@ -341,6 +344,7 @@ const proofRows = new Map<
 beforeEach(() => {
   proofEntropyByte = 5;
   proofRows.clear();
+  proofDbMocks.webPasskey.mockReset();
   proofDbMocks.issue
     .mockReset()
     .mockImplementation(
@@ -438,7 +442,7 @@ describe('local pilot authentication and transport boundary', () => {
     }
   });
 
-  it('retains the existing global limit response when both API prefixes share a request budget', async () => {
+  it('returns and logs 429 when both API prefixes exhaust the same anonymous budget', async () => {
     const { app } = await createHarness();
     const headers = transportHeaders(false);
     const summary = vi.spyOn(app.log, 'info').mockImplementation(() => undefined);
@@ -450,14 +454,14 @@ describe('local pilot authentication and transport boundary', () => {
         expect(admitted.statusCode).toBe(401);
       }
       const limited = await app.inject({ method: 'GET', url: '/v1' + resource, headers });
-      expect(limited.statusCode).toBe(500);
+      expect(limited.statusCode).toBe(429);
       const body = limited.json<{ requestId: string }>();
-      expectApiError(body, { code: 'internal_error', message: 'Request failed' });
+      expectApiError(body, { code: 'rate_limited', message: 'Request rejected' });
       expect(summary).toHaveBeenLastCalledWith(
         expect.objectContaining({
           requestId: body.requestId,
-          statusCode: 500,
-          errorCode: 'internal_error',
+          statusCode: 429,
+          errorCode: 'rate_limited',
         }),
       );
     } finally {
@@ -963,12 +967,200 @@ describe('local real-text Alpha private turns', () => {
     expect(options.json()).toEqual({
       quickLogin: false,
       proofLogin: true,
+      passkeyLogin: false,
       healthAnswers: false,
     });
     expect(quickLogin.statusCode).toBe(404);
     expectApiError(quickLogin.json(), { code: 'not_found', message: 'Resource not found' });
     expect(harness.consume).not.toHaveBeenCalled();
     await harness.app.close();
+  });
+
+  it('separates Passkey and development login hosts, including the /v1 alias', async () => {
+    const { app } = await createAlphaHarness(new MemoryTurns(), approvedAlphaProvider().provider);
+    const host = 'localhost:3443';
+    const headers = { ...transportHeaders(true), host, origin: 'https://' + host };
+    const options = await app.inject({ method: 'GET', url: '/v1/auth/login-options', headers });
+    expect(options.json()).toMatchObject({
+      passkeyLogin: true,
+      quickLogin: false,
+      proofLogin: false,
+    });
+    for (const [path, payload] of [
+      ['/v1/auth/sessions', { proof: 'a'.repeat(48) }],
+      ['/v1/auth/local-identity-sessions', { identity: 'wife' }],
+    ] as const) {
+      expect((await app.inject({ method: 'POST', url: path, headers, payload })).statusCode).toBe(
+        404,
+      );
+    }
+    const start = {
+      method: 'POST' as const,
+      url: '/v1/auth/passkeys/authentication/options',
+      payload: {},
+    };
+    expect((await app.inject({ ...start, headers: transportHeaders(true) })).statusCode).toBe(404);
+    expect(
+      (await app.inject({ ...start, headers: { ...headers, origin: AUDIENCE } })).statusCode,
+    ).toBe(403);
+    const auth = await login(app);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/v1/auth/session',
+          headers: { ...headers, cookie: credentialsFrom(auth).cookie },
+        })
+      ).statusCode,
+    ).toBe(401);
+    const result = await app.inject({ ...start, headers });
+    expect(result.statusCode).toBe(200);
+    const { options: publicKey, challengeId } = result.json<{
+      options: unknown;
+      challengeId: string;
+    }>();
+    expect(publicKey).toMatchObject({
+      rpId: 'localhost',
+      userVerification: 'required',
+    });
+    const finish = {
+      method: 'POST' as const,
+      url: '/v1/auth/passkeys/authentication/verify',
+      payload: { challengeId, credential: { id: 'test' } },
+    };
+    expect((await app.inject({ ...finish, headers })).statusCode).toBe(401);
+    expect(proofDbMocks.webPasskey).not.toHaveBeenCalled();
+    const bound = { ...headers, cookie: sessionCookie(result.headers['set-cookie']) };
+    expect((await app.inject({ ...finish, headers: bound })).statusCode).toBe(401);
+    expect((await app.inject({ ...finish, headers: bound })).statusCode).toBe(401);
+    expect(proofDbMocks.webPasskey).toHaveBeenCalledTimes(1);
+    const [left, right] = await Promise.all([
+      app.inject({ ...start, headers }),
+      app.inject({ ...start, headers }),
+    ]);
+    const browserCookies = [left, right].map((res) => sessionCookie(res.headers['set-cookie']));
+    expect(new Set(browserCookies.map((value) => value.split('=')[0])).size).toBe(2);
+    const both = browserCookies.join('; ');
+    const finalRequest = (res: typeof left) =>
+      app.inject({
+        ...finish,
+        headers: { ...headers, cookie: both },
+        payload: {
+          ...finish.payload,
+          challengeId: res.json<{ challengeId: string }>().challengeId,
+        },
+      });
+    await finalRequest(right);
+    expect(proofDbMocks.webPasskey).toHaveBeenCalledTimes(2);
+    const deadline = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_001);
+    try {
+      expect((await finalRequest(left)).statusCode).toBe(401);
+      expect(proofDbMocks.webPasskey).toHaveBeenCalledTimes(2);
+    } finally {
+      deadline.mockRestore();
+    }
+    await app.close();
+  });
+
+  it('restores, rotates and revokes a Passkey session on a business route', async () => {
+    const { app, repository } = await createAlphaHarness(
+      new MemoryTurns(),
+      approvedAlphaProvider().provider,
+    );
+    vi.spyOn(repository, 'getActiveMemberAuthority').mockResolvedValue({
+      role: 'primary_guardian',
+      systemAdmin: false,
+    });
+    const headers = {
+      ...transportHeaders(true),
+      host: 'localhost:3443',
+      origin: 'https://localhost:3443',
+    };
+    const token = 'pk1.' + randomBytes(32).toString('base64url');
+    const first = '__Host-pa_pilot_session=' + token;
+    const expiresAt = new Date(Date.now() + 600000).toISOString();
+    let allowedDigest: string | undefined = createHash('sha256').update(token).digest('hex');
+    proofDbMocks.webPasskey.mockImplementation(
+      async (action: string, args: { session: string; nextSession: string }) => {
+        if (args.session !== allowedDigest) return null;
+        if (action === 'rotate') allowedDigest = args.nextSession;
+        if (action === 'logout') allowedDigest = undefined;
+        return { ...PRINCIPAL, expiresAt };
+      },
+    );
+    const read = (cookie: string) =>
+      app.inject({ method: 'GET', url: '/v1/child-profile', headers: { ...headers, cookie } });
+    expect((await read(first)).statusCode).toBe(200);
+    const refreshed = await app.inject({
+      method: 'GET',
+      url: '/pilot/v1/auth/session',
+      headers: { ...headers, cookie: first },
+    });
+    expect(refreshed.json<{ expiresAt: string }>().expiresAt).toBe(expiresAt);
+    const { cookie, csrfToken } = credentialsFrom(refreshed);
+    expect(cookie).not.toBe(first);
+    expect((await read(first)).statusCode).toBe(401);
+    expect((await read(cookie)).statusCode).toBe(200);
+    const exit = { method: 'DELETE' as const, url: '/v1/auth/session' };
+    expect((await app.inject({ ...exit, headers: { ...headers, cookie } })).statusCode).toBe(403);
+    const done = await app.inject({
+      ...exit,
+      headers: { ...headers, cookie, 'x-csrf-token': csrfToken },
+    });
+    expect(done.statusCode).toBe(200);
+    expect((await read(cookie)).statusCode).toBe(401);
+    await app.close();
+  });
+
+  it('keeps Passkey members on independent business quotas and returns 429 for exhausted budgets', async () => {
+    const { app, repository } = await createAlphaHarness(
+      new MemoryTurns(),
+      approvedAlphaProvider().provider,
+    );
+    vi.spyOn(repository, 'getActiveMemberAuthority').mockResolvedValue({
+      role: 'primary_guardian',
+      systemAdmin: false,
+    });
+    const first = 'pk1.' + randomBytes(32).toString('base64url');
+    const second = 'pk1.' + randomBytes(32).toString('base64url');
+    const both = new Map<string, LocalPilotPrincipal>([
+      [createHash('sha256').update(first).digest('hex'), PRINCIPAL],
+      [createHash('sha256').update(second).digest('hex'), SPOUSE],
+    ]);
+    proofDbMocks.webPasskey.mockImplementation(
+      async (_action: string, args: { session: string }) => {
+        const principal = both.get(args.session);
+        return principal
+          ? { ...principal, expiresAt: new Date(Date.now() + 600000).toISOString() }
+          : null;
+      },
+    );
+    const get = (path: string, token?: string) =>
+      app.inject({
+        method: 'GET',
+        url: path,
+        headers: {
+          ...transportHeaders(false),
+          host: 'localhost:3443',
+          ...(token && { cookie: '__Host-pa_pilot_session=' + token }),
+        },
+      });
+    try {
+      for (let i = 0; i < 60; i += 1) {
+        expect((await get('/v1/child-profile', first)).statusCode).toBe(200);
+        expect((await get('/v1/auth/login-options', first)).statusCode).toBe(200);
+      }
+      expect((await get('/v1/child-profile', first)).statusCode).toBe(429);
+      const rejected = await get('/v1/auth/login-options', second);
+      expect(rejected.statusCode).toBe(429);
+      expectApiError(rejected.json(), { code: 'rate_limited', message: 'Request rejected' });
+      expect(
+        (await get('/v1/child-profile', 'pk1.' + randomBytes(32).toString('base64url'))).statusCode,
+      ).toBe(429);
+      expect((await get('/v1/child-profile', second)).statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
   });
 
   it('advertises the local experimental health-answer state before login', async () => {
@@ -1020,6 +1212,7 @@ describe('local real-text Alpha private turns', () => {
     expect(options.json()).toEqual({
       quickLogin: false,
       proofLogin: true,
+      passkeyLogin: false,
       healthAnswers: true,
     });
     await app.close();

@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE } from '@parenting-assistant/config';
 
+import { LOCAL_PILOT_MIGRATION_NAMES } from './local-pilot-migration-manifest.js';
 import {
   bootstrapLocalRealTextAlpha,
   type LocalRealTextAlphaBootstrapDependencies,
@@ -203,17 +204,20 @@ describe('local real-text Alpha bootstrap', () => {
     expect(cleanup).not.toContain('.catch(() =>');
   });
 
-  it('pins the fresh-install migration contract through 0024', async () => {
+  it('pins the fresh-install migration contract through 0025', async () => {
     const source = await readFile(
       new URL('./real-text-alpha-bootstrap.ts', import.meta.url),
       'utf8',
     );
-    const migrations =
-      /const EXPECTED_MIGRATIONS = Object\.freeze\(\[([\s\S]*?)\] as const\);/u.exec(source)?.[1];
-
-    expect(migrations).toBeDefined();
-    expect(migrations?.match(/\.up\.sql/g)).toHaveLength(24);
-    expect(migrations).toContain("'0024_local_pilot_account_claims.up.sql'");
+    const installed = await readdir(
+      new URL('../../../packages/db/pilot-migrations/', import.meta.url),
+    );
+    expect(LOCAL_PILOT_MIGRATION_NAMES).toEqual(
+      installed.filter((name) => name.endsWith('.up.sql')).sort(),
+    );
+    expect(LOCAL_PILOT_MIGRATION_NAMES).toHaveLength(25);
+    expect(LOCAL_PILOT_MIGRATION_NAMES.at(-1)).toBe('0025_local_pilot_web_passkeys.up.sql');
+    expect(source).toContain('name !== LOCAL_PILOT_MIGRATION_NAMES[index]');
   });
 
   it('pins named-curve EC encoding for browser-compatible TLS handshakes', async () => {

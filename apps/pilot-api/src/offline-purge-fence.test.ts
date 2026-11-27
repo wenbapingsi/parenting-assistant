@@ -50,6 +50,7 @@ const MIGRATION_16_SHA256 = 'd1ad4210d051db9d0f7469b67397f358617969ef6ec9cd2003d
 const MIGRATION_17_SHA256 = '3ca14b7cfa9c4fa4eef8c4da4dc1d80d64109e313dc6fe425a67d94ce7805033';
 const MIGRATION_23_SHA256 = '7c52dc8784c78502d01bbe69298dd685a395a502fff29f00ba22df98b2bb7075';
 const MIGRATION_24_SHA256 = 'b8e16559aac9b393ab70de85320380a77028d1cbd30f2c9a817f77f8ceec4415';
+const MIGRATION_25_SHA256 = 'ac14d6f18a62ea4c95bb9f994f13b301ee4aa0842ffd39ffebb8ae607b48520f';
 const MIGRATION_22_SHA256 = '29254f4312730ca72249012e97c2a6e34426ebe25aca636ac323c8e9078ba1cb';
 const MIGRATION_21_SHA256 = '37c236aa586703e1f5745719f4bfad5e78f050d8e5c206ee1ebac1a1c9eb18ce';
 const MIGRATION_20_SHA256 = 'd6af9da35dc656c7a0b2d2cc065499d2690da612f1d42a01185248661d29cf2c';
@@ -156,6 +157,10 @@ const MIGRATIONS: LocalPilotPurgeFenceMigrations = Object.freeze([
     name: '0024_local_pilot_account_claims.up.sql',
     sha256: MIGRATION_24_SHA256,
   }),
+  Object.freeze({
+    name: '0025_local_pilot_web_passkeys.up.sql',
+    sha256: MIGRATION_25_SHA256,
+  }),
 ]);
 const INPUT: LocalPilotOfflinePurgeFenceInput = Object.freeze({
   initializerImageId: IMAGE_ID,
@@ -218,7 +223,9 @@ const CANONICAL =
   '{"name":"0023_local_pilot_member_accounts.up.sql",' +
   `"sha256":"${MIGRATION_23_SHA256}"},` +
   '{"name":"0024_local_pilot_account_claims.up.sql",' +
-  `"sha256":"${MIGRATION_24_SHA256}"}],` +
+  `"sha256":"${MIGRATION_24_SHA256}"},` +
+  '{"name":"0025_local_pilot_web_passkeys.up.sql",' +
+  `"sha256":"${MIGRATION_25_SHA256}"}],` +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -243,7 +250,7 @@ describe('offline purge target-state fence contract', () => {
     expect(Object.isFrozen(createLocalPilotOfflinePurgeFence(INPUT).principals)).toBe(true);
   });
 
-  it('requires exact 0001 through 0024 evidence', () => {
+  it('requires exact 0001 through 0025 evidence', () => {
     for (const migrations of [
       INPUT.migrations.slice(0, 3),
       [...INPUT.migrations, INPUT.migrations[3]],

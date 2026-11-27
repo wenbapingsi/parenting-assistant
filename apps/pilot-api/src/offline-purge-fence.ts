@@ -8,6 +8,7 @@ import { TextDecoder } from 'node:util';
 
 import { LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE } from '@parenting-assistant/config';
 
+import type { LocalPilotMigrationTuple } from './local-pilot-migration-manifest.js';
 import { LOCAL_PILOT_MIGRATIONS } from './offline-synthetic-contract.js';
 
 export const LOCAL_PILOT_OFFLINE_PURGE_FENCE_CONTRACT =
@@ -56,32 +57,8 @@ export type LocalPilotPurgeFenceMigration = Readonly<{
   sha256: string;
 }>;
 
-export type LocalPilotPurgeFenceMigrations = readonly [
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-  LocalPilotPurgeFenceMigration,
-];
+export type LocalPilotPurgeFenceMigrations =
+  LocalPilotMigrationTuple<LocalPilotPurgeFenceMigration>;
 
 export type LocalPilotOfflinePurgeFenceInput = Readonly<{
   initializerImageId: string;

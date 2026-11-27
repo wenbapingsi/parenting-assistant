@@ -5,6 +5,7 @@ import {
 } from '@parenting-assistant/domain';
 import { LOCAL_REAL_TEXT_ALPHA_PRINCIPALS } from '../real-text-alpha-bootstrap.js';
 import type { LocalPilotAuthenticatedSession, LocalPilotPrincipal } from '../session-codec.js';
+import { isAccountSession } from '../http/session.js';
 import { PilotApiError } from '../http/errors.js';
 
 import type { ValidLocalPilotAppComposition } from './composition.js';
@@ -14,6 +15,7 @@ export async function requireActiveAlphaMember(
   session: LocalPilotAuthenticatedSession,
   signal: AbortSignal,
 ): Promise<void> {
+  if (!isAccountSession(session)) requireLocalAlphaPrincipal(session.principal);
   await requireActiveAlphaPrincipal(composition, session.principal, signal);
 }
 
@@ -22,7 +24,6 @@ export async function requireActiveAlphaPrincipal(
   principal: LocalPilotPrincipal,
   signal: AbortSignal,
 ): Promise<void> {
-  requireLocalAlphaPrincipal(principal);
   try {
     signal.throwIfAborted();
     if (!(await composition.runtimeDatabase.turns.hasActiveAuthority(principal, signal))) {
@@ -51,7 +52,7 @@ export async function requireFamilyMemberAuthority(
   signal: AbortSignal,
 ): Promise<FamilyMemberAuthority> {
   const principal = session.principal;
-  requireLocalAlphaPrincipal(principal);
+  if (!isAccountSession(session)) requireLocalAlphaPrincipal(principal);
   try {
     signal.throwIfAborted();
     const authority = await composition.runtimeDatabase.turns.getActiveMemberAuthority(
