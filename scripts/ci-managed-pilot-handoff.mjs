@@ -112,6 +112,10 @@ try {
   runCli({ rejection: 'MANAGED_PILOT_ROLE_OR_ACL_INVALID' });
   assert.equal(await ledgerExists(owner), false);
   await owner.query('REVOKE USAGE ON SCHEMA public FROM j1h_group');
+  await owner.query('ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO j1h_group');
+  runCli({ rejection: 'MANAGED_PILOT_ROLE_OR_ACL_INVALID' });
+  assert.equal(await ledgerExists(owner), false);
+  await owner.query('ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM j1h_group');
   await owner.query('CREATE TABLE j1h_schema.unexpected (id integer)');
   runCli({ rejection: 'MANAGED_PILOT_CATALOG_INVALID' });
   assert.equal(await ledgerExists(owner), false);

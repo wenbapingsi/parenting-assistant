@@ -2782,6 +2782,23 @@ export async function assertManagedPilotMigrationPreflight(
              SELECT FROM pg_catalog.pg_parameter_acl
              WHERE pg_catalog.has_parameter_privilege(current_user, parname, 'SET')
                 OR pg_catalog.has_parameter_privilege(current_user, parname, 'ALTER SYSTEM')
+           )
+           AND NOT EXISTS (
+             SELECT FROM pg_catalog.pg_default_acl AS defaults
+             CROSS JOIN LATERAL pg_catalog.aclexplode(defaults.defaclacl) AS privilege
+             WHERE defaults.defaclrole = current_user::pg_catalog.regrole
+               AND defaults.defaclnamespace = 0
+               AND privilege.grantee <> defaults.defaclrole
+               AND NOT EXISTS (
+                 SELECT FROM pg_catalog.aclexplode(pg_catalog.acldefault(
+                   -- pg_default_acl uses S for sequences; acldefault uses s.
+                   CASE defaults.defaclobjtype WHEN 'S' THEN 's'::pg_catalog."char"
+                     ELSE defaults.defaclobjtype END, defaults.defaclrole
+                 )) AS built_in
+                 WHERE built_in.grantee = privilege.grantee
+                   AND built_in.privilege_type = privilege.privilege_type
+                   AND (NOT privilege.is_grantable OR built_in.is_grantable)
+               )
            ) AS privileges_ok
          FROM pg_catalog.pg_namespace AS public_schema WHERE public_schema.nspname = 'public'`,
       );
