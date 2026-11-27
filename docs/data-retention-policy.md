@@ -15,6 +15,11 @@ backup-expiry, and recovery workflows. This exception remains `productionReady=f
 completes the gates below nor approves the default, retained synthetic, or future production
 composition for real data.
 
+The API emits an access summary containing the server-generated request ID, HTTP method, route
+template, status code, elapsed milliseconds and an optional public error code. The foreground
+service writes these records to standard output. The managed local Alpha appends them to its
+private `web.log`. The log viewer displays a bounded tail of that file.
+
 Within that supervised Alpha only, ASQ-3 and `child-health-exam/v1` sources plus spouse-reviewed
 structured reports are
 encrypted in the dedicated local PostgreSQL database under the same unresolved household retention

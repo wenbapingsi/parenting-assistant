@@ -6,6 +6,8 @@
 
 ## 1. 范围与状态口径
 
+B2/B4 在 API 的进程输出中记录请求摘要，并在原有监听地址提供 `GET /healthz` 和 `GET /readyz`。接口测试覆盖数据库不可用与恢复，日志测试用合成标记核对隐私边界，CI 使用临时 PostgreSQL 验证就绪检查。[需求与验收场景](../openspec/changes/add-pilot-http-observability/specs/pilot-http-observability/spec.md)
+
 A2 的首个结构调整（PR-1.2a）将共用 HTTP 逻辑移出 API 入口。验收要求是原有请求与响应、认证和数据访问规则保持一致，各模式的路由注册结果与拆分前逐项匹配。已有接口行为由原 API 测试覆盖，新增的[路由守卫测试](../apps/pilot-api/src/pilot-kernel-routes.test.ts)记录和检查注册边界。
 
 A2 的第二步（PR-1.2b）拆分供应商管理组件注册的 29 个接口，包含 24 个后台路径和 5 个面向成员的目录查询或照片识别路径。权限基线为 13 个接口允许活跃成员访问、16 个要求管理员身份。既有[接口测试](../apps/pilot-api/src/app.test.ts)验证实际请求，路由快照核对注册顺序和开关条件，[静态边界检查](../apps/pilot-api/src/offline-purge-boundary.test.ts)覆盖新路由及共用模块。

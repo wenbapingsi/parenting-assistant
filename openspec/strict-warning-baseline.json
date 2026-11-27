@@ -24,6 +24,7 @@
     "add-local-alpha-semantic-document-prefill",
     "add-local-alpha-structured-report-correction-lineage",
     "add-local-child-profile-alpha",
+    "add-pilot-http-observability",
     "build-family-parenting-agent-mvp",
     "build-local-alpha-real-data-loop",
     "build-local-pilot-auth-kernel",

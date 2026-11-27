@@ -409,6 +409,32 @@ describe('local pilot authentication and transport boundary', () => {
     await runtimeDatabase.dispose();
   });
 
+  it('admits anonymous probes only on their registered GET routes and expected host', async () => {
+    const { app } = await createHarness();
+    try {
+      const probe = await app.inject({ method: 'GET', url: '/healthz', headers: { host: HOST } });
+      expect(probe.statusCode).toBe(200);
+      expect(probe.json()).toEqual({ status: 'ok' });
+      expect(probe.headers['cache-control']).toBe('no-store');
+      for (const url of ['/healthz', '/readyz']) {
+        const wrongHost = await app.inject({ method: 'GET', url, headers: { host: 'other.test' } });
+        expect(wrongHost.statusCode).toBe(403);
+        const foreignOrigin = await app.inject({
+          method: 'GET',
+          url,
+          headers: { host: HOST, origin: 'https://other.test' },
+        });
+        expect(foreignOrigin.statusCode).toBe(403);
+      }
+      for (const url of ['/healthz/extra', '/pilot/v1/private-turns/missing']) {
+        const guarded = await app.inject({ method: 'GET', url, headers: { host: HOST } });
+        expect(guarded.statusCode).toBe(403);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
   it('exchanges a durably consumed proof for a strict short-session cookie', async () => {
     const harness = await createHarness();
     const response = await login(harness.app);

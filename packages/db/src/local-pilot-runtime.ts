@@ -196,6 +196,23 @@ export class LocalPilotRuntimeDatabaseBundle {
     return activeBundleState(this).reviewWorkItems;
   }
 
+  async checkReadiness(): Promise<void> {
+    const state = activeBundleState(this);
+    const deadline = AbortSignal.timeout(2_000);
+    let client: OneShotRuntimeClient | undefined;
+    try {
+      client = await connectRuntimeClient(state.provider, deadline);
+      await raceRuntimeOperation(client.query('SELECT 1'), deadline, () => {
+        client?.destroy(ABORTED_RUNTIME_CONNECTION);
+      });
+      if (!state.core.active) throw new LocalPilotRuntimeDatabaseError();
+    } catch {
+      throw new LocalPilotRuntimeDatabaseError();
+    } finally {
+      client?.destroy(ONE_SHOT_RUNTIME_CONNECTION);
+    }
+  }
+
   async requestHouseholdDeletion(
     input: RequestLocalPilotHouseholdDeletionInput,
     signal?: AbortSignal,
@@ -473,7 +490,7 @@ async function attestRuntimeStartup(
   let client: OneShotRuntimeClient | undefined;
   let failure: unknown;
   try {
-    client = await connectStartupClient(provider, signal);
+    client = await connectRuntimeClient(provider, signal);
     await raceRuntimeOperation(assertLocalPilotRuntimeContract(client, coordinates), signal, () => {
       client?.destroy(ABORTED_RUNTIME_CONNECTION);
     });
@@ -516,7 +533,7 @@ async function attestRuntimeStartup(
   if (failure !== undefined) throw new LocalPilotRuntimeDatabaseError();
 }
 
-async function connectStartupClient(
+async function connectRuntimeClient(
   provider: RuntimeProofConnectionProvider,
   signal?: AbortSignal,
 ): Promise<OneShotRuntimeClient> {

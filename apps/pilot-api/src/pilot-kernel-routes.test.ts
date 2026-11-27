@@ -146,13 +146,14 @@ type RouteSnapshot = Readonly<{
 }>;
 
 it('preserves the ordered kernel routes and their registration conditions', async () => {
-  // Captured through onRoute on the unsplit kernels at main@1f54345.
+  // Keep the pre-refactor snapshot intact. B4 appends two probes in every kernel.
+  const probes = ['GET /healthz', 'GET /readyz'];
   const snapshot = JSON.parse(
     await readFile(new URL('./fixtures/pilot-kernel-routes.json', import.meta.url), 'utf8'),
   ) as RouteSnapshot;
 
-  expect(await routesFor('pilot')).toEqual(snapshot.pilot);
-  expect(await routesFor('synthetic-https')).toEqual(snapshot.syntheticHttps);
+  expect(await routesFor('pilot')).toEqual([...snapshot.pilot, ...probes]);
+  expect(await routesFor('synthetic-https')).toEqual([...snapshot.syntheticHttps, ...probes]);
   const profiles: Feature[][] = [
     [],
     ['admin'],
@@ -166,7 +167,8 @@ it('preserves the ordered kernel routes and their registration conditions', asyn
   for (const enabled of profiles) {
     const expected = snapshot.alpha
       .filter(([, ...requires]) => requires.every((feature) => enabled.includes(feature)))
-      .map(([route]) => route);
+      .map(([route]) => route)
+      .concat(probes);
     expect(await routesFor('alpha-https', enabled), `Alpha HTTPS: ${enabled.join(', ')}`).toEqual(
       expected,
     );

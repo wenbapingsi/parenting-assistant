@@ -17,6 +17,16 @@ export function requireExactTransportBoundary(
   if (!hasExactSingleRawHeader(request, 'host', expectedHost)) {
     throw new PilotApiError(403, 'forbidden', 'Request forbidden');
   }
+  if (
+    request.method === 'GET' &&
+    (request.routeOptions.url === '/healthz' || request.routeOptions.url === '/readyz')
+  ) {
+    const origins = rawHeaderValues(request, 'origin');
+    if (origins.length > 0 && (origins.length !== 1 || origins[0] !== expectedOrigin)) {
+      throw new PilotApiError(403, 'forbidden', 'Request forbidden');
+    }
+    return;
+  }
   const webResource = realTextAlpha
     ? localRealTextAlphaWebResource(request.method, request.url)
     : undefined;

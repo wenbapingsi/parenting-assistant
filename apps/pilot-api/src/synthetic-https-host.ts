@@ -1,7 +1,9 @@
 import { constants as cryptoConstants, X509Certificate } from 'node:crypto';
 import { TLSSocket } from 'node:tls';
 
-import Fastify, { LogController, type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
+
+import { createRequestLoggingOptions } from './http/request-logging.js';
 
 import {
   isLocalRealTextPilotSecretFiles,
@@ -53,8 +55,7 @@ export function createExactLocalPilotSyntheticHttpsHost(
     privateKey = Buffer.from(secrets.tlsPrivateKey);
     attestCertificate(certificate);
     app = Fastify({
-      logger: false,
-      logController: new LogController({ disableRequestLogging: true }),
+      ...createRequestLoggingOptions(),
       ajv: { customOptions: { removeAdditional: false } },
       requestTimeout: 15_000,
       bodyLimit: 17 * 1_024,
