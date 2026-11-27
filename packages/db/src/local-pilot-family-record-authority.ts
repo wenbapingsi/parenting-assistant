@@ -4,7 +4,13 @@ import type { PrincipalTransactionScope, Queryable } from './index.js';
 
 type RecordAction = Extract<
   FamilyMemberAction,
-  `report:${string}` | 'review_inbox:read' | 'review_inbox:mark_read'
+  | `report:${string}`
+  | `growth_record:${string}`
+  | `child_resource:${string}`
+  | `activity_event:${string}`
+  | 'toy_ability_link:delete'
+  | 'review_inbox:read'
+  | 'review_inbox:mark_read'
 >;
 
 /** Resolve the actor in the transaction that reads, decrypts, or changes the family record. */
@@ -22,6 +28,8 @@ export function createFamilyRecordAuthorityGuard(
       !serializeHousehold &&
       (action === 'report:read' ||
         action === 'report:read_source' ||
+        action === 'child_resource:read' ||
+        action === 'growth_record:read' ||
         action === 'review_inbox:read' ||
         action === 'review_inbox:mark_read');
     try {

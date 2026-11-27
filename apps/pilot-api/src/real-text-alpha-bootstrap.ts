@@ -52,6 +52,7 @@ const EXPECTED_MIGRATIONS = Object.freeze([
   '0018_local_pilot_review_work_items.up.sql',
   '0019_local_pilot_member_authority.up.sql',
   '0020_local_pilot_report_authority.up.sql',
+  '0021_local_pilot_growth_authority.up.sql',
 ] as const);
 const PROOF_FILES = Object.freeze(['husband.proof', 'wife.proof'] as const);
 const TARGET_BASENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u;

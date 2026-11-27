@@ -1160,6 +1160,7 @@ const clientState = {
   asqSaveAbortController: undefined,
   asqRecordView: 'library',
   bookBusy: false,
+  bookPermissions: null,
   bookDetail: null,
   bookEditing: null,
   bookEventEditing: null,
@@ -1197,6 +1198,7 @@ const clientState = {
   childProfileVersion: 0,
   childGrowthJournalConflict: false,
   childGrowthJournalCreateAttempt: undefined,
+  childGrowthJournalPermissions: null,
   childGrowthJournalDetail: null,
   childGrowthJournalDetailAbortController: undefined,
   childGrowthJournalDetailGeneration: 0,
@@ -1334,6 +1336,7 @@ const clientState = {
   toyAbilityEditing: null,
   toyBusy: false,
   toyChallengeEditing: null,
+  toyPermissions: null,
   toyDetail: null,
   toyEditing: null,
   toyEventEditing: null,
@@ -2511,6 +2514,7 @@ function abortChildGrowthJournalRequests() {
 function clearChildGrowthJournals() {
   abortChildGrowthJournalRequests();
   clientState.childGrowthJournalConflict = false;
+  clientState.childGrowthJournalPermissions = null;
   clientState.childGrowthJournalDetail = null;
   clientState.childGrowthJournalDirty = false;
   clientState.childGrowthJournalEditing = null;
@@ -2586,6 +2590,7 @@ async function loadChildGrowthJournals({ append = false, announce = false } = {}
     if (page.items.some((record) => identifiers.has(record.journalId))) {
       throw new AlphaRequestError(500, 'invalid_response', '成长日志分页响应包含重复记录。');
     }
+    clientState.childGrowthJournalPermissions = payload.permissions;
     clientState.childGrowthJournalItems = Object.freeze([...previous, ...page.items]);
     clientState.childGrowthJournalNextCursor = page.nextCursor;
     clientState.childGrowthJournalLoadState = 'ready';
@@ -2595,6 +2600,10 @@ async function loadChildGrowthJournals({ append = false, announce = false } = {}
     if (!clientState.authenticated || generation !== clientState.childGrowthJournalListGeneration)
       return;
     const normalized = normalizeError(error);
+    if (normalized.status === 403) {
+      clientState.childGrowthJournalPermissions = null;
+      updateChildProfileControlAvailability();
+    }
     if (normalized.status === 401) {
       clearSession(true);
       showToast(normalized.publicMessage, true);
@@ -2644,6 +2653,7 @@ async function loadChildGrowthJournalDetail(journalId, { edit = false, source = 
     if (record === undefined || record.journalId !== journalId) {
       throw new AlphaRequestError(500, 'invalid_response', '成长日志详情响应缺少必要字段。');
     }
+    clientState.childGrowthJournalPermissions = payload.permissions;
     clientState.childGrowthJournalDetail = record;
     clientState.childGrowthJournalConflict = false;
     if (source !== undefined) {
@@ -2672,6 +2682,10 @@ async function loadChildGrowthJournalDetail(journalId, { edit = false, source = 
     )
       return;
     const normalized = normalizeError(error);
+    if (normalized.status === 403) {
+      clientState.childGrowthJournalPermissions = null;
+      updateChildProfileControlAvailability();
+    }
     if (normalized.status === 401) clearSession(true);
     else if (normalized.status === 404) {
       clientState.childGrowthJournalDetail = null;
@@ -2978,6 +2992,7 @@ function updateChildProfileControlAvailability() {
     clientState.childGrowthJournalConflict;
   const journalActionDisabled =
     journalRecordActionDisabled ||
+    clientState.childGrowthJournalPermissions?.canEdit !== true ||
     clientState.childProfileLoadState !== 'ready' ||
     clientState.childProfileConfirmed === null;
 
@@ -3029,8 +3044,14 @@ function updateChildProfileControlAvailability() {
   const detail = clientState.childGrowthJournalDetail;
   elements.childGrowthJournalEdit.disabled =
     detail === null || detail.status !== 'active' || journalActionDisabled;
-  elements.childGrowthJournalLifecycle.disabled = detail === null || journalRecordActionDisabled;
-  elements.childGrowthJournalDelete.disabled = detail === null || journalRecordActionDisabled;
+  elements.childGrowthJournalLifecycle.hidden =
+    clientState.childGrowthJournalPermissions?.canArchiveRestore !== true;
+  elements.childGrowthJournalLifecycle.disabled =
+    detail === null || journalRecordActionDisabled || elements.childGrowthJournalLifecycle.hidden;
+  elements.childGrowthJournalDelete.hidden =
+    clientState.childGrowthJournalPermissions?.canDelete !== true;
+  elements.childGrowthJournalDelete.disabled =
+    detail === null || journalRecordActionDisabled || elements.childGrowthJournalDelete.hidden;
   elements.childGrowthJournalDetailClose.disabled = journalMutationBusy;
   elements.childGrowthJournalLoadMore.disabled =
     clientState.childGrowthJournalListAbortController !== undefined;
@@ -3516,9 +3537,14 @@ async function handleChildProfileSave(event) {
     )
       return;
     const normalized = normalizeError(error);
+    const message =
+      normalized.status === 403
+        ? '当前操作被拒绝，正在重新读取可用权限。'
+        : normalized.publicMessage;
+    if (normalized.status === 403) refreshDeniedJournalPermissions();
     if (normalized.status === 401) {
       clearSession(true);
-      showToast(normalized.publicMessage, true);
+      showToast(message, true);
     } else if (normalized.code === 'child_growth_journal_version_conflict') {
       clientState.childGrowthJournalConflict = true;
       setText(
@@ -3527,8 +3553,8 @@ async function handleChildProfileSave(event) {
       );
       showToast('成长日志版本有冲突；当前输入已保留。', true);
     } else {
-      setText(elements.childProfileFormStatus, `${normalized.publicMessage} 当前输入仍保留。`);
-      showToast(normalized.publicMessage, true);
+      setText(elements.childProfileFormStatus, `${message} 当前输入仍保留。`);
+      showToast(message, true);
     }
   } finally {
     if (generation === clientState.childGrowthJournalMutationGeneration) {
@@ -3568,6 +3594,14 @@ function closeChildGrowthJournalDetail() {
   renderChildGrowthJournalDetail();
 }
 
+function refreshDeniedJournalPermissions() {
+  clientState.childGrowthJournalPermissions = null;
+  clientState.childGrowthJournalDetailAbortController?.abort();
+  clientState.childGrowthJournalDetailGeneration += 1;
+  clientState.childGrowthJournalDetailAbortController = undefined;
+  void loadChildGrowthJournals();
+}
+
 async function mutateChildGrowthJournalLifecycle(action) {
   const record = clientState.childGrowthJournalDetail;
   if (
@@ -3578,6 +3612,11 @@ async function mutateChildGrowthJournalLifecycle(action) {
     return;
   }
   const deleting = action === 'delete';
+  if (
+    clientState.childGrowthJournalPermissions?.[deleting ? 'canDelete' : 'canArchiveRestore'] !==
+    true
+  )
+    return;
   if (
     typeof globalThis.confirm === 'function' &&
     !globalThis.confirm(
@@ -3648,9 +3687,14 @@ async function mutateChildGrowthJournalLifecycle(action) {
     )
       return;
     const normalized = normalizeError(error);
+    const message =
+      normalized.status === 403
+        ? '当前操作被拒绝，正在重新读取可用权限。'
+        : normalized.publicMessage;
+    if (normalized.status === 403) refreshDeniedJournalPermissions();
     if (normalized.status === 401) {
       clearSession(true);
-      showToast(normalized.publicMessage, true);
+      showToast(message, true);
     } else if (normalized.code === 'child_growth_journal_version_conflict') {
       clientState.childGrowthJournalConflict = true;
       setText(
@@ -3659,8 +3703,8 @@ async function mutateChildGrowthJournalLifecycle(action) {
       );
       showToast('成长日志版本有冲突，请重新载入。', true);
     } else {
-      setText(elements.childProfileFormStatus, normalized.publicMessage);
-      showToast(normalized.publicMessage, true);
+      setText(elements.childProfileFormStatus, message);
+      showToast(message, true);
     }
   } finally {
     if (generation === clientState.childGrowthJournalMutationGeneration) {
@@ -17660,7 +17704,16 @@ function resourceListFromPayload(payload, idKey) {
   });
 }
 
+function commonResourcePermissions(pages) {
+  const permissions = {};
+  for (const key of Object.keys(pages[0]?.permissions ?? {})) {
+    permissions[key] = pages.every((page) => page.permissions?.[key] === true);
+  }
+  return permissions;
+}
+
 async function loadAllResourceStatusPages(path, status, idKey, maximumItems) {
+  const grants = [];
   const items = [];
   const identifiers = new Set();
   const cursors = new Set();
@@ -17676,6 +17729,7 @@ async function loadAllResourceStatusPages(path, status, idKey, maximumItems) {
     });
     const payload = await requestJson(`${path}?${query.toString()}`, { method: 'GET' });
     const page = resourceListFromPayload(payload, idKey);
+    grants.push({ permissions: payload?.permissions });
     if (page === undefined) return undefined;
     for (const item of page.items) {
       const identifier = resourceIdentifier(item, idKey);
@@ -17690,7 +17744,7 @@ async function loadAllResourceStatusPages(path, status, idKey, maximumItems) {
       cursors.add(cursor);
     }
   } while (cursor !== null);
-  return Object.freeze(items);
+  return { items: Object.freeze(items), permissions: commonResourcePermissions(grants) };
 }
 
 function flattenedNested(value, payloadKey) {
@@ -17960,7 +18014,9 @@ function clearResourceLibrary() {
   clientState.bookBusy = false;
   clientState.toys = Object.freeze([]);
   clientState.books = Object.freeze([]);
+  clientState.toyPermissions = null;
   clientState.toyDetail = null;
+  clientState.bookPermissions = null;
   clientState.bookDetail = null;
   clientState.catalogLookupCanManage = false;
   clientState.catalogLookupProviders = Object.freeze([]);
@@ -18006,8 +18062,14 @@ function updateResourceLibraryAvailability() {
   const ready = clientState.authenticated && !clientState.busy;
   const toyEditingAllowed = ready && !clientState.toyBusy;
   const bookEditingAllowed = ready && !clientState.bookBusy;
-  const toyFormMutable = toyEditingAllowed && clientState.toyEditing?.status !== 'archived';
-  const bookFormMutable = bookEditingAllowed && clientState.bookEditing?.status !== 'archived';
+  const toyFormMutable =
+    clientState.toyPermissions?.canEdit === true &&
+    toyEditingAllowed &&
+    clientState.toyEditing?.status !== 'archived';
+  const bookFormMutable =
+    clientState.bookPermissions?.canEdit === true &&
+    bookEditingAllowed &&
+    clientState.bookEditing?.status !== 'archived';
   setFormDisabled(elements.toyForm, !toyFormMutable);
   setFormDisabled(elements.bookForm, !bookFormMutable);
   setFormDisabled(elements.toyLookupForm, !toyFormMutable);
@@ -18043,33 +18105,52 @@ function updateResourceLibraryAvailability() {
   const hasBook = clientState.bookDetail?.book.status === 'active';
   elements.toyAnalyzeButton.disabled = !toyEditingAllowed || !hasToy || clientState.turnBusy;
   elements.bookAnalyzeButton.disabled = !bookEditingAllowed || !hasBook || clientState.turnBusy;
-  setFormDisabled(elements.toyAbilityForm, !toyEditingAllowed || !hasToy);
-  setFormDisabled(elements.toyChallengeForm, !toyEditingAllowed || !hasToy);
-  setFormDisabled(elements.toyEventForm, !toyEditingAllowed || !hasToy);
-  setFormDisabled(elements.bookGoalForm, !bookEditingAllowed || !hasBook);
-  setFormDisabled(elements.bookEventForm, !bookEditingAllowed || !hasBook);
-  for (const button of elements.toyDetail.querySelectorAll(
-    '.resource-subrecord-card__actions button',
-  )) {
-    button.disabled =
-      button.dataset.resourceHistoryPaging === 'true'
-        ? !toyEditingAllowed
-        : !toyEditingAllowed || !hasToy;
+  setFormDisabled(
+    elements.toyAbilityForm,
+    !toyEditingAllowed || !hasToy || clientState.toyPermissions?.canEdit !== true,
+  );
+  setFormDisabled(
+    elements.toyChallengeForm,
+    !toyEditingAllowed || !hasToy || clientState.toyPermissions?.canEdit !== true,
+  );
+  setFormDisabled(
+    elements.toyEventForm,
+    !toyEditingAllowed || !hasToy || clientState.toyPermissions?.canEditEvent !== true,
+  );
+  setFormDisabled(
+    elements.bookGoalForm,
+    !bookEditingAllowed || !hasBook || clientState.bookPermissions?.canEdit !== true,
+  );
+  setFormDisabled(
+    elements.bookEventForm,
+    !bookEditingAllowed || !hasBook || clientState.bookPermissions?.canEditEvent !== true,
+  );
+  for (const [detail, permissions, available, active] of [
+    [elements.toyDetail, clientState.toyPermissions, toyEditingAllowed, hasToy],
+    [elements.bookDetail, clientState.bookPermissions, bookEditingAllowed, hasBook],
+  ]) {
+    for (const button of detail.querySelectorAll('.resource-subrecord-card__actions button')) {
+      const paging = button.dataset.resourceHistoryPaging === 'true';
+      button.hidden = !paging && permissions?.[button.dataset.requiredPermission] !== true;
+      button.disabled = !available || (!paging && (!active || button.hidden));
+    }
   }
-  for (const button of elements.bookDetail.querySelectorAll(
-    '.resource-subrecord-card__actions button',
-  )) {
-    button.disabled =
-      button.dataset.resourceHistoryPaging === 'true'
-        ? !bookEditingAllowed
-        : !bookEditingAllowed || !hasBook;
-  }
-  elements.toyArchiveButton.disabled = !toyEditingAllowed || clientState.toyEditing === null;
+  elements.toyArchiveButton.hidden = clientState.toyPermissions?.canArchiveRestore !== true;
+  elements.toyArchiveButton.disabled =
+    elements.toyArchiveButton.hidden || !toyEditingAllowed || clientState.toyEditing === null;
+  elements.toyDeleteButton.hidden = clientState.toyPermissions?.canDelete !== true;
   elements.toyDeleteButton.disabled =
-    !toyEditingAllowed || clientState.toyEditing?.status !== 'active';
-  elements.bookArchiveButton.disabled = !bookEditingAllowed || clientState.bookEditing === null;
+    elements.toyDeleteButton.hidden ||
+    !toyEditingAllowed ||
+    clientState.toyEditing?.status !== 'active';
+  elements.bookArchiveButton.hidden = clientState.bookPermissions?.canArchiveRestore !== true;
+  elements.bookArchiveButton.disabled =
+    elements.bookArchiveButton.hidden || !bookEditingAllowed || clientState.bookEditing === null;
+  elements.bookDeleteButton.hidden = clientState.bookPermissions?.canDelete !== true;
   elements.bookDeleteButton.disabled =
-    !bookEditingAllowed || clientState.bookEditing?.status !== 'active';
+    elements.bookDeleteButton.hidden ||
+    !bookEditingAllowed ||
+    clientState.bookEditing?.status !== 'active';
   elements.toyFormResetButton.disabled = !toyEditingAllowed;
   elements.bookFormResetButton.disabled = !bookEditingAllowed;
   elements.googleBooksConfigForm.hidden = !clientState.catalogLookupCanManage;
@@ -18989,7 +19070,12 @@ function renderToyList() {
     );
     edit.type = 'button';
     edit.addEventListener('click', () => void loadToyDetail(toy.toyId, true, true));
-    actions.append(open, edit);
+    actions.append(open);
+    if (
+      clientState.toyPermissions?.[toy.status === 'active' ? 'canEdit' : 'canArchiveRestore'] ===
+      true
+    )
+      actions.append(edit);
     card.append(info, actions);
     elements.toyList.append(card);
   }
@@ -19050,7 +19136,12 @@ function renderBookList() {
     );
     edit.type = 'button';
     edit.addEventListener('click', () => void loadBookDetail(book.bookId, true, true));
-    actions.append(open, edit);
+    actions.append(open);
+    if (
+      clientState.bookPermissions?.[book.status === 'active' ? 'canEdit' : 'canArchiveRestore'] ===
+      true
+    )
+      actions.append(edit);
     card.append(info, actions);
     elements.bookList.append(card);
   }
@@ -19217,6 +19308,12 @@ function beginBookEventEdit(readingEvent) {
   elements.bookEventDate.focus();
 }
 
+function resourceMutationButton(permission, label, className, handler) {
+  const button = actionButton(label, className, handler);
+  button.dataset.requiredPermission = permission;
+  return button;
+}
+
 function renderToyDetail() {
   const detail = clientState.toyDetail;
   if (detail === null) {
@@ -19274,8 +19371,11 @@ function renderToyDetail() {
     if (mutable) {
       const actions = subrecordActions();
       actions.append(
-        actionButton('编辑', 'text-button', () => beginToyAbilityEdit(ability)),
-        actionButton(
+        resourceMutationButton('canEdit', '编辑', 'text-button', () =>
+          beginToyAbilityEdit(ability),
+        ),
+        resourceMutationButton(
+          'canDeleteAbilityLink',
           '删除',
           'text-button danger-text-button',
           () => void deleteToyNested('abilities', ability, 'abilityLinkId'),
@@ -19316,13 +19416,21 @@ function renderToyDetail() {
     const actions = subrecordActions();
     if (mutable && status === 'active') {
       actions.append(
-        actionButton('编辑', 'text-button', () => beginToyChallengeEdit(challenge)),
-        actionButton('停用', 'text-button', () => void retireToyChallenge(challenge)),
+        resourceMutationButton('canEdit', '编辑', 'text-button', () =>
+          beginToyChallengeEdit(challenge),
+        ),
+        resourceMutationButton(
+          'canRetireGoalOrChallenge',
+          '停用',
+          'text-button',
+          () => void retireToyChallenge(challenge),
+        ),
       );
     }
     if (mutable) {
       actions.append(
-        actionButton(
+        resourceMutationButton(
+          'canDelete',
           '删除',
           'text-button danger-text-button',
           () => void deleteToyNested('challenges', challenge, 'challengeId'),
@@ -19366,8 +19474,11 @@ function renderToyDetail() {
     if (mutable) {
       const actions = subrecordActions();
       actions.append(
-        actionButton('编辑', 'text-button', () => beginToyEventEdit(playEvent)),
-        actionButton(
+        resourceMutationButton('canEditEvent', '编辑', 'text-button', () =>
+          beginToyEventEdit(playEvent),
+        ),
+        resourceMutationButton(
+          'canDeleteEvent',
           '删除',
           'text-button danger-text-button',
           () => void deleteToyNested('play-events', playEvent, 'eventId'),
@@ -19453,13 +19564,19 @@ function renderBookDetail() {
     const actions = subrecordActions();
     if (mutable && status === 'active') {
       actions.append(
-        actionButton('编辑', 'text-button', () => beginBookGoalEdit(goal)),
-        actionButton('停用', 'text-button', () => void retireBookGoal(goal)),
+        resourceMutationButton('canEdit', '编辑', 'text-button', () => beginBookGoalEdit(goal)),
+        resourceMutationButton(
+          'canRetireGoalOrChallenge',
+          '停用',
+          'text-button',
+          () => void retireBookGoal(goal),
+        ),
       );
     }
     if (mutable) {
       actions.append(
-        actionButton(
+        resourceMutationButton(
+          'canDelete',
           '删除',
           'text-button danger-text-button',
           () => void deleteBookNested('goals', goal, 'goalId'),
@@ -19514,8 +19631,11 @@ function renderBookDetail() {
     if (mutable) {
       const actions = subrecordActions();
       actions.append(
-        actionButton('编辑', 'text-button', () => beginBookEventEdit(readingEvent)),
-        actionButton(
+        resourceMutationButton('canEditEvent', '编辑', 'text-button', () =>
+          beginBookEventEdit(readingEvent),
+        ),
+        resourceMutationButton(
+          'canDeleteEvent',
           '删除',
           'text-button danger-text-button',
           () => void deleteBookNested('reading-events', readingEvent, 'eventId'),
@@ -19646,7 +19766,7 @@ async function loadResourceCollection(kind, announce = false) {
         `${isToy ? '玩具' : '图书'}列表响应无效。`,
       );
     }
-    const items = payloads.flatMap((entry) => entry ?? []);
+    const items = payloads.flatMap((page) => page.items);
     if (
       items.length > maximumItems ||
       new Set(items.map((item) => resourceIdentifier(item, isToy ? 'toyId' : 'bookId'))).size !==
@@ -19658,6 +19778,7 @@ async function loadResourceCollection(kind, announce = false) {
         `${isToy ? '玩具' : '图书'}列表分页响应重复或超出容量。`,
       );
     }
+    clientState[isToy ? 'toyPermissions' : 'bookPermissions'] = commonResourcePermissions(payloads);
     if (isToy) {
       clientState.toys = Object.freeze(items);
       renderToyList();
@@ -19671,6 +19792,10 @@ async function loadResourceCollection(kind, announce = false) {
   } catch (error) {
     if (!clientState.authenticated || generation !== clientState[generationKey]) return;
     const normalized = normalizeError(error);
+    if (normalized.status === 403) {
+      clientState[isToy ? 'toyPermissions' : 'bookPermissions'] = null;
+      updateResourceLibraryAvailability();
+    }
     if (normalized.status === 401) {
       clearSession(true);
       showToast(normalized.publicMessage, true);
@@ -19708,6 +19833,7 @@ async function loadToyDetail(toyId, announce = false, edit = false) {
     if (detail === undefined || detail.toy.toyId !== toyId) {
       throw new AlphaRequestError(500, 'invalid_response', '玩具详情响应无效。');
     }
+    clientState.toyPermissions = payload.permissions;
     clientState.toyDetail = detail;
     resetToySubrecordForms();
     renderToyDetail();
@@ -19723,6 +19849,10 @@ async function loadToyDetail(toyId, announce = false, edit = false) {
   } catch (error) {
     if (!clientState.authenticated || generation !== clientState.toyRequestGeneration) return false;
     const normalized = normalizeError(error);
+    if (normalized.status === 403) {
+      clientState.toyPermissions = null;
+      renderToyList();
+    }
     if (normalized.status === 401) clearSession(true);
     showToast(normalized.publicMessage, true);
     return false;
@@ -19753,6 +19883,7 @@ async function loadBookDetail(bookId, announce = false, edit = false) {
     if (detail === undefined || detail.book.bookId !== bookId) {
       throw new AlphaRequestError(500, 'invalid_response', '图书详情响应无效。');
     }
+    clientState.bookPermissions = payload.permissions;
     clientState.bookDetail = detail;
     resetBookSubrecordForms();
     renderBookDetail();
@@ -19769,6 +19900,10 @@ async function loadBookDetail(bookId, announce = false, edit = false) {
     if (!clientState.authenticated || generation !== clientState.bookRequestGeneration)
       return false;
     const normalized = normalizeError(error);
+    if (normalized.status === 403) {
+      clientState.bookPermissions = null;
+      renderBookList();
+    }
     if (normalized.status === 401) clearSession(true);
     showToast(normalized.publicMessage, true);
     return false;
@@ -21527,6 +21662,15 @@ async function importCandidateToyAbilities(toyId, abilities, requestContext) {
   return Object.freeze({ imported, stale: false });
 }
 
+function refreshDeniedResourcePermissions(kind, generation, sessionGeneration, csrfToken) {
+  clientState[kind === 'toy' ? 'toyPermissions' : 'bookPermissions'] = null;
+  globalThis.queueMicrotask(() => {
+    if (resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) {
+      void loadResourceCollection(kind);
+    }
+  });
+}
+
 async function handleToySave(event) {
   event.preventDefault();
   if (!clientState.authenticated || clientState.toyBusy) return;
@@ -21607,9 +21751,15 @@ async function handleToySave(event) {
     if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
     if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
     const normalized = normalizeError(error);
+    const message =
+      normalized.status === 403
+        ? '当前操作被拒绝，正在重新读取可用权限。'
+        : normalized.publicMessage;
+    if (normalized.status === 403)
+      refreshDeniedResourcePermissions('toy', generation, sessionGeneration, csrfToken);
     if (normalized.status === 401) clearSession(true);
-    setText(elements.toyFormStatus, `${normalized.publicMessage} 当前表单和候选仍保留。`);
-    showToast(normalized.publicMessage, true);
+    setText(elements.toyFormStatus, `${message} 当前表单和候选仍保留。`);
+    showToast(message, true);
   } finally {
     if (resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) {
       clientState.toyBusy = false;
@@ -21682,9 +21832,15 @@ async function handleBookSave(event) {
     if (!resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) return;
     if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
     const normalized = normalizeError(error);
+    const message =
+      normalized.status === 403
+        ? '当前操作被拒绝，正在重新读取可用权限。'
+        : normalized.publicMessage;
+    if (normalized.status === 403)
+      refreshDeniedResourcePermissions('book', generation, sessionGeneration, csrfToken);
     if (normalized.status === 401) clearSession(true);
-    setText(elements.bookFormStatus, `${normalized.publicMessage} 当前表单和候选仍保留。`);
-    showToast(normalized.publicMessage, true);
+    setText(elements.bookFormStatus, `${message} 当前表单和候选仍保留。`);
+    showToast(message, true);
   } finally {
     if (resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) {
       clientState.bookBusy = false;
@@ -21701,6 +21857,8 @@ async function mutateResourceLifecycle(kind, action) {
   const generationKey = isToy ? 'toyRequestGeneration' : 'bookRequestGeneration';
   const idKey = isToy ? 'toyId' : 'bookId';
   if (!clientState.authenticated || clientState[busyKey] || editing === null) return;
+  const permissions = isToy ? clientState.toyPermissions : clientState.bookPermissions;
+  if (permissions?.[action === 'delete' ? 'canDelete' : 'canArchiveRestore'] !== true) return;
   if (
     !['archive', 'restore', 'delete'].includes(action) ||
     (editing.status === 'archived' && action !== 'restore') ||
@@ -21767,8 +21925,14 @@ async function mutateResourceLifecycle(kind, action) {
   } catch (error) {
     if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
     const normalized = normalizeError(error);
+    const message =
+      normalized.status === 403
+        ? '当前操作被拒绝，正在重新读取可用权限。'
+        : normalized.publicMessage;
+    if (normalized.status === 403)
+      refreshDeniedResourcePermissions(kind, generation, sessionGeneration, csrfToken);
     if (normalized.status === 401) clearSession(true);
-    showToast(normalized.publicMessage, true);
+    showToast(message, true);
   } finally {
     if (resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) {
       clientState[busyKey] = false;
@@ -21819,8 +21983,14 @@ async function runNestedMutation(kind, request, successMessage, resetForm) {
       clearResourceCreateAttempt(request.createAttemptScope);
     }
     const normalized = normalizeError(error);
+    const message =
+      normalized.status === 403
+        ? '当前操作被拒绝，正在重新读取可用权限。'
+        : normalized.publicMessage;
+    if (normalized.status === 403)
+      refreshDeniedResourcePermissions(kind, generation, sessionGeneration, csrfToken);
     if (normalized.status === 401) clearSession(true);
-    showToast(normalized.publicMessage, true);
+    showToast(message, true);
   } finally {
     if (resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) {
       clientState[busyKey] = false;

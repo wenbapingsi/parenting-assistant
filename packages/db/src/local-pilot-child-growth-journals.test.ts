@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { PrincipalTransactionScope, Queryable } from './index.js';
 import {
+  LocalPilotChildGrowthJournalAuthorityError,
   LocalPilotChildGrowthJournalCapacityError,
   LocalPilotChildGrowthJournalPersistenceError,
   LocalPilotChildGrowthJournalProfileRequiredError,
@@ -105,7 +106,8 @@ describe('local-pilot child growth journal repository', () => {
     const harness = journalHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) {
         listValues = values;
         return rows([newest, older]);
@@ -147,7 +149,8 @@ describe('local-pilot child growth journal repository', () => {
     const harness = journalHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) {
         expect(text).toContain("status = 'active'");
         expect(text).toContain('ORDER BY observed_on DESC, created_at DESC, id DESC');
@@ -165,7 +168,8 @@ describe('local-pilot child growth journal repository', () => {
     const corrupted = journalHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) return rows([inconsistent]);
       return failUnexpectedQuery(text);
     }, protector);
@@ -194,7 +198,8 @@ describe('local-pilot child growth journal repository', () => {
     const harness = journalHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) {
         expect(text).toContain("status = 'active'");
         expect(text).toContain('ORDER BY observed_on DESC, created_at DESC, id DESC');
@@ -259,7 +264,8 @@ describe('local-pilot child growth journal repository', () => {
     const harness = journalHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) return rows(candidates);
       return failUnexpectedQuery(text);
     }, protector);
@@ -283,7 +289,8 @@ describe('local-pilot child growth journal repository', () => {
     const found = journalHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) {
         expect(text).toContain('id = $2 AND version = $3');
         expect(text).toContain("status = 'active'");
@@ -305,7 +312,8 @@ describe('local-pilot child growth journal repository', () => {
     const unavailable = journalHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) return rows([]);
       return failUnexpectedQuery(text);
     }, protector);
@@ -322,7 +330,8 @@ describe('local-pilot child growth journal repository', () => {
     const harness = journalHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) return rows([]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) return rows([]);
       return failUnexpectedQuery(text);
@@ -343,7 +352,8 @@ describe('local-pilot child growth journal repository', () => {
     const beforeBirth = journalHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) return rows([]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
         return rows([
@@ -369,7 +379,8 @@ describe('local-pilot child growth journal repository', () => {
     const malformedProfile = journalHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) return rows([]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
         return rows([
@@ -405,7 +416,8 @@ describe('local-pilot child growth journal repository', () => {
     const atCapacity = journalHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('count(*)::text')) return rows([{ count: '5000' }]);
       if (text.includes('FROM local_pilot_child_growth_journals')) return rows([]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
@@ -432,13 +444,21 @@ describe('local-pilot child growth journal repository', () => {
 
   it('creates, updates, archives, restores, and permanently deletes with exact CAS', async () => {
     const protector = protectorForTest();
+    const caregiver = { ...PRINCIPAL, memberId: '00000000-0000-7000-8000-000000000203' };
+    const coGuardian = { ...PRINCIPAL, memberId: '00000000-0000-7000-8000-000000000204' };
     let stored: QueryResultRow | undefined;
     const seenSql: string[] = [];
     const harness = journalHarness(async (text, values) => {
       seenSql.push(text);
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members')) {
+        if (values?.[1] === caregiver.memberId)
+          return rows([{ role: 'caregiver', system_admin: false }]);
+        if (values?.[1] === coGuardian.memberId)
+          return rows([{ role: 'co_guardian', system_admin: true }]);
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
+      }
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
         return rows([
           {
@@ -458,6 +478,7 @@ describe('local-pilot child growth journal repository', () => {
       if (text.includes('count(*)::text'))
         return rows([{ count: stored === undefined ? '0' : '1' }]);
       if (text.includes('INSERT INTO local_pilot_child_growth_journals')) {
+        expect(values?.[5]).toBe(PRINCIPAL.memberId);
         stored = storedRow(values, 1, 'active', null);
         return rows([stored]);
       }
@@ -529,7 +550,7 @@ describe('local-pilot child growth journal repository', () => {
       routineNotes: '晚上八点半入睡。',
     });
     const updated = await harness.repository.update({
-      principal: PRINCIPAL,
+      principal: caregiver,
       journalId: JOURNAL_ID,
       expectedVersion: 1,
       journal: changed,
@@ -545,6 +566,21 @@ describe('local-pilot child growth journal repository', () => {
       }),
     ).rejects.toEqual(new LocalPilotChildGrowthJournalVersionConflictError());
 
+    await expect(
+      harness.repository.archive({
+        principal: coGuardian,
+        journalId: JOURNAL_ID,
+        expectedVersion: 2,
+      }),
+    ).rejects.toBeInstanceOf(LocalPilotChildGrowthJournalAuthorityError);
+    await expect(
+      harness.repository.deleteJournal({
+        principal: caregiver,
+        journalId: JOURNAL_ID,
+        expectedVersion: 2,
+        confirmPermanentDeletion: true,
+      }),
+    ).rejects.toBeInstanceOf(LocalPilotChildGrowthJournalAuthorityError);
     const archived = await harness.repository.archive({
       principal: PRINCIPAL,
       journalId: JOURNAL_ID,
@@ -560,7 +596,7 @@ describe('local-pilot child growth journal repository', () => {
 
     await expect(
       harness.repository.deleteJournal({
-        principal: PRINCIPAL,
+        principal: coGuardian,
         journalId: JOURNAL_ID,
         expectedVersion: 4,
         confirmPermanentDeletion: true,

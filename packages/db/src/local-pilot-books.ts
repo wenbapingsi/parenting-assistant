@@ -1,5 +1,6 @@
 import { MissingFieldProtectorError, type FieldProtector } from './field-protection.js';
 import type { PrincipalTransactionScope, Queryable } from './index.js';
+import { createFamilyRecordAuthorityGuard } from './local-pilot-family-record-authority.js';
 import { LocalPilotPrincipalTransactionPort } from './local-pilot-database.js';
 import {
   decodeCursor,
@@ -15,7 +16,6 @@ import {
   pageEventRows,
   postgresErrorCode,
   protectPayload,
-  requireActiveAuthority,
   requireOccurredOnWithinConfirmedProfile,
   revealPayload,
   strictRepositoryOptions,
@@ -341,14 +341,20 @@ export class LocalPilotBookPersistenceError extends Error {
   }
 }
 
+const requireAuthority = createFamilyRecordAuthorityGuard(
+  LocalPilotBookAuthorityError,
+  LocalPilotBookPersistenceError,
+);
+
 const ERRORS: ResourceErrors = Object.freeze({
-  authority: () => new LocalPilotBookAuthorityError(),
   persistence: () => new LocalPilotBookPersistenceError(),
   profileRequired: () => new LocalPilotBookProfileRequiredError(),
   validation: () => new LocalPilotBookValidationError(),
 });
 
 type NestedConfig<T> = Readonly<{
+  editAction: 'child_resource:edit' | 'activity_event:edit';
+  deleteAction: 'child_resource:delete' | 'activity_event:delete';
   table: string;
   idName: string;
   schemaId: string;
@@ -358,6 +364,8 @@ type NestedConfig<T> = Readonly<{
   maximum: number;
 }>;
 const GOAL_CONFIG: NestedConfig<LocalPilotBookGoalData> = Object.freeze({
+  editAction: 'child_resource:edit',
+  deleteAction: 'child_resource:delete',
   table: 'local_pilot_child_book_goals',
   idName: 'goalId',
   schemaId: GOAL_SCHEMA_ID,
@@ -367,6 +375,8 @@ const GOAL_CONFIG: NestedConfig<LocalPilotBookGoalData> = Object.freeze({
   maximum: LOCAL_PILOT_BOOK_MAX_GOALS,
 });
 const EVENT_CONFIG: NestedConfig<LocalPilotBookReadingEventData> = Object.freeze({
+  editAction: 'activity_event:edit',
+  deleteAction: 'activity_event:delete',
   table: 'local_pilot_child_book_reading_events',
   idName: 'eventId',
   schemaId: EVENT_SCHEMA_ID,
@@ -399,7 +409,7 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
         const result = await transaction.query<ProtectedRow>(
           `SELECT household_id, id, version, status, payload_ciphertext, created_at, updated_at,
                   archived_at
@@ -433,7 +443,7 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
         const row = await selectBook(
           transaction,
           normalized.principal.householdId,
@@ -471,7 +481,7 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
         signal?.throwIfAborted();
 
         if (normalized.selector === 'inventory') {
@@ -563,7 +573,7 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:edit');
         const existing = await selectBook(
           transaction,
           normalized.principal.householdId,
@@ -635,7 +645,7 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:edit');
         const current = await requiredBook(
           transaction,
           normalized.principal.householdId,
@@ -691,7 +701,7 @@ export class PgLocalPilotBookRepository {
     await this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:delete');
         const current = await requiredBook(
           transaction,
           normalized.principal.householdId,
@@ -720,7 +730,7 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
         await requiredBook(transaction, normalized.principal.householdId, normalized.bookId);
         const rows = await selectNested(
           transaction,
@@ -782,7 +792,7 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
         await requiredBook(transaction, normalized.principal.householdId, normalized.bookId);
         const result = await transaction.query<ProtectedRow>(
           `SELECT household_id, book_id AS parent_id, id, version, payload_ciphertext,
@@ -869,7 +879,7 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:archive_restore');
         const current = await requiredBook(
           transaction,
           normalized.principal.householdId,
@@ -910,7 +920,7 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       input.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, input.principal, true, ERRORS);
+        await requireAuthority(transaction, input.principal, config.editAction);
         const parent = await requiredBook(
           transaction,
           input.principal.householdId,
@@ -1029,7 +1039,7 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       input.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, input.principal, true, ERRORS);
+        await requireAuthority(transaction, input.principal, config.editAction);
         requireActiveBook(
           await requiredBook(transaction, input.principal.householdId, input.bookId, true),
         );
@@ -1132,7 +1142,11 @@ export class PgLocalPilotBookRepository {
     return this.#transactions.withPrincipalTransaction(
       input.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, input.principal, true, ERRORS);
+        await requireAuthority(
+          transaction,
+          input.principal,
+          'child_resource:retire_goal_or_challenge',
+        );
         const parent = await requiredBook(
           transaction,
           input.principal.householdId,
@@ -1184,7 +1198,7 @@ export class PgLocalPilotBookRepository {
     await this.#transactions.withPrincipalTransaction(
       input.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, input.principal, true, ERRORS);
+        await requireAuthority(transaction, input.principal, config.deleteAction);
         requireActiveBook(
           await requiredBook(transaction, input.principal.householdId, input.bookId, true),
         );

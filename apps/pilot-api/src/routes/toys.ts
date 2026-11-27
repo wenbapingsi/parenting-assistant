@@ -17,7 +17,12 @@ import {
 } from '../http/request.js';
 import { requireCsrf, requireSession } from '../http/session.js';
 import type { ValidLocalPilotAppComposition } from './composition.js';
-import { requireActiveAlphaMember } from './member-access.js';
+import { requireFamilyMemberAction } from './member-access.js';
+import {
+  toyPermissionActions,
+  resourcePermissions,
+  resourcePermissionsSchema,
+} from './child-resource-permissions.js';
 
 import {
   requiredEventListQuery,
@@ -47,6 +52,7 @@ export function registerLocalAlphaToyRoutes(
   composition: ValidLocalPilotAppComposition,
   toys: ValidLocalPilotAppComposition['runtimeDatabase']['toys'],
 ): void {
+  const requireAction = requireFamilyMemberAction.bind(undefined, composition);
   app.get(
     '/pilot/v1/toys',
     {
@@ -59,12 +65,16 @@ export function registerLocalAlphaToyRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireAction(session, 'child_resource:read', operation.signal);
         const page = await toys.list(
           { principal: session.principal, ...requiredResourceListQuery(request) },
           operation.signal,
         );
-        return { items: page.items, nextCursor: page.nextCursor ?? null };
+        return {
+          items: page.items,
+          nextCursor: page.nextCursor ?? null,
+          permissions: resourcePermissions(member, toyPermissionActions),
+        };
       } finally {
         operation.dispose();
       }
@@ -84,7 +94,7 @@ export function registerLocalAlphaToyRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:edit', operation.signal);
         const input = requiredCreateToy(request);
         const toyId = await deriveLocalPilotRequestId(
           composition,
@@ -115,7 +125,7 @@ export function registerLocalAlphaToyRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        const member = await requireAction(session, 'child_resource:read', operation.signal);
         const toyId = requiredResourceId(request, 'toyId');
         const [detail, playEvents] = await Promise.all([
           toys.get({ principal: session.principal, toyId }, operation.signal),
@@ -124,6 +134,7 @@ export function registerLocalAlphaToyRoutes(
         if (detail === undefined) throw new LocalPilotToyNotFoundError();
         const { abilityLinks, challenges, ...toy } = detail;
         return {
+          permissions: resourcePermissions(member, toyPermissionActions),
           toy,
           abilityLinks,
           challenges,
@@ -150,7 +161,7 @@ export function registerLocalAlphaToyRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:edit', operation.signal);
         const toy = await toys.update(
           {
             principal: session.principal,
@@ -184,7 +195,7 @@ export function registerLocalAlphaToyRoutes(
         try {
           const session = requireSession(request, composition.sessionCodec);
           requireCsrf(request, composition.sessionCodec, session);
-          await requireActiveAlphaMember(composition, session, operation.signal);
+          await requireAction(session, 'child_resource:archive_restore', operation.signal);
           const toy = await toys[action](
             {
               principal: session.principal,
@@ -215,7 +226,7 @@ export function registerLocalAlphaToyRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:delete', operation.signal);
         await toys.deleteToy(
           {
             principal: session.principal,
@@ -239,6 +250,7 @@ function registerLocalAlphaToyNestedRoutes(
   app: FastifyInstance,
   composition: ValidLocalPilotAppComposition,
 ): void {
+  const requireAction = requireFamilyMemberAction.bind(undefined, composition);
   const toys = composition.runtimeDatabase.toys;
 
   app.get(
@@ -253,7 +265,7 @@ function registerLocalAlphaToyNestedRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:read', operation.signal);
         const abilityLinks = await toys.listAbilityLinks(
           { principal: session.principal, toyId: requiredResourceId(request, 'toyId') },
           operation.signal,
@@ -279,7 +291,7 @@ function registerLocalAlphaToyNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:edit', operation.signal);
         const input = requiredNestedCreate<LocalPilotToyAbilityLinkData>(request, 'abilityLink');
         const abilityLinkId = await deriveLocalPilotRequestId(
           composition,
@@ -318,7 +330,7 @@ function registerLocalAlphaToyNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:edit', operation.signal);
         const input = requiredNestedUpdate<LocalPilotToyAbilityLinkData>(request, 'abilityLink');
         const abilityLink = await toys.updateAbilityLink(
           {
@@ -351,7 +363,7 @@ function registerLocalAlphaToyNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'toy_ability_link:delete', operation.signal);
         await toys.deleteAbilityLink(
           {
             principal: session.principal,
@@ -380,7 +392,7 @@ function registerLocalAlphaToyNestedRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:read', operation.signal);
         const challenges = await toys.listChallenges(
           { principal: session.principal, toyId: requiredResourceId(request, 'toyId') },
           operation.signal,
@@ -406,7 +418,7 @@ function registerLocalAlphaToyNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:edit', operation.signal);
         const input = requiredNestedCreate<LocalPilotToyChallengeData>(request, 'challenge');
         const challengeId = await deriveLocalPilotRequestId(
           composition,
@@ -445,7 +457,7 @@ function registerLocalAlphaToyNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:edit', operation.signal);
         const input = requiredNestedUpdate<LocalPilotToyChallengeData>(request, 'challenge');
         const challenge = await toys.updateChallenge(
           {
@@ -478,7 +490,7 @@ function registerLocalAlphaToyNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:retire_goal_or_challenge', operation.signal);
         const challenge = await toys.retireChallenge(
           {
             principal: session.principal,
@@ -509,7 +521,7 @@ function registerLocalAlphaToyNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:delete', operation.signal);
         await toys.deleteChallenge(
           {
             principal: session.principal,
@@ -539,7 +551,7 @@ function registerLocalAlphaToyNestedRoutes(
       const operation = beginLocalPilotOperation(request.raw, reply.raw);
       try {
         const session = requireSession(request, composition.sessionCodec);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'child_resource:read', operation.signal);
         const page = await toys.listPlayEvents(
           {
             principal: session.principal,
@@ -569,7 +581,7 @@ function registerLocalAlphaToyNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'activity_event:edit', operation.signal);
         const input = requiredNestedCreate<LocalPilotToyPlayEventData>(request, 'event');
         const eventId = await deriveLocalPilotRequestId(
           composition,
@@ -608,7 +620,7 @@ function registerLocalAlphaToyNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'activity_event:edit', operation.signal);
         const input = requiredNestedUpdate<LocalPilotToyPlayEventData>(request, 'event');
         const playEvent = await toys.updatePlayEvent(
           {
@@ -641,7 +653,7 @@ function registerLocalAlphaToyNestedRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
+        await requireAction(session, 'activity_event:delete', operation.signal);
         await toys.deletePlayEvent(
           {
             principal: session.principal,
@@ -884,7 +896,8 @@ const updateToyPlayEventBodySchema = strictObjectSchema(['expectedVersion', 'eve
 
 const toyMutationResponseSchema = strictObjectSchema(['toy'], { toy: toyRecordResponseSchema });
 
-const toyPageResponseSchema = strictObjectSchema(['items', 'nextCursor'], {
+const toyPageResponseSchema = strictObjectSchema(['items', 'nextCursor', 'permissions'], {
+  permissions: resourcePermissionsSchema(toyPermissionActions),
   items: { type: 'array', maxItems: 50, items: toyRecordResponseSchema },
   nextCursor: childResourceNullableTextSchema,
 });
@@ -915,12 +928,13 @@ const toyPlayEventMutationResponseSchema = strictObjectSchema(['playEvent'], {
 });
 
 const toyDetailResponseSchema = strictObjectSchema(
-  ['toy', 'abilityLinks', 'challenges', 'playEvents', 'nextEventCursor'],
+  ['toy', 'abilityLinks', 'challenges', 'playEvents', 'nextEventCursor', 'permissions'],
   {
     toy: toyRecordResponseSchema,
     abilityLinks: { type: 'array', items: toyAbilityResponseSchema },
     challenges: { type: 'array', items: toyChallengeResponseSchema },
     playEvents: { type: 'array', maxItems: 50, items: toyPlayEventResponseSchema },
     nextEventCursor: childResourceNullableTextSchema,
+    permissions: resourcePermissionsSchema(toyPermissionActions),
   },
 );

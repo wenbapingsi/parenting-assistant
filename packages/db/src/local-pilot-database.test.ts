@@ -62,6 +62,7 @@ describe('standalone local-pilot database primitives', () => {
       '0018_local_pilot_review_work_items.up.sql',
       '0019_local_pilot_member_authority.up.sql',
       '0020_local_pilot_report_authority.up.sql',
+      '0021_local_pilot_growth_authority.up.sql',
     ]);
 
     expect(connect).toHaveBeenCalledOnce();
@@ -291,6 +292,8 @@ describe('standalone local-pilot database primitives', () => {
         'local_pilot_child_profiles_guardian_confirm',
         true,
         expect.stringContaining('SELECT report.source_ciphertext'),
+        true,
+        expect.stringContaining('growth record lifecycle requires primary guardian'),
       ],
     );
     const attestationCall = passing.query.mock.calls[0] as unknown as readonly [
@@ -482,6 +485,7 @@ describe('standalone local-pilot database primitives', () => {
       '0018_local_pilot_review_work_items.up.sql',
       '0019_local_pilot_member_authority.up.sql',
       '0020_local_pilot_report_authority.up.sql',
+      '0021_local_pilot_growth_authority.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('pg_advisory_lock');
   });
@@ -511,6 +515,7 @@ describe('standalone local-pilot database primitives', () => {
       '0018_local_pilot_review_work_items.up.sql',
       '0019_local_pilot_member_authority.up.sql',
       '0020_local_pilot_report_authority.up.sql',
+      '0021_local_pilot_growth_authority.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('AS contract_ok');
     expect(client.commands[3]?.text).toContain('AS ledger_ok');
@@ -520,40 +525,24 @@ describe('standalone local-pilot database primitives', () => {
   it('admits only the exact stop-use predecessor plus its two-row ledger for an upgrade bind', async () => {
     const client = new RecordingMigrationClient();
     client.emptySchema = false;
-    client.installedContractResults.push(
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-      true,
-    );
+    // v21 through v3 are refused before the exact v2 contract is recognized.
+    client.installedContractResults.push(...Array.from({ length: 19 }, () => false), true);
 
     await expect(
       provisionLocalPilotHousehold(providerFor(client), COORDINATES, PROVISIONING),
     ).resolves.toEqual({ state: 'created', ...PROVISIONING });
 
     const catalogCalls = client.commands.filter(({ text }) => text.includes('AS contract_ok'));
-    expect(catalogCalls.slice(0, 3).map(({ values }) => [values?.[66], values?.[68]])).toEqual([
-      [true, true],
-      [true, false],
-      [false, false],
+    expect(
+      catalogCalls.slice(0, 4).map(({ values }) => [values?.[66], values?.[68], values?.[70]]),
+    ).toEqual([
+      [true, true, true],
+      [true, true, false],
+      [true, false, false],
+      [false, false, false],
     ]);
     const catalogFeatureVectors = catalogCalls
-      .slice(2, 19)
+      .slice(3, 20)
       .map(({ values }) =>
         [16, 21, 24, 31, 36, 38, 39, 47, 50, 51, 53, 55, 56, 58, 60].map(
           (index) => values?.[index],

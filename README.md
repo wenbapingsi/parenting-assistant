@@ -28,7 +28,7 @@ Web 把稳定的昵称/出生日期放在独立“基础资料”模块，把观
 明确历史确认来源的观察，形成旧版只读阶段记录兼容区；迁移前无法区分草稿的 `legacy_superseded`
 版本不会作为事实展示。兼容区只折叠连续相同内容，不删除历史；历史月龄统一按当前确认生日重算。
 E1.1B1 另为新记录增加独立加密成长日志：每条记录拥有自己的 UUID、乐观版本、观察日期和
-`active | archived` 生命周期，夫妻均可新增、编辑、归档、恢复和显式永久删除；日志 CRUD 不再创建宝宝
+`active | archived` 生命周期，活动成员均可新增或编辑，主监护人可归档和恢复，两位监护人可显式永久删除；日志 CRUD 不再创建宝宝
 基础资料 revision。原生日志支持状态/日期筛选和稳定分页，旧 profile 观察不被 SQL 解密迁移，只在单独
 只读兼容区展示；缺少明确确认来源的旧 revision 不会被冒充为已确认事实。E1.3 又把原生日志接入明确的
 只读会话问题：“上次”最多选择一条，“最近/变化”最多五条活动记录，并按兴趣、作息或综合范围过滤。
@@ -213,7 +213,7 @@ E1.7A 再增加 exact ordered successor `0018_local_pilot_review_work_items`：�
 item 与逐成员 read marker，纳入家庭 RLS、stop-use/purge 和 exact migration attestation；它不解密、
 复制或迁移任何来源正文、OCR、原件或知识引擎坐标。
 
-`0019_local_pilot_member_authority` 为已有成员登记家庭角色和独立的系统管理员标志。`0020_local_pilot_report_authority` 将体检和 ASQ-3 的原件读取、沿用及生命周期操作接入持久角色。宝宝档案和报告的权限均按操作判断，升级步骤见[本地 Alpha 手册](docs/runbooks/local-real-text-alpha.md)。
+`0019_local_pilot_member_authority` 为已有成员登记家庭角色和独立的系统管理员标志。`0020_local_pilot_report_authority` 将体检和 ASQ-3 的原件读取、沿用及生命周期操作接入持久角色。`0021_local_pilot_growth_authority` 为成长日志、玩具、图书和日常事件区分编辑、归档、停用和删除权限。升级步骤见[本地 Alpha 手册](docs/runbooks/local-real-text-alpha.md)。
 
 本阶段在该未监听 factory 之外新增了一个**只允许固定公开合成语料**的本地 HTTPS candidate。它以参数为零、坐标全部 code-owned 的 `synthetic-https-index` 启动 TLS 1.3 Fastify listener；Host/Origin/Fetch Metadata、`__Host-` session、CSRF、idempotency、两个固定 synthetic principal、唯一 corpus 和固定本地回复均 fail closed。非 allowlist body 会先被 Fastify 有界接收/解析，再在 session、request-ID、reply policy、字段保护和 PostgreSQL 之前拒绝；不得声称进程从未收到这些字节。固定 HTTPS 路由现还包含 `POST /pilot/v1/household/deletion-requests`：由 PostgreSQL 以成员关系权威判定丈夫权限，成功时在同一事务将 household 设为 `deleting`/`stop_use_epoch=1`、撤销夫妻两个 member，并写入不可变、无正文的最小回执。该 authority fence 使未使用 proof、旧 session 和旧 turn 读写都失效；同一 principal-bound request ID 可在 API 重启后持久重放同一回执。
 

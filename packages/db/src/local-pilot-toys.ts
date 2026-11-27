@@ -1,5 +1,6 @@
 import { MissingFieldProtectorError, type FieldProtector } from './field-protection.js';
 import type { PrincipalTransactionScope, Queryable } from './index.js';
+import { createFamilyRecordAuthorityGuard } from './local-pilot-family-record-authority.js';
 import { LocalPilotPrincipalTransactionPort } from './local-pilot-database.js';
 import {
   decodeCursor,
@@ -15,7 +16,6 @@ import {
   pageEventRows,
   postgresErrorCode,
   protectPayload,
-  requireActiveAuthority,
   requireOccurredOnWithinConfirmedProfile,
   revealPayload,
   strictRepositoryOptions,
@@ -398,14 +398,20 @@ export class LocalPilotToyPersistenceError extends Error {
   }
 }
 
+const requireAuthority = createFamilyRecordAuthorityGuard(
+  LocalPilotToyAuthorityError,
+  LocalPilotToyPersistenceError,
+);
+
 const ERRORS: ResourceErrors = Object.freeze({
-  authority: () => new LocalPilotToyAuthorityError(),
   persistence: () => new LocalPilotToyPersistenceError(),
   profileRequired: () => new LocalPilotToyProfileRequiredError(),
   validation: () => new LocalPilotToyValidationError(),
 });
 
 type NestedConfig<T> = Readonly<{
+  editAction: 'child_resource:edit' | 'activity_event:edit';
+  deleteAction: 'child_resource:delete' | 'activity_event:delete' | 'toy_ability_link:delete';
   table: string;
   idName: string;
   schemaId: string;
@@ -416,6 +422,8 @@ type NestedConfig<T> = Readonly<{
 }>;
 
 const ABILITY_CONFIG: NestedConfig<LocalPilotToyAbilityLinkData> = Object.freeze({
+  editAction: 'child_resource:edit',
+  deleteAction: 'toy_ability_link:delete',
   table: 'local_pilot_child_toy_ability_links',
   idName: 'abilityLinkId',
   schemaId: ABILITY_SCHEMA_ID,
@@ -425,6 +433,8 @@ const ABILITY_CONFIG: NestedConfig<LocalPilotToyAbilityLinkData> = Object.freeze
   maximum: LOCAL_PILOT_TOY_MAX_ABILITY_LINKS,
 });
 const CHALLENGE_CONFIG: NestedConfig<LocalPilotToyChallengeData> = Object.freeze({
+  editAction: 'child_resource:edit',
+  deleteAction: 'child_resource:delete',
   table: 'local_pilot_child_toy_challenges',
   idName: 'challengeId',
   schemaId: CHALLENGE_SCHEMA_ID,
@@ -434,6 +444,8 @@ const CHALLENGE_CONFIG: NestedConfig<LocalPilotToyChallengeData> = Object.freeze
   maximum: LOCAL_PILOT_TOY_MAX_CHALLENGES,
 });
 const EVENT_CONFIG: NestedConfig<LocalPilotToyPlayEventData> = Object.freeze({
+  editAction: 'activity_event:edit',
+  deleteAction: 'activity_event:delete',
   table: 'local_pilot_child_toy_play_events',
   idName: 'eventId',
   schemaId: EVENT_SCHEMA_ID,
@@ -466,7 +478,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
         const result = await transaction.query<ProtectedRow>(
           `SELECT household_id, id, version, status, payload_ciphertext, created_at, updated_at,
                   archived_at
@@ -503,7 +515,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
         const row = await selectToy(
           transaction,
           normalized.principal.householdId,
@@ -557,7 +569,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
         signal?.throwIfAborted();
 
         if (normalized.selector === 'inventory') {
@@ -666,7 +678,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:edit');
         const existing = await selectToy(
           transaction,
           normalized.principal.householdId,
@@ -734,7 +746,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:edit');
         const current = await requiredToy(
           transaction,
           normalized.principal.householdId,
@@ -784,7 +796,7 @@ export class PgLocalPilotToyRepository {
     await this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:delete');
         const current = await requiredToy(
           transaction,
           normalized.principal.householdId,
@@ -813,7 +825,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, principal, false, ERRORS);
+        await requireAuthority(transaction, principal, 'child_resource:read');
         await requiredToy(transaction, principal.householdId, toyId);
         const rows = await selectNested(transaction, ABILITY_CONFIG, principal.householdId, toyId);
         return Object.freeze(
@@ -862,7 +874,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, principal, false, ERRORS);
+        await requireAuthority(transaction, principal, 'child_resource:read');
         await requiredToy(transaction, principal.householdId, toyId);
         const rows = await selectNested(
           transaction,
@@ -927,7 +939,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, false, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
         await requiredToy(transaction, normalized.principal.householdId, normalized.toyId);
         const result = await transaction.query<ProtectedRow>(
           `SELECT household_id, toy_id AS parent_id, id, version, payload_ciphertext,
@@ -1014,7 +1026,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, normalized.principal, true, ERRORS);
+        await requireAuthority(transaction, normalized.principal, 'child_resource:archive_restore');
         const current = await requiredToy(
           transaction,
           normalized.principal.householdId,
@@ -1056,7 +1068,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       input.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, input.principal, true, ERRORS);
+        await requireAuthority(transaction, input.principal, config.editAction);
         const parent = await requiredToy(
           transaction,
           input.principal.householdId,
@@ -1211,7 +1223,7 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       input.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, input.principal, true, ERRORS);
+        await requireAuthority(transaction, input.principal, config.editAction);
         requireActiveToy(
           await requiredToy(transaction, input.principal.householdId, input.toyId, true),
         );
@@ -1351,7 +1363,11 @@ export class PgLocalPilotToyRepository {
     return this.#transactions.withPrincipalTransaction(
       input.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, input.principal, true, ERRORS);
+        await requireAuthority(
+          transaction,
+          input.principal,
+          'child_resource:retire_goal_or_challenge',
+        );
         const parent = await requiredToy(
           transaction,
           input.principal.householdId,
@@ -1401,7 +1417,7 @@ export class PgLocalPilotToyRepository {
     await this.#transactions.withPrincipalTransaction(
       input.principal,
       async (transaction) => {
-        await requireActiveAuthority(transaction, input.principal, true, ERRORS);
+        await requireAuthority(transaction, input.principal, config.deleteAction);
         requireActiveToy(
           await requiredToy(transaction, input.principal.householdId, input.toyId, true),
         );

@@ -92,6 +92,10 @@ export const LOCAL_PILOT_MIGRATIONS = Object.freeze([
     name: '0020_local_pilot_report_authority.up.sql',
     sha256: 'd6af9da35dc656c7a0b2d2cc065499d2690da612f1d42a01185248661d29cf2c',
   }),
+  Object.freeze({
+    name: '0021_local_pilot_growth_authority.up.sql',
+    sha256: '37c236aa586703e1f5745719f4bfad5e78f050d8e5c206ee1ebac1a1c9eb18ce',
+  }),
 ] as const);
 export const LOCAL_PILOT_PGDATA_COMPLETION_BASENAME = 'PA_LOCAL_PILOT_SYNTHETIC_V1' as const;
 export const LOCAL_PILOT_OFFLINE_OUTPUT_COMPLETE_BASENAME = 'COMPLETE' as const;

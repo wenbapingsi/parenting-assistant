@@ -3,6 +3,7 @@ import type { QueryResult, QueryResultRow } from 'pg';
 
 import type { PrincipalTransactionScope, Queryable } from './index.js';
 import {
+  LocalPilotBookAuthorityError,
   LocalPilotBookCapacityError,
   LocalPilotBookNotFoundError,
   LocalPilotBookPersistenceError,
@@ -11,6 +12,7 @@ import {
   LocalPilotBookValidationError,
   LocalPilotBookVersionConflictError,
   LocalPilotPrincipalTransactionPort,
+  LocalPilotToyAuthorityError,
   LocalPilotToyCapacityError,
   LocalPilotToyNotFoundError,
   LocalPilotToyPersistenceError,
@@ -133,6 +135,54 @@ const READING_EVENT: LocalPilotBookReadingEventData = Object.freeze({
 });
 
 describe('local-pilot toy and book repositories', () => {
+  it.each(['caregiver', 'co_guardian'] as const)(
+    'rechecks the %s role before reading rows for restricted operations',
+    async (role) => {
+      const harness = resourceHarness(async (sql) => {
+        if (sql.includes('FROM local_pilot_households'))
+          return rows([{ id: PRINCIPAL.householdId }]);
+        if (sql.includes('FROM local_pilot_members'))
+          return rows([{ role, system_admin: role === 'co_guardian' }]);
+        return failUnexpectedQuery(sql);
+      });
+      const toy = { principal: PRINCIPAL, toyId: TOY_ID, expectedVersion: 1 };
+      const book = { principal: PRINCIPAL, bookId: BOOK_ID, expectedVersion: 1 };
+      await expect(harness.toys.archive(toy)).rejects.toBeInstanceOf(LocalPilotToyAuthorityError);
+      await expect(harness.books.restore(book)).rejects.toBeInstanceOf(
+        LocalPilotBookAuthorityError,
+      );
+      await expect(
+        harness.toys.retireChallenge({ ...toy, challengeId: CHALLENGE_ID }),
+      ).rejects.toBeInstanceOf(LocalPilotToyAuthorityError);
+      await expect(harness.books.retireGoal({ ...book, goalId: GOAL_ID })).rejects.toBeInstanceOf(
+        LocalPilotBookAuthorityError,
+      );
+      await expect(
+        harness.toys.deleteAbilityLink({ ...toy, abilityLinkId: ABILITY_ID }),
+      ).rejects.toBeInstanceOf(LocalPilotToyAuthorityError);
+      if (role === 'caregiver') {
+        await expect(
+          harness.toys.deleteToy({ ...toy, confirmCascade: true }),
+        ).rejects.toBeInstanceOf(LocalPilotToyAuthorityError);
+        await expect(
+          harness.books.deleteBook({ ...book, confirmCascade: true }),
+        ).rejects.toBeInstanceOf(LocalPilotBookAuthorityError);
+        await expect(
+          harness.toys.deleteChallenge({ ...toy, challengeId: CHALLENGE_ID }),
+        ).rejects.toBeInstanceOf(LocalPilotToyAuthorityError);
+        await expect(harness.books.deleteGoal({ ...book, goalId: GOAL_ID })).rejects.toBeInstanceOf(
+          LocalPilotBookAuthorityError,
+        );
+        await expect(
+          harness.toys.deletePlayEvent({ ...toy, eventId: PLAY_EVENT_ID }),
+        ).rejects.toBeInstanceOf(LocalPilotToyAuthorityError);
+        await expect(
+          harness.books.deleteReadingEvent({ ...book, eventId: READING_EVENT_ID }),
+        ).rejects.toBeInstanceOf(LocalPilotBookAuthorityError);
+      }
+    },
+  );
+
   it('enforces exact evidence levels and unambiguous catalog provenance before DB access', async () => {
     const harness = resourceHarness(async () => failUnexpectedQuery());
     await expect(
@@ -210,7 +260,8 @@ describe('local-pilot toy and book repositories', () => {
       queries.push(text);
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([await toyRow(protector)]);
       if (text.includes('FROM local_pilot_child_toy_ability_links') && text.includes('id = $3')) {
         return rows([abilityRow]);
@@ -241,7 +292,8 @@ describe('local-pilot toy and book repositories', () => {
     const harness = resourceHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('retained_count')) return rows([{ retained_count: 0 }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([]);
       if (text.includes('INSERT INTO local_pilot_child_books')) {
@@ -282,7 +334,8 @@ describe('local-pilot toy and book repositories', () => {
     const toyHarness = resourceHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('retained_count')) return rows([{ retained_count: 0 }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([]);
       if (text.includes('INSERT INTO local_pilot_child_toys')) {
@@ -347,7 +400,8 @@ describe('local-pilot toy and book repositories', () => {
     const conflictingHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([await toyRow(protector)]);
       if (text.includes('FROM local_pilot_child_toy_ability_links') && text.includes('id = $3')) {
         return rows([current]);
@@ -379,7 +433,8 @@ describe('local-pilot toy and book repositories', () => {
     const unchangedHarness = resourceHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([await toyRow(protector)]);
       if (text.includes('FROM local_pilot_child_toy_ability_links') && text.includes('id = $3')) {
         return rows([current]);
@@ -422,7 +477,8 @@ describe('local-pilot toy and book repositories', () => {
     const retireHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([await toyRow(protector)]);
       if (text.includes('FROM local_pilot_child_toy_challenges')) return rows([challenge]);
       if (text.includes('reference_count')) {
@@ -445,7 +501,8 @@ describe('local-pilot toy and book repositories', () => {
     const updateHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([await toyRow(protector)]);
       if (text.includes('FROM local_pilot_child_toy_challenges')) return rows([challenge]);
       if (text.includes('reference_count')) return rows([{ reference_count: 1 }]);
@@ -481,7 +538,8 @@ describe('local-pilot toy and book repositories', () => {
     const goalRetireHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([await bookRow(protector)]);
       if (text.includes('FROM local_pilot_child_book_goals')) return rows([goal]);
       if (text.includes('reference_count')) {
@@ -506,7 +564,8 @@ describe('local-pilot toy and book repositories', () => {
     const bookHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([await bookRow(protector)]);
       if (text.includes('FROM local_pilot_child_book_goals')) return rows([goal]);
       if (text.includes('reference_count')) return rows([{ reference_count: 1 }]);
@@ -544,7 +603,8 @@ describe('local-pilot toy and book repositories', () => {
     const toyHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([await toyRow(protector)]);
       if (text.includes('FROM local_pilot_child_toy_challenges')) {
         return rows([secondChallenge, firstChallenge]);
@@ -577,7 +637,8 @@ describe('local-pilot toy and book repositories', () => {
     const bookHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([await bookRow(protector)]);
       if (text.includes('FROM local_pilot_child_book_goals')) {
         return rows([secondGoal, firstGoal]);
@@ -610,7 +671,8 @@ describe('local-pilot toy and book repositories', () => {
     const toyHarness = resourceHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([archivedToy]);
       if (text.includes('FROM local_pilot_child_toy_challenges') && text.includes('id = $3')) {
         return values?.[2] === SECOND_CHALLENGE_ID ? rows([]) : rows([challenge]);
@@ -684,7 +746,8 @@ describe('local-pilot toy and book repositories', () => {
     const bookHarness = resourceHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([archivedBook]);
       if (text.includes('FROM local_pilot_child_book_goals') && text.includes('id = $3')) {
         return values?.[2] === SECOND_GOAL_ID ? rows([]) : rows([goal]);
@@ -765,7 +828,8 @@ describe('local-pilot toy and book repositories', () => {
     const toyHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([await toyRow(protector)]);
       if (text.includes('FROM local_pilot_child_toy_play_events')) {
         toyListSql = text;
@@ -806,7 +870,8 @@ describe('local-pilot toy and book repositories', () => {
     const bookHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([await bookRow(protector)]);
       if (text.includes('FROM local_pilot_child_book_reading_events')) {
         bookListSql = text;
@@ -842,7 +907,8 @@ describe('local-pilot toy and book repositories', () => {
     const toyHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([await toyRow(protector)]);
       if (text.includes('FROM local_pilot_child_toy_play_events')) {
         toyReplaySql = text;
@@ -873,7 +939,8 @@ describe('local-pilot toy and book repositories', () => {
     const bookHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([await bookRow(protector)]);
       if (text.includes('FROM local_pilot_child_book_reading_events')) {
         bookReplaySql = text;
@@ -907,7 +974,8 @@ describe('local-pilot toy and book repositories', () => {
       if (text.includes('FROM local_pilot_households')) {
         return rows([{ id: PRINCIPAL.householdId }]);
       }
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([await bookRow(protector)]);
       if (text.includes('FROM local_pilot_child_book_reading_events')) {
         return rows([readingEvent]);
@@ -924,7 +992,7 @@ describe('local-pilot toy and book repositories', () => {
     ).rejects.toEqual(new LocalPilotBookPersistenceError());
   });
 
-  it('lets a husband validate confirmed-profile dates without requesting a profile row lock', async () => {
+  it('lets a co-guardian validate confirmed-profile dates without requesting a profile row lock', async () => {
     const protector = protectorForTest();
     const profile = await profileCiphertext(protector);
     const playEvent = { ...PLAY_EVENT, challengeId: null };
@@ -940,7 +1008,8 @@ describe('local-pilot toy and book repositories', () => {
     const toyHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
         toyProfileSql = text;
         return rows([
@@ -983,7 +1052,8 @@ describe('local-pilot toy and book repositories', () => {
     const bookHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
         bookProfileSql = text;
         return rows([
@@ -1019,7 +1089,8 @@ describe('local-pilot toy and book repositories', () => {
     const toyHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) return rows([]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([await toyRow(protector)]);
       if (text.includes('FROM local_pilot_child_toy_play_events')) return rows([]);
@@ -1038,7 +1109,8 @@ describe('local-pilot toy and book repositories', () => {
     const bookHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) return rows([]);
       if (text.includes('FROM local_pilot_child_books')) return rows([await bookRow(protector)]);
       if (text.includes('FROM local_pilot_child_book_reading_events')) return rows([]);
@@ -1061,7 +1133,8 @@ describe('local-pilot toy and book repositories', () => {
     const toyHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
         return rows([
           { household_id: PRINCIPAL.householdId, version: 1, profile_ciphertext: profile },
@@ -1084,7 +1157,8 @@ describe('local-pilot toy and book repositories', () => {
     const bookHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
         return rows([
           { household_id: PRINCIPAL.householdId, version: 1, profile_ciphertext: profile },
@@ -1120,7 +1194,8 @@ describe('local-pilot toy and book repositories', () => {
     const harness = resourceHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'caregiver', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
         return rows([
           { household_id: PRINCIPAL.householdId, version: 1, profile_ciphertext: profile },
@@ -1152,7 +1227,8 @@ describe('local-pilot toy and book repositories', () => {
     const toyHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
         return rows([
           { household_id: PRINCIPAL.householdId, version: 1, profile_ciphertext: profile },
@@ -1182,7 +1258,8 @@ describe('local-pilot toy and book repositories', () => {
     const bookHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_profile_revisions')) {
         return rows([
           { household_id: PRINCIPAL.householdId, version: 1, profile_ciphertext: profile },
@@ -1214,7 +1291,8 @@ describe('local-pilot toy and book repositories', () => {
     const toyHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([]);
       if (text.includes('retained_count')) return rows([{ retained_count: 0 }]);
       if (text.includes('INSERT INTO local_pilot_child_toys'))
@@ -1233,7 +1311,8 @@ describe('local-pilot toy and book repositories', () => {
     const bookHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([]);
       if (text.includes('retained_count')) return rows([{ retained_count: 0 }]);
       if (text.includes('INSERT INTO local_pilot_child_books'))
@@ -1359,7 +1438,8 @@ describe('local-pilot toy and book repositories', () => {
       if (text.includes('FROM local_pilot_households')) {
         return rows([{ id: PRINCIPAL.householdId }]);
       }
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_toys')) {
         expect(text).toContain("status = 'active'");
         expect(text).toContain('ORDER BY updated_at DESC, id DESC');
@@ -1393,7 +1473,8 @@ describe('local-pilot toy and book repositories', () => {
       if (text.includes('FROM local_pilot_households')) {
         return rows([{ id: PRINCIPAL.householdId }]);
       }
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_books')) {
         expect(text).toContain("status = 'active'");
         expect(text).toContain('ORDER BY updated_at DESC, id DESC');
@@ -1473,7 +1554,8 @@ describe('local-pilot toy and book repositories', () => {
         expect(text).toContain('FOR SHARE OF household');
         return rows([{ id: PRINCIPAL.householdId }]);
       }
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_toy_play_events')) {
         selectedParentIds = values?.[1] as readonly unknown[] | undefined;
         return rows([eventRow]);
@@ -1588,7 +1670,8 @@ describe('local-pilot toy and book repositories', () => {
         expect(text).toContain('FOR SHARE OF household');
         return rows([{ id: PRINCIPAL.householdId }]);
       }
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_book_reading_events AS reading_event')) {
         expect(values?.[1]).toBe(5);
         return rows([olderEvent, newerEvent]);
@@ -1713,7 +1796,8 @@ describe('local-pilot toy and book repositories', () => {
       queries.push(text);
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_toys')) {
         expect(text).toContain("status = 'active'");
         expect(text).toContain('FOR SHARE');
@@ -1807,7 +1891,8 @@ describe('local-pilot toy and book repositories', () => {
     const harness = resourceHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_books')) {
         expect(text).toContain("status = 'active'");
         expect(text).toContain('FOR SHARE');
@@ -1849,7 +1934,8 @@ describe('local-pilot toy and book repositories', () => {
     const missingHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_toys')) return rows([]);
       return failUnexpectedQuery(text);
     });
@@ -1874,7 +1960,8 @@ describe('local-pilot toy and book repositories', () => {
     const staleHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'husband' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'co_guardian', system_admin: true }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([currentBookRow]);
       return failUnexpectedQuery(text);
     }, protector);
@@ -1890,7 +1977,8 @@ describe('local-pilot toy and book repositories', () => {
     const missingBookHarness = resourceHarness(async (text) => {
       if (text.includes('FROM local_pilot_households'))
         return rows([{ id: PRINCIPAL.householdId }]);
-      if (text.includes('FROM local_pilot_members')) return rows([{ relationship: 'wife' }]);
+      if (text.includes('FROM local_pilot_members'))
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
       if (text.includes('FROM local_pilot_child_books')) return rows([]);
       return failUnexpectedQuery(text);
     });

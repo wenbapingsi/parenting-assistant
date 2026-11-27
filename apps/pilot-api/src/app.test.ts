@@ -647,7 +647,19 @@ describe('versioned API path aliases', () => {
         headers,
       });
       expect(page.statusCode).toBe(200);
-      expect(page.json()).toEqual({ items: [], nextCursor: null });
+      expect(page.json()).toEqual({
+        items: [],
+        nextCursor: null,
+        permissions: {
+          canEdit: true,
+          canArchiveRestore: true,
+          canDelete: true,
+          canRetireGoalOrChallenge: true,
+          canEditEvent: true,
+          canDeleteEvent: true,
+          canDeleteAbilityLink: true,
+        },
+      });
       expect(list).toHaveBeenLastCalledWith(
         { principal, status: 'archived', cursor: 'a/b&c+d', limit: 17 },
         expect.any(AbortSignal),
@@ -2105,6 +2117,8 @@ describe('local Alpha generation provider administration', () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
     const credentials = credentialsFrom(await login(harness.app));
     const headers = providerMutationHeaders(credentials);
+    const authority = vi.spyOn(harness.repository, 'getActiveMemberAuthority');
+    authority.mockResolvedValue({ role: 'caregiver', systemAdmin: false });
     const fetcher = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetcher);
     const pngBase64 = resourcePhotoPngFixture().toString('base64');
@@ -2179,6 +2193,18 @@ describe('local Alpha generation provider administration', () => {
       expect(response.statusCode).toBe(400);
       expectApiError(response.json(), { code: 'invalid_request', message: 'Request rejected' });
     }
+    authority.mockResolvedValue(undefined);
+    const blocked = await harness.app.inject({
+      method: 'POST',
+      url: '/v1/resource-photo-intake:preview',
+      headers,
+      payload: {
+        kind: 'book',
+        sources: [{ mimeType: 'image/png', dataBase64: pngBase64 }],
+        cloudDisclosureConsent: true,
+      },
+    });
+    expect(blocked.statusCode).toBe(401);
     expect(fetcher).not.toHaveBeenCalled();
   });
 
@@ -2269,6 +2295,10 @@ describe('local Alpha generation provider administration', () => {
   it('dispatches an explicitly selected Open Library lookup without provider fallback', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
     const credentials = credentialsFrom(await login(harness.app));
+    vi.spyOn(harness.repository, 'getActiveMemberAuthority').mockResolvedValue({
+      role: 'caregiver',
+      systemAdmin: false,
+    });
     const fetcher = vi.fn<typeof fetch>(
       async () =>
         new Response(
@@ -5502,6 +5532,83 @@ describe('local Alpha toy and book routes', () => {
     );
   });
 
+  it.each(['/pilot/v1', '/v1'])('enforces current resource permissions on %s', async (prefix) => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const authority = vi.spyOn(harness.repository, 'getActiveMemberAuthority');
+    const { toys, books } = d1RepositoryMocks(harness.runtimeDatabase);
+    toys.list.mockResolvedValue({ items: [] });
+    books.get.mockResolvedValue({ ...d1BookRecord(), goals: [] });
+    books.listReadingEvents.mockResolvedValue({ items: [] });
+    toys.updatePlayEvent.mockResolvedValue(d1PlayEvent());
+    const toy = `${prefix}/toys/${D1_TOY_ID}`;
+    const book = `${prefix}/books/${D1_BOOK_ID}`;
+    const challenge = `${toy}/challenges/${D1_CHALLENGE_ID}`;
+    const goal = `${book}/goals/${D1_GOAL_ID}`;
+    const play = `${toy}/play-events/${D1_PLAY_EVENT_ID}`;
+    const reading = `${book}/reading-events/${D1_READING_EVENT_ID}`;
+    const version = { expectedVersion: 1 };
+
+    const primaryOnly = [
+      ['POST', `${toy}/archive`, toys.archive],
+      ['POST', `${toy}/restore`, toys.restore],
+      ['POST', `${book}/archive`, books.archive],
+      ['POST', `${book}/restore`, books.restore],
+      ['POST', `${challenge}/retire`, toys.retireChallenge],
+      ['POST', `${goal}/retire`, books.retireGoal],
+      ['DELETE', `${toy}/abilities/${D1_ABILITY_ID}`, toys.deleteAbilityLink],
+    ] as const;
+    const guardians = [
+      [toy, { ...version, confirmCascade: true }, toys.deleteToy],
+      [book, { ...version, confirmCascade: true }, books.deleteBook],
+      [challenge, version, toys.deleteChallenge],
+      [goal, version, books.deleteGoal],
+      [play, version, toys.deletePlayEvent],
+      [reading, version, books.deleteReadingEvent],
+    ] as const;
+    for (const role of ['caregiver', 'co_guardian'] as const) {
+      const canDelete = role === 'co_guardian';
+      authority.mockResolvedValue({ role, systemAdmin: canDelete });
+      const permissions = {
+        canEdit: true,
+        canArchiveRestore: false,
+        canDelete,
+        canRetireGoalOrChallenge: false,
+        canEditEvent: true,
+        canDeleteEvent: canDelete,
+      };
+      const toyList = await harness.app.inject({ method: 'GET', url: `${prefix}/toys`, headers });
+      expect(toyList.json()).toMatchObject({
+        permissions: { ...permissions, canDeleteAbilityLink: false },
+      });
+      const bookDetail = await harness.app.inject({ method: 'GET', url: book, headers });
+      expect(bookDetail.json()).toMatchObject({ permissions });
+      const edit = await harness.app.inject({
+        method: 'PATCH',
+        url: play,
+        headers,
+        payload: { ...version, event: d1PlayEvent().event },
+      });
+      expect(edit.statusCode).toBe(200);
+      for (const [method, url, write] of primaryOnly) {
+        const denied = await harness.app.inject({ method, url, headers, payload: version });
+        expect(denied.statusCode, url).toBe(403);
+        expect(denied.json()).toMatchObject({ code: 'forbidden' });
+        expect(write).not.toHaveBeenCalled();
+      }
+      for (const [url, payload, write] of guardians) {
+        const result = await harness.app.inject({ method: 'DELETE', url, headers, payload });
+        expect(result.statusCode, url).toBe(canDelete ? 200 : 403);
+        expect(write).toHaveBeenCalledTimes(canDelete ? 1 : 0);
+      }
+    }
+    authority.mockResolvedValue(undefined);
+    const revoked = await harness.app.inject({ method: 'GET', url: book, headers });
+    expect(revoked.statusCode).toBe(401);
+    expect(books.get).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects D1 writes missing Origin or CSRF before calling resource persistence', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
     const credentials = credentialsFrom(await login(harness.app));
@@ -7783,7 +7890,7 @@ describe('local Alpha child growth journals', () => {
     routineNotes: '午睡通常在 13:00 左右。',
   }) satisfies LocalPilotChildGrowthJournalData;
 
-  it('supports independent CRUD, filters, archive/restore, and permanent deletion for both spouses', async () => {
+  it('lets guardians share journals, restricts archive/restore to the primary, and permits co-guardian deletion', async () => {
     const journals = new MemoryChildGrowthJournals();
     const husband = await createChildGrowthJournalHarness(alphaPrincipal('husband'), journals);
     const wife = await createChildGrowthJournalHarness(alphaPrincipal('wife'), journals);
@@ -7812,7 +7919,11 @@ describe('local Alpha child growth journals', () => {
       headers: { ...transportHeaders(false), cookie: wifeCredentials.cookie },
     });
     expect(listed.statusCode).toBe(200);
-    expect(listed.json()).toEqual({ items: [createdRecord], nextCursor: null });
+    expect(listed.json()).toEqual({
+      items: [createdRecord],
+      nextCursor: null,
+      permissions: { canEdit: true, canArchiveRestore: true, canDelete: true },
+    });
     expect(journals.listCalls.at(-1)).toEqual({
       principal: alphaPrincipal('wife'),
       from: '2026-08-01',
@@ -7826,7 +7937,10 @@ describe('local Alpha child growth journals', () => {
       headers: { ...transportHeaders(false), cookie: husbandCredentials.cookie },
     });
     expect(detail.statusCode).toBe(200);
-    expect(detail.json()).toEqual({ journal: createdRecord });
+    expect(detail.json()).toEqual({
+      journal: createdRecord,
+      permissions: { canEdit: true, canArchiveRestore: false, canDelete: true },
+    });
 
     const revisedJournal = Object.freeze({
       observedAt: '2026-08-21',
@@ -7844,10 +7958,17 @@ describe('local Alpha child growth journals', () => {
       journal: { version: 2, status: 'active', journal: revisedJournal },
     });
 
-    const archived = await husband.app.inject({
+    const archiveDenied = await husband.app.inject({
+      method: 'POST',
+      url: `/v1/child-growth-journals/${createdRecord.journalId}/archive`,
+      headers: providerMutationHeaders(husbandCredentials),
+      payload: { expectedVersion: 2 },
+    });
+    expect(archiveDenied.statusCode).toBe(403);
+    const archived = await wife.app.inject({
       method: 'POST',
       url: `/pilot/v1/child-growth-journals/${createdRecord.journalId}/archive`,
-      headers: providerMutationHeaders(husbandCredentials),
+      headers: providerMutationHeaders(wifeCredentials),
       payload: { expectedVersion: 2 },
     });
     expect(archived.statusCode).toBe(200);
@@ -7887,6 +8008,72 @@ describe('local Alpha child growth journals', () => {
     await husband.app.close();
     await wife.app.close();
   });
+
+  it.each(['/pilot/v1', '/v1'])(
+    'permits caregivers to edit shared journals and blocks lifecycle changes on %s',
+    async (prefix) => {
+      const journals = new MemoryChildGrowthJournals();
+      const primary = await createChildGrowthJournalHarness(alphaPrincipal('wife'), journals);
+      const caregiver = await createChildGrowthJournalHarness(alphaPrincipal('husband'), journals);
+      try {
+        const primaryHeaders = providerMutationHeaders(credentialsFrom(await login(primary.app)));
+        const headers = providerMutationHeaders(credentialsFrom(await login(caregiver.app)));
+        vi.spyOn(caregiver.repository, 'getActiveMemberAuthority').mockResolvedValue({
+          role: 'caregiver',
+          systemAdmin: false,
+        });
+        const list = `${prefix}/child-growth-journals`;
+        const created = await primary.app.inject({
+          method: 'POST',
+          url: list,
+          headers: { ...primaryHeaders, 'idempotency-key': IDEMPOTENCY_KEY },
+          payload: { idempotencyKey: IDEMPOTENCY_KEY, journal },
+        });
+        expect(created.statusCode).toBe(201);
+        const detail =
+          list + '/' + created.json<{ journal: LocalPilotChildGrowthJournal }>().journal.journalId;
+        for (const url of [list, detail]) {
+          const response = await caregiver.app.inject({ method: 'GET', url, headers });
+          expect(response.json()).toMatchObject({
+            permissions: { canEdit: true, canDelete: false, canArchiveRestore: false },
+          });
+        }
+        const edit = await caregiver.app.inject({
+          method: 'PATCH',
+          url: detail,
+          headers,
+          payload: { expectedVersion: 1, journal: { ...journal, interests: ['阅读'] } },
+        });
+        expect(edit.json()).toMatchObject({
+          journal: { version: 2, journal: { interests: ['阅读'] } },
+        });
+        for (const action of ['archive', 'restore']) {
+          const denied = await caregiver.app.inject({
+            method: 'POST',
+            url: detail + '/' + action,
+            headers,
+            payload: { expectedVersion: 2 },
+          });
+          expect(denied.statusCode).toBe(403);
+        }
+        const denied = await caregiver.app.inject({
+          method: 'DELETE',
+          url: detail,
+          headers,
+          payload: { expectedVersion: 2, confirmPermanentDeletion: true },
+        });
+        expect(denied.statusCode).toBe(403);
+        const unchanged = await primary.app.inject({
+          method: 'GET',
+          url: detail,
+          headers: primaryHeaders,
+        });
+        expect(unchanged.json()).toMatchObject({ journal: { version: 2, status: 'active' } });
+      } finally {
+        await Promise.all([primary.app.close(), caregiver.app.close()]);
+      }
+    },
+  );
 
   it('requires session, CSRF, exact bodies, matching idempotency keys, and current versions', async () => {
     const journals = new MemoryChildGrowthJournals();
@@ -11494,7 +11681,7 @@ async function createChildGrowthJournalHarness(
     repository,
   );
   APP_PROOFS.set(app, proof.proof);
-  return { app, childGrowthJournals };
+  return { app, childGrowthJournals, repository };
 }
 
 async function checkCaregiverReportAccess(
