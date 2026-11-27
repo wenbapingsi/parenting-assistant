@@ -392,7 +392,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: '08540d639bba355492bfd32a19461a8d79037d72ba78e5b1bf2b1e6df8fe6248',
+            normalized_sha256: '8cddebf4bb3e13c58e8cf1e0770887aa99eba0260f0b1fd9ab6b4c1b3d6012d0',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -1316,14 +1316,15 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         );
         // Only a lossless projection may restore the former two-member schema.
         await fixtureAdmin.query(
-          "INSERT INTO local_pilot_members (id, household_id, role) VALUES ($1, $2, 'caregiver')",
-          [MIGRATION_MEMBER, HOUSEHOLD_A],
+          'UPDATE local_pilot_members SET system_admin = true WHERE id = $1',
+          [MEMBER_A_OTHER],
         );
         await expect(rollbackMemberAuthority(migrator)).rejects.toMatchObject({ code: '55000' });
         await migrator.query('ROLLBACK');
-        await fixtureAdmin.query('DELETE FROM local_pilot_members WHERE id = $1', [
-          MIGRATION_MEMBER,
-        ]);
+        await fixtureAdmin.query(
+          'UPDATE local_pilot_members SET system_admin = false WHERE id = $1',
+          [MEMBER_A_OTHER],
+        );
         await rollbackMemberAuthority(migrator);
         // An active but incomplete legacy household aborts all of 0019. A stopped family
         // keeps its member coordinate, revocation timestamp and version through backfill.
@@ -1389,12 +1390,6 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         } finally {
           await upgradeFrom18Pool.end();
         }
-        await fixtureAdmin.query('DELETE FROM local_pilot_members WHERE id = $1', [
-          MIGRATION_MEMBER,
-        ]);
-        await fixtureAdmin.query('DELETE FROM local_pilot_households WHERE id = $1', [
-          MIGRATION_HOUSEHOLD,
-        ]);
         await rollbackMemberAuthority(migrator);
         await migrator.query(reviewWorkItemsDownSql);
         await migrator.query(

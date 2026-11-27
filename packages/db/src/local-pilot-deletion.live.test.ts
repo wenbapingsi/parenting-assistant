@@ -1,4 +1,3 @@
-import { rollbackMemberAuthority } from './local-pilot-member-authority.test-support.js';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
@@ -24,6 +23,7 @@ import {
   PgLocalPilotTurnRepository,
   provisionLocalPilotHousehold,
 } from './index.js';
+import { rollbackMemberAuthority } from './local-pilot-member-authority.test-support.js';
 
 declare const LOCAL_LIVE_URL: unique symbol;
 declare const SAFE_SQL_IDENTIFIER: unique symbol;

@@ -422,4 +422,56 @@ BEGIN
 END;
 $deletion_authority$;
 
+DO $extend_member_authority_purge$
+DECLARE
+  pilot_schema_name text := pg_catalog.current_setting('app.local_pilot_schema', true);
+  function_oid regprocedure;
+  function_definition text;
+  previous_definition text;
+  old_fragment text;
+  new_fragment text;
+BEGIN
+  function_oid := (
+    pg_catalog.quote_ident(pilot_schema_name) ||
+    '.pa_local_pilot_apply_purge_watermark(uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,timestamptz)'
+  )::regprocedure;
+  EXECUTE pg_catalog.format(
+    'GRANT EXECUTE ON FUNCTION %I.pa_local_pilot_apply_purge_watermark(uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,timestamptz) TO %I',
+    pilot_schema_name, current_user
+  );
+  SELECT pg_catalog.pg_get_functiondef(function_oid) INTO function_definition;
+
+  previous_definition := function_definition;
+  function_definition := pg_catalog.replace(
+    function_definition, 'SELECT count(*) = 18', 'SELECT count(*) = 19'
+  );
+  IF function_definition = previous_definition THEN
+    RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'local pilot purge ledger source drift';
+  END IF;
+
+  old_fragment := $$AND count(*) FILTER (
+                         WHERE migration.name =
+                               '0018_local_pilot_review_work_items.up.sql'
+                           AND migration.checksum ~ '^[a-f0-9]{64}$'
+                       ) = 1$$;
+  new_fragment := old_fragment || $$
+                       AND count(*) FILTER (
+                         WHERE migration.name =
+                               '0019_local_pilot_member_authority.up.sql'
+                           AND migration.checksum ~ '^[a-f0-9]{64}$'
+                       ) = 1$$;
+  previous_definition := function_definition;
+  function_definition := pg_catalog.replace(function_definition, old_fragment, new_fragment);
+  IF function_definition = previous_definition THEN
+    RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'local pilot purge migration source drift';
+  END IF;
+
+  EXECUTE function_definition;
+  EXECUTE pg_catalog.format(
+    'REVOKE EXECUTE ON FUNCTION %I.pa_local_pilot_apply_purge_watermark(uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,timestamptz) FROM %I',
+    pilot_schema_name, current_user
+  );
+END;
+$extend_member_authority_purge$;
+
 COMMIT;

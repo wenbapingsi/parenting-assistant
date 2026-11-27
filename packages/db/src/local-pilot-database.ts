@@ -4542,6 +4542,7 @@ function runtimeAttestationValues(
       hasChildGrowthJournals,
       hasStructuredDocumentLineage,
       hasReviewWorkItems,
+      hasMemberAuthority,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -4808,7 +4809,11 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasChildGrowthJournals = false,
   hasStructuredDocumentLineage = false,
   hasReviewWorkItems = false,
+  hasMemberAuthority = false,
 ): string {
+  if (hasMemberAuthority) {
+    return '8cddebf4bb3e13c58e8cf1e0770887aa99eba0260f0b1fd9ab6b4c1b3d6012d0';
+  }
   if (hasReviewWorkItems) {
     return '08540d639bba355492bfd32a19461a8d79037d72ba78e5b1bf2b1e6df8fe6248';
   }
