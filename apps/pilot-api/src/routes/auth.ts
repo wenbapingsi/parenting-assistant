@@ -61,6 +61,7 @@ function issueLocalPilotSession(
 const sessionResponseSchema = strictObjectSchema(['csrfToken', 'expiresAt'], {
   csrfToken: { type: 'string' },
   expiresAt: { type: 'string' },
+  passkeySession: { type: 'boolean', const: true },
 });
 
 const loginOptionsResponseSchema = strictObjectSchema(
@@ -218,7 +219,11 @@ export function registerLocalAlphaSessionRoutes(
           throw new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
         }
         setSessionCookie(reply, issued);
-        return { csrfToken: issued.csrfToken, expiresAt: issued.expiresAt };
+        return {
+          csrfToken: issued.csrfToken,
+          expiresAt: issued.expiresAt,
+          ...(isAccountSession(session) && { passkeySession: true }),
+        };
       } finally {
         operation.dispose();
       }

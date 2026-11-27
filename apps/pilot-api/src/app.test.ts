@@ -1063,6 +1063,57 @@ describe('local real-text Alpha private turns', () => {
     await app.close();
   });
 
+  it('requires the Web Passkey origin and shares the anonymous attempt limit across recovery aliases', async () => {
+    const { app } = await createAlphaHarness(new MemoryTurns(), approvedAlphaProvider().provider);
+    proofDbMocks.webPasskey.mockResolvedValue(null);
+    const headers = {
+      ...transportHeaders(true),
+      host: 'localhost:3443',
+      origin: 'https://localhost:3443',
+    };
+    const start = {
+      method: 'POST' as const,
+      url: '/v1/auth/passkeys/recovery/options',
+      payload: { recoveryCode: randomBytes(32).toString('base64url') },
+    };
+    try {
+      expect(
+        (
+          await app.inject({
+            ...start,
+            headers: transportHeaders(true),
+            remoteAddress: '127.0.0.2',
+          })
+        ).statusCode,
+      ).toBe(404);
+      expect(
+        (
+          await app.inject({
+            ...start,
+            headers: { ...headers, origin: AUDIENCE },
+            remoteAddress: '127.0.0.2',
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(proofDbMocks.webPasskey).not.toHaveBeenCalled();
+      for (let i = 0; i < 60; i++) {
+        const url = i % 2 === 0 ? start.url : '/pilot' + start.url;
+        const result = await app.inject({ ...start, url, headers });
+        expect(result.statusCode).toBe(401);
+        expectApiError(result.json(), {
+          code: 'unauthenticated',
+          message: 'Authentication required',
+        });
+        expect(result.headers['cache-control']).toBe('no-store');
+      }
+      const limited = await app.inject({ ...start, headers });
+      expect(limited.statusCode).toBe(429);
+      expect(proofDbMocks.webPasskey).toHaveBeenCalledTimes(60);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('restores, rotates and revokes a Passkey session on a business route', async () => {
     const { app, repository } = await createAlphaHarness(
       new MemoryTurns(),
@@ -1097,7 +1148,7 @@ describe('local real-text Alpha private turns', () => {
       url: '/pilot/v1/auth/session',
       headers: { ...headers, cookie: first },
     });
-    expect(refreshed.json<{ expiresAt: string }>().expiresAt).toBe(expiresAt);
+    expect(refreshed.json()).toMatchObject({ expiresAt, passkeySession: true });
     const { cookie, csrfToken } = credentialsFrom(refreshed);
     expect(cookie).not.toBe(first);
     expect((await read(first)).statusCode).toBe(401);

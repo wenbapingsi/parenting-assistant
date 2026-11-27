@@ -353,6 +353,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0024_local_pilot_account_claims.up.sql',
             '0025_local_pilot_web_passkeys.up.sql',
             '0026_local_pilot_admin_conversation_review.up.sql',
+            '0027_local_pilot_web_account_recovery.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -408,7 +409,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: 'bc5baac22b5c67e471354ef2fb5fefb16a7f8ce385292fa81b3fdb3c2d9b1b92',
+            normalized_sha256: '5ebb8434a5fc5d38761000cb45b8114ffaaa363068df8a33350e67c3e8cae250',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -1572,6 +1573,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0024_local_pilot_account_claims.up.sql',
             '0025_local_pilot_web_passkeys.up.sql',
             '0026_local_pilot_admin_conversation_review.up.sql',
+            '0027_local_pilot_web_account_recovery.up.sql',
           ]);
           await expect(
             applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
@@ -1630,6 +1632,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0024_local_pilot_account_claims.up.sql',
             '0025_local_pilot_web_passkeys.up.sql',
             '0026_local_pilot_admin_conversation_review.up.sql',
+            '0027_local_pilot_web_account_recovery.up.sql',
           ]);
         } finally {
           await upgradeFrom17Pool.end();
@@ -1795,6 +1798,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0024_local_pilot_account_claims.up.sql',
             '0025_local_pilot_web_passkeys.up.sql',
             '0026_local_pilot_admin_conversation_review.up.sql',
+            '0027_local_pilot_web_account_recovery.up.sql',
           ]);
         } finally {
           await restoreCurrentPool.end();

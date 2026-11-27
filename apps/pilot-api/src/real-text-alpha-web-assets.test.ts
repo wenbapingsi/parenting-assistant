@@ -420,11 +420,17 @@ describe('local real-text Alpha browser assets', () => {
     expect(elements.passkeyLocalhost).toEqual({ hidden: false, port: '45001' });
   });
 
-  it('keeps a cancelled claim for retry and exposes the recovery code only on the successful registration', async () => {
+  it.each(['registration', 'recovery'] as const)('retries %s and clears codes', async (action) => {
     const script = await asset('app.js');
     const claim = 'C'.repeat(43);
     const recovery = 'R'.repeat(43);
-    const state = { passkeyEnabled: true, authenticated: false, busy: false };
+    const state = {
+      passkeyEnabled: true,
+      passkeySession: false,
+      authenticated: false,
+      busy: false,
+      csrfToken: 'current-csrf',
+    };
     const dialog = {
       open: false,
       showModal() {
@@ -435,7 +441,11 @@ describe('local real-text Alpha browser assets', () => {
       },
     };
     const elements = {
-      passkeyClaimCode: { value: claim },
+      passkeyClaimCode: { value: action === 'registration' ? claim : '', focus: vi.fn() },
+      passkeyRebindCode: { value: action === 'recovery' ? claim : '', focus: vi.fn() },
+      passkeyRebind: { open: action === 'recovery' },
+      sessionNote: { textContent: '' },
+      passkeyRecoveryTitle: { textContent: '' },
       passkeyRecoveryCode: { value: '' },
       passkeyStatus: { textContent: '' },
       passkeyRecoveryDialog: dialog,
@@ -474,37 +484,52 @@ describe('local real-text Alpha browser assets', () => {
         state.busy = busy;
       },
       showToast() {},
-      postHeaders() {},
+      postHeaders: (csrf: string) => ({ 'x-csrf-token': csrf }),
     };
     const api = new Script(
       sourceSection(script, 'function sessionFromPayload(', 'function loginOptionsFromPayload(') +
         sourceSection(script, 'function clearPasskeySecrets(', 'async function handleQuickLogin(') +
         '({ handlePasskey, clearPasskeySecrets })',
     ).runInNewContext(browser) as {
-      handlePasskey: (registering: boolean) => Promise<void>;
+      handlePasskey: (
+        action: 'registration' | 'recovery' | 'authentication' | 'reissue',
+      ) => Promise<void>;
       clearPasskeySecrets: () => void;
     };
     browser.activateSession.mockImplementation(() => {
       api.clearPasskeySecrets();
       state.authenticated = true;
     });
-    await api.handlePasskey(true);
-    expect(elements.passkeyClaimCode.value).toBe(claim);
-    expect(elements.passkeyStatus.textContent).toContain('领取码已保留');
+    const input =
+      action === 'registration' ? elements.passkeyClaimCode : elements.passkeyRebindCode;
+    input.value = 'incomplete';
+    await api.handlePasskey(action);
+    expect(input.focus).toHaveBeenCalledOnce();
+    expect(requestJson).not.toHaveBeenCalled();
+    input.value = claim;
+    await api.handlePasskey(action);
+    expect(input.value).toBe(claim);
+    expect(elements.passkeyStatus.textContent).toContain(
+      action === 'recovery' ? '原恢复码重试' : '领取码已保留',
+    );
     expect(requestJson).toHaveBeenCalledTimes(1);
     expect(browser.activateSession).not.toHaveBeenCalled();
-    await api.handlePasskey(true);
+    await api.handlePasskey(action);
     expect(requestJson).toHaveBeenNthCalledWith(
       2,
-      '/pilot/v1/auth/passkeys/registration/options',
-      expect.objectContaining({ body: JSON.stringify({ claimCode: claim }) }),
+      `/pilot/v1/auth/passkeys/${action}/options`,
+      expect.objectContaining({
+        body: JSON.stringify(
+          action === 'recovery' ? { recoveryCode: claim } : { claimCode: claim },
+        ),
+      }),
     );
     expect(create).toHaveBeenLastCalledWith(
       expect.objectContaining({ publicKey: { create: true } }),
     );
     expect(requestJson).toHaveBeenNthCalledWith(
       3,
-      '/pilot/v1/auth/passkeys/registration/verify',
+      `/pilot/v1/auth/passkeys/${action}/verify`,
       expect.objectContaining({
         body: JSON.stringify({ challengeId: 'second', credential: { id: 'credential' } }),
       }),
@@ -514,13 +539,18 @@ describe('local real-text Alpha browser assets', () => {
       'passkey',
     );
     expect(elements.passkeyClaimCode.value).toBe('');
+    expect(elements.passkeyRebindCode.value).toBe('');
+    expect(elements.passkeyRebind.open).toBe(false);
+    expect(elements.passkeyRecoveryTitle.textContent).toBe(
+      action === 'recovery' ? '请保存新的恢复码' : '保存一次性恢复码',
+    );
     expect(dialog.open).toBe(true);
     expect(elements.passkeyRecoveryCode.value).toBe(recovery);
     api.clearPasskeySecrets();
     expect(elements.passkeyRecoveryCode.value).toBe('');
     expect(dialog.open).toBe(false);
     state.authenticated = false;
-    await api.handlePasskey(false);
+    await api.handlePasskey('authentication');
     expect(requestJson).toHaveBeenNthCalledWith(
       4,
       '/pilot/v1/auth/passkeys/authentication/options',
@@ -536,6 +566,37 @@ describe('local real-text Alpha browser assets', () => {
     );
     expect(dialog.open).toBe(false);
     expect(elements.passkeyRecoveryCode.value).toBe('');
+    state.authenticated = false;
+    await api.handlePasskey('reissue');
+    state.authenticated = true;
+    await api.handlePasskey('reissue');
+    expect(requestJson).toHaveBeenCalledTimes(5);
+    state.passkeySession = true;
+    const replacement = 'N'.repeat(43);
+    requestJson.mockResolvedValueOnce({ challengeId: 'fresh', options: {} }).mockResolvedValueOnce({
+      recoveryCode: replacement,
+    });
+    await api.handlePasskey('reissue');
+    expect(requestJson).toHaveBeenNthCalledWith(
+      6,
+      '/pilot/v1/auth/passkeys/reissue/options',
+      expect.objectContaining({ body: '{}', headers: { 'x-csrf-token': 'current-csrf' } }),
+    );
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(requestJson).toHaveBeenLastCalledWith(
+      '/pilot/v1/auth/passkeys/reissue/verify',
+      expect.objectContaining({
+        body: JSON.stringify({ challengeId: 'fresh', credential: { id: 'credential' } }),
+        headers: { 'x-csrf-token': 'current-csrf' },
+      }),
+    );
+    expect(elements.passkeyRecoveryTitle.textContent).toBe('请保存新的恢复码');
+    expect(elements.passkeyRecoveryCode.value).toBe(replacement);
+    expect(browser.activateSession).toHaveBeenCalledTimes(2);
+    expect(dialog.open).toBe(true);
+    api.clearPasskeySecrets();
+    expect(elements.passkeyRecoveryCode.value).toBe('');
     expect(script).toContain("globalThis.addEventListener('pagehide', clearPasskeySecrets)");
     for (const method of ['activateSession(session, source)', 'clearSession(showExpired)']) {
       expect(script).toContain(`function ${method} {\n  clearPasskeySecrets();`);
@@ -546,6 +607,7 @@ describe('local real-text Alpha browser assets', () => {
     const script = await asset('app.js');
     class RequestError extends Error {
       status = 503;
+      code = 'unavailable';
       networkFailure = false;
     }
     const explain = new Script(
@@ -553,11 +615,24 @@ describe('local real-text Alpha browser assets', () => {
         'passkeyErrorMessage',
     ).runInNewContext({ AlphaRequestError: RequestError }) as (
       error: Error,
-      registering: boolean,
+      action: 'registration' | 'recovery' | 'reissue',
       verifying: boolean,
     ) => string;
-    expect(explain(new RequestError(), true, true)).toContain('先尝试使用刚创建的通行密钥登录');
-    expect(explain(new RequestError(), true, false)).toContain('服务暂时不可用');
+    expect(explain(new RequestError(), 'registration', true)).toContain(
+      '先尝试使用刚创建的通行密钥登录',
+    );
+    expect(explain(new RequestError(), 'registration', false)).toContain('服务暂时不可用');
+    expect(explain(new RequestError(), 'recovery', true)).toContain('先用刚创建的通行密钥尝试登录');
+    expect(explain(new RequestError(), 'reissue', true)).toContain('重新补领');
+    const truncated = new RequestError();
+    truncated.status = 201;
+    truncated.code = 'invalid_response';
+    expect(explain(truncated, 'recovery', true)).toContain('先用刚创建的通行密钥尝试登录');
+    truncated.status = 200;
+    expect(explain(truncated, 'reissue', true)).toContain('重新补领');
+    const invalid = new RequestError();
+    invalid.status = 401;
+    expect(explain(invalid, 'recovery', true)).toContain('恢复码或本次验证无效');
   });
 
   it('offers explicit loopback quick login while retaining proof as the advanced path', async () => {

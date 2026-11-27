@@ -55,4 +55,6 @@
 
 迁移 0024 及离线签发工具交付首次领取的发码步骤，持久化摘要、截止时间和签发代次。将来登记凭据时，须在写入凭据及首个设备会话的同一事务内，对当前待领取账号重新核验摘要、数据库时间与有效成员状态，并原子消费本次码。当前发码不会激活账号。[签发规格](../../openspec/changes/issue-existing-account-claim-codes/specs/existing-account-claim-codes/spec.md)
 
-0025 在 localhost 网页开放首次领取和通行密钥登录。浏览器同源挑战、一次性领取码和设备会话各有独立生命周期。每次认证沿用原家庭和成员 ID；注销只终止本次设备会话。恢复码在登记时显示一次，使用恢复码重绑设备属于后续批次。[Web 认证规格](../../openspec/changes/enroll-and-login-with-web-passkeys/specs/web-passkey-authentication/spec.md)
+0025 在 localhost 网页开放首次领取和通行密钥登录。浏览器同源挑战、一次性领取码和设备会话各有独立生命周期。每次认证沿用原家庭和成员 ID；注销只终止本次设备会话。恢复码在登记时显示一次。[Web 认证规格](../../openspec/changes/enroll-and-login-with-web-passkeys/specs/web-passkey-authentication/spec.md)
+
+0027 让已领取账号的成员在 localhost 登录页用现有恢复码登记新的通行密钥。恢复会保留原账号与业务成员，替换凭据、全部旧通行密钥会话及恢复码。数据库加锁后重新校验恢复期限和当前摘要，成功记录最近一次恢复时间。成员保管新码后即可进入自己的工作区。如果未保存到新码，成员可以用现有通行密钥登录，再次验证本人并补领恢复码。补领保留现有通行密钥和各个已登录会话。设备清单与远程退出按用户决定后排。[恢复规格](../../openspec/changes/recover-web-account-with-offline-code/specs/web-account-recovery/spec.md)

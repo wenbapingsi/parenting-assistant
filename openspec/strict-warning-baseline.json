@@ -60,6 +60,7 @@
     "persist-local-alpha-independent-growth-journal",
     "persist-local-alpha-review-inbox",
     "prepare-local-real-text-pilot",
+    "recover-web-account-with-offline-code",
     "reorganize-local-alpha-management-console",
     "run-synthetic-only-local-pilot-shell",
     "stabilize-local-alpha-operator-baseline",

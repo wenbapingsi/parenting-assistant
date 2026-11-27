@@ -302,6 +302,33 @@
                         领取账号并创建通行密钥
                       </button>
                     </form>
+                    <details class="passkey-rebind" id="passkey-rebind">
+                      <summary>用恢复码找回账号</summary>
+                      <form class="passkey-claim-form" id="passkey-rebind-form">
+                        <p class="form-help" id="passkey-rebind-help">
+                          使用登记时保存的恢复码创建新通行密钥。成功后，旧通行密钥和旧恢复码失效，原有通行密钥会话下次访问时失效。你的资料和私聊会保留。若未保存新恢复码，仍可用新通行密钥登录后补领。
+                        </p>
+                        <label for="passkey-rebind-code">已保存的恢复码</label>
+                        <input
+                          id="passkey-rebind-code"
+                          type="password"
+                          autocomplete="off"
+                          autocapitalize="none"
+                          spellcheck="false"
+                          aria-describedby="passkey-rebind-help"
+                          required
+                          disabled
+                        />
+                        <button
+                          class="secondary-button"
+                          type="submit"
+                          id="passkey-rebind-submit"
+                          disabled
+                        >
+                          创建新通行密钥并找回账号
+                        </button>
+                      </form>
+                    </details>
                   </div>
                 </section>
                 <section
@@ -444,10 +471,19 @@
                     <dd id="last-source">尚未测试</dd>
                   </div>
                 </dl>
-                <p class="session-note" id="session-note">
+                <p class="session-note" id="session-note" role="status">
                   刷新会通过 HttpOnly cookie 恢复未过期会话；主动退出会清除浏览器
                   cookie，但不会删除数据库内容。
                 </p>
+                <button
+                  class="secondary-button secondary-button--wide"
+                  id="passkey-reissue"
+                  type="button"
+                  hidden
+                  disabled
+                >
+                  用通行密钥补领恢复码
+                </button>
                 <button
                   class="secondary-button secondary-button--wide"
                   id="logout-button"

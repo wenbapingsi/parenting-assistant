@@ -229,12 +229,15 @@ export class LocalPilotRuntimeDatabaseBundle {
     const state = activeBundleState(this);
     const deadline = AbortSignal.timeout(5_000);
     const schema = stateCoordinates(state).schemaName;
+    const routine = ['recovery', 'recover', 'replacement', 'replaceRecovery'].includes(action)
+      ? 'pa_local_pilot_web_recovery'
+      : 'pa_local_pilot_web_passkey';
     let client: OneShotRuntimeClient | undefined;
     try {
       client = await connectRuntimeClient(state.provider, deadline);
       const result = await raceRuntimeOperation(
         client.query<{ result: unknown }>(
-          `SELECT "${schema}".pa_local_pilot_web_passkey($1::text,$2::jsonb) AS result`,
+          `SELECT "${schema}".${routine}($1::text,$2::jsonb) AS result`,
           [action, JSON.stringify(args)],
         ),
         deadline,
