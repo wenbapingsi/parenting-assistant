@@ -11,6 +11,29 @@ import { DbBackedLocalPilotProofConsumer, HmacLocalPilotLoginProofCodec } from '
 import { HmacLocalPilotRequestIdDeriver } from './request-id-deriver.js';
 import { HmacLocalPilotSessionCodec } from './session-codec.js';
 
+it('applies the selected log level while preserving the request-summary allowlist', async () => {
+  const sink = new PassThrough({ encoding: 'utf8' });
+  const app = Fastify(requestLogging.createRequestLoggingOptions(sink, 'warn'));
+  app.get('/ok', async () => ({ value: 'private-test-only' }));
+  app.get('/denied', async (_request, reply) => reply.status(403).send({}));
+  app.get('/failed', async () => {
+    throw new Error('private-test-only');
+  });
+  try {
+    for (const url of ['/ok', '/denied', '/failed']) await app.inject({ url });
+    const output = sink.read() as string;
+    expect(
+      output
+        .trim()
+        .split('\n')
+        .map((line) => (JSON.parse(line) as { route: string }).route),
+    ).toEqual(['/denied', '/failed']);
+    expect(output).not.toContain('private-test-only');
+  } finally {
+    await app.close();
+  }
+});
+
 it('identifies framework failures before route dispatch in the response and the access log', async () => {
   const sink = new PassThrough({ encoding: 'utf8' });
   const app = Fastify(requestLogging.createRequestLoggingOptions(sink));

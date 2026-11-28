@@ -1818,7 +1818,7 @@ physical purge、存储介质/WAL/备份擦除证明、readiness record 和受�
 
 ## 配置家庭网页域名
 
-此模式将浏览器访问的域名与应用的回环监听分开。浏览器访问家庭 HTTPS 域名，同机反向代理再通过 TLS 连接应用的 `127.0.0.1:3444`。每个进程只使用一套网页域名配置；本地固定端口保持原值，数据库按本手册的升级流程核验至 0030。
+此模式将浏览器访问的域名与应用的回环监听分开。浏览器访问家庭 HTTPS 域名，同机反向代理再通过 TLS 连接应用的 `127.0.0.1:3444`。每个进程只使用一套网页域名配置；默认监听端口为 3444；第二套部署可以使用下文的独立监听和数据库配置。
 
 **切换前。** 已领取账号的成员先确认自己保管着当前恢复码。丢失恢复码时，先在原 localhost 入口使用现有通行密钥登录，在自己的账号处补领并离线保存。尚未领取账号的成员使用原有的离线领取工具。请在隔离测试环境先用两个合成成员核对下述流程。
 
@@ -1842,7 +1842,7 @@ location / {
 }
 ```
 
-代理保留浏览器发来的 Origin 与 Fetch Metadata。应用按已配置的 Host、Origin 和 RP ID 验证请求；转发头不会改变这些值。匿名认证的 IP 限流按同机代理连接计数，已认证业务请求按成员计数。修改环境变量后重启相应测试进程。可用下列命令从代理一侧检查连接，将 CA 路径换成测试域名证书的签发证书。栈状态中的本地端口探针只验证上游可达，域名证书与代理连通性要从域名入口验证。
+代理保留浏览器发来的 Origin 与 Fetch Metadata。应用按已配置的 Host、Origin 和 RP ID 验证请求；转发头不会改变这些值。省略代理信任配置时，匿名接口按直接连接的对端计数。配置可信代理后，按代理转发的客户端地址计数。已认证业务请求沿用原有成员配额。修改环境变量后重启相应测试进程。可用下列命令从代理一侧检查连接，将 CA 路径换成测试域名证书的签发证书。栈状态中的本地端口探针只验证上游可达，域名证书与代理连通性要从域名入口验证。
 
 ```sh
 curl --fail --resolve family.example.test:9443:127.0.0.1 \
@@ -1865,6 +1865,27 @@ curl --fail --resolve family.example.test:9443:127.0.0.1 \
 2. 成员在 localhost 网页输入领取码，按设备提示登记通行密钥。若取消，在码仍有效时可用同一码重试。
 3. 将只显示一次的恢复码离线保管，确认后进入原有工作区。退出后用“通行密钥登录”重新验证，另一位家人用自己的码和设备登录。
 4. 两人应能找到同一份宝宝档案，在普通会话历史里各自看到自己的记录。自 0027 起可以使用首次登记时保存的恢复码重新绑定通行密钥。
+
+## 配置第二套后端
+
+在隔离环境准备单独的私有服务密钥目录、TLS 证书，以及已完成迁移和权限交接的 PostgreSQL 数据库。以下使用合成库名与角色名。为启动进程注入该库自己的运行账号连接串 `PA_DATABASE_URL`，并设置 `PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT` 指向该环境的私有目录。默认安装继续从自己的私有 bundle 读取连接串。[数据库准备步骤](managed-postgres-migrations.md)
+
+```sh
+export PA_LISTEN_HOST=127.0.0.1 PA_LISTEN_PORT=8445
+export PA_PUBLIC_ORIGIN=https://family.example.test:9443
+export PA_DB_HOST=127.0.0.1 PA_DB_PORT=5543 PA_DB_NAME=family_test
+export PA_DB_SCHEMA=family_schema PA_DB_RUNTIME_ROLE=family_runtime
+export PA_DB_ISSUER_ROLE=family_issuer PA_DB_MAINTENANCE_ROLE=family_maintenance
+export PA_TRUSTED_PROXIES=127.0.0.1 PA_LOG_LEVEL=info
+```
+
+本例适用于单跳、同机且只运行受信任进程的测试环境。反向代理在对外的 9443 端口终止 TLS，从 `127.0.0.1` 连接后端。在上面 Nginx 示例的 `location` 中，将上游改为 `proxy_pass https://127.0.0.1:8445;`，并加入 `proxy_set_header X-Forwarded-For $remote_addr;`，用实际客户端地址覆盖传入的同名头。
+
+信任按对端 IP 判断，同机其他能从该地址连接后端的进程也会被信任。若代理独立部署，填写应用实际看到的代理源 IP，并限制后端端口只接受代理连接。多个代理地址以逗号分隔。Host 和 Origin 继续按公开来源核对，正式 DNS 入口使用通行密钥。也可以通过原有的 `PA_WEB_AUTH_ORIGIN` 和 `PA_WEB_AUTH_RP_ID` 设置同一域名。
+
+初始建库、原家庭升级和 proof 补发工具仍使用本地默认部署。第二套数据库先按上面的数据库准备步骤交接，正式域名使用通行密钥。
+
+在第二套环境的仓库根按其正常方式运行 `npm run alpha:doctor`、`npm run alpha:web`，从浏览器域名访问 `/readyz` 后打开登录页。若配置数据库发生变化，先核对运行账号、数据库、schema 及其角色。DSN 中需显式写入端口，包括默认的 `:5432`。连接远端数据库须在 DSN 使用 `?sslmode=verify-full`，并让服务信任数据库证书的签发机构。日志仍只输出既有允许字段。回到原环境时使用原密钥目录和该环境原来的配置。这个流程可在合成环境完成，不需要切换运行中的家庭库。
 
 ## 用恢复码找回账号
 

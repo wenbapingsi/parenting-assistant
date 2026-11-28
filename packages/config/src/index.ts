@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { parseKnowledgeWebReadDeployment } from './knowledge-web-read-deployment.js';
 import { parseReportBlobReadDeployment } from './report-blob-read-deployment.js';
-import { parseWebAuthDeployment } from './web-auth-deployment.js';
+import {
+  assertServerDatabaseUrl,
+  LOCAL_ALPHA_SERVER_DEFAULTS,
+  parseServerConfig,
+  ServerConfigSchema,
+  serverEnvironmentFields,
+} from './server-config.js';
 
 export {
   assertKnowledgeWebBinding,
@@ -10,6 +16,12 @@ export {
 } from './knowledge-web-read-deployment.js';
 export { parseReportBlobReadDeployment } from './report-blob-read-deployment.js';
 export { parseWebAuthDeployment, type WebAuthDeployment } from './web-auth-deployment.js';
+export {
+  assertServerDatabaseUrl,
+  parseServerConfig,
+  ServerConfigSchema,
+  type ServerConfig,
+} from './server-config.js';
 
 export {
   FileKeyProvider,
@@ -167,8 +179,7 @@ export const RuntimeConfigSchema = z
     PA_REPORT_BLOB_WRITE_SOCKET: z.string().optional(),
     PA_REPORT_BLOB_BACKEND_ID: z.string().optional(),
     PA_REPORT_BLOB_NAMESPACE_ID: z.string().optional(),
-    PA_WEB_AUTH_ORIGIN: z.string().optional(),
-    PA_WEB_AUTH_RP_ID: z.string().optional(),
+    ...serverEnvironmentFields,
     PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: z.string().trim().min(1).max(1_024).optional(),
     PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID: optionalIdentifier,
@@ -283,27 +294,20 @@ export const RuntimeConfigSchema = z
       });
     }
 
-    try {
-      const deployment = parseWebAuthDeployment(
-        config.PA_WEB_AUTH_ORIGIN,
-        config.PA_WEB_AUTH_RP_ID,
-      );
-      if (
-        deployment &&
-        (!config.PA_LOCAL_REAL_TEXT_ALPHA || config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN)
-      ) {
-        context.addIssue({
-          code: 'custom',
-          path: ['PA_WEB_AUTH_ORIGIN'],
-          message:
-            'Configured Web authentication requires the Alpha profile with quick login disabled',
-        });
+    const server = ServerConfigSchema.safeParse(config);
+    if (!server.success) {
+      for (const issue of server.error.issues) {
+        context.addIssue({ code: 'custom', path: issue.path, message: issue.message });
       }
-    } catch {
+    } else if (
+      server.data.webAuthDeployment &&
+      (!config.PA_LOCAL_REAL_TEXT_ALPHA || config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN)
+    ) {
       context.addIssue({
         code: 'custom',
-        path: ['PA_WEB_AUTH_ORIGIN'],
-        message: 'Supply PA_WEB_AUTH_ORIGIN and its exact hostname in PA_WEB_AUTH_RP_ID together',
+        path: ['PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN'],
+        message:
+          'Configured Web authentication requires the Alpha profile with quick login disabled',
       });
     }
     if (config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN && !config.PA_LOCAL_REAL_TEXT_ALPHA) {
@@ -341,6 +345,15 @@ export const RuntimeConfigSchema = z
       });
     }
   })
+  .transform((config) => ({
+    ...config,
+    ...(config.PA_LOCAL_REAL_TEXT_ALPHA && config.PA_DATABASE_URL !== undefined
+      ? { DATABASE_URL: config.PA_DATABASE_URL }
+      : {}),
+    ...(config.PA_LOCAL_REAL_TEXT_ALPHA && config.PA_LISTEN_PORT !== undefined
+      ? { PORT: Number(config.PA_LISTEN_PORT) }
+      : {}),
+  }))
   .readonly();
 
 export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;
@@ -555,18 +568,7 @@ export const LOCAL_REAL_TEXT_ALPHA_PRINCIPALS = Object.freeze({
 export const LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE = Object.freeze({
   profile: 'local-real-text-alpha-v1' as const,
   audience: 'https://127.0.0.1:3444' as const,
-  listen: Object.freeze({ host: '127.0.0.1' as const, port: 3444 as const }),
-  deployment: Object.freeze({
-    host: '127.0.0.1' as const,
-    port: 5432 as const,
-    databaseName: 'parenting_alpha_v1' as const,
-  }),
-  coordinates: Object.freeze({
-    issuerRole: 'parenting_alpha_issuer_v1' as const,
-    maintenanceRole: 'parenting_alpha_maintenance_v1' as const,
-    runtimeRole: 'parenting_alpha_runtime_v1' as const,
-    schemaName: 'local_real_text_alpha_v1' as const,
-  }),
+  ...LOCAL_ALPHA_SERVER_DEFAULTS,
   shutdownDeadlineMs: 35_000 as const,
   productionReady: false as const,
 });
@@ -713,7 +715,7 @@ type LocalRealTextAlphaRuntimeConfigBase = RuntimeConfig &
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: string;
     DATABASE_URL: string;
     LOG_LEVEL: 'silent';
-    PORT: typeof LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.listen.port;
+    PORT: number;
     OCR_ENABLED: true;
     OCR_PROVIDER: 'local' | 'aliyun';
   }>;
@@ -752,6 +754,12 @@ export function assertLocalRealTextAlphaConfiguration(
 ): asserts config is LocalRealTextAlphaRuntimeConfig {
   if (!config.PA_LOCAL_REAL_TEXT_ALPHA) {
     throw new LocalRealTextAlphaConfigurationError('LOCAL_REAL_TEXT_ALPHA_DISABLED');
+  }
+  const server = parseServerConfig(config);
+  try {
+    assertServerDatabaseUrl(config.DATABASE_URL, server);
+  } catch {
+    throw new LocalRealTextAlphaConfigurationError('LOCAL_REAL_TEXT_ALPHA_UNSAFE_CONFIGURATION');
   }
   const highRiskFeatureEnabled = Object.entries(publicFeatureFlags(config)).some(
     ([capability, enabled]) => capability !== 'ocr' && enabled,
@@ -797,9 +805,8 @@ export function assertLocalRealTextAlphaConfiguration(
     config.PA_LOCAL_REAL_TEXT_PILOT ||
     config.PA_OPENAI_SYNTHETIC_SMOKE ||
     config.PA_PERSISTENT_SYNTHETIC ||
-    config.PORT !== LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.listen.port ||
+    config.PORT !== server.listen.port ||
     !isLocalRealTextAlphaSecretRoot(config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT) ||
-    !isLocalRealTextAlphaDatabaseUrl(config.DATABASE_URL) ||
     config.LOG_LEVEL !== 'silent' ||
     config.WECHAT_ADAPTER !== 'mock' ||
     config.WECHAT_PRODUCTION_VERIFIED ||
@@ -1028,24 +1035,6 @@ function isLocalRealTextAlphaSecretRoot(value: string | undefined): value is str
     !value.endsWith('/') &&
     !value.split('/').some((segment) => segment === '.' || segment === '..')
   );
-}
-
-function isLocalRealTextAlphaDatabaseUrl(value: string | undefined): value is string {
-  if (value === undefined || !isLiteralLoopbackPostgresUrl(value)) return false;
-  try {
-    const parsed = new URL(value);
-    return (
-      parsed.hostname === LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.deployment.host &&
-      Number(parsed.port) === LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.deployment.port &&
-      parsed.pathname === `/${LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.deployment.databaseName}` &&
-      decodeURIComponent(parsed.username) ===
-        LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE.coordinates.runtimeRole &&
-      decodeURIComponent(parsed.password).length > 0 &&
-      parsed.search.length === 0
-    );
-  } catch {
-    return false;
-  }
 }
 
 function isLiteralLoopbackRedisUrl(value: string | undefined): boolean {

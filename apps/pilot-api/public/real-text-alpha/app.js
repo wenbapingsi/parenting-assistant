@@ -12385,7 +12385,7 @@ async function handleProviderTest(providerId, button) {
 const runtimeDependencyPresentations = Object.freeze({
   alpha_web: Object.freeze({
     label: 'Alpha Web',
-    endpoint: 'https://127.0.0.1:3444',
+    endpoint: globalThis.location.origin,
     optional: false,
   }),
   anythingllm: Object.freeze({

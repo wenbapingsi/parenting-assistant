@@ -30,6 +30,7 @@ export type LocalRuntimeDependencyStatus = Readonly<{
 }>;
 
 type ProbeOptions = Readonly<{
+  webOrigin?: string;
   fetch?: typeof fetch;
   now?: () => Date;
   signal?: AbortSignal;
@@ -37,7 +38,8 @@ type ProbeOptions = Readonly<{
 }>;
 
 /**
- * Reports only fixed loopback readiness. It deliberately exposes no upstream
+ * Probes only the fixed sidecars. The Web endpoint is the already verified
+ * browser origin and is never used as an outgoing URL. It exposes no upstream
  * response body, credentials, container metadata, or user-controlled endpoint.
  */
 export async function probeLocalRuntimeDependencies(
@@ -74,7 +76,7 @@ export async function probeLocalRuntimeDependencies(
         id: 'alpha_web',
         label: 'Alpha Web',
         status: 'ready',
-        endpoint: 'https://127.0.0.1:3444',
+        endpoint: options.webOrigin ?? 'https://127.0.0.1:3444',
         optional: false,
       }),
       ...dependencyStates,

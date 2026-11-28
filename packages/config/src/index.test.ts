@@ -147,6 +147,26 @@ describe('runtime config', () => {
     ).toThrow();
     expect(() => loadConfig(deployed)).toThrow();
   });
+  it('applies explicit Alpha deployment settings before validating runtime credentials and listener', () => {
+    const databaseUrl = 'postgresql://new_runtime:synthetic@127.0.0.1:5544/newdb';
+    const config = localRealTextAlphaConfig({
+      PA_LOCAL_REAL_TEXT_ALPHA: 'true',
+      PA_DB_RUNTIME_ROLE: 'new_runtime',
+      PA_DATABASE_URL: databaseUrl,
+      PA_LISTEN_PORT: '9943',
+      PA_PUBLIC_ORIGIN: 'https://family.example.test',
+    });
+    expect(config.PORT).toBe(9943);
+    expect(config.DATABASE_URL).toBe(databaseUrl);
+    expect(() => assertLocalRealTextAlphaConfiguration(config)).not.toThrow();
+    expect(() =>
+      localRealTextAlphaConfig({
+        PA_PUBLIC_ORIGIN: 'https://family.example.test',
+        PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: 'true',
+      }),
+    ).toThrow();
+  });
+
   it('keeps high-risk capabilities off by default', () => {
     const config = loadConfig({ NODE_ENV: 'test' });
 

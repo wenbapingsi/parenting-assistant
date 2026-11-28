@@ -10,6 +10,7 @@ import {
   isLocalRealTextPilotSecretFiles,
   LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE,
   type LocalRealTextPilotSecretFiles,
+  type ServerConfig,
 } from '@parenting-assistant/config';
 
 export type LocalPilotSyntheticHttpsHost = Readonly<{ dispose(): Promise<void> }>;
@@ -52,12 +53,13 @@ export class LocalPilotSyntheticHttpsHostError extends Error {
 export function createExactLocalPilotSyntheticHttpsHost(
   secrets: LocalRealTextPilotSecretFiles,
 ): LocalPilotSyntheticHttpsHost {
-  return createLoopbackHttpsHost(secrets, false);
+  return createHttpsHost(secrets, false);
 }
 
-function createLoopbackHttpsHost(
+function createHttpsHost(
   secrets: LocalRealTextPilotSecretFiles,
   allowLocalhost: boolean,
+  server?: ServerConfig,
 ): LocalPilotSyntheticHttpsHost {
   if (!isLocalRealTextPilotSecretFiles(secrets)) fail();
   let certificate: Buffer | undefined;
@@ -66,14 +68,14 @@ function createLoopbackHttpsHost(
   try {
     certificate = Buffer.from(secrets.tlsCertificate);
     privateKey = Buffer.from(secrets.tlsPrivateKey);
-    attestCertificate(certificate, allowLocalhost);
+    attestCertificate(certificate, allowLocalhost, server);
     app = Fastify({
-      ...createRequestLoggingOptions(),
+      ...createRequestLoggingOptions(undefined, server?.logLevel),
       rewriteUrl: rewritePilotApiUrl,
       ajv: { customOptions: { removeAdditional: false } },
       requestTimeout: 15_000,
       bodyLimit: 17 * 1_024,
-      trustProxy: false,
+      trustProxy: server?.trustedProxies.length ? [...server.trustedProxies] : false,
       exposeHeadRoutes: false,
       forceCloseConnections: true,
       https: {
@@ -139,11 +141,12 @@ function claimLoopbackHttpsHost(
   }
 }
 
-/** Shared TLS host constructor for the separate loopback Alpha composition. */
+/** Constructs the TLS host used by the configured Alpha Web deployment. */
 export function createExactLocalPilotHttpsHost(
   secrets: LocalRealTextPilotSecretFiles,
+  server?: ServerConfig,
 ): LocalPilotHttpsHost {
-  return createLoopbackHttpsHost(secrets, true);
+  return createHttpsHost(secrets, true, server);
 }
 
 export function claimExactLocalPilotHttpsHost(value: unknown): FastifyInstance | undefined {
@@ -165,7 +168,11 @@ export function isExactLocalPilotSyntheticTlsSocket(value: unknown): boolean {
   return isExactLocalPilotTlsSocket(value, LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE.listen.port);
 }
 
-function attestCertificate(certificateBytes: Buffer, allowLocalhost: boolean): void {
+function attestCertificate(
+  certificateBytes: Buffer,
+  allowLocalhost: boolean,
+  server?: ServerConfig,
+): void {
   const certificate = new X509Certificate(certificateBytes);
   const validFrom = certificate.validFromDate.getTime();
   const validTo = certificate.validToDate.getTime();
@@ -180,13 +187,7 @@ function attestCertificate(certificateBytes: Buffer, allowLocalhost: boolean): v
     lifetime > MAX_CERTIFICATE_LIFETIME_MS ||
     validTo - now < MIN_REMAINING_VALIDITY_MS ||
     certificate.ca ||
-    !(
-      certificate.subjectAltName === 'IP Address:127.0.0.1' ||
-      (allowLocalhost &&
-        certificate.subjectAltName === 'IP Address:127.0.0.1, DNS:localhost' &&
-        certificate.checkHost('localhost', { subject: 'never' }) === 'localhost')
-    ) ||
-    certificate.checkIP('127.0.0.1') !== '127.0.0.1' ||
+    !matchesServerCertificate(certificate, allowLocalhost, server) ||
     certificate.keyUsage.length !== 1 ||
     certificate.keyUsage[0] !== SERVER_AUTH_OID ||
     !ALLOWED_SIGNATURE_OIDS.has(certificate.signatureAlgorithmOid) ||
@@ -194,6 +195,33 @@ function attestCertificate(certificateBytes: Buffer, allowLocalhost: boolean): v
   ) {
     fail();
   }
+}
+
+function matchesServerCertificate(
+  certificate: X509Certificate,
+  allowLocalhost: boolean,
+  server?: ServerConfig,
+): boolean {
+  const san = certificate.subjectAltName;
+  if (
+    (san === 'IP Address:127.0.0.1' ||
+      (allowLocalhost &&
+        san === 'IP Address:127.0.0.1, DNS:localhost' &&
+        certificate.checkHost('localhost', { subject: 'never' }) === 'localhost')) &&
+    certificate.checkIP('127.0.0.1') === '127.0.0.1'
+  )
+    return true;
+
+  if (!server?.webAuthDeployment) return false;
+  const { rpId } = server.webAuthDeployment;
+  if (san === 'DNS:' + rpId && certificate.checkHost(rpId, { subject: 'never' }) === rpId)
+    return true;
+  return (
+    !!san &&
+    san.startsWith('IP Address:') &&
+    !san.includes(',') &&
+    certificate.checkIP(server.listen.host) !== undefined
+  );
 }
 
 function isAllowedPublicKey(certificate: X509Certificate): boolean {

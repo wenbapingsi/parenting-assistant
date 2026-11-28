@@ -442,9 +442,8 @@ function parseDatabaseUrl(raw: Buffer): string {
     parsed.port.length < 1 ||
     parsed.pathname.length < 2 ||
     !/^\/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/u.test(parsed.pathname) ||
-    value.includes('?') ||
+    (value.includes('?') && parsed.search !== '?sslmode=verify-full') ||
     value.includes('#') ||
-    parsed.search.length > 0 ||
     parsed.hash.length > 0 ||
     parsed.href !== value
   ) {

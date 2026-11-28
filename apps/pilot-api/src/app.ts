@@ -209,7 +209,7 @@ async function registerLocalPilotApp(
   const listenedHttps = syntheticHttps || mode === 'real_text_alpha_https';
   const listenerOrigin = new URL(composition.audience);
   const passkeyOrigin = new URL(deployment?.origin ?? 'https://localhost:' + listenerOrigin.port);
-  // Socket identity belongs to the loopback listener, even behind an HTTPS reverse proxy.
+  // The socket port belongs to the listener, independent of the public HTTPS port.
   const expectedPort = Number(listenerOrigin.port || 443);
 
   let compositionDisposed = false;
@@ -277,7 +277,8 @@ async function registerLocalPilotApp(
       throw new PilotApiError(403, 'forbidden', 'Request forbidden');
     }
     const usesPasskeys = realTextAlpha && isPasskeyHost(request, passkeyOrigin.host);
-    const acceptedOrigin = deployment || usesPasskeys ? passkeyOrigin.origin : composition.audience;
+    const acceptedOrigin =
+      deployment || usesPasskeys ? passkeyOrigin.origin : listenerOrigin.origin;
     requireExactTransportBoundary(
       request,
       acceptedOrigin.slice('https://'.length),

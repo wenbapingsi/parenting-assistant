@@ -8,7 +8,8 @@ import { LocalDoclingCommandError, runLocalDoclingCommand } from './local-doclin
 import {
   LocalRealTextAlphaRunnerError,
   runLocalRealTextAlphaManagedCommand,
-  resolveOperatorWebAuthDeployment,
+  resolveOperatorServerConfig,
+  connectHost,
 } from './local-real-text-alpha.mjs';
 
 const PROBE_TIMEOUT_MS = 1_500;
@@ -17,9 +18,7 @@ const STACK_SERVICES = Object.freeze([
   Object.freeze({
     id: 'alpha_web',
     label: 'Alpha Web',
-    endpoint: 'https://127.0.0.1:3444',
     kind: 'tcp',
-    port: 3444,
   }),
   Object.freeze({
     id: 'anythingllm',
@@ -56,13 +55,11 @@ export async function runLocalAlphaStackCommand(
     invalidUsage();
   }
 
-  // The stack probes fixed local services. Browsers use the separately configured HTTPS entry.
-  const webOrigin =
-    command === 'stop' ? undefined : resolveOperatorWebAuthDeployment(environment)?.origin;
+  const server = command === 'stop' ? undefined : resolveOperatorServerConfig(environment);
   if (command === 'status' || command === 'doctor') {
-    const services = await dependencies.probe();
+    const services = await dependencies.probe(server);
     writeStatus(output, services);
-    if (webOrigin) output.write(`当前配置的网页入口为 ${webOrigin}。\n`);
+    if (server.webAuthDeployment) output.write(`当前配置的网页入口为 ${server.publicOrigin}。\n`);
     if (command === 'doctor' && services.some(({ status }) => status !== 'ready')) {
       throw new LocalAlphaStackCommandError(
         'LOCAL_ALPHA_STACK_UNAVAILABLE',
@@ -109,7 +106,7 @@ export async function runLocalAlphaStackCommand(
       `${starting} 启动失败${detail === undefined ? '' : `（${detail}）`}；已启动的组件保持运行，请修复后重试或执行 alpha:stack:stop。`,
     );
   }
-  const services = await dependencies.probe();
+  const services = await dependencies.probe(server);
   writeStatus(output, services);
   if (services.some(({ status }) => status !== 'ready')) {
     throw new LocalAlphaStackCommandError(
@@ -118,9 +115,9 @@ export async function runLocalAlphaStackCommand(
     );
   }
   output.write(
-    webOrigin
-      ? `本地测试栈的服务已就绪。配置的网页入口为 ${webOrigin}。更改入口后请执行 alpha:stack:restart。\n`
-      : '本地真实数据测试栈已就绪，请打开 https://127.0.0.1:3444。成员通行密钥登录请打开 https://localhost:3444/。\n',
+    server.webAuthDeployment
+      ? `本地测试栈的服务已就绪。配置的网页入口为 ${server.publicOrigin}。更改入口后请执行 alpha:stack:restart。\n`
+      : `本地真实数据测试栈已就绪，请打开 ${server.publicOrigin}。成员通行密钥登录请打开 https://localhost:${server.listen.port}/。\n`,
   );
   return 0;
 }
@@ -133,16 +130,22 @@ function safeComponentFailure(error) {
     : undefined;
 }
 
-export async function probeLocalAlphaStackServices(dependencies = defaultProbeDependencies()) {
+export async function probeLocalAlphaStackServices(
+  dependencies = defaultProbeDependencies(),
+  server = resolveOperatorServerConfig({}),
+) {
+  const host = connectHost(server.listen.host);
+  const webEndpoint = `https://${host.includes(':') ? '[' + host + ']' : host}:${server.listen.port}`;
+
   return await Promise.all(
     STACK_SERVICES.map(async (service) =>
       Object.freeze({
         id: service.id,
         label: service.label,
-        endpoint: service.endpoint,
+        endpoint: service.kind === 'tcp' ? webEndpoint : service.endpoint,
         status:
           service.kind === 'tcp'
-            ? await dependencies.probeTcp('127.0.0.1', service.port, PROBE_TIMEOUT_MS)
+            ? await dependencies.probeTcp(host, server.listen.port, PROBE_TIMEOUT_MS)
             : await dependencies.probeHttp(service.readyEndpoint, PROBE_TIMEOUT_MS),
       }),
     ),
@@ -154,7 +157,7 @@ function defaultDependencies() {
     anythingllm: async (command) => await runLocalAnythingLlmCommand(command),
     docling: async (command) => await runLocalDoclingCommand(command),
     alpha: async (command) => await runLocalRealTextAlphaManagedCommand(command),
-    probe: probeLocalAlphaStackServices,
+    probe: (server) => probeLocalAlphaStackServices(defaultProbeDependencies(), server),
   });
 }
 

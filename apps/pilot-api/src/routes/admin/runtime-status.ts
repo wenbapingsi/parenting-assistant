@@ -23,7 +23,10 @@ export function registerLocalAlphaRuntimeStatusRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         await requireActiveAlphaMember(composition, session, operation.signal);
-        return await probeLocalRuntimeDependencies({ signal: operation.signal });
+        return await probeLocalRuntimeDependencies({
+          webOrigin: 'https://' + request.raw.headers.host,
+          signal: operation.signal,
+        });
       } finally {
         operation.dispose();
       }
@@ -39,7 +42,7 @@ const localRuntimeServiceResponseSchema = strictObjectSchema(
     status: { type: 'string', enum: ['ready', 'unavailable'] },
     endpoint: {
       type: 'string',
-      enum: ['https://127.0.0.1:3444', 'http://127.0.0.1:3001', 'http://127.0.0.1:5002'],
+      maxLength: 512,
     },
     optional: { type: 'boolean' },
   },

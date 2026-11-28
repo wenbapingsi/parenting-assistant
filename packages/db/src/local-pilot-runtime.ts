@@ -1,4 +1,6 @@
 import { PgLocalPilotPrivateReviewRepository } from './local-pilot-private-review.js';
+import { isIPv4 } from 'node:net';
+import { checkServerIdentity } from 'node:tls';
 import { inspect } from 'node:util';
 
 import { Pool, type PoolClient, type PoolConfig, type QueryResult, type QueryResultRow } from 'pg';
@@ -830,7 +832,6 @@ function normalizeRuntimeDatabaseUrl(
     parsed.hostname !== deployment.host ||
     parsed.port !== String(deployment.port) ||
     parsed.pathname !== `/${deployment.databaseName}` ||
-    parsed.search !== '' ||
     parsed.hash !== '' ||
     parsed.host.includes(',') ||
     parsed.hostname.includes(':')
@@ -840,10 +841,41 @@ function normalizeRuntimeDatabaseUrl(
   return value;
 }
 
+// Callers attest the runtime identity and coordinates separately. Give pg explicit
+// transport options: connection-string SSL switches would otherwise override them.
+export function buildPilotDatabaseConnectionOptions(
+  databaseUrl: string,
+  expectedHost: string,
+): Pick<PoolConfig, 'connectionString' | 'ssl'> {
+  const url = URL.parse(databaseUrl);
+  if (
+    !url ||
+    url.protocol !== 'postgresql:' ||
+    url.hostname !== expectedHost ||
+    databaseUrl.includes('#')
+  ) {
+    throw new LocalPilotRuntimeDatabaseError();
+  }
+  if (url.search === '?sslmode=verify-full') {
+    url.search = '';
+    return {
+      connectionString: url.href,
+      ssl: {
+        rejectUnauthorized: true,
+        checkServerIdentity: (_name, certificate) => checkServerIdentity(expectedHost, certificate),
+      },
+    };
+  }
+  if (databaseUrl.includes('?') || !isIPv4(expectedHost) || !expectedHost.startsWith('127.')) {
+    throw new LocalPilotRuntimeDatabaseError();
+  }
+  return { connectionString: databaseUrl, ssl: false };
+}
+
 function runtimePoolConfig(options: NormalizedBundleOptions): PoolConfig {
   return {
-    connectionString: options.databaseUrl,
     ...LOCAL_PILOT_RUNTIME_POOL_SETTINGS,
+    ...buildPilotDatabaseConnectionOptions(options.databaseUrl, options.deployment.host),
     options: `-c search_path=${options.coordinates.schemaName}`,
   };
 }

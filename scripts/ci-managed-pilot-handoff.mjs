@@ -10,6 +10,7 @@ import {
 } from './ci-managed-pilot-account-bindings.mjs';
 import { verifyPrivateReview } from './ci-managed-pilot-private-review.mjs';
 import { verifyWebAccountRecovery } from './ci-managed-pilot-web-recovery.mjs';
+import { verifyWebDeployment } from './ci-managed-pilot-web-deployment.mjs';
 import { verifyWebPasskeys } from './ci-managed-pilot-web-passkeys.mjs';
 import { verifyAccountClaims } from './ci-managed-pilot-account-claims.mjs';
 import { verifyMemberGovernance } from './ci-managed-pilot-member-governance.mjs';
@@ -168,6 +169,7 @@ try {
   );
 
   migrateFrom(0);
+  await verifyWebDeployment({ database, schema, roles, port });
   const ledger = 'SELECT name, checksum, applied_at FROM schema_migrations ORDER BY name';
   const first = (await owner.query(ledger)).rows;
   assert.equal(first.length, latestVersion);

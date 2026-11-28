@@ -277,7 +277,21 @@ describe('local real-text pilot secret-file reader', () => {
     }
   });
 
+  it('loads a private bundle DSN requesting verified PostgreSQL TLS', async () => {
+    const root = await validSecretRoot();
+    const databaseUrl = DATABASE_URL + '?sslmode=verify-full';
+    await replace(root, 'database-url', databaseUrl);
+    const secrets = await loadLocalRealTextPilotSecretFiles({ secretRoot: root });
+    try {
+      expect(secrets.databaseUrl).toBe(databaseUrl);
+    } finally {
+      secrets.dispose();
+    }
+  });
+
   it.each([
+    `${DATABASE_URL}?sslmode=require`,
+    `${DATABASE_URL}?sslmode=verify-full&host=other`,
     `${DATABASE_URL}?host=/tmp/attacker-socket`,
     `${DATABASE_URL}?sslkey=/tmp/attacker-key`,
     `${DATABASE_URL}?passfile=/tmp/attacker-passfile`,

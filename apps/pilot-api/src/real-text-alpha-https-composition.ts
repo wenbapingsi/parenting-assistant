@@ -4,9 +4,9 @@ import {
   assertLocalRealTextAlphaConfiguration,
   parseKnowledgeWebReadDeployment,
   parseReportBlobReadDeployment,
-  parseWebAuthDeployment,
+  parseServerConfig,
+  assertServerDatabaseUrl,
   isLocalRealTextPilotSecretFiles,
-  LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE,
   LOCAL_REAL_TEXT_ALPHA_PRINCIPALS,
   type LocalRealTextPilotSecretFiles,
   type RuntimeConfig,
@@ -45,9 +45,6 @@ import {
   createExactLocalPilotHttpsHost,
   type LocalPilotHttpsHost,
 } from './synthetic-https-host.js';
-
-const PROFILE = LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE;
-const RUNTIME_COORDINATES = Object.freeze({ ...PROFILE.coordinates });
 
 export class LocalPilotRealTextAlphaHttpsCompositionError extends Error {
   readonly code = 'LOCAL_PILOT_REAL_TEXT_ALPHA_HTTPS_COMPOSITION_FAILED';
@@ -91,16 +88,18 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
 
   try {
     assertLocalRealTextAlphaConfiguration(options.config);
-    const webAuthDeployment = parseWebAuthDeployment(
-      options.config.PA_WEB_AUTH_ORIGIN,
-      options.config.PA_WEB_AUTH_RP_ID,
-    );
+    const server = parseServerConfig(options.config);
+    const { webAuthDeployment, coordinates, deployment } = server;
+    // Only the development proof/HMAC flow uses this audience. Formal Web sessions
+    // are bound to the configured public origin by the passkey repository.
+    const developmentAudience = `https://127.0.0.1:${server.listen.port}`;
     let databaseUrl: string;
     let replyPolicy: LocalPilotLocalReplyPolicy;
     try {
-      databaseUrl = secrets.databaseUrl;
+      databaseUrl = options.config.PA_DATABASE_URL ?? secrets.databaseUrl;
       if (databaseUrl !== options.config.DATABASE_URL) fail();
-      host = createExactLocalPilotHttpsHost(secrets);
+      assertServerDatabaseUrl(databaseUrl, server);
+      host = createExactLocalPilotHttpsHost(secrets, server);
       replyPolicy = createLocalPilotLocalReplyPolicy();
       if (!LocalPilotLocalReplyPolicy.isRuntimeInstance(replyPolicy)) fail();
 
@@ -108,7 +107,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
       proofCodec = new HmacLocalPilotLoginProofCodec({ signingKey: secrets.proofSigningKey });
       sessionCodec = new HmacLocalPilotSessionCodec({
         signingKey: secrets.sessionSigningKey,
-        audience: PROFILE.audience,
+        audience: developmentAudience,
       });
       requestIdDeriver = new HmacLocalPilotRequestIdDeriver({
         derivationKey: secrets.requestIdDerivationKey,
@@ -145,18 +144,18 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
           backendId: blobDeployment.backendId,
           namespaceId: blobDeployment.namespaceId,
           fieldProtector,
-          databaseHost: PROFILE.deployment.host,
-          databasePort: PROFILE.deployment.port,
-          databaseName: PROFILE.deployment.databaseName,
-          schemaName: RUNTIME_COORDINATES.schemaName,
+          databaseHost: deployment.host,
+          databasePort: deployment.port,
+          databaseName: deployment.databaseName,
+          schemaName: coordinates.schemaName,
         })
       : undefined;
     runtimeDatabase = await createLocalPilotRuntimeDatabaseBundle({
       ...(reportSourceObjectWriter && { reportSourceObjectWriter }),
       ...(reportSourceBlobReader && { reportSourceBlobReader }),
       databaseUrl,
-      coordinates: RUNTIME_COORDINATES,
-      deployment: PROFILE.deployment,
+      coordinates,
+      deployment,
       fieldProtector,
       replyPolicy,
     });
@@ -195,7 +194,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
     const app = await buildLocalPilotRealTextAlphaHttpsApp(
       host,
       {
-        audience: PROFILE.audience,
+        audience: developmentAudience,
         ...(webAuthDeployment && { webAuthDeployment }),
         proofConsumer,
         sessionCodec,
