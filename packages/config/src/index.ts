@@ -171,7 +171,9 @@ export const RuntimeConfigSchema = z
     PA_LOCAL_REAL_TEXT_PILOT: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: booleanString,
-    PA_KNOWLEDGE_READ_MODE: z.enum(['file', 'postgres-test', 'postgres-draft-test']).optional(),
+    PA_KNOWLEDGE_READ_MODE: z
+      .enum(['file', 'postgres-test', 'postgres-draft-test', 'postgres-publish-test'])
+      .optional(),
     PA_KNOWLEDGE_READ_SOCKET: z.string().optional(),
     PA_KNOWLEDGE_READ_CATALOG_ID: z.string().optional(),
     PA_KNOWLEDGE_READ_REVISION: z.string().optional(),

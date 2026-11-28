@@ -47,6 +47,11 @@ describe('runtime config', () => {
       expectedRevision: 0,
     });
     expect(() => localRealTextAlphaConfig({ ...draftEnv, NODE_ENV: 'production' })).toThrow();
+    const publishEnv = { ...env, PA_KNOWLEDGE_READ_MODE: 'postgres-publish-test' };
+    expect(parseKnowledgeWebReadDeployment(localRealTextAlphaConfig(publishEnv))?.access).toBe(
+      'publish',
+    );
+    expect(() => localRealTextAlphaConfig({ ...publishEnv, NODE_ENV: 'production' })).toThrow();
     expect(() => loadConfig(env)).toThrow();
     for (const override of [
       { PA_KNOWLEDGE_READ_MODE: undefined },

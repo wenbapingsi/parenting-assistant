@@ -10,9 +10,15 @@ import { createKnowledgeReadView } from './knowledge-catalog-read-view.js';
 import { decodeTransferCatalog } from './knowledge-catalog-transfer-source.js';
 import {
   assertSourceBytes,
+  type BeginLocalAlphaKnowledgePublicationInput,
+  type CompleteLocalAlphaKnowledgePublicationInput,
   type CreateLocalAlphaKnowledgeSourceDraftInput,
+  type LocalAlphaKnowledgeVersionMutationInput,
   LocalAlphaKnowledgeSourceCatalogError,
   MAX_CATALOG_BYTES,
+  prepareKnowledgePublication,
+  publicationMaterialForPending,
+  publicationPreflightFor,
 } from './local-knowledge-source-catalog.js';
 
 export const KNOWLEDGE_WEB_READER_UNAVAILABLE = 'KNOWLEDGE_WEB_READER_UNAVAILABLE';
@@ -50,7 +56,7 @@ async function fetchBytes(
   signal?: AbortSignal,
   payload?: Buffer,
 ) {
-  const drafts = binding.access === 'drafts';
+  const { access } = binding;
   let body: Buffer | undefined;
   let response: IncomingMessage | undefined;
   try {
@@ -68,9 +74,9 @@ async function fetchBytes(
           headers: {
             'x-knowledge-catalog': binding.catalogId,
             'x-knowledge-revision': String(revision),
-            ...(drafts
+            ...(access
               ? {
-                  'x-knowledge-access': 'drafts',
+                  'x-knowledge-access': access,
                   'x-knowledge-base-revision': String(binding.expectedRevision),
                 }
               : {}),
@@ -85,16 +91,17 @@ async function fetchBytes(
       req.end(payload);
     });
     const { headers, statusCode } = response;
-    const rejected = payload !== undefined && (statusCode === 400 || statusCode === 409);
+    const rejected =
+      payload !== undefined && (statusCode === 400 || statusCode === 409 || statusCode === 404);
     const length = headers['content-length'];
     const replyRevision = headers['x-knowledge-revision'];
     if (
       (!rejected && statusCode !== (payload ? 201 : 200)) ||
       headers['content-type'] !== type ||
       headers['x-knowledge-catalog'] !== binding.catalogId ||
-      headers['x-knowledge-access'] !== (drafts ? 'drafts' : undefined) ||
+      headers['x-knowledge-access'] !== access ||
       headers['x-knowledge-base-revision'] !==
-        (drafts ? String(binding.expectedRevision) : undefined) ||
+        (access ? String(binding.expectedRevision) : undefined) ||
       typeof replyRevision !== 'string' ||
       !/^(0|[1-9][0-9]*)$/u.test(replyRevision) ||
       !Number.isSafeInteger(Number(replyRevision)) ||
@@ -129,7 +136,12 @@ async function fetchBytes(
         const code = failure.code;
         if (statusCode === 400 && code === 'invalid')
           throw new LocalAlphaKnowledgeSourceCatalogError(code);
-        if (statusCode === 409 && (code === 'duplicate_version' || code === 'stale_revision'))
+        if (statusCode === 404 && code === 'not_found')
+          throw new LocalAlphaKnowledgeSourceCatalogError(code);
+        if (
+          statusCode === 409 &&
+          (code === 'duplicate_version' || code === 'stale_revision' || code === 'not_allowed')
+        )
           throw new LocalAlphaKnowledgeSourceCatalogError(code);
       }
       unavailable();
@@ -149,19 +161,19 @@ export function createUnixKnowledgeWebReader(options: KnowledgeWebReadBinding) {
   assertKnowledgeWebBinding(options);
   const binding = Object.freeze({ ...options });
 
-  async function snapshot(signal?: AbortSignal) {
+  async function readCatalog(signal?: AbortSignal) {
     const { body, revision } = await fetchBytes(
       binding,
       '/v1/catalog',
       MAX_CATALOG_BYTES,
       'application/json',
-      binding.access === 'drafts' ? 'current' : binding.expectedRevision,
+      binding.access ? 'current' : binding.expectedRevision,
       signal,
     );
     try {
       const catalog = decodeTransferCatalog(body);
       if (catalog.catalogRevision !== revision) unavailable();
-      return createKnowledgeReadView(catalog, async (row) => {
+      const view = createKnowledgeReadView(catalog, async (row) => {
         const { body: raw } = await fetchBytes(
           binding,
           '/v1/original/' + row.versionId,
@@ -183,6 +195,7 @@ export function createUnixKnowledgeWebReader(options: KnowledgeWebReadBinding) {
           return unavailable();
         }
       });
+      return { catalog, view };
     } catch {
       return unavailable();
     } finally {
@@ -190,7 +203,10 @@ export function createUnixKnowledgeWebReader(options: KnowledgeWebReadBinding) {
     }
   }
 
-  if (binding.access !== 'drafts') return { snapshot };
+  async function snapshot(signal?: AbortSignal) {
+    return (await readCatalog(signal)).view;
+  }
+  if (!binding.access) return { snapshot };
 
   async function createDraft(
     input: CreateLocalAlphaKnowledgeSourceDraftInput,
@@ -239,5 +255,95 @@ export function createUnixKnowledgeWebReader(options: KnowledgeWebReadBinding) {
       data.fill(0);
     }
   }
-  return { snapshot, createDraft };
+  if (binding.access !== 'publish') return { snapshot, createDraft };
+
+  async function updatePublication(
+    action: 'begin' | 'complete',
+    input: BeginLocalAlphaKnowledgePublicationInput | CompleteLocalAlphaKnowledgePublicationInput,
+    revision: number,
+    signal?: AbortSignal,
+  ) {
+    const payload = Buffer.from(JSON.stringify(input));
+    try {
+      const { body, revision: updatedRevision } = await fetchBytes(
+        binding,
+        '/v1/publications/' + action,
+        256,
+        'application/json',
+        revision,
+        signal,
+        payload,
+      );
+      try {
+        const receipt: unknown = JSON.parse(body.toString('utf8'));
+        if (
+          !receipt ||
+          typeof receipt !== 'object' ||
+          !('versionId' in receipt) ||
+          receipt.versionId !== input.versionId ||
+          !('recordRevision' in receipt) ||
+          receipt.recordRevision !== input.expectedRevision + 1 ||
+          !('catalogRevision' in receipt) ||
+          receipt.catalogRevision !== updatedRevision
+        )
+          unavailable();
+        return receipt.recordRevision;
+      } finally {
+        body.fill(0);
+      }
+    } finally {
+      payload.fill(0);
+    }
+  }
+  const publication = (signal?: AbortSignal) => ({
+    async publicationPreflight(input: LocalAlphaKnowledgeVersionMutationInput) {
+      return publicationPreflightFor((await readCatalog(signal)).catalog, input, true);
+    },
+    async beginPublication(input: BeginLocalAlphaKnowledgePublicationInput) {
+      const { catalog, view } = await readCatalog(signal);
+      const preflight = publicationPreflightFor(
+        catalog,
+        { versionId: input.versionId, expectedRevision: input.expectedRevision },
+        true,
+      );
+      if (preflight.workspaceSlug !== null) {
+        const row = catalog.sources.find((item) => item.versionId === input.versionId)!;
+        if (preflight.workspaceSlug !== input.workspaceSlug) unavailable();
+        // Reconciliation reads the stored remote identity. It never sends original bytes.
+        return publicationMaterialForPending(row, new Uint8Array());
+      }
+      const { bytes } = await view.sourceMaterial(input.versionId);
+      try {
+        // Build the stable upload identity before arming the single outbound attempt.
+        const { version } = prepareKnowledgePublication(catalog, input, () => new Date(), true);
+        const material = publicationMaterialForPending(version, bytes);
+        const next = await updatePublication('begin', input, catalog.catalogRevision, signal);
+        if (material.version.recordRevision !== next) unavailable();
+        return material;
+      } catch (error) {
+        bytes.fill(0);
+        throw error;
+      }
+    },
+    async completePublication(input: CompleteLocalAlphaKnowledgePublicationInput) {
+      // Record an already verified external result even if the browser disconnects.
+      const before = await snapshot();
+      const next = await updatePublication('complete', input, before.catalogRevision());
+      const { catalog, view } = await readCatalog();
+      const row = catalog.sources.find((item) => item.versionId === input.versionId);
+      if (
+        !row ||
+        row.recordRevision !== next ||
+        row.status !== 'published' ||
+        row.syncState !== 'indexed' ||
+        row.engine?.workspaceSlug !== input.workspaceSlug ||
+        row.engine.documentLocation !== input.documentLocation ||
+        row.engine.documentName !== input.documentName ||
+        row.engine.managedTitle !== input.managedTitle
+      )
+        unavailable();
+      return view.list().find((item) => item.versionId === input.versionId)!;
+    },
+  });
+  return { snapshot, createDraft, publication };
 }

@@ -15,9 +15,11 @@ B1/B3 为同一后端提供可配置的 HTTPS 监听、浏览器域名、数据�
 
 ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任务队列与真实云部署分别沿用原计划的阶段边界。
 
-**D3 当前验收。** 管理员保存参考资料草稿后，重新打开测试 Web 能看到该版本，并能下载字节一致的原件。本次交付到此为止。D3 的后续缺口为 PostgreSQL 目录的发布、换版与撤回，以及相应的会话引用更新。OCR、自动分类和检索质量另行排期。[草稿验收规格](../openspec/changes/save-test-web-knowledge-drafts/specs/knowledge-web-drafts/spec.md)
+**D3 当前验收。** 第一笔已合并，可从 Web 保存草稿、重开并下载原件。第二笔交付到首次发布与会话引用：管理员确认发布到指定 AnythingLLM 工作区，成员提问时可以引用命中的已发布资料及其版本。发布结果不明时保留待核对记录。[草稿验收](../openspec/changes/save-test-web-knowledge-drafts/specs/knowledge-web-drafts/spec.md) · [发布验收](../openspec/changes/publish-test-web-knowledge-drafts/specs/knowledge-web-publication/spec.md)
 
-更新日期：2026-11-28
+**下一笔前对账。** 迁移到 PostgreSQL 后仍须支持换版与撤回，才能把日常知识资料维护完整切换到新目录。这两项不阻塞 D4 的供应商凭据迁移。继续增加 D3 的第三笔工作前，先按这两项实际交付依赖复核优先级。
+
+更新日期：2026-11-29
 
 本地 Alpha 已成为唯一产品后端。下文 M0 和 P1 的微信渠道、worker、队列与旧数据库条目保留为历史交付记录，对应实现可在 `pre-unification` 标签查阅。现行后端和后续开发顺序见 [ADR-0003](adr/0003-single-stack-ios-and-admin.md)。
 

@@ -29,6 +29,7 @@ import {
 } from '../../local-knowledge-source-catalog.js';
 import { analyzeLocalKnowledgeSourceMetadata } from '../../local-knowledge-source-metadata.js';
 import { PilotApiError } from '../../http/errors.js';
+import { KNOWLEDGE_WEB_READER_UNAVAILABLE } from '../../knowledge-web-read-socket.js';
 import { emptyBodySchema, errorResponseSchemas } from '../../http/schema.js';
 import {
   optionalBodyString,
@@ -458,6 +459,13 @@ export function registerLocalAlphaKnowledgeRoutes(
           );
         } catch (error) {
           if (error instanceof LocalAlphaKnowledgeSourceCatalogError) {
+            throw mapKnowledgeSourceError(error);
+          }
+          if (
+            error instanceof Error &&
+            'code' in error &&
+            error.code === KNOWLEDGE_WEB_READER_UNAVAILABLE
+          ) {
             throw mapKnowledgeSourceError(error);
           }
           if (error instanceof LocalAlphaKnowledgeSourceRemoteAmbiguousError) {
@@ -895,9 +903,13 @@ async function knowledgeSourceCollection(
     return Object.freeze({
       canManage: canManage && access === 'full',
       engineConfigured: engine.configured,
-      publishSupported: access === 'full' && engine.configured && engine.engineId === 'anythingllm',
+      publishSupported:
+        (access === 'full' || (access === 'publish' && canManage)) &&
+        engine.configured &&
+        engine.engineId === 'anythingllm',
       ...(access === 'read' ? { readOnly: true } : {}),
       ...(access === 'drafts' ? { draftOnly: true, canCreateDraft: canManage } : {}),
+      ...(access === 'publish' ? { firstPublishOnly: true, canCreateDraft: canManage } : {}),
       ...collection,
     });
   } catch (error) {

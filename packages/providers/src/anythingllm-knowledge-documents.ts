@@ -308,6 +308,33 @@ export class AnythingLlmKnowledgeDocumentManager {
     );
   }
 
+  /** Reconcile an uncertain publication using only the previously bound identity and workspace. */
+  async confirmAttachedPublication(
+    input: Pick<
+      AnythingLlmKnowledgeDocumentUploadInput,
+      'fileName' | 'title' | 'timeoutMs' | 'signal'
+    >,
+  ): Promise<AnythingLlmKnowledgeDocumentUploadResult> {
+    const { fileName, title, ...options } = input;
+    const parsed = parseWorkspaceVerificationInput(options);
+    if (
+      !validText(title, 1_024) ||
+      typeof fileName !== 'string' ||
+      !FILE_NAME_PATTERN.test(fileName)
+    )
+      invalidConfig();
+    return runAbortable(
+      parsed.timeoutMs,
+      async (signal) => {
+        const existing = await this.#findExistingDocument(input, signal);
+        if (!existing) invalidOutput();
+        await this.#assertManagedDocumentAttached(existing, input.fileName, signal);
+        return existing;
+      },
+      parsed.signal,
+    );
+  }
+
   /**
    * Inspects one product-managed document by its persisted location/name/title
    * and managed filename. The exact mapping is authoritative for destructive
@@ -414,7 +441,7 @@ export class AnythingLlmKnowledgeDocumentManager {
   }
 
   async #findExistingDocument(
-    input: AnythingLlmKnowledgeDocumentUploadInput,
+    input: Pick<AnythingLlmKnowledgeDocumentUploadInput, 'title' | 'fileName'>,
     signal: AbortSignal,
   ): Promise<AnythingLlmKnowledgeDocumentUploadResult | undefined> {
     const response = await this.#fetch(

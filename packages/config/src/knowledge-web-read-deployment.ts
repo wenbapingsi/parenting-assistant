@@ -11,7 +11,7 @@ export type KnowledgeWebReadBinding = Readonly<{
   socketPath: string;
   catalogId: string;
   expectedRevision: number;
-  access?: 'drafts';
+  access?: 'drafts' | 'publish';
 }>;
 
 export function assertKnowledgeWebBinding(binding: KnowledgeWebReadBinding): void {
@@ -29,7 +29,7 @@ export function assertKnowledgeWebBinding(binding: KnowledgeWebReadBinding): voi
     ) ||
     !Number.isSafeInteger(binding.expectedRevision) ||
     binding.expectedRevision < 0 ||
-    (binding.access !== undefined && binding.access !== 'drafts')
+    (binding.access !== undefined && binding.access !== 'drafts' && binding.access !== 'publish')
   )
     throw new TypeError('Invalid knowledge catalog reader binding');
 }
@@ -45,7 +45,9 @@ export function parseKnowledgeWebReadDeployment(environment: KnowledgeWebReadEnv
   if ([mode, socketPath, catalogId, revision].every((value) => value === undefined))
     return undefined;
   if (
-    (mode !== 'postgres-test' && mode !== 'postgres-draft-test') ||
+    (mode !== 'postgres-test' &&
+      mode !== 'postgres-draft-test' &&
+      mode !== 'postgres-publish-test') ||
     !socketPath ||
     !catalogId ||
     !revision ||
@@ -57,6 +59,7 @@ export function parseKnowledgeWebReadDeployment(environment: KnowledgeWebReadEnv
     catalogId,
     expectedRevision: Number(revision),
     ...(mode === 'postgres-draft-test' && { access: 'drafts' }),
+    ...(mode === 'postgres-publish-test' && { access: 'publish' }),
   };
   assertKnowledgeWebBinding(binding);
   return Object.freeze(binding);

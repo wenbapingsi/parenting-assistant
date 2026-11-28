@@ -349,6 +349,12 @@ export class LocalAlphaKnowledgeTargetInUseError extends Error {
 type KnowledgeReadView = ReturnType<typeof createKnowledgeReadView>;
 export interface LocalKnowledgeReadPort {
   snapshot(signal?: AbortSignal): Promise<KnowledgeReadView>;
+  publication?(
+    signal?: AbortSignal,
+  ): Pick<
+    LocalAlphaKnowledgeSourceCatalog,
+    'publicationPreflight' | 'beginPublication' | 'completePublication'
+  >;
   createDraft?(
     input: CreateLocalAlphaKnowledgeSourceDraftInput,
     signal?: AbortSignal,
@@ -581,8 +587,9 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     });
   }
 
-  get knowledgeCatalogAccess(): 'full' | 'drafts' | 'read' {
+  get knowledgeCatalogAccess(): 'full' | 'publish' | 'drafts' | 'read' {
     if (!this.#knowledgeReader) return 'full';
+    if (this.#knowledgeReader.publication) return 'publish';
     return this.#knowledgeReader.createDraft ? 'drafts' : 'read';
   }
 
@@ -621,7 +628,8 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     expectedRevision: number,
     signal?: AbortSignal,
   ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
-    const catalog = this.#knowledgeWriter();
+    const publication = this.#knowledgeReader?.publication?.(signal);
+    const catalog = publication ?? this.#knowledgeWriter();
     return await this.#serializeMutation(async () => {
       const preflight = await catalog.publicationPreflight({
         versionId,
@@ -656,17 +664,23 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
         });
         let uploaded: Awaited<ReturnType<AnythingLlmKnowledgeDocumentManager['uploadAndEmbed']>>;
         try {
-          uploaded = await manager.uploadAndEmbed({
-            bytes: material.bytes,
+          const identity = {
             fileName: material.managedFileName,
-            mimeType: material.version.mimeType,
             title: material.managedTitle,
-            author: material.version.publisher,
-            description: material.description,
-            source: material.source,
             timeoutMs: LOCAL_ALPHA_KNOWLEDGE_PUBLISH_TIMEOUT_MS,
             ...(signal === undefined ? {} : { signal }),
-          });
+          };
+          uploaded =
+            publication && preflight.workspaceSlug !== null
+              ? await manager.confirmAttachedPublication(identity)
+              : await manager.uploadAndEmbed({
+                  ...identity,
+                  bytes: material.bytes,
+                  mimeType: material.version.mimeType,
+                  author: material.version.publisher,
+                  description: material.description,
+                  source: material.source,
+                });
         } catch (error) {
           if (error instanceof AnythingLlmManagedDocumentAmbiguousError) {
             throw new LocalAlphaKnowledgeSourceRemoteAmbiguousError();

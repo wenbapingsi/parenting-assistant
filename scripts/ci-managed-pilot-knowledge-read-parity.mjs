@@ -355,6 +355,20 @@ export async function verifyKnowledgeReadParity({
     bytes,
     workspace,
     alias,
+    async publicationConfig(sourceRoot) {
+      const catalogId = randomUUID();
+      const bundle = join(root, 'publication-bundle');
+      const objectRoot = join(root, 'publication-objects');
+      const cfg = { catalogId, keyringFile, connection, expectedRevision: 1, objectRoot };
+      const exported = await command(transfer, 'export', {
+        catalogId,
+        keyringFile,
+        sourceRoot,
+        output: bundle,
+      });
+      await command(postgres, 'import', { ...cfg, bundle, expectedSha256: exported.sha256 });
+      return cfg;
+    },
     async restoreCatalog(revision) {
       const output = join(root, 'restored-web-drafts');
       await command(postgres, 'restore', {
