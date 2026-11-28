@@ -6,7 +6,7 @@
 
 ## 1. 范围与状态口径
 
-报告原件迁移分步交付。当前演练覆盖 PostgreSQL 受权读取、私有本地对象写入、反向导入临时目标和校验。后续切源涉及新增 SQL 迁移、引用更新和删除补偿。[演练规格](../openspec/changes/rehearse-report-source-transfer/specs/report-source-transfer/spec.md)
+体检与 ASQ-3 的合成原件已完成 PostgreSQL、私有文件存储、数据库临时表之间的往返校验。0028 增加报告原件来源登记，服务端按家庭、报告类型和业务版本查询，有原件下载权限的监护人才能取得定位信息。日常上传和下载继续经 PostgreSQL。应用切源与对象回收留待后续接入。[往返演练](../openspec/changes/rehearse-report-source-transfer/specs/report-source-transfer/spec.md) · [来源登记规格](../openspec/changes/register-report-source-locations/specs/report-source-location/spec.md)
 
 阶段 2.4 首批提供不可变密文对象存储接口、本地私有文件适配器和可注入客户端的 S3 适配器。共同验收覆盖同键重试、不同密文冲突、密文长度与 SHA-256 校验、精确版本读取和删除。S3 使用模拟客户端。报告原件迁移和凭据迁移分别列在后续批次。[ADR-0007](adr/0007-object-storage-and-provider-credentials.md) · [验收规格](../openspec/changes/store-immutable-ciphertext-blobs/specs/ciphertext-blob-store/spec.md)
 
@@ -32,7 +32,7 @@ D1 第四批交付现有成员的角色管理。数据库按家庭版本串行�
 
 D1 第五批为已登录管理员提供同家庭私聊人工查阅，支持按成员浏览、按标题或正文搜索、读取消息反馈和回答诊断。Chrome 和隔离 PostgreSQL 17 已验证管理员能读到合成成员保存的反馈及原因，普通成员不能进入，降权后打开的页面在 10 秒内清空、旧会话再次查阅返回 403。访问审计与治理变更记录分别保存。模型和普通聊天继续按本人范围读取。[验收规格](../openspec/changes/enable-human-admin-conversation-review/specs/admin-conversation-review/spec.md) · [试用步骤](runbooks/local-real-text-alpha.md#管理员人工查阅家庭私聊)
 
-J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 27 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
+J1 为平台预置的 PostgreSQL 17 提供离线权限预检和迁移。两项独立 CI 检查覆盖合规空库的 28 个迁移、重跑与恢复，以及普通租户自建角色留下成员关系时的拒绝行为。变更追踪以合成 PG17 为范围，厂商兼容性需要目标云验证。[需求与验收](../openspec/changes/verify-managed-postgres-migrations/specs/managed-postgres-migrations/spec.md) · [操作说明](runbooks/managed-postgres-migrations.md)
 
 F2/F3 为现有 API 提供 `/v1/*` 入口。验收覆盖新旧前缀的认证、读写、跨前缀幂等重试、限流与关闭的功能，以及使用错误响应的 `requestId` 定位同一条日志。公共错误码由 `@parenting-assistant/contracts` 导出。[需求与验收场景](../openspec/changes/add-pilot-versioned-api/specs/pilot-versioned-api/spec.md)
 

@@ -69,6 +69,7 @@ describe('standalone local-pilot database primitives', () => {
       '0025_local_pilot_web_passkeys.up.sql',
       '0026_local_pilot_admin_conversation_review.up.sql',
       '0027_local_pilot_web_account_recovery.up.sql',
+      '0028_local_pilot_report_source_locations.up.sql',
     ]);
 
     expect(connect).toHaveBeenCalledOnce();
@@ -297,13 +298,14 @@ describe('standalone local-pilot database primitives', () => {
         true,
         'local_pilot_child_profiles_guardian_confirm',
         true,
-        expect.stringContaining('SELECT report.source_ciphertext'),
+        expect.stringContaining('SELECT source.source_ciphertext'),
         true,
         expect.stringContaining('growth record lifecycle requires primary guardian'),
         true,
         true,
         expect.stringContaining('account_provision_household_lock'),
         expect.arrayContaining([expect.stringContaining('local_pilot_member_account_sync')]),
+        true,
         true,
         true,
         true,
@@ -506,6 +508,7 @@ describe('standalone local-pilot database primitives', () => {
       '0025_local_pilot_web_passkeys.up.sql',
       '0026_local_pilot_admin_conversation_review.up.sql',
       '0027_local_pilot_web_account_recovery.up.sql',
+      '0028_local_pilot_report_source_locations.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('pg_advisory_lock');
   });
@@ -542,6 +545,7 @@ describe('standalone local-pilot database primitives', () => {
       '0025_local_pilot_web_passkeys.up.sql',
       '0026_local_pilot_admin_conversation_review.up.sql',
       '0027_local_pilot_web_account_recovery.up.sql',
+      '0028_local_pilot_report_source_locations.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('AS contract_ok');
     expect(client.commands[3]?.text).toContain('AS ledger_ok');
@@ -551,8 +555,8 @@ describe('standalone local-pilot database primitives', () => {
   it('admits only the exact stop-use predecessor plus its two-row ledger for an upgrade bind', async () => {
     const client = new RecordingMigrationClient();
     client.emptySchema = false;
-    // v27 through v3 are refused before the exact v2 contract is recognized.
-    client.installedContractResults.push(...Array.from({ length: 25 }, () => false), true);
+    // v28 through v3 are refused before the exact v2 contract is recognized.
+    client.installedContractResults.push(...Array.from({ length: 26 }, () => false), true);
 
     await expect(
       provisionLocalPilotHousehold(providerFor(client), COORDINATES, PROVISIONING),
@@ -560,14 +564,14 @@ describe('standalone local-pilot database primitives', () => {
 
     const catalogCalls = client.commands.filter(({ text }) => text.includes('AS contract_ok'));
     // Each prior schema drops exactly the most recent capability.
-    const recentCapabilities = [66, 68, 70, 72, 73, 76, 77, 78, 79];
+    const recentCapabilities = [66, 68, 70, 72, 73, 76, 77, 78, 79, 80];
     for (let step = 0; step <= recentCapabilities.length; step++) {
       expect(recentCapabilities.map((index) => catalogCalls[step]?.values?.[index])).toEqual(
         recentCapabilities.map((_, index) => index < recentCapabilities.length - step),
       );
     }
     const catalogFeatureVectors = catalogCalls
-      .slice(9, 26)
+      .slice(10, 27)
       .map(({ values }) =>
         [16, 21, 24, 31, 36, 38, 39, 47, 50, 51, 53, 55, 56, 58, 60].map(
           (index) => values?.[index],

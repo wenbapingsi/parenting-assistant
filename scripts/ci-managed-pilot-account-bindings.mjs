@@ -105,7 +105,7 @@ export async function verifyAccountUpgrade({
   coordinates,
   snapshotAuthority,
   downgrade,
-  migrate,
+  migrateFrom,
 }) {
   const port = new LocalPilotPrincipalTransactionPort(
     new PgIsolatedPrincipalTransactionPort(runtimePool),
@@ -185,7 +185,7 @@ export async function verifyAccountUpgrade({
   );
   assert.deepEqual(await snapshotAuthority(), before);
 
-  migrate(5);
+  migrateFrom(22);
   const upgradedLedger = (await owner.query(ledger)).rows;
   assert.deepEqual(upgradedLedger.slice(0, 22), previousLedger);
   assert.equal(upgradedLedger[22].name, migrationName);
@@ -217,10 +217,9 @@ export async function verifyAccountUpgrade({
   await assert.rejects(runtime.query("UPDATE local_pilot_accounts SET status='active'"), {
     code: '42501',
   });
-  await downgrade(upgradedLedger.at(-1).name);
-  await downgrade(upgradedLedger.at(-2).name);
-  await downgrade(upgradedLedger.at(-3).name);
-  await downgrade(upgradedLedger.at(-4).name);
+  for (const { name } of upgradedLedger.slice(23).reverse()) {
+    await downgrade(name);
+  }
   try {
     await assert.rejects(downgrade(migrationName), {
       code: '55000',
@@ -230,9 +229,9 @@ export async function verifyAccountUpgrade({
     await owner.query('ROLLBACK');
   }
   assert.deepEqual(await readBindings(owner), bindings);
-  assert.deepEqual((await owner.query(ledger)).rows, upgradedLedger.slice(0, -4));
-  migrate(4);
-  migrate(0);
+  assert.deepEqual((await owner.query(ledger)).rows, upgradedLedger.slice(0, 23));
+  migrateFrom(23);
+  migrateFrom(upgradedLedger.length);
   assert.deepEqual(await readBindings(owner), bindings);
   assert.deepEqual(await snapshotAuthority(), before);
   assert.deepEqual(await Promise.all(people.map(privateHistory)), histories);

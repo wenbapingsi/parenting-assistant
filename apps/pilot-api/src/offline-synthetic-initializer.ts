@@ -290,7 +290,7 @@ export async function sealLocalPilotSyntheticOfflineOutput(
       outputUid,
       outputGid,
     );
-    await assertCleanStoppedPgdata(false);
+    await assertCleanStoppedPgdata();
     await sealFreshInitdbDefaultConfiguration(initializationNonce);
     await assertSealedPgdataDefaultConfiguration();
     const receiptSha256 = localPilotReceiptSha256(receipt);
@@ -350,7 +350,7 @@ export async function writeLocalPilotSyntheticPgdataCompletionMarker(
     ) {
       fail();
     }
-    await assertCleanStoppedPgdata(false);
+    await assertCleanStoppedPgdata();
     await assertSealedPgdataDefaultConfiguration();
     const markerPath = posix.join(PGDATA, LOCAL_PILOT_PGDATA_COMPLETION_BASENAME);
     const marker = renderLocalPilotPgdataCompletionMarker(
@@ -360,14 +360,15 @@ export async function writeLocalPilotSyntheticPgdataCompletionMarker(
     );
     await writeAtomicPgdataMarker(markerPath, `${markerPath}.${initializationNonce}.tmp`, marker);
     await fsyncDirectory(PGDATA);
-    await assertCleanStoppedPgdata(true);
+    const markerBytes = Buffer.byteLength(marker);
+    await assertCleanStoppedPgdata(markerBytes);
     await assertSealedPgdataDefaultConfiguration();
     const installed = await readStableExactFile(
       markerPath,
       POSTGRES_UID,
       POSTGRES_GID,
       0o400,
-      4_096,
+      markerBytes,
     );
     if (installed !== marker) fail();
   } catch {
@@ -1446,7 +1447,7 @@ async function assertExactFileDigest(
   }
 }
 
-async function assertCleanStoppedPgdata(expectMarker: boolean): Promise<void> {
+async function assertCleanStoppedPgdata(markerBytes?: number): Promise<void> {
   await assertExactDirectoryMetadata(PGDATA, POSTGRES_UID, POSTGRES_GID, 0o700);
   const version = await readStableExactFile(
     posix.join(PGDATA, 'PG_VERSION'),
@@ -1467,8 +1468,8 @@ async function assertCleanStoppedPgdata(expectMarker: boolean): Promise<void> {
   if (autoConfig !== '') fail();
   await assertPathAbsent(posix.join(PGDATA, 'postmaster.pid'));
   const markerPath = posix.join(PGDATA, LOCAL_PILOT_PGDATA_COMPLETION_BASENAME);
-  if (expectMarker) {
-    await assertExactFile(markerPath, POSTGRES_UID, POSTGRES_GID, 0o400, 4_096);
+  if (markerBytes !== undefined) {
+    await assertExactFile(markerPath, POSTGRES_UID, POSTGRES_GID, 0o400, markerBytes);
   } else {
     await assertPathAbsent(markerPath);
   }

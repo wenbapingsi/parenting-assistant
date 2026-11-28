@@ -155,6 +155,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0025_local_pilot_web_passkeys.up.sql',
             '0026_local_pilot_admin_conversation_review.up.sql',
             '0027_local_pilot_web_account_recovery.up.sql',
+            '0028_local_pilot_report_source_locations.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -312,9 +313,11 @@ describe.skipIf(liveDatabaseUrl === undefined)(
           const owner = new Client({ connectionString: migratorUrl });
           await owner.connect();
           try {
-            await owner.query("SELECT pg_catalog.set_config('app.local_pilot_schema', $1, false)", [
-              schemaName,
-            ]);
+            await owner.query(
+              `SELECT pg_catalog.set_config('app.local_pilot_schema', $1, false),
+                      pg_catalog.set_config('app.local_pilot_runtime_role', $2, false)`,
+              [schemaName, runtimeRole],
+            );
             const accountRollback = await readFile(
               new URL(
                 '../pilot-migrations/0023_local_pilot_member_accounts.down.sql',
@@ -323,6 +326,17 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               'utf8',
             );
             // Test the 0023 rollback against its exact catalog without committing the fixture rewind.
+            const sourceLocationsDown = await readFile(
+              new URL(
+                '../pilot-migrations/0028_local_pilot_report_source_locations.down.sql',
+                import.meta.url,
+              ),
+              'utf8',
+            );
+            await owner.query(sourceLocationsDown.replace(/COMMIT;\s*$/u, ''));
+            await owner.query(
+              "DELETE FROM schema_migrations WHERE name = '0028_local_pilot_report_source_locations.up.sql'",
+            );
             const recoveryDown = await readFile(
               new URL(
                 '../pilot-migrations/0027_local_pilot_web_account_recovery.down.sql',

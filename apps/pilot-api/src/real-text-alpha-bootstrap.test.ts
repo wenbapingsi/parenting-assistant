@@ -204,7 +204,7 @@ describe('local real-text Alpha bootstrap', () => {
     expect(cleanup).not.toContain('.catch(() =>');
   });
 
-  it('pins the fresh-install migration contract through 0027', async () => {
+  it('pins the fresh-install migration contract through 0028', async () => {
     const source = await readFile(
       new URL('./real-text-alpha-bootstrap.ts', import.meta.url),
       'utf8',
@@ -215,8 +215,10 @@ describe('local real-text Alpha bootstrap', () => {
     expect(LOCAL_PILOT_MIGRATION_NAMES).toEqual(
       installed.filter((name) => name.endsWith('.up.sql')).sort(),
     );
-    expect(LOCAL_PILOT_MIGRATION_NAMES).toHaveLength(27);
-    expect(LOCAL_PILOT_MIGRATION_NAMES.at(-1)).toBe('0027_local_pilot_web_account_recovery.up.sql');
+    expect(LOCAL_PILOT_MIGRATION_NAMES).toHaveLength(28);
+    expect(LOCAL_PILOT_MIGRATION_NAMES.at(-1)).toBe(
+      '0028_local_pilot_report_source_locations.up.sql',
+    );
     expect(source).toContain('name !== LOCAL_PILOT_MIGRATION_NAMES[index]');
   });
 

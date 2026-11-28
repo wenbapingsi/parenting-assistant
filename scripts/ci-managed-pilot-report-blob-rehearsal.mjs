@@ -12,6 +12,8 @@ import {
   readReportSourceForRestore,
 } from '@parenting-assistant/db/report-source-transfer';
 
+import { verifyReportSourceLocation } from './ci-managed-pilot-report-source-location.mjs';
+
 // Obtain metadata and the authorized PASQ1 bytes in one PostgreSQL statement snapshot.
 async function snapshot(transactionPort, principal, fixture) {
   return transactionPort.withPrincipalTransaction(principal, async (tx) => {
@@ -38,9 +40,11 @@ export async function verifyReportBlobRehearsal({
   caregiver,
   fixtures,
   expectedPlaintext,
+  downgradeSourceSchema,
 }) {
   const root = await mkdtemp(join(tmpdir(), 'pa-j1-report-blobs-'));
   try {
+    const copies = [];
     await owner.query('BEGIN');
     try {
       // The runtime has no TEMP privilege. Only the fixture owner imports into its private table.
@@ -63,6 +67,7 @@ export async function verifyReportBlobRehearsal({
           ciphertext,
         });
         const reopened = await LocalFsBlobStore.open(await realpath(root), binding);
+        copies.push({ receipt, ciphertext, store: reopened });
         const restored = await readReportSourceForRestore({
           store: reopened,
           fieldProtector,
@@ -97,6 +102,20 @@ export async function verifyReportBlobRehearsal({
       await owner.query('ROLLBACK');
       throw error;
     }
+    for (const copy of copies) {
+      await verifyReportSourceLocation({
+        ...copy,
+        owner,
+        transactionPort,
+        primary,
+        co,
+        caregiver,
+        downgradeSourceSchema,
+      });
+    }
+    process.stdout.write(
+      'J1: V28 resolved both report source versions, denied unauthorized and stale lookups, and guarded downgrade with registered objects.\n',
+    );
     process.stdout.write(
       'J1: ASQ-3 and health-exam PASQ1 sources round-tripped through a private blob store and PostgreSQL temporary restore table; guardian and caregiver access verified.\n',
     );

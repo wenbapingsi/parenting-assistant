@@ -46,6 +46,8 @@ cloud semantic analysis may therefore involve two separate provider boundaries. 
 falls back to another provider automatically. This Alpha behavior does not resolve the production
 `Parsed/OCR derivatives` row below.
 
+Migration 0028 adds a private registry for a report’s exact encrypted object version. An upgrade leaves the registry empty. Current uploads and their original bytes remain in PostgreSQL. For a registered synthetic report, the database retains the reference and blocks direct source replacement and report deletion until an object cleanup workflow is available. The existing cold backup covers PostgreSQL data; a future switch to object storage also requires a backup of the referenced object versions. [Storage and recovery design](adr/0007-object-storage-and-provider-credentials.md)
+
 The supervised Alpha lets the authenticated wife/family steward permanently delete one selected,
 unlinked ASQ-3 or health-exam report at its exact current version. The two type-specific operations
 remove the selected row's structured envelope, protected source container, source metadata/fingerprint,
