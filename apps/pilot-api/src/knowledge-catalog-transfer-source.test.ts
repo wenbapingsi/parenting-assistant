@@ -12,10 +12,32 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
-import { decodeTransferCatalog, openTransferSource } from './knowledge-catalog-transfer-source.js';
+import { afterEach, expect, it, vi } from 'vitest';
+import {
+  decodeTransferCatalog,
+  openKnowledgeParitySource,
+  openTransferSource,
+} from './knowledge-catalog-transfer-source.js';
+
+import { createKnowledgeReadView, knowledgeCitationProbes } from './knowledge-catalog-read-view.js';
+
+const race = vi.hoisted(() => ({
+  afterStat: undefined as ((path: unknown) => Promise<void>) | undefined,
+}));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof FsPromises>();
+  return {
+    ...fs,
+    lstat: async (...args: Parameters<typeof fs.lstat>) => {
+      const observed = await fs.lstat(...args);
+      await race.afterStat?.(args[0]);
+      return observed;
+    },
+  };
+});
 
 const roots: string[] = [];
 const text = Buffer.from('synthetic standard');
@@ -60,6 +82,7 @@ async function fixture(catalog = raw([entry])) {
 }
 
 afterEach(async () => {
+  race.afterStat = undefined;
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
@@ -133,4 +156,123 @@ it('detects corrupted bytes and catalog replacement even with identical contents
   await writeFile(join(root, 'replacement'), await readFile(path), { mode: 0o600 });
   await rename(join(root, 'replacement'), path);
   await expect(source.confirmUnchanged()).rejects.toThrow('invalid-knowledge-transfer-source');
+});
+
+it('keeps stable missing and damaged originals local to their version and invalidates a changed file snapshot', async () => {
+  const bytes = raw([entry, duplicate]);
+  const root = await fixture(bytes);
+  const path = objectPath(root);
+  await rm(path);
+  const missing = await openKnowledgeParitySource(root);
+  const view = createKnowledgeReadView(missing.catalog, missing.readOriginal);
+  expect(view.list().map((row) => row.versionId)).toEqual([entry.versionId, duplicate.versionId]);
+  for (const row of view.list())
+    await expect(view.sourceMaterial(row.versionId)).rejects.toThrow(
+      'invalid-knowledge-transfer-source',
+    );
+  await missing.confirmUnchanged();
+  await writeFile(path, Buffer.alloc(text.length, 65), { mode: 0o600 });
+  await expect(missing.confirmUnchanged()).rejects.toMatchObject({
+    code: 'KNOWLEDGE_PARITY_SOURCE_CHANGED',
+  });
+  const damaged = await openKnowledgeParitySource(root);
+  await expect(damaged.readOriginal(damaged.catalog.sources[0]!)).rejects.toThrow(
+    'invalid-knowledge-transfer-source',
+  );
+  await damaged.confirmUnchanged();
+  await writeFile(path, text);
+  await expect(damaged.confirmUnchanged()).rejects.toMatchObject({
+    code: 'KNOWLEDGE_PARITY_SOURCE_CHANGED',
+  });
+  expect(await readFile(join(root, 'catalog.json'))).toEqual(bytes);
+});
+
+it('reports stale when the catalog is replaced during an original pin, but rejects a previously invalid catalog', async () => {
+  const root = await fixture();
+  const catalogPath = join(root, 'catalog.json');
+  const replacement = join(root, 'next.json');
+  await writeFile(replacement, raw([entry]), { mode: 0o600 });
+  race.afterStat = async (path) => {
+    if (path === objectPath(root)) {
+      race.afterStat = undefined;
+      await rename(replacement, catalogPath);
+    }
+  };
+  await expect(openKnowledgeParitySource(root)).rejects.toMatchObject({
+    code: 'KNOWLEDGE_PARITY_SOURCE_CHANGED',
+  });
+  expect(race.afterStat).toBeUndefined();
+  await writeFile(catalogPath, 'invalid JSON');
+  await expect(openKnowledgeParitySource(root)).rejects.toThrow(
+    'invalid-knowledge-transfer-source',
+  );
+});
+
+it('preserves Web list order, released-original denial and citation eligibility across aliases and workspaces', async () => {
+  const engine = {
+    provider: 'anythingllm',
+    managedTitle: 'Synthetic managed title',
+    documentName: 'display.json',
+    documentLocation: 'external/location.json',
+    workspaceSlug: 'a',
+    publishedAt: entry.createdAt,
+  };
+  const file = decodeTransferCatalog(
+    raw([
+      { ...entry, status: 'published', engine },
+      { ...duplicate, status: 'superseded', engine, createdAt: '2026-11-28T00:00:00.000Z' },
+    ]),
+  );
+  const changed = structuredClone(file);
+  changed.sources[0]!.engine!.workspaceSlug = 'b';
+  changed.sources[0]!.engine!.documentName = 'new-display.json';
+  const tombstone = changed.sources[1]!;
+  tombstone.status = 'withdrawn';
+  tombstone.syncState = 'cleanup_complete';
+  tombstone.sourceAvailable = false;
+  tombstone.objectName = null;
+  const db = decodeTransferCatalog(Buffer.from(JSON.stringify(changed)));
+  const a = createKnowledgeReadView(file, async () => text);
+  const b = createKnowledgeReadView(db, async () => {
+    throw new Error('unexpected-backend-read');
+  });
+  expect(a.list().map((row) => row.versionId)).toEqual([duplicate.versionId, entry.versionId]);
+  expect(a.governanceEnabled()).toBe(true);
+  expect(a.catalogRevision()).toBe(1);
+  expect(await a.sourceMaterial(duplicate.versionId)).toMatchObject({
+    bytes: text,
+    fileName: 'source.txt',
+    mimeType: 'text/plain',
+  });
+  await expect(b.sourceMaterial(duplicate.versionId)).rejects.toMatchObject({
+    reason: 'not_allowed',
+  });
+  const probes = [...knowledgeCitationProbes(file, db)];
+  expect(new Set(probes.map((p) => JSON.stringify(p))).size).toBe(probes.length);
+  for (const [workspace, reader, name] of [
+    ['a', a, 'display.json'],
+    ['b', b, 'new-display.json'],
+  ] as const) {
+    for (const alias of [
+      name,
+      engine.managedTitle,
+      'location.json',
+      `pakb-${entry.versionId}.txt`,
+    ]) {
+      expect(probes).toContainEqual(
+        expect.objectContaining({
+          versionId: entry.versionId,
+          documentName: alias,
+          workspaceSlug: workspace,
+        }),
+      );
+      expect(reader.resolvePublishedDocument(alias, workspace)?.versionId).toBe(entry.versionId);
+    }
+    expect(reader.resolvePublishedDocument(name, workspace === 'a' ? 'b' : 'a')).toBeUndefined();
+    expect(
+      reader.resolvePublishedDocument(`pakb-${duplicate.versionId}.txt`, workspace),
+    ).toBeUndefined();
+  }
+  expect(probes.some((p) => p.field.startsWith('citation.outsideWorkspace.'))).toBe(true);
+  expect(probes.some((p) => p.field === 'citation.unknownDocument')).toBe(true);
 });
