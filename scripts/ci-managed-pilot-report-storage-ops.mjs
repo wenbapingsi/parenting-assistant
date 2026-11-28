@@ -137,6 +137,10 @@ async function inspectQuarantine({ pgBin, output, database, schema, expectedIds,
     });
     await db.connect();
     try {
+      assert.equal(
+        (await db.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n,
+        30,
+      );
       const reports = await db.query('SELECT id FROM local_pilot_asq3_reports ORDER BY id');
       assert.deepEqual(
         reports.rows.map((r) => r.id),
@@ -175,6 +179,9 @@ async function inspectQuarantine({ pgBin, output, database, schema, expectedIds,
 }
 
 export async function verifyPairedReportBackup({
+  journalPool,
+  downgrade,
+  upgradeFrom,
   root,
   live,
   store,
@@ -214,10 +221,46 @@ export async function verifyPairedReportBackup({
       (await run(process.execPath, [archive, action, path], { env: isolatedEnv, timeout: 90_000 }))
         .stdout,
     );
-  const receipt = await command(
-    'create',
-    await saveConfig('backup-create', { ...connection, pgBin, objectRoot: live, output }),
-  );
+  const catalogId = '6734d0c4-f265-4d08-9df3-52d50a9051aa';
+  await journalPool.query('INSERT INTO local_pilot_knowledge_catalogs VALUES ($1,1,true,$2)', [
+    catalogId,
+    'a'.repeat(64),
+  ]);
+  try {
+    const rejected = join(root, 'knowledge-excluded');
+    await assert.rejects(
+      command(
+        'create',
+        await saveConfig('knowledge-excluded', {
+          ...connection,
+          pgBin,
+          objectRoot: live,
+          output: rejected,
+        }),
+      ),
+      (e) => e.code === 1 && JSON.parse(e.stderr).code === 'knowledge-storage-not-in-report-backup',
+    );
+    await assert.rejects(readFile(join(rejected, 'manifest.json')), { code: 'ENOENT' });
+  } finally {
+    await journalPool.query('DELETE FROM local_pilot_knowledge_catalogs WHERE catalog_id=$1', [
+      catalogId,
+    ]);
+  }
+  // Capture an authentic V29 v2 archive, then checkpoint the same authority after its upgrade.
+  const ledgerSize = async () =>
+    (await journalPool.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n;
+  await downgrade(29);
+  let receipt;
+  try {
+    assert.equal(await ledgerSize(), 29);
+    receipt = await command(
+      'create',
+      await saveConfig('backup-create', { ...connection, pgBin, objectRoot: live, output }),
+    );
+  } finally {
+    upgradeFrom(29);
+  }
+  assert.equal(await ledgerSize(), 30);
   assert.equal(receipt.status, 'created');
   assert.match(receipt.sha256, /^[0-9a-f]{64}$/u);
   const baseline = { bundle: output, expectedSha256: receipt.sha256 };

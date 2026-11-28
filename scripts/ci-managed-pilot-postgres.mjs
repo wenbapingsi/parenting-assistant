@@ -135,7 +135,7 @@ try {
   );
   assert.equal(ledger.rows[0]?.absent, true);
   process.stdout.write(
-    'J1 counterexample: unsafe handoff rejected; ledger=absent; committed=0/29.\n',
+    'J1 counterexample: unsafe handoff rejected; ledger=absent; committed=0/30.\n',
   );
 } catch (error) {
   const sqlstate = /^[0-9A-Z]{5}$/u.test(error.code ?? '') ? ` SQLSTATE=${error.code}` : '';

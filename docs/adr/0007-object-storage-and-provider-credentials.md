@@ -62,7 +62,7 @@
 
 第一批实现离线往返迁移。按目录标识转存仍被引用的各份原件，按内容去重，分块加密并在写入后解密核验。独立加密的索引保留治理状态、所有修订、发布尝试、清理状态及工作区文档别名。还原生成新的 v2 目录，供原有读取与引用规则使用。Web 继续以当前文件目录为权威。[操作手册](../runbooks/knowledge-catalog-transfer.md) · [验收规格](../../openspec/changes/transfer-knowledge-catalog-to-encrypted-objects/specs/knowledge-catalog-transfer/spec.md)
 
-后续拟新增迁移 0030，将目录元数据放入 PostgreSQL。按执行说明 S4 单独确认后实施，预定范围如下：
+迁移 0030 为已转存的公共参考资料增加 PostgreSQL 目录。部署操作员可离线导入并从数据库和独立的密文对象目录还原资料。Web 切换另行验收。[数据库目录规格](../../openspec/changes/persist-knowledge-catalog-in-postgres/specs/knowledge-catalog-database/spec.md)
 
 - 目录记录保存目录标识、治理开关和当前修订号。版本记录由目录标识与版本 ID 定位，并约束同一资料的版本标签唯一、至多一个当前发布版本。保留已撤回的版本和发布、恢复清理所需的引擎记录。
 - 同一目录内按内容摘要关联原件，原件登记保存加密记录标识及每块的精确对象引用。任何版本仍需保留原件时继续保留引用。最后一次释放与清理登记在同一事务提交。

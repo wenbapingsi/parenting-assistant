@@ -17,11 +17,14 @@ import { Buffer } from 'node:buffer';
 import { URL, fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 import { loadConfig } from '@parenting-assistant/config';
 import { LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
 import { assertReportWriterCatalog } from '@parenting-assistant/db/report-object-writes';
-import { assertLocalPilotRuntimeContract } from '@parenting-assistant/db';
+import {
+  applyLocalPilotSqlMigrations,
+  assertLocalPilotRuntimeContract,
+} from '@parenting-assistant/db';
 
 import {
   readBackupOrigin,
@@ -237,18 +240,36 @@ async function publishRecord(root, name, data) {
   await syncDir(root);
   await syncDir(dirname(root));
 }
-async function inventory(db, c) {
-  await assertReportWriterCatalog(db, coordinates(c));
+async function inventory(db, c, requireKnowledgeEmpty = true) {
+  // Determine the catalog generation using only pg_catalog before reading any application relation.
+  const {
+    rows: [{ legacy }],
+  } = await db.query(
+    "SELECT pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_knowledge_catalogs',$1::text)) IS NULL AS legacy",
+    [c.schema],
+  );
+  await assertReportWriterCatalog(
+    db,
+    coordinates(c),
+    legacy ? 'report-object-writes' : 'knowledge-catalog',
+  );
   const names = (await readdir(migrations)).filter((n) => n.endsWith('.up.sql')).sort();
-  requireThat(names.length === 29, 'schema-version');
+  requireThat(names.length === 30, 'schema-version');
   const expected = await Promise.all(
-    names.map(async (name) => ({
+    names.slice(0, legacy ? 29 : 30).map(async (name) => ({
       name,
       checksum: hash(await readFile(new URL(name, migrations))),
     })),
   );
   const ledger = (await db.query('SELECT name,checksum FROM schema_migrations ORDER BY name')).rows;
   requireThat(JSON.stringify(ledger) === JSON.stringify(expected), 'schema-version');
+  if (!legacy && requireKnowledgeEmpty) {
+    // pg_dump includes this database, but a report archive carries only the report object namespace.
+    // A catalog covers every registered version and original. Check the cleanup journal explicitly.
+    const { rows } = await db.query(`SELECT NOT EXISTS(SELECT FROM local_pilot_knowledge_catalogs)
+      AND NOT EXISTS(SELECT FROM local_pilot_knowledge_cleanup) AS empty`);
+    requireThat(rows[0]?.empty === true, 'knowledge-storage-not-in-report-backup');
+  }
   const {
     rows: [identity],
   } = await db.query(
@@ -400,6 +421,7 @@ async function create(c) {
     try {
       await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
       await db.query("SET LOCAL lock_timeout='5s'");
+      await db.query('SET LOCAL row_security=off');
       // EXCLUSIVE conflicts with SELECT FOR UPDATE used around PUT and DELETE.
       // The first snapshot-taking SELECT follows these locks. pg_dump retains ACCESS SHARE.
       await db.query(
@@ -512,7 +534,7 @@ async function withReportSnapshot(connection, inspect) {
     await db.query(
       'LOCK TABLE local_pilot_households,local_pilot_asq3_reports,local_pilot_deletion_requests,local_pilot_purge_receipts IN SHARE MODE',
     );
-    await inventory(db, connection);
+    await inventory(db, connection, false);
     const result = await inspect(db);
     await db.query('COMMIT');
     return result;
@@ -731,6 +753,33 @@ async function restore(c, assess = false) {
         const dbRefs = await inventory(restored, m.binding);
         const verified = await copyObjects(m.binding, dbRefs, objects);
         requireThat(JSON.stringify(verified) === JSON.stringify(copied), 'restored-binding');
+        // Only this new, private-socket quarantine can be migrated. The source and archive stay intact.
+        if (
+          (
+            await restored.query(
+              "SELECT to_regclass('local_pilot_knowledge_catalogs') IS NULL AS legacy",
+            )
+          ).rows[0].legacy
+        ) {
+          const migrator = new Pool({
+            host: socket,
+            port: dbOptions.port,
+            database: m.binding.database,
+            user: m.binding.roles.migrator,
+            password: 'private-socket',
+            options: '-c search_path=' + m.binding.schema,
+            max: 1,
+          });
+          try {
+            const applied = await applyLocalPilotSqlMigrations(migrator, coordinates(m.binding));
+            requireThat(
+              applied.length === 1 && applied[0] === '0030_local_pilot_knowledge_catalog.up.sql',
+              'schema-version',
+            );
+          } finally {
+            await migrator.end();
+          }
+        }
         if (evidence) {
           const result = await replayReportDeletions({
             db: restored,

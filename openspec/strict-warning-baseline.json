@@ -61,6 +61,7 @@
     "manage-family-member-roles",
     "manage-local-alpha-knowledge-sources",
     "operate-private-report-object-storage",
+    "persist-knowledge-catalog-in-postgres",
     "persist-local-alpha-independent-growth-journal",
     "persist-local-alpha-review-inbox",
     "prepare-local-real-text-pilot",

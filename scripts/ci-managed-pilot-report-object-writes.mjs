@@ -93,7 +93,7 @@ async function seedRegisteredV28({
   store,
   journalPool,
   downgrade,
-  upgradeFromV28,
+  upgradeFrom,
 }) {
   await downgrade();
   const examId = fixtureId(200);
@@ -144,7 +144,7 @@ async function seedRegisteredV28({
       blob.sha256,
     ],
   );
-  upgradeFromV28();
+  upgradeFrom();
   return { examId, blob, original };
 }
 
@@ -154,7 +154,7 @@ export async function verifyReportObjectWrites({
   maintenance,
   coordinates,
   downgrade,
-  upgradeFromV28,
+  upgradeFrom,
 }) {
   await provisionLocalPilotHousehold(journalPool, coordinates, {
     householdId,
@@ -251,7 +251,7 @@ export async function verifyReportObjectWrites({
       store,
       journalPool,
       downgrade,
-      upgradeFromV28,
+      upgradeFrom,
     });
     await checkDownload(health.getSource({ principal: co, examId: v28.examId }), v28.original);
     assert.deepEqual(reference(await location(v28.examId, 'child_health_exam', 1)), v28.blob);
@@ -290,6 +290,9 @@ export async function verifyReportObjectWrites({
     const oldInline = await inlineHealth.createDraft(originalExam);
     const keptInline = await inlineHealth.createDraft({ ...originalExam, examId: fixtureId(215) });
     const replayAt = await verifyPairedReportBackup({
+      journalPool,
+      downgrade,
+      upgradeFrom,
       root: await realpath(root),
       live,
       store,
@@ -592,7 +595,7 @@ export async function verifyReportObjectWrites({
       'J1: recovery assessment accepted the current reports and vault in a stopped target, rejected a later report edit, an addition, and the old provider key, and distinguished the purged household.\n',
     );
     await downgrade();
-    upgradeFromV28();
+    upgradeFrom();
     process.stdout.write(
       'J1: V29 verified object-only writes, interrupted retries, concurrent replacement, inherited correction, separate backup restore, deletion and household purge with exact-version reclamation.\n',
     );

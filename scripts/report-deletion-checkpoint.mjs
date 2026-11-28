@@ -186,12 +186,19 @@ async function verifyCaptureBoundary(db, b) {
     [b.database, b.schema],
   );
   requireEvidence(rows[0]?.ok === true);
-  await assertReportWriterCatalog(db, {
-    schemaName: b.schema,
-    runtimeRole: b.roles.runtime,
-    issuerRole: b.roles.issuer,
-    maintenanceRole: b.roles.maintenance,
-  });
+  const { rows: catalog } = await db.query(
+    "SELECT to_regclass('local_pilot_knowledge_catalogs') IS NULL AS legacy",
+  );
+  await assertReportWriterCatalog(
+    db,
+    {
+      schemaName: b.schema,
+      runtimeRole: b.roles.runtime,
+      issuerRole: b.roles.issuer,
+      maintenanceRole: b.roles.maintenance,
+    },
+    catalog[0].legacy ? 'report-object-writes' : 'knowledge-catalog',
+  );
 }
 
 export async function captureDeletionCheckpoint(db, manifest, backupSha256) {
