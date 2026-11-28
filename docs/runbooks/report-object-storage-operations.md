@@ -39,7 +39,7 @@ npm run reports:writer -- serve
 
 ## 创建配套备份
 
-准备同一 PostgreSQL 17 版本的 `pg_dump`、`pg_restore`、`initdb`、`pg_ctl` 与 `postgres`。备份使用独立运维账号，该账号须能完整转储专用库和读取受 FORCE RLS 保护的行。仅在备份进程提供其凭据。备份时间内会锁住对象相关表，安排停写窗口并暂停清理。私有目标的父目录须已存在，目标本身须为新路径。
+准备同一 PostgreSQL 17 版本的 `pg_dump`、`pg_restore`、`initdb`、`pg_ctl` 与 `postgres`。备份使用独立运维账号，该账号须能完整转储专用库，读取 PostgreSQL 系统标识和当前 WAL 位置。采集删除检查点时使用具备 BYPASSRLS 或等效完整可见性的运维账号。仅在备份进程提供其凭据。备份时间内会锁住对象相关表，安排停写窗口并暂停清理。私有目标的父目录须已存在，目标本身须为新路径。
 
 ```json
 {
@@ -81,4 +81,49 @@ npm run reports:writer -- serve
 
 运行 `npm run reports:backup -- restore /private/pa-demo/backup-config/restore.json`。工具新建私有集群，经临时 Unix socket 还原并验证数据库及对象版本，随后停库。成功的目标包含 `pgdata/`、`objects/` 和 `quarantine.json`，状态为 `quarantined`。恢复目录只有在收到成功回执后才可用于后续核验。
 
-重新开放前，需核对独立保存的后续报告删除记录与家庭清除水位、重放删除，再使用独立保存的密钥组验证授权下载。当前命令止于隔离还原。缺少删除记录或密钥的副本继续保持离线。
+## 保存备份之后的删除状态
+
+这个步骤需要仍可用的权威原库。新建的 v2 备份会记录 PostgreSQL 物理集群、时间线、数据库和 schema 的身份，以及 WAL 位置。后续在同一主库执行 `checkpoint`，用同一数据库快照采集家庭状态和报告清单。清单为每份报告保存与备份绑定的摘要，涵盖报告 ID、类型及精确到微秒的创建时间。永久删除后以相同 ID 重建的报告属于新记录。清理表中的对象也可能是替换过的旧版本，不能用它推断整份报告已删除。
+
+在计划切换或灾备演练时先停写，保持权威原库停写至切换结束。按下例填写 `checkpoint.json`。账号、数据库和对象标识沿用创建备份时的配置，`expectedSha256` 取自单独保存的备份成功回执。
+
+```json
+{
+  "host": "127.0.0.1",
+  "port": 5432,
+  "database": "demo_pilot",
+  "schema": "demo_schema",
+  "backupUser": "demo_backup",
+  "passwordFile": "/private/pa-demo/backup-config/password",
+  "roles": {
+    "migrator": "demo_owner",
+    "runtime": "demo_runtime",
+    "issuer": "demo_issuer",
+    "maintenance": "demo_maintenance"
+  },
+  "householdId": "00000000-0000-7000-8000-000000000041",
+  "backendId": "local-reports",
+  "namespaceId": "11111111-1111-4111-8111-111111111111",
+  "bundle": "/private/pa-demo/backups/snapshot-01",
+  "expectedSha256": "<backup manifest SHA-256>",
+  "output": "/private/pa-demo/checkpoints/cutoff-01"
+}
+```
+
+运行 `npm run reports:backup -- checkpoint /private/pa-demo/backup-config/checkpoint.json`。将生成的检查点目录与原库分开保管，将回执中的检查点 `sha256` 与截止时间另存于受信位置。每次采集都使用新输出目录。如果家庭仅提交了停用申请而尚未完成清除，命令会拒绝生成检查点。整户清除回放沿用 0029 维护过程支持的固定试点家庭和成员标识。主库切换到新时间线或数据库重建后，需要在新主库创建一份 v2 备份，才能继续采集与该来源匹配的检查点。
+
+## 把删除状态应用到旧备份
+
+在上文的 `restore.json` 中使用**新的恢复输出目录**并增加以下字段。原库已不可用时，只需要备份、检查点和各自的受信摘要。提供 `keyringFile` 后，工具还会在隔离库以主监护人的报告读取权限逐份验证保留的原件。密钥组由运维独立提供，保持 0600 权限。
+
+```json
+{
+  "checkpoint": "/private/pa-demo/checkpoints/cutoff-01",
+  "expectedCheckpointSha256": "<independently retained checkpoint SHA-256>",
+  "keyringFile": "/private/pa-demo/recovery-keys/paf2-keyring.json"
+}
+```
+
+再次运行 `npm run reports:backup -- restore /private/pa-demo/backup-config/restore.json`。成功回执中的 `deletionReplay` 给出截止时间、删除报告数量、放弃的未发布上传数以及家庭状态。家庭仍在用时，工具保留原备份中截止点仍存在的报告记录，放弃旧备份里所有未发布的上传，并回收已释放的文件。家庭已清除时会重放正式清除水位并核对数据库回执。此操作处理删除，保留报告的字段与原件仍是备份时的版本。
+
+提供密钥组且有保留原件时，核对 `reportOriginals.status=verified` 与原件数量。零原件时状态为 `no-remaining-originals`，该结果不构成密钥正确的证明。没有匹配的检查点、截止点之后仍可能有写入，或存在其他资料和凭据的撤销待核对时，副本继续隔离。命令完成后始终停库。既有 v1 归档仍能按原方式隔离还原；它没有可与原库比对的来源身份，使用新检查点前需先在权威原库创建 v2 备份。

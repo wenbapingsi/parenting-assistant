@@ -22,12 +22,23 @@ import { LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
 import { assertReportWriterCatalog } from '@parenting-assistant/db/report-object-writes';
 import { assertLocalPilotRuntimeContract } from '@parenting-assistant/db';
 
+import {
+  readBackupOrigin,
+  validateBackupOrigin,
+  captureDeletionCheckpoint,
+  validateDeletionCheckpoint,
+} from './report-deletion-checkpoint.mjs';
+import { replayReportDeletions } from './report-deletion-replay.mjs';
+import { verifyRestoredReportOriginals } from './report-recovery-key-check.mjs';
+
 const run = promisify(execFile);
 const hex = /^[a-f0-9]{64}$/u;
 const uuid4 = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const uuid7 = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const identifier = /^[a-z][a-z_0-9]{0,62}$/u;
-const format = 'pa-report-object-backup/v1';
+const format = 'pa-report-object-backup/v2';
+const oldFormat = 'pa-report-object-backup/v1';
+const checkpointName = 'deletion-checkpoint.json';
 const dumpName = 'database.dump';
 const migrations = new URL('../packages/db/pilot-migrations/', import.meta.url);
 const roleKeys = ['migrator', 'runtime', 'issuer', 'maintenance'];
@@ -352,23 +363,30 @@ async function copyObjects(c, refs, root, target) {
     requireThat(r.need !== 'required' || present.has(r.key), 'missing-object');
   return entries;
 }
-async function create(c) {
-  exact(c, Object.hasOwn(c, 'passwordFile') ? [...createKeys, 'passwordFile'] : createKeys);
+function validateConnection(c) {
   validateBinding(c);
   requireThat(
     (c.host === '127.0.0.1' || canonical(c.host)) &&
       Number.isInteger(c.port) &&
       c.port > 0 &&
       c.port <= 65535 &&
-      identifier.test(c.backupUser) &&
-      canonical(c.output) &&
-      canonical(c.objectRoot) &&
-      !overlaps(c.output, c.objectRoot),
+      identifier.test(c.backupUser),
     'invalid-config',
   );
-  const password = c.passwordFile
+}
+async function loginPassword(c) {
+  return c.passwordFile
     ? (await privateBytes(c.passwordFile, 8192)).toString('utf8').replace(/\r?\n$/u, '')
     : undefined;
+}
+async function create(c) {
+  exact(c, Object.hasOwn(c, 'passwordFile') ? [...createKeys, 'passwordFile'] : createKeys);
+  validateConnection(c);
+  requireThat(
+    canonical(c.output) && canonical(c.objectRoot) && !overlaps(c.output, c.objectRoot),
+    'invalid-config',
+  );
+  const password = await loginPassword(c);
   await version17(c.pgBin, 'pg_dump');
   return destination(c.output, async () => {
     const db = await dbClient(c, c.backupUser, c.database, password);
@@ -381,6 +399,7 @@ async function create(c) {
         'LOCK local_pilot_report_object_writes, local_pilot_report_object_cleanup, local_pilot_report_blob_sources IN EXCLUSIVE MODE',
       );
       const refs = await inventory(db, c);
+      const origin = await readBackupOrigin(db);
       const {
         rows: [{ snapshot }],
       } = await db.query('SELECT pg_export_snapshot() AS snapshot');
@@ -409,6 +428,7 @@ async function create(c) {
       const manifest = {
         format,
         binding,
+        origin,
         dumpSha256: await hashDump(join(c.output, dumpName)),
         objects: entries,
       };
@@ -422,15 +442,8 @@ async function create(c) {
   });
 }
 
-async function restore(c) {
-  exact(c, ['bundle', 'output', 'expectedSha256', 'pgBin']);
-  requireThat(
-    canonical(c.bundle) &&
-      canonical(c.output) &&
-      !overlaps(c.bundle, c.output) &&
-      hex.test(c.expectedSha256),
-    'invalid-config',
-  );
+async function readManifest(c) {
+  requireThat(canonical(c.bundle) && hex.test(c.expectedSha256), 'invalid-config');
   await privateDir(c.bundle);
   requireThat(
     (await readdir(c.bundle)).sort().join(',') === [dumpName, 'manifest.json', 'objects'].join(','),
@@ -439,13 +452,92 @@ async function restore(c) {
   const source = await privateBytes(join(c.bundle, 'manifest.json'), 32 * 1024 * 1024);
   requireThat(hash(source) === c.expectedSha256, 'manifest-digest');
   const m = JSON.parse(source.toString('utf8'));
-  exact(m, ['format', 'binding', 'dumpSha256', 'objects']);
-  requireThat(
-    m.format === format && hex.test(m.dumpSha256) && Array.isArray(m.objects),
-    'archive-format',
-  );
+  requireThat(m && (m.format === format || m.format === oldFormat), 'archive-format');
+  const keys = ['format', 'binding', 'dumpSha256', 'objects'];
+  exact(m, m.format === format ? [...keys, 'origin'] : keys);
+  if (m.format === format) validateBackupOrigin(m.origin);
+  requireThat(hex.test(m.dumpSha256) && Array.isArray(m.objects), 'archive-format');
   exact(m.binding, bindingKeys);
   validateBinding(m.binding);
+  return m;
+}
+function sameBinding(a, b) {
+  return bindingKeys.every((k) =>
+    k === 'roles' ? roleKeys.every((r) => a.roles[r] === b.roles[r]) : a[k] === b[k],
+  );
+}
+async function checkpoint(c) {
+  const keys = [...bindingKeys, 'bundle', 'expectedSha256', 'host', 'port', 'backupUser', 'output'];
+  exact(c, Object.hasOwn(c, 'passwordFile') ? [...keys, 'passwordFile'] : keys);
+  validateConnection(c);
+  const m = await readManifest(c);
+  requireThat(m.format === format, 'backup-lacks-origin');
+  requireThat(sameBinding(m.binding, c), 'database-binding');
+  requireThat(canonical(c.output) && !overlaps(c.output, c.bundle), 'invalid-output');
+  const password = await loginPassword(c);
+  return destination(c.output, async () => {
+    const db = await dbClient(c, c.backupUser, c.database, password);
+    try {
+      await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      await db.query("SET LOCAL lock_timeout='5s'");
+      await db.query('SET LOCAL row_security=off');
+      await db.query(
+        'LOCK TABLE local_pilot_households,local_pilot_asq3_reports,local_pilot_deletion_requests,local_pilot_purge_receipts IN SHARE MODE',
+      );
+      await inventory(db, c);
+      const evidence = await captureDeletionCheckpoint(db, m, c.expectedSha256);
+      const data = Buffer.from(JSON.stringify(evidence) + '\n');
+      requireThat(data.length <= 32 * 1024 * 1024, 'oversize');
+      await db.query('COMMIT');
+      await publishRecord(c.output, checkpointName, data);
+      return {
+        status: 'checkpointed',
+        sha256: hash(data),
+        backupSha256: c.expectedSha256,
+        cutoff: evidence.cutoff.capturedAt,
+      };
+    } finally {
+      await db.end();
+    }
+  });
+}
+async function loadCheckpoint(c, m) {
+  requireThat(m.format === format, 'backup-lacks-origin');
+  requireThat(
+    canonical(c.checkpoint) &&
+      hex.test(c.expectedCheckpointSha256) &&
+      !overlaps(c.checkpoint, c.bundle) &&
+      !overlaps(c.checkpoint, c.output),
+    'invalid-checkpoint',
+  );
+  await privateDir(c.checkpoint);
+  const bytes = await privateBytes(join(c.checkpoint, checkpointName), 32 * 1024 * 1024);
+  requireThat(hash(bytes) === c.expectedCheckpointSha256, 'checkpoint-digest');
+  const record = JSON.parse(bytes.toString('utf8'));
+  validateDeletionCheckpoint(record, m, c.expectedSha256);
+  return record;
+}
+async function restore(c) {
+  const keys = ['bundle', 'output', 'expectedSha256', 'pgBin'];
+  const withCheckpoint =
+    Object.hasOwn(c, 'checkpoint') || Object.hasOwn(c, 'expectedCheckpointSha256');
+  if (withCheckpoint) keys.push('checkpoint', 'expectedCheckpointSha256');
+  if (Object.hasOwn(c, 'keyringFile')) keys.push('keyringFile');
+  exact(c, keys);
+  requireThat(
+    canonical(c.bundle) && canonical(c.output) && !overlaps(c.bundle, c.output),
+    'invalid-config',
+  );
+  if (Object.hasOwn(c, 'keyringFile'))
+    requireThat(
+      canonical(c.keyringFile) &&
+        !overlaps(c.keyringFile, c.bundle) &&
+        !overlaps(c.keyringFile, c.output) &&
+        (!withCheckpoint || (canonical(c.checkpoint) && !overlaps(c.keyringFile, c.checkpoint))),
+      'invalid-keyring-path',
+    );
+  const m = await readManifest(c);
+  const evidence = withCheckpoint ? await loadCheckpoint(c, m) : undefined;
   const refs = new Map();
   for (const ref of m.objects) {
     exact(ref, ['key', 'version', 'byteLength', 'sha256']);
@@ -533,11 +625,49 @@ async function restore(c) {
         '--dbname=postgres',
         dump,
       ]);
+      let deletionReplay, reportOriginals;
+      let remainingObjects = copied.length;
       const restored = await dbClient(dbOptions, 'postgres', m.binding.database);
       try {
         const dbRefs = await inventory(restored, m.binding);
         const verified = await copyObjects(m.binding, dbRefs, objects);
         requireThat(JSON.stringify(verified) === JSON.stringify(copied), 'restored-binding');
+        if (evidence) {
+          const result = await replayReportDeletions({
+            db: restored,
+            dbOptions,
+            binding: m.binding,
+            checkpoint: evidence,
+            backupSha256: c.expectedSha256,
+            objects,
+            verifiedObjects: verified,
+          });
+          const after = await copyObjects(m.binding, await inventory(restored, m.binding), objects);
+          requireThat(result.householdState !== 'purged' || after.length === 0, 'purge-incomplete');
+          remainingObjects = after.length;
+          deletionReplay = {
+            ...result,
+            checkpointSha256: c.expectedCheckpointSha256,
+            cutoff: evidence.cutoff.capturedAt,
+          };
+        }
+        if (c.keyringFile) {
+          const raw = await privateBytes(c.keyringFile, 16384);
+          try {
+            reportOriginals = await verifyRestoredReportOriginals({
+              db: restored,
+              dbOptions,
+              binding: m.binding,
+              coordinates: coordinates(m.binding),
+              objects,
+              keyringBytes: raw,
+            });
+          } catch {
+            fail('report-key-verification');
+          } finally {
+            raw.fill(0);
+          }
+        }
       } finally {
         await restored.end();
       }
@@ -553,10 +683,13 @@ async function restore(c) {
       const receipt = {
         status: 'quarantined',
         sha256: c.expectedSha256,
-        objects: copied.length,
+        objects: remainingObjects,
+        ...(deletionReplay && { deletionReplay }),
+        ...(reportOriginals && { reportOriginals }),
         requires: [
-          'post-backup-report-deletions',
-          'household-purge-watermark',
+          ...(deletionReplay
+            ? ['confirm-authoritative-cutoff']
+            : ['post-backup-report-deletions', 'household-purge-watermark']),
           'separate-key-verification',
         ],
       };
@@ -580,8 +713,9 @@ async function exists(path) {
   }
 }
 export async function runReportObjectBackup(action, configPath) {
-  if (action !== 'create' && action !== 'restore') fail('invalid-command');
+  if (!['create', 'restore', 'checkpoint'].includes(action)) fail('invalid-command');
   const config = JSON.parse((await privateBytes(configPath, 16384)).toString('utf8'));
+  if (action === 'checkpoint') return checkpoint(config);
   return action === 'create' ? create(config) : restore(config);
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -592,7 +726,22 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       JSON.stringify(await runReportObjectBackup(process.argv[2], process.argv[3])) + '\n',
     );
   } catch (error) {
-    const code = error instanceof BackupError ? error.message : 'operation-failed';
+    const replayErrors = [
+      'invalid-deletion-checkpoint',
+      'replay-target',
+      'household-state-conflict',
+      'purge-readback',
+      'purge-evidence-conflict',
+      'report-delete-count',
+      'report-delete-readback',
+      'object-cleanup-incomplete',
+      'restored-object-missing',
+      'retired-object-present',
+    ];
+    const code =
+      error instanceof BackupError || replayErrors.includes(error?.message)
+        ? error.message
+        : 'operation-failed';
     process.stderr.write(JSON.stringify({ status: 'failed', code }) + '\n');
     process.exitCode = 1;
   }
