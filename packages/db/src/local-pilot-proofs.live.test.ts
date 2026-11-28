@@ -172,6 +172,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0026_local_pilot_admin_conversation_review.up.sql',
             '0027_local_pilot_web_account_recovery.up.sql',
             '0028_local_pilot_report_source_locations.up.sql',
+            '0029_local_pilot_report_object_writes.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {

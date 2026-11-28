@@ -26,3 +26,11 @@ GRANT CONNECT ON DATABASE j1h_wrong_owner TO j1h_migrator, j1h_runtime, j1h_issu
 \connect j1h_wrong_owner
 CREATE SCHEMA j1h_schema AUTHORIZATION j1h_migrator;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
+
+-- The real purge procedure requires a dedicated database with exactly one household.
+CREATE DATABASE j1h_objects OWNER j1h_migrator TEMPLATE template0;
+REVOKE ALL ON DATABASE j1h_objects FROM PUBLIC;
+GRANT CONNECT ON DATABASE j1h_objects TO j1h_runtime, j1h_issuer, j1h_maintenance;
+\connect j1h_objects
+CREATE SCHEMA j1h_schema AUTHORIZATION j1h_migrator;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;

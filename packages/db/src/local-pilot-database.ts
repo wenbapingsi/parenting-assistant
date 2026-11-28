@@ -31,6 +31,10 @@ import {
   WEB_POLICIES,
 } from './local-pilot-account-catalog.js';
 import {
+  REPORT_OBJECT_CATALOG_CTES,
+  REPORT_OBJECT_CATALOG_SHA256,
+} from './local-pilot-report-object-catalog.js';
+import {
   REPORT_SOURCE_COLUMNS,
   REPORT_SOURCE_CONSTRAINTS,
   REPORT_SOURCE_INDEXES,
@@ -81,6 +85,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0026_local_pilot_admin_conversation_review.up.sql',
   '0027_local_pilot_web_account_recovery.up.sql',
   '0028_local_pilot_report_source_locations.up.sql',
+  '0029_local_pilot_report_object_writes.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -3693,6 +3698,15 @@ async function bindMigrationSession(
     return;
   }
 
+  const sourceLocationsV28 = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'report-source-locations'),
+  );
+  if (sourceLocationsV28.rows.length === 1 && sourceLocationsV28.rows[0]?.contract_ok === true) {
+    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 28));
+    return;
+  }
+
   const webRecoveryV27 = await client.query<{ contract_ok: boolean }>(
     runtimeAttestationSql(),
     runtimeAttestationValues(coordinates, false, 'web-recovery'),
@@ -4568,9 +4582,11 @@ function runtimeAttestationValues(
     | 'web-passkeys'
     | 'private-review'
     | 'web-recovery'
-    | 'report-source-locations' = 'report-source-locations',
+    | 'report-source-locations'
+    | 'report-object-writes' = 'report-object-writes',
 ): readonly unknown[] {
-  const hasReportSourceLocations = contractVersion === 'report-source-locations';
+  const hasObjectWrites = contractVersion === 'report-object-writes';
+  const hasReportSourceLocations = contractVersion === 'report-source-locations' || hasObjectWrites;
   const hasRecovery = contractVersion === 'web-recovery' || hasReportSourceLocations;
   const hasPrivateReview = contractVersion === 'private-review' || hasRecovery;
   const hasWebPasskeys = contractVersion === 'web-passkeys' || hasPrivateReview;
@@ -4777,7 +4793,15 @@ function runtimeAttestationValues(
     expectedTurnPolicyExpression(coordinates.runtimeRole),
     expectedPrincipalHelperBody('app.household_id'),
     expectedPrincipalHelperBody('app.member_id'),
-    JSON.stringify(expectedColumns),
+    JSON.stringify(
+      hasObjectWrites
+        ? expectedColumns.map((column) =>
+            column[0] === 'local_pilot_asq3_reports' && column[2] === 'source_ciphertext'
+              ? [...column.slice(0, 4), 'false', ...column.slice(5)]
+              : column,
+          )
+        : expectedColumns,
+    ),
     JSON.stringify(expectedConstraints),
     JSON.stringify(expectedIndexes),
     expectedMigratorHouseholdProvisionExpression(),
@@ -4823,6 +4847,7 @@ function runtimeAttestationValues(
       hasPrivateReview,
       hasRecovery,
       hasReportSourceLocations,
+      hasObjectWrites,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -4946,6 +4971,8 @@ END;
     hasPrivateReview,
     hasRecovery,
     hasReportSourceLocations,
+    hasObjectWrites,
+    REPORT_OBJECT_CATALOG_SHA256,
   ];
 }
 
@@ -5167,7 +5194,9 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasPrivateReview = false,
   hasRecovery = false,
   hasReportSourceLocations = false,
+  hasObjectWrites = false,
 ): string {
+  if (hasObjectWrites) return 'ddd3d340685107e8edf245d3969598c590a07e63b7ae9fc674a774d74d16ac91';
   if (hasReportSourceLocations)
     return '6489d9a44181f55c7c070b2e4fa683885969c8152a440befe7aee0218925aba2';
   if (hasRecovery) return '5ebb8434a5fc5d38761000cb45b8114ffaaa363068df8a33350e67c3e8cae250';
@@ -6205,6 +6234,7 @@ function runtimeAttestationSql(): string {
             FROM pg_catalog.pg_roles AS owner
             WHERE owner.oid = (SELECT schema.nspowner FROM target_schema AS schema)
           ),
+          ${REPORT_OBJECT_CATALOG_CTES},
           child_resource_relations(name) AS (
             VALUES
               ('local_pilot_child_toys'),
@@ -6281,7 +6311,8 @@ function runtimeAttestationSql(): string {
             UNION ALL SELECT '_' || name FROM review_relations
           )
           SELECT (
-            role.rolcanlogin
+            (NOT $82::boolean OR (SELECT sha256 FROM report_object_catalog) = $83::text)
+            AND role.rolcanlogin
             AND issuer.rolcanlogin
             AND maintenance.rolcanlogin
             AND owner.rolcanlogin
@@ -6523,6 +6554,7 @@ function runtimeAttestationSql(): string {
                      ) = CASE WHEN $81::boolean THEN 65 WHEN $80::boolean THEN 63 WHEN $79::boolean THEN 62 WHEN $78::boolean THEN 61 WHEN $77::boolean THEN 59 WHEN $74::boolean THEN 58 WHEN $73::boolean THEN 56 WHEN $67::boolean THEN 55 WHEN $65::boolean THEN 54 WHEN $61::boolean THEN 49 WHEN $59::boolean THEN 46 WHEN $54::boolean THEN 43 WHEN $40::boolean THEN 22 WHEN $32::boolean THEN 20 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 13 WHEN $17::boolean THEN 11 ELSE 9 END
               FROM pg_catalog.pg_class AS relation
               WHERE relation.relnamespace = schema.oid
+                AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_relations))
             )
             AND (
               SELECT count(*) = CASE WHEN $81::boolean THEN 50 WHEN $79::boolean THEN 48 WHEN $74::boolean THEN 46 WHEN $73::boolean THEN 44 WHEN $65::boolean THEN 42 WHEN $59::boolean THEN 36 WHEN $54::boolean THEN 34 WHEN $40::boolean THEN 20 WHEN $32::boolean THEN 18 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 14 WHEN $17::boolean THEN 12 ELSE 10 END
@@ -6579,6 +6611,10 @@ function runtimeAttestationSql(): string {
                      )
               FROM pg_catalog.pg_type AS type_row
               WHERE type_row.typnamespace = schema.oid
+                AND (NOT $82::boolean OR type_row.typname NOT IN
+                  ('local_pilot_report_object_writes','_local_pilot_report_object_writes',
+                   'local_pilot_report_object_cleanup','_local_pilot_report_object_cleanup',
+                   'local_pilot_report_object_fence','_local_pilot_report_object_fence'))
             )
             AND (
               NOT $54::boolean
@@ -6783,6 +6819,7 @@ function runtimeAttestationSql(): string {
                AND default_value.adnum = attribute.attnum
               WHERE relation.relnamespace = schema.oid
                 AND relation.relkind = 'r'
+                AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_tables))
                 AND attribute.attnum > 0
                 AND NOT attribute.attisdropped
             )
@@ -6805,6 +6842,7 @@ function runtimeAttestationSql(): string {
               FROM pg_catalog.pg_constraint AS constraint_row
               JOIN pg_catalog.pg_class AS relation ON relation.oid = constraint_row.conrelid
               WHERE relation.relnamespace = schema.oid
+                AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_tables))
             )
             AND (
               SELECT COALESCE(
@@ -6839,6 +6877,7 @@ function runtimeAttestationSql(): string {
               JOIN pg_catalog.pg_class AS table_relation
                 ON table_relation.oid = index_row.indrelid
               WHERE table_relation.relnamespace = schema.oid
+                AND (NOT $82::boolean OR table_relation.oid NOT IN (SELECT oid FROM report_object_tables))
             )
             AND (
               SELECT count(*) = CASE WHEN $81::boolean THEN 24 WHEN $79::boolean THEN 23 WHEN $74::boolean THEN 22 WHEN $73::boolean THEN 21 WHEN $65::boolean THEN 20 WHEN $59::boolean THEN 17 WHEN $54::boolean THEN 16 WHEN $40::boolean THEN 9 WHEN $32::boolean THEN 8 WHEN $25::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
@@ -6908,13 +6947,13 @@ function runtimeAttestationSql(): string {
                        WHERE routine.proname IN ('pa_local_pilot_resolve_report_source','pa_local_pilot_guard_registered_report_source')
                          AND routine.prosecdef AND routine.pronargdefaults=0 AND routine.proparallel='u'
                          AND routine.proconfig=ARRAY['search_path=pg_catalog']
-                         AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+                         AND (($82::boolean AND routine.proname='pa_local_pilot_resolve_report_source') OR pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
                            pg_catalog.replace(pg_catalog.replace(pg_catalog.btrim(pg_catalog.regexp_replace(
                              routine.prosrc,'[[:space:]]+',' ','g')), $2 || '.', '<schema>.'),
                              pg_catalog.quote_literal(role.rolname), '<runtime>'), 'UTF8')), 'hex') =
                            CASE routine.proname WHEN 'pa_local_pilot_resolve_report_source'
                              THEN '44e88f8640f3b1c44efa6ec96346b7711d71331e7742a1e3c9542d95bec2c449'
-                             ELSE '4bc28e03927f188aa2c70af7708a88766c4ef2b4a9516e26edd77042ee96fd00' END
+                             ELSE '4bc28e03927f188aa2c70af7708a88766c4ef2b4a9516e26edd77042ee96fd00' END)
                          AND ((routine.proname='pa_local_pilot_resolve_report_source' AND language.lanname='sql'
                            AND routine.proisstrict AND routine.proretset AND routine.provolatile='s'
                            AND pg_catalog.pg_get_function_identity_arguments(routine.oid)='p_report_id uuid, p_document_type text, p_report_version integer'
@@ -7265,9 +7304,9 @@ function runtimeAttestationSql(): string {
                            AND language.lanname = 'plpgsql'
                            AND routine.provolatile = 'v'
                            AND routine.proparallel = 'u'
-                           AND pg_catalog.btrim(pg_catalog.regexp_replace(
+                           AND ($82::boolean OR pg_catalog.btrim(pg_catalog.regexp_replace(
                              routine.prosrc, '[[:space:]]+', ' ', 'g'
-                           )) = $41
+                           )) = $41)
                        ) = 1
                      )
                      AND (
@@ -7333,6 +7372,7 @@ function runtimeAttestationSql(): string {
               FROM pg_catalog.pg_proc AS routine
               JOIN pg_catalog.pg_language AS language ON language.oid = routine.prolang
               WHERE routine.pronamespace = schema.oid
+                AND (NOT $82::boolean OR routine.oid NOT IN (SELECT oid FROM report_object_new_routines))
             )
             AND (
               (
@@ -7347,10 +7387,10 @@ function runtimeAttestationSql(): string {
               OR (
                 $17::boolean
                 AND (
-                  SELECT count(*) = CASE WHEN $81::boolean THEN 19 WHEN $77::boolean THEN 18 WHEN $74::boolean THEN 17 WHEN $71::boolean THEN 15 WHEN $61::boolean THEN 10 WHEN $59::boolean THEN 8 WHEN $40::boolean THEN 7 WHEN $37::boolean THEN 6 WHEN $22::boolean THEN 5 ELSE 2 END
+                  SELECT count(*) = CASE WHEN $82::boolean THEN 18 WHEN $81::boolean THEN 19 WHEN $77::boolean THEN 18 WHEN $74::boolean THEN 17 WHEN $71::boolean THEN 15 WHEN $61::boolean THEN 10 WHEN $59::boolean THEN 8 WHEN $40::boolean THEN 7 WHEN $37::boolean THEN 6 WHEN $22::boolean THEN 5 ELSE 2 END
                          AND bool_and(NOT trigger.tgisinternal)
                          AND bool_and(trigger.tgenabled = 'O')
-                         AND (NOT $81::boolean OR count(*) FILTER (
+                         AND ($82::boolean OR NOT $81::boolean OR count(*) FILTER (
                            WHERE relation.relname='local_pilot_asq3_reports' AND routine.pronamespace=schema.oid
                              AND routine.proname='pa_local_pilot_guard_registered_report_source'
                              AND pg_catalog.pg_get_triggerdef(trigger.oid,true) =
@@ -7491,6 +7531,7 @@ function runtimeAttestationSql(): string {
                   JOIN pg_catalog.pg_class AS relation ON relation.oid = trigger.tgrelid
                   JOIN pg_catalog.pg_proc AS routine ON routine.oid = trigger.tgfoid
                   WHERE relation.relnamespace = schema.oid AND NOT trigger.tgisinternal
+                    AND (NOT $82::boolean OR trigger.oid NOT IN (SELECT oid FROM report_object_triggers))
                 )
               )
             )
@@ -8670,6 +8711,7 @@ function runtimeAttestationSql(): string {
               FROM pg_catalog.pg_policy AS policy
               JOIN pg_catalog.pg_class AS relation ON relation.oid = policy.polrelid
               WHERE relation.relnamespace = schema.oid
+                AND (NOT $82::boolean OR policy.oid NOT IN (SELECT oid FROM report_object_policies))
             )
             AND (
               SELECT count(*) = CASE WHEN $69::boolean THEN 26 WHEN $65::boolean THEN 27 WHEN $59::boolean THEN 24 WHEN $54::boolean THEN 22 WHEN $52::boolean THEN 8 WHEN $40::boolean THEN 7 WHEN $32::boolean THEN 6 WHEN $25::boolean THEN 4 ELSE 3 END

@@ -355,6 +355,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0026_local_pilot_admin_conversation_review.up.sql',
             '0027_local_pilot_web_account_recovery.up.sql',
             '0028_local_pilot_report_source_locations.up.sql',
+            '0029_local_pilot_report_object_writes.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -410,7 +411,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: '6489d9a44181f55c7c070b2e4fa683885969c8152a440befe7aee0218925aba2',
+            normalized_sha256: 'ddd3d340685107e8edf245d3969598c590a07e63b7ae9fc674a774d74d16ac91',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -1576,6 +1577,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0026_local_pilot_admin_conversation_review.up.sql',
             '0027_local_pilot_web_account_recovery.up.sql',
             '0028_local_pilot_report_source_locations.up.sql',
+            '0029_local_pilot_report_object_writes.up.sql',
           ]);
           await expect(
             applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
@@ -1636,6 +1638,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0026_local_pilot_admin_conversation_review.up.sql',
             '0027_local_pilot_web_account_recovery.up.sql',
             '0028_local_pilot_report_source_locations.up.sql',
+            '0029_local_pilot_report_object_writes.up.sql',
           ]);
         } finally {
           await upgradeFrom17Pool.end();
@@ -1803,6 +1806,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0026_local_pilot_admin_conversation_review.up.sql',
             '0027_local_pilot_web_account_recovery.up.sql',
             '0028_local_pilot_report_source_locations.up.sql',
+            '0029_local_pilot_report_object_writes.up.sql',
           ]);
         } finally {
           await restoreCurrentPool.end();

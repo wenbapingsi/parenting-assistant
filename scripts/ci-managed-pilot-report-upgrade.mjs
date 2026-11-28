@@ -85,7 +85,7 @@ export async function verifyReportUpgrade({
   };
   const beforeAsq = await asq.createDraft({ principal: primary, reportId, report, source });
   const beforeExam = await health.createDraft({ principal: primary, examId, exam, source });
-  upgrade();
+  await upgrade();
   assert.deepEqual(await asq.list({ principal: caregiver }), [beforeAsq]);
   assert.deepEqual(await health.list({ principal: caregiver }), [beforeExam]);
   for (const principal of [primary, co]) {

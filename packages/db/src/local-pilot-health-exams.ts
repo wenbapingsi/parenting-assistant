@@ -1,3 +1,4 @@
+import { PgReportObjectWriter, type ReportObjectWriteRequest } from './report-object-writes.js';
 import {
   decodeReportSource,
   reportSourceContext,
@@ -159,6 +160,7 @@ export type PgLocalPilotHealthExamRepositoryOptions = Readonly<{
   transactionPort: LocalPilotPrincipalTransactionPort;
   fieldProtector?: FieldProtector;
   reportSourceBlobReader?: ReportSourceBlobReader;
+  reportSourceObjectWriter?: PgReportObjectWriter;
 }>;
 
 export class LocalPilotHealthExamValidationError extends Error {
@@ -279,6 +281,7 @@ export class PgLocalPilotHealthExamRepository {
   readonly #transactions: LocalPilotPrincipalTransactionPort;
   readonly #protector: FieldProtector;
   readonly #sourceReader?: ReportSourceBlobReader;
+  readonly #objectWriter?: PgReportObjectWriter;
 
   constructor(options: PgLocalPilotHealthExamRepositoryOptions) {
     const candidate = strictOptions(options);
@@ -293,6 +296,14 @@ export class PgLocalPilotHealthExamRepository {
         throw new LocalPilotHealthExamPersistenceError();
       }
       this.#sourceReader = candidate.reportSourceBlobReader;
+    }
+    if (Object.hasOwn(candidate, 'reportSourceObjectWriter')) {
+      if (
+        !this.#sourceReader ||
+        !PgReportObjectWriter.isInstance(candidate.reportSourceObjectWriter)
+      )
+        throw new LocalPilotHealthExamPersistenceError();
+      this.#objectWriter = candidate.reportSourceObjectWriter;
     }
   }
 
@@ -389,16 +400,33 @@ export class PgLocalPilotHealthExamRepository {
         async (transaction) => {
           await requireReportAuthority(transaction, normalized.principal, 'report:edit_draft');
           signal?.throwIfAborted();
+          const envelope = canonicalEnvelope({
+            filename: normalized.source.filename,
+            exam: normalized.exam,
+          });
+          if (this.#objectWriter) {
+            const existing = await selectById(transaction, normalized.principal, normalized.examId);
+            if (existing) {
+              if (
+                existing.status !== 'draft' ||
+                existing.version !== 1 ||
+                existing.corrects_id !== undefined ||
+                existing.source_media_type !== normalized.source.mediaType ||
+                existing.source_byte_size !== normalized.source.bytes.byteLength ||
+                existing.source_fingerprint !==
+                  (await this.#fingerprint(normalized.source.bytes)) ||
+                canonicalEnvelope(await this.#revealEnvelope(existing, signal)) !== envelope
+              )
+                throw new LocalPilotHealthExamVersionConflictError();
+              return this.#revealExam(transaction, existing, signal);
+            }
+          }
           if (
             (await countRetained(transaction, normalized.principal)) >=
             LOCAL_PILOT_HEALTH_EXAM_MAX_RETAINED_REPORTS
           ) {
             throw new LocalPilotHealthExamCapacityError();
           }
-          const envelope = canonicalEnvelope({
-            filename: normalized.source.filename,
-            exam: normalized.exam,
-          });
           const payloadCiphertext = await this.#protectPayload(
             envelope,
             normalized.principal.householdId,
@@ -407,8 +435,17 @@ export class PgLocalPilotHealthExamRepository {
           const sourceFingerprint = await this.#fingerprint(normalized.source.bytes);
           const sourceCiphertext = await this.#protectSource(
             normalized.source.bytes,
-            normalized.principal.householdId,
-            normalized.examId,
+            transaction,
+            {
+              ...normalized.principal,
+              reportId: normalized.examId,
+              documentType: 'child_health_exam',
+              expectedVersion: 0,
+              envelope: envelope,
+              sourceMediaType: normalized.source.mediaType,
+              sourceByteSize: normalized.source.bytes.byteLength,
+              sourceFingerprint: sourceFingerprint,
+            },
             signal,
           );
           signal?.throwIfAborted();
@@ -557,8 +594,19 @@ export class PgLocalPilotHealthExamRepository {
           );
           const sourceCiphertext = await this.#protectSource(
             effectiveSource.bytes,
-            normalized.principal.householdId,
-            normalized.examId,
+            transaction,
+            {
+              ...normalized.principal,
+              reportId: normalized.examId,
+              documentType: 'child_health_exam',
+              expectedVersion: 0,
+              envelope: canonicalPayload,
+              sourceMediaType: effectiveSource.mediaType,
+              sourceByteSize: effectiveSource.bytes.byteLength,
+              sourceFingerprint: sourceFingerprint,
+              parentId: parent.id,
+              parentVersion: parent.version,
+            },
             signal,
           );
           let result;
@@ -630,15 +678,31 @@ export class PgLocalPilotHealthExamRepository {
         async (transaction) => {
           await requireReportAuthority(transaction, normalized.principal, 'report:edit_draft');
           const current = await requireById(transaction, normalized);
-          if (current.status !== 'draft' || current.version !== normalized.expectedVersion) {
+          if (
+            current.status !== 'draft' ||
+            (!this.#objectWriter && current.version !== normalized.expectedVersion)
+          )
             throw new LocalPilotHealthExamVersionConflictError();
-          }
           const existingEnvelope = await this.#revealEnvelope(current, signal);
           const filename = normalized.source?.filename ?? existingEnvelope.filename;
           const sourceFingerprint =
             normalized.source === undefined
               ? current.source_fingerprint
               : await this.#fingerprint(normalized.source.bytes);
+          if (current.version !== normalized.expectedVersion) {
+            if (
+              this.#objectWriter &&
+              normalized.source &&
+              current.version === normalized.expectedVersion + 1 &&
+              current.source_media_type === normalized.source.mediaType &&
+              current.source_byte_size === normalized.source.bytes.byteLength &&
+              current.source_fingerprint === sourceFingerprint &&
+              canonicalEnvelope(existingEnvelope) ===
+                canonicalEnvelope({ filename, exam: normalized.exam })
+            )
+              return this.#revealExam(transaction, current, signal);
+            throw new LocalPilotHealthExamVersionConflictError();
+          }
           if (current.corrects_id !== undefined) {
             const parent = await selectById(transaction, normalized.principal, current.corrects_id);
             if (
@@ -684,8 +748,17 @@ export class PgLocalPilotHealthExamRepository {
           if (normalized.source !== undefined) {
             const sourceCiphertext = await this.#protectSource(
               normalized.source.bytes,
-              normalized.principal.householdId,
-              normalized.examId,
+              transaction,
+              {
+                ...normalized.principal,
+                reportId: normalized.examId,
+                documentType: 'child_health_exam',
+                expectedVersion: normalized.expectedVersion,
+                envelope: canonicalEnvelope({ filename, exam: normalized.exam }),
+                sourceMediaType: normalized.source.mediaType,
+                sourceByteSize: normalized.source.bytes.byteLength,
+                sourceFingerprint: sourceFingerprint,
+              },
               signal,
             );
             sql = `UPDATE local_pilot_asq3_reports
@@ -1007,8 +1080,8 @@ export class PgLocalPilotHealthExamRepository {
 
   async #protectSource(
     bytes: Uint8Array,
-    householdId: string,
-    examId: string,
+    transaction: Queryable,
+    input: ReportObjectWriteRequest,
     signal?: AbortSignal,
   ) {
     try {
@@ -1021,14 +1094,17 @@ export class PgLocalPilotHealthExamRepository {
           validPaf2(
             await this.#protector.protectString(
               encoded,
-              reportSourceContext('child_health_exam', householdId, examId, index),
+              reportSourceContext('child_health_exam', input.householdId, input.reportId, index),
             ),
             SOURCE_CHUNK_CIPHERTEXT_MAX_BYTES,
           ),
         );
         offset = end;
       }
-      return encodeSource(chunks, bytes.byteLength);
+      const container = encodeSource(chunks, bytes.byteLength);
+      return this.#objectWriter
+        ? await this.#objectWriter.stage(transaction, input, container)
+        : container;
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof LocalPilotHealthExamPersistenceError) throw error;
@@ -1881,7 +1957,8 @@ function strictOptions(options: unknown): PgLocalPilotHealthExamRepositoryOption
         typeof key !== 'string' ||
         (key !== 'transactionPort' &&
           key !== 'fieldProtector' &&
-          key !== 'reportSourceBlobReader') ||
+          key !== 'reportSourceBlobReader' &&
+          key !== 'reportSourceObjectWriter') ||
         !hasOwnDataProperty(options, key),
     )
   ) {

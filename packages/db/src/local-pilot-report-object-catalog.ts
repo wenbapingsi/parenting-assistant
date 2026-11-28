@@ -1,0 +1,100 @@
+// PostgreSQL 17 catalog delta for migration 0029. The remaining namespace is
+// compared against the 0028 catalog. Include ACLs, FORCE RLS and trigger bodies
+// here because these tables are the boundary between report writes and cleanup.
+export const REPORT_OBJECT_CATALOG_SHA256 =
+  'b561fdf3da2a43716c1b35c8d537d9cda6ed8e224c1eaa43dbca3e4441535bda';
+
+export const REPORT_OBJECT_CATALOG_CTES = `
+  report_object_tables AS (
+    SELECT t.* FROM pg_catalog.pg_class t JOIN target_schema s ON s.oid=t.relnamespace
+    WHERE t.relname IN ('local_pilot_report_object_writes','local_pilot_report_object_cleanup',
+                        'local_pilot_report_object_fence')
+  ),
+  report_object_relations AS (
+    SELECT oid FROM report_object_tables
+    UNION ALL SELECT i.indexrelid FROM pg_catalog.pg_index i
+    JOIN report_object_tables t ON t.oid=i.indrelid
+  ),
+  report_object_new_routines AS (
+    SELECT p.oid FROM pg_catalog.pg_proc p JOIN target_schema s ON s.oid=p.pronamespace
+    WHERE pg_catalog.starts_with(p.proname::text,'pa_local_pilot_report_object_')
+       OR p.proname IN ('pa_local_pilot_restore_report_object','pa_local_pilot_fence_report_objects')
+  ),
+  report_object_routines AS (
+    SELECT p.* FROM pg_catalog.pg_proc p JOIN target_schema s ON s.oid=p.pronamespace
+    WHERE p.oid IN (SELECT oid FROM report_object_new_routines)
+       OR p.proname IN ('pa_local_pilot_asq3_report_transition_guard','pa_local_pilot_resolve_report_source')
+  ),
+  report_object_policies AS (
+    SELECT p.*, t.relname FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class t ON t.oid=p.polrelid JOIN target_schema s ON s.oid=t.relnamespace
+    WHERE t.oid IN (SELECT oid FROM report_object_tables)
+       OR pg_catalog.starts_with(p.polname::text,'report_object_')
+  ),
+  report_object_triggers AS (
+    SELECT g.*, t.relname FROM pg_catalog.pg_trigger g
+    JOIN pg_catalog.pg_class t ON t.oid=g.tgrelid JOIN target_schema s ON s.oid=t.relnamespace
+    WHERE NOT g.tgisinternal AND (t.oid IN (SELECT oid FROM report_object_tables)
+       OR g.tgfoid IN (SELECT oid FROM report_object_new_routines))
+  ),
+  report_object_acl AS (
+    SELECT 'table' AS kind, t.relname::text AS name, t.relacl AS acl, t.relowner AS owner,
+           'r'::"char" AS acl_kind FROM report_object_tables t
+    UNION ALL
+    SELECT 'routine', p.proname::text, p.proacl, p.proowner, 'f'::"char" FROM report_object_routines p
+  ),
+  report_object_facts (kind, facts) AS (
+    SELECT 'table', pg_catalog.jsonb_build_array(t.relname, t.relkind, t.relpersistence,
+      t.relowner=s.nspowner, t.relrowsecurity, t.relforcerowsecurity, t.reloptions, t.relreplident)
+    FROM report_object_tables t CROSS JOIN target_schema s
+    UNION ALL
+    SELECT 'column', pg_catalog.jsonb_build_array(t.relname, a.attnum, a.attname,
+      pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull, a.attidentity, a.attgenerated,
+      col.collname, a.attacl IS NULL, pg_catalog.pg_get_expr(v.adbin,v.adrelid))
+    FROM report_object_tables t JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid
+    LEFT JOIN pg_catalog.pg_collation col ON col.oid=a.attcollation
+    LEFT JOIN pg_catalog.pg_attrdef v ON v.adrelid=t.oid AND v.adnum=a.attnum
+    WHERE a.attnum>0 AND NOT a.attisdropped
+    UNION ALL
+    SELECT 'constraint', pg_catalog.jsonb_build_array(t.relname, c.conname, c.contype,
+      c.condeferrable, c.condeferred, c.convalidated, pg_catalog.pg_get_constraintdef(c.oid,true))
+    FROM report_object_tables t JOIN pg_catalog.pg_constraint c ON c.conrelid=t.oid
+    UNION ALL
+    SELECT 'index', pg_catalog.jsonb_build_array(t.relname, r.relname, r.relowner=s.nspowner,
+      r.relpersistence, i.indisprimary,i.indisunique,i.indisvalid,i.indisready,i.indislive,
+      i.indisexclusion,i.indimmediate,i.indisclustered,i.indisreplident,i.indnullsnotdistinct,
+      pg_catalog.replace(pg_catalog.pg_get_indexdef(r.oid),' ON '||pg_catalog.quote_ident(s.nspname)||'.',' ON <schema>.'))
+    FROM report_object_tables t JOIN pg_catalog.pg_index i ON i.indrelid=t.oid
+    JOIN pg_catalog.pg_class r ON r.oid=i.indexrelid CROSS JOIN target_schema s
+    UNION ALL
+    SELECT 'routine', pg_catalog.jsonb_build_array(p.proname, p.proowner=s.nspowner,
+      p.prokind, p.proleakproof, pg_catalog.replace(pg_catalog.replace(pg_catalog.replace(
+      pg_catalog.replace(pg_catalog.pg_get_functiondef(p.oid),pg_catalog.quote_ident(s.nspname)||'.','<schema>.'),
+      pg_catalog.quote_literal(s.nspname),'<schema>'),pg_catalog.quote_literal(owner.rolname),'<owner>'),
+      pg_catalog.quote_literal(role.rolname),'<runtime>'))
+    FROM report_object_routines p CROSS JOIN target_schema s CROSS JOIN owner_role owner CROSS JOIN runtime_role role
+    UNION ALL
+    SELECT 'acl', pg_catalog.jsonb_build_array(a.kind, a.name, acl.grantor=a.owner,
+      CASE WHEN acl.grantee=a.owner THEN 'owner' WHEN acl.grantee=role.oid THEN 'runtime'
+           WHEN acl.grantee=0 THEN 'public' ELSE 'other' END,
+      acl.privilege_type, acl.is_grantable)
+    FROM report_object_acl a CROSS JOIN runtime_role role
+    CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(a.acl,pg_catalog.acldefault(a.acl_kind,a.owner))) acl
+    UNION ALL
+    SELECT 'policy', pg_catalog.jsonb_build_array(p.relname,p.polname,p.polpermissive,p.polcmd,
+      p.polroles=ARRAY[s.nspowner]::oid[],
+      pg_catalog.replace(pg_catalog.pg_get_expr(p.polqual,p.polrelid),pg_catalog.quote_literal(owner.rolname),'<owner>'),
+      pg_catalog.replace(pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid),pg_catalog.quote_literal(owner.rolname),'<owner>'))
+    FROM report_object_policies p CROSS JOIN target_schema s CROSS JOIN owner_role owner
+    UNION ALL
+    SELECT 'trigger', pg_catalog.jsonb_build_array(g.relname,g.tgname,g.tgenabled,
+      pg_catalog.pg_get_triggerdef(g.oid,true))
+    FROM report_object_triggers g
+  ),
+  report_object_catalog AS (
+    SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+      pg_catalog.string_agg(pg_catalog.jsonb_build_array(kind, facts)::text, E'\\n'
+                            ORDER BY kind COLLATE "C", facts::text COLLATE "C"),
+      'UTF8')), 'hex') AS sha256
+    FROM report_object_facts
+  )`;
