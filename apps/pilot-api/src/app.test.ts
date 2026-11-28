@@ -901,6 +901,51 @@ describe('local real-text Alpha private turns', () => {
     await app.close();
   });
 
+  it('uses canonical browser origins on port 443 for the local and formal Web login flows', async () => {
+    const internalAudience = 'https://127.0.0.1:443';
+    const site = new URL('https://family.example.test');
+    for (const formal of [false, true]) {
+      const deployment = formal ? { origin: site.origin, rpId: site.hostname } : undefined;
+      const { app } = await createNavigableAlpha(deployment, internalAudience);
+      try {
+        const host = formal ? site.host : '127.0.0.1';
+        const headers = { ...transportHeaders(true), host, origin: 'https://' + host };
+        expect((await app.inject({ url: '/v1/auth/login-options', headers })).json()).toMatchObject(
+          {
+            passkeyLogin: formal,
+            quickLogin: !formal,
+            proofLogin: !formal,
+          },
+        );
+        const quick = await app.inject({
+          method: 'POST',
+          url: '/v1/auth/local-identity-sessions',
+          headers,
+          payload: { identity: 'husband' },
+        });
+        expect(quick.statusCode).toBe(formal ? 404 : 201);
+        const passkeyHost = formal ? site.host : 'localhost';
+        const options = await app.inject({
+          method: 'POST',
+          url: '/v1/auth/passkeys/authentication/options',
+          headers: { ...headers, host: passkeyHost, origin: 'https://' + passkeyHost },
+          payload: {},
+        });
+        expect(options.json()).toMatchObject({ options: { rpId: passkeyHost } });
+        expect(
+          (
+            await app.inject({
+              url: '/healthz',
+              headers: { host, origin: 'https://' + host + ':7443' },
+            })
+          ).statusCode,
+        ).toBe(403);
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
   it('serves a configured HTTPS origin on the loopback upstream with only formal account sessions', async () => {
     const site = new URL('https://members.example.test:8443');
     const { app, sessionCodec } = await createNavigableAlpha({
@@ -12216,12 +12261,15 @@ function expectApiError(actual: unknown, expected: { code: string; message: stri
   expect(actual).toEqual({ ...expected, requestId: expect.stringMatching(/\S/u) as unknown });
 }
 
-async function createNavigableAlpha(webAuthDeployment?: { origin: string; rpId: string }) {
+async function createNavigableAlpha(
+  webAuthDeployment?: { origin: string; rpId: string },
+  audience = AUDIENCE,
+) {
   const repository = new MemoryTurns();
   const proof = await registeredProofConsumer(PRINCIPAL, repository);
   const sessionCodec = new HmacLocalPilotSessionCodec({
     signingKey: new Uint8Array(32).fill(7),
-    audience: AUDIENCE,
+    audience,
     now: () => new Date('2026-08-28T00:00:00.000Z'),
     entropy: (bytes) => new Uint8Array(bytes).fill(16),
   });
@@ -12245,7 +12293,7 @@ async function createNavigableAlpha(webAuthDeployment?: { origin: string; rpId: 
   const app = await buildLocalPilotRealTextAlphaHttpsApp(
     {} as httpsHostBoundary.LocalPilotHttpsHost,
     {
-      audience: AUDIENCE,
+      audience,
       proofConsumer: proof.consumer,
       sessionCodec,
       requestIdDeriver: requestIdDeriver(),

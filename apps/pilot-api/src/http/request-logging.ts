@@ -46,6 +46,15 @@ class RequestSummary {
   }
 }
 
+function writeSummary(log: FastifyRequest['log'], summary: RequestSummary) {
+  if (log.level === 'warn' || log.level === 'error') {
+    if (summary.statusCode >= 500) log.error(summary);
+    else if (summary.statusCode >= 400) log.warn(summary);
+  } else {
+    log.info(summary);
+  }
+}
+
 class RequestLogController extends LogController {
   override requestCompleted(
     error: Error | null | undefined,
@@ -56,7 +65,8 @@ class RequestLogController extends LogController {
       mappedCodes.get(reply) ??
       statusErrorCodes[reply.statusCode] ??
       (error || reply.statusCode >= 400 ? 'request_failed' : undefined);
-    request.server.log.info(
+    writeSummary(
+      request.server.log,
       new RequestSummary(
         request,
         request.routeOptions.url ?? 'unmatched',
@@ -68,7 +78,10 @@ class RequestLogController extends LogController {
   }
 }
 
-export function createRequestLoggingOptions(stream?: FastifyLoggerOptions['stream']) {
+export function createRequestLoggingOptions(
+  stream?: FastifyLoggerOptions['stream'],
+  level: FastifyLoggerOptions['level'] = 'info',
+) {
   return {
     requestIdHeader: false,
     logController: new RequestLogController({ disableRequestLogging: true }),
@@ -97,7 +110,8 @@ export function createRequestLoggingOptions(stream?: FastifyLoggerOptions['strea
             },
       );
       reply.raw.once('finish', () => {
-        request.log.info(
+        writeSummary(
+          request.log,
           new RequestSummary(
             request,
             'unmatched',
@@ -114,6 +128,7 @@ export function createRequestLoggingOptions(stream?: FastifyLoggerOptions['strea
       reply.raw.end(body);
     },
     logger: {
+      level,
       base: null,
       timestamp: false,
       ...(stream === undefined ? {} : { stream }),

@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import {
   isLocalRealTextPilotSecretFiles,
+  parseServerConfig,
   KmsEnvelopeKeyProvider,
   loadLocalRealTextPilotSecretFiles,
   LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE,
@@ -452,6 +453,26 @@ describe(SYNTHETIC_SOCKET_SUITE, { concurrent: false }, () => {
       const host = createExactLocalPilotHttpsHost(secrets);
       expect(claimExactLocalPilotSyntheticHttpsHost(host)).toBeUndefined();
       await host.dispose();
+    } finally {
+      secrets.dispose();
+    }
+  });
+
+  it('verifies a configured TLS DNS identity independently of the socket address', async () => {
+    const keyring = JSON.stringify({
+      activeKeyId: 'fixture',
+      fingerprintKeyId: 'fixture',
+      keys: [{ keyId: 'fixture', masterKey: Buffer.alloc(32, 61).toString('base64url') }],
+    });
+    const root = await exactSecretRoot('configured-san', true, keyring, 'DNS:family.example.test');
+    const secrets = await loadLocalRealTextPilotSecretFiles({ secretRoot: root });
+    try {
+      const expected = parseServerConfig({ PA_PUBLIC_ORIGIN: 'https://family.example.test' });
+      const host = createExactLocalPilotHttpsHost(secrets, expected);
+      await host.dispose();
+      expect(() => createExactLocalPilotHttpsHost(secrets)).toThrow();
+      const other = parseServerConfig({ PA_PUBLIC_ORIGIN: 'https://other.example.test' });
+      expect(() => createExactLocalPilotHttpsHost(secrets, other)).toThrow();
     } finally {
       secrets.dispose();
     }
@@ -936,6 +957,7 @@ async function exactSecretRoot(
     fingerprintKeyId: 'synthetic_enc',
     keys: [{ keyId: 'synthetic_enc', masterKey: Buffer.alloc(32, 61).toString('base64url') }],
   }),
+  san = exactSan ? 'IP:127.0.0.1' : 'IP:127.0.0.1,DNS:localhost',
 ): Promise<string> {
   const created = await mkdtemp(join(tmpdir(), `pa-pilot-synthetic-https-${suffix}-`));
   const root = await realpath(created);
@@ -969,7 +991,7 @@ async function exactSecretRoot(
       '-days',
       '30',
       '-addext',
-      exactSan ? 'subjectAltName=IP:127.0.0.1' : 'subjectAltName=IP:127.0.0.1,DNS:localhost',
+      'subjectAltName=' + san,
       '-addext',
       'basicConstraints=critical,CA:FALSE',
       '-addext',

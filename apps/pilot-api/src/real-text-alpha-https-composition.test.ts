@@ -393,6 +393,55 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     await app.close();
   });
 
+  it('carries the second installation into the TLS host, database and authentication kernels', async () => {
+    const databaseUrl = 'postgresql://pa_test_runtime:fixture@127.0.0.1:6432/pa_second';
+    const config = managedConfig({
+      PA_LISTEN_PORT: '7344',
+      PA_PUBLIC_ORIGIN: 'https://members.example.test',
+      PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: 'false',
+      PA_DATABASE_URL: databaseUrl,
+      PA_DB_SCHEMA: 'pa_second_schema',
+      PA_DB_HOST: '127.0.0.1',
+      PA_DB_PORT: '6432',
+      PA_DB_NAME: 'pa_second',
+      PA_DB_RUNTIME_ROLE: 'pa_test_runtime',
+      PA_DB_ISSUER_ROLE: 'pa_test_issuer',
+      PA_DB_MAINTENANCE_ROLE: 'pa_test_maintenance',
+      PA_TRUSTED_PROXIES: '127.0.0.1',
+      PA_LOG_LEVEL: 'warn',
+    });
+    const secrets = fakeSecrets(managedConfig().DATABASE_URL);
+    const app = await buildExactLocalPilotRealTextAlphaHttpsApp({ config, secrets });
+    try {
+      expect(compositionMocks.createHost).toHaveBeenCalledWith(
+        secrets,
+        expect.objectContaining({
+          listen: { host: '127.0.0.1', port: 7344 },
+          trustedProxies: ['127.0.0.1'],
+          logLevel: 'warn',
+        }),
+      );
+      expect(compositionMocks.createDatabase).toHaveBeenCalledWith(
+        expect.objectContaining({
+          coordinates: {
+            schemaName: 'pa_second_schema',
+            runtimeRole: 'pa_test_runtime',
+            issuerRole: 'pa_test_issuer',
+            maintenanceRole: 'pa_test_maintenance',
+          },
+          databaseUrl,
+          deployment: { host: '127.0.0.1', port: 6432, databaseName: 'pa_second' },
+        }),
+      );
+      expect(compositionMocks.buildApp.mock.calls[0]?.[1]).toMatchObject({
+        audience: 'https://127.0.0.1:7344',
+        webAuthDeployment: { origin: 'https://members.example.test', rpId: 'members.example.test' },
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
   it('opens configured report storage for the Alpha household and rejects a missing directory', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'pa-test-report-read-')));
     try {
@@ -594,7 +643,7 @@ describe('exact local real-text Alpha HTTPS composition', () => {
   });
 });
 
-function managedConfig(): RuntimeConfig {
+function managedConfig(overrides: NodeJS.ProcessEnv = {}): RuntimeConfig {
   return loadConfig({
     NODE_ENV: 'development',
     PORT: '3444',
@@ -609,6 +658,7 @@ function managedConfig(): RuntimeConfig {
     GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'false',
     OCR_ENABLED: 'true',
     OCR_PROVIDER: 'local',
+    ...overrides,
   });
 }
 

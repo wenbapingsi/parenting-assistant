@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import {
   assertLocalRealTextAlphaConfiguration,
   loadConfig,
+  parseServerConfig,
   loadLocalRealTextPilotSecretFiles,
   LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE,
   type LocalRealTextPilotSecretFiles,
@@ -34,7 +35,7 @@ export type StartLocalPilotRealTextAlphaHttpsServiceOptions = Readonly<{
   config?: RuntimeConfig;
 }>;
 
-/** Loads one local secret bundle, composes the Alpha, then listens on loopback only. */
+/** Loads one local secret bundle, composes the Alpha, then listens on its validated bind address. */
 export async function startLocalPilotRealTextAlphaHttpsService(
   options: StartLocalPilotRealTextAlphaHttpsServiceOptions = {},
 ): Promise<LocalPilotRealTextAlphaHttpsService> {
@@ -43,22 +44,23 @@ export async function startLocalPilotRealTextAlphaHttpsService(
   try {
     const config = options.config ?? loadConfig();
     assertLocalRealTextAlphaConfiguration(config);
+    const { listen } = parseServerConfig(config);
     secrets = await loadLocalRealTextPilotSecretFiles({
       secretRoot: config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT,
     });
     app = await buildExactLocalPilotRealTextAlphaHttpsApp({ config, secrets });
     secrets = undefined;
     await app.listen({
-      host: PROFILE.listen.host,
-      port: PROFILE.listen.port,
+      host: listen.host,
+      port: listen.port,
       listenTextResolver: () => '',
     });
     const address = app.server.address();
     if (
       typeof address !== 'object' ||
       address === null ||
-      address.address !== PROFILE.listen.host ||
-      address.port !== PROFILE.listen.port
+      address.address !== listen.host ||
+      address.port !== listen.port
     ) {
       fail();
     }

@@ -189,6 +189,40 @@ test('web assets expose the server-restored private conversation workspace', asy
   assert.match(styles, /\.danger-button/u);
 });
 
+test('uses the configured listener, public origin and database in the normal preflight', async () => {
+  const target = 'postgresql://family_runtime:fixture@127.0.0.1:5543/family_test';
+  const environment = operatorEnvironment({
+    PA_PUBLIC_ORIGIN: 'https://family.example.test:9443',
+    PA_LISTEN_HOST: '127.0.0.1',
+    PA_LISTEN_PORT: '8445',
+    PA_DATABASE_URL: target,
+    PA_DB_RUNTIME_ROLE: 'family_runtime',
+    PA_DB_SCHEMA: 'family_schema',
+    PA_TRUSTED_PROXIES: '127.0.0.2',
+  });
+  const checked = [];
+  const deps = {
+    ...fakeDependencies(),
+    assertConfiguration(runtime) {
+      assert.equal(runtime.DATABASE_URL, target);
+      assert.equal(runtime.PORT, '8445');
+      assert.equal(runtime.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN, 'false');
+    },
+    checkDatabase(dsn, server) {
+      checked.push('db');
+      assert.equal(dsn, target);
+      assert.equal(server.coordinates.schemaName, 'family_schema');
+    },
+    checkPort(host, port) {
+      checked.push('port');
+      assert.deepEqual([host, port], ['127.0.0.1', 8445]);
+    },
+  };
+  const result = await prepareLocalRealTextAlphaRuntime(environment, deps);
+  assert.equal(result.audience, environment.PA_PUBLIC_ORIGIN);
+  assert.deepEqual(checked, ['db', 'port']);
+});
+
 test('configured Web origin disables quick login before composing and identifies the browser URL', async () => {
   const site = {
     PA_WEB_AUTH_ORIGIN: 'https://family.example.test:8450',
@@ -628,6 +662,23 @@ test('managed commands refuse an unmanaged port and never stop an unknown proces
   assert.equal(stopped, false);
 });
 
+test('managed up identifies a running instance on the old port before reporting readiness', async () => {
+  const options = operatorEnvironment({ PA_LISTEN_PORT: '8456' });
+  const deps = fakeDependencies({
+    managedStatus: async () => ({
+      state: 'running',
+      pid: 4242,
+      listen: { host: '127.0.0.1', port: 8455 },
+    }),
+  });
+  const output = captureOutput();
+  await runLocalRealTextAlphaManagedCommand('status', options, deps, output);
+  assert.match(output.value(), /127\.0\.0\.1:8455/u);
+  await assert.rejects(runLocalRealTextAlphaManagedCommand('up', options, deps, output), {
+    code: 'ALPHA_SERVICE_RESTART_REQUIRED',
+  });
+});
+
 test('managed launcher keeps state outside the exact secret bundle and refuses force kill', async () => {
   const source = await readFile(new URL('./local-real-text-alpha.mjs', import.meta.url), 'utf8');
   assert.match(source, /const root = `\$\{secretRoot\}\.runtime`/u);
@@ -706,7 +757,7 @@ test('default database check includes the exact runtime contract attestation', a
   const source = await readFile(new URL('./local-real-text-alpha.mjs', import.meta.url), 'utf8');
   assert.match(source, /assertLocalPilotRuntimeContract/u);
   assert.match(source, /ALPHA_DATABASE_CONTRACT_INVALID/u);
-  assert.match(source, /options: `-c search_path=\$\{ALPHA_SCHEMA_NAME\}`/u);
+  assert.match(source, /options: `-c search_path=\$\{server\.coordinates\.schemaName\}`/u);
 });
 
 test('toolchain failure happens before private secret files are opened', async () => {

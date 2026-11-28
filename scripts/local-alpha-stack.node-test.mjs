@@ -7,7 +7,10 @@ import {
   probeLocalAlphaStackServices,
   runLocalAlphaStackCommand,
 } from './local-alpha-stack.mjs';
-import { LocalRealTextAlphaRunnerError } from './local-real-text-alpha.mjs';
+import {
+  LocalRealTextAlphaRunnerError,
+  resolveOperatorServerConfig,
+} from './local-real-text-alpha.mjs';
 
 function outputBuffer() {
   let value = '';
@@ -167,6 +170,27 @@ test('status is diagnostic while doctor requires all three services', async () =
       error instanceof LocalAlphaStackCommandError &&
       error.code === 'LOCAL_ALPHA_STACK_UNAVAILABLE',
   );
+});
+
+test('probes the configured listener independently of the public browser URL', async () => {
+  const calls = [];
+  const server = resolveOperatorServerConfig({
+    PA_LISTEN_HOST: '127.0.0.1',
+    PA_LISTEN_PORT: '8455',
+    PA_PUBLIC_ORIGIN: 'https://family.example.test',
+  });
+  const result = await probeLocalAlphaStackServices(
+    {
+      probeTcp: async (host, port) => {
+        calls.push([host, port]);
+        return 'ready';
+      },
+      probeHttp: async () => 'ready',
+    },
+    server,
+  );
+  assert.deepEqual(calls, [['127.0.0.1', 8455]]);
+  assert.equal(result[0].endpoint, 'https://127.0.0.1:8455');
 });
 
 test('fixed probes cannot be redirected to caller-controlled endpoints', async () => {

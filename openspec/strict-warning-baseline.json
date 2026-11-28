@@ -41,6 +41,7 @@
     "complete-local-alpha-health-exam-deletion",
     "complete-local-alpha-trusted-record-maintenance",
     "compose-exact-unlistened-local-pilot",
+    "configure-pilot-server-deployment",
     "configure-web-passkey-origin",
     "define-safe-skill-capability-architecture",
     "enable-human-admin-conversation-review",

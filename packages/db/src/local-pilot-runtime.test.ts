@@ -1,4 +1,6 @@
 import { inspect } from 'node:util';
+import type { PeerCertificate } from 'node:tls';
+import type { PoolConfig } from 'pg';
 import { readFile } from 'node:fs/promises';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -332,6 +334,44 @@ describe('exact local-pilot runtime database bundle', () => {
     await expect(
       bundle.requestHouseholdDeletion({ principal: PRINCIPAL, requestId: DELETION_REQUEST_ID }),
     ).rejects.toEqual(new LocalPilotRuntimeDatabaseError());
+  });
+
+  it('requires verified TLS for a configured remote database and checks its exact identity', async () => {
+    const host = 'pilot-db.example.test';
+    const remoteUrl = DATABASE_URL.replace(DEPLOYMENT.host, host);
+    const open = (databaseUrl: string, protector: ReturnType<typeof keyringProtector>) =>
+      createLocalPilotRuntimeDatabaseBundle({
+        ...options(protector),
+        databaseUrl,
+        deployment: { ...DEPLOYMENT, host },
+      });
+    for (const url of [
+      remoteUrl,
+      remoteUrl + '?sslmode=require',
+      remoteUrl + '?sslmode=verify-full&ssl=0',
+    ]) {
+      const protector = keyringProtector();
+      await expect(open(url, protector)).rejects.toEqual(new LocalPilotRuntimeDatabaseError());
+      protector.dispose();
+    }
+    expect(pgHarness.pools).toHaveLength(0);
+    const bundle = await open(remoteUrl + '?sslmode=verify-full', keyringProtector());
+    try {
+      expect(pgHarness.configs[0]).toMatchObject({
+        connectionString: remoteUrl,
+        ssl: { rejectUnauthorized: true },
+      });
+      const { ssl } = pgHarness.configs[0] as PoolConfig;
+      if (typeof ssl !== 'object' || !ssl.checkServerIdentity)
+        throw new Error('TLS verifier missing');
+      const cert = { subjectaltname: 'DNS:' + host } as PeerCertificate;
+      expect(ssl.checkServerIdentity('driver-host', cert)).toBeUndefined();
+      expect(
+        ssl.checkServerIdentity(host, { subjectaltname: 'DNS:unrelated.test' } as PeerCertificate),
+      ).toBeInstanceOf(Error);
+    } finally {
+      await bundle.dispose();
+    }
   });
 
   it('binds username, host, explicit port and database to code-owned coordinates before Pool creation', async () => {

@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmod, lstat, mkdir, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
-import { createConnection, createServer } from 'node:net';
+import { createConnection, createServer, isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -9,20 +9,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, URL } from 'node:url';
 import { parseKnowledgeWebReadDeployment } from '../packages/config/src/knowledge-web-read-deployment.ts';
 import { parseReportBlobReadDeployment } from '../packages/config/src/report-blob-read-deployment.ts';
-import { parseWebAuthDeployment } from '../packages/config/src/web-auth-deployment.ts';
+import {
+  parseServerConfig,
+  assertServerDatabaseUrl,
+} from '../packages/config/src/server-config.ts';
 
 const REQUIRED_NODE_MAJOR = 24;
 const REQUIRED_NPM_MAJOR = 11;
-const ALPHA_AUDIENCE = 'https://127.0.0.1:3444';
-const ALPHA_HOST = '127.0.0.1';
-const ALPHA_PORT = 3444;
-const ALPHA_DATABASE_NAME = 'parenting_alpha_v1';
-const ALPHA_SCHEMA_NAME = 'local_real_text_alpha_v1';
-const ALPHA_ISSUER_ROLE = 'parenting_alpha_issuer_v1';
-const ALPHA_MAINTENANCE_ROLE = 'parenting_alpha_maintenance_v1';
-const ALPHA_RUNTIME_ROLE = 'parenting_alpha_runtime_v1';
+const DEFAULT_SERVER = parseServerConfig({});
 const ALPHA_MANAGED_ENTRYPOINT = 'apps/pilot-api/dist/real-text-alpha-https-index.js';
-const ALPHA_MANAGED_STATE_SCHEMA = 'local-alpha-web-process-v1';
+const ALPHA_MANAGED_STATE_SCHEMA = 'local-alpha-web-process-v2';
 const ALPHA_MANAGED_STATE_FILE = 'web-process.json';
 const ALPHA_MANAGED_LOG_FILE = 'web.log';
 const ALPHA_MANAGED_START_TIMEOUT_MS = 10_000;
@@ -37,7 +33,6 @@ const DEFAULT_ALPHA_SECRET_ROOT = join(
 
 const INERT_RUNTIME_ENVIRONMENT = Object.freeze({
   NODE_ENV: 'development',
-  PORT: String(ALPHA_PORT),
   PA_LOCAL_DEMO: 'false',
   PA_LOCAL_DURABLE: 'false',
   PA_LOCAL_REAL_TEXT_PILOT: 'false',
@@ -126,12 +121,18 @@ export function buildLocalRealTextAlphaRuntimeEnvironment(
 ) {
   assertToolchain(versions);
   const input = requiredOperatorInput(sourceEnvironment);
-  assertRuntimeDatabaseUrl(databaseUrl);
+  const effectiveDatabaseUrl = sourceEnvironment.PA_DATABASE_URL ?? databaseUrl;
+  try {
+    assertServerDatabaseUrl(effectiveDatabaseUrl, input.server);
+  } catch {
+    fail('ALPHA_DATABASE_URL_INVALID', '运行账号的数据库连接与本次部署配置不一致。');
+  }
 
   const runtimeEnvironment = {
     ...sourceEnvironment,
     ...INERT_RUNTIME_ENVIRONMENT,
-    PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: input.webAuthDeployment ? 'false' : 'true',
+    PORT: String(input.server.listen.port),
+    PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: input.server.webAuthDeployment ? 'false' : 'true',
     OCR_PROVIDER: input.ocrProvider,
     PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: input.healthAnswersEnabled ? 'true' : 'false',
     ...(input.ocrProvider === 'aliyun'
@@ -142,7 +143,7 @@ export function buildLocalRealTextAlphaRuntimeEnvironment(
         )
       : {}),
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: input.secretRoot,
-    DATABASE_URL: databaseUrl,
+    DATABASE_URL: effectiveDatabaseUrl,
   };
   const unusedSecrets =
     input.ocrProvider === 'local'
@@ -182,11 +183,11 @@ export async function prepareLocalRealTextAlphaRuntime(
       );
     }
     try {
-      await dependencies.checkTls(secrets);
+      await dependencies.checkTls(secrets, input.server);
     } catch {
       fail(
         'ALPHA_TLS_CERTIFICATE_INVALID',
-        '本地 HTTPS 证书已过期、即将过期或不符合固定 127.0.0.1 合同；请运行 npm run alpha:tls:renew。',
+        '请核对部署证书的有效期、主机和密钥；默认本地证书可用 npm run alpha:tls:renew 续签。',
       );
     }
     databaseUrl = secrets.databaseUrl;
@@ -198,13 +199,10 @@ export async function prepareLocalRealTextAlphaRuntime(
     try {
       await dependencies.assertConfiguration(runtimeEnvironment);
     } catch {
-      fail(
-        'ALPHA_CONFIGURATION_INVALID',
-        '固定 Alpha 运行配置未通过校验；请勿使用 alpha:web 以外的宽松启动参数。',
-      );
+      fail('ALPHA_CONFIGURATION_INVALID', 'Web 运行配置未通过校验，请核对这套部署的配置。');
     }
     try {
-      await dependencies.checkDatabase(databaseUrl);
+      await dependencies.checkDatabase(runtimeEnvironment.DATABASE_URL, input.server);
     } catch (error) {
       if (
         error instanceof LocalRealTextAlphaRunnerError &&
@@ -214,19 +212,17 @@ export async function prepareLocalRealTextAlphaRuntime(
       }
       fail(
         'ALPHA_DATABASE_UNAVAILABLE',
-        '无法以固定 runtime 身份连接本地 Alpha 数据库；请检查 127.0.0.1:5432 和 bootstrap 状态。',
+        '无法使用运行账号连接数据库，请检查部署的数据库地址、TLS 与账号权限。',
       );
     }
     try {
-      await dependencies.checkPort(ALPHA_HOST, ALPHA_PORT);
+      await dependencies.checkPort(input.server.listen.host, input.server.listen.port);
     } catch {
-      fail(
-        'ALPHA_PORT_UNAVAILABLE',
-        '127.0.0.1:3444 已被占用或无法绑定；请先停止现有 Alpha 或占用进程。',
-      );
+      fail('ALPHA_PORT_UNAVAILABLE', '配置的 HTTPS 地址已被占用或无法绑定，请核对监听地址和端口。');
     }
     return Object.freeze({
-      audience: input.webAuthDeployment?.origin ?? ALPHA_AUDIENCE,
+      audience: input.server.publicOrigin,
+      listen: input.server.listen,
       environment: runtimeEnvironment,
       versions: Object.freeze({ ...versions }),
     });
@@ -257,8 +253,11 @@ export async function runLocalRealTextAlphaCommand(
   if (command === 'doctor') return 0;
 
   output.write(`\nWeb UI：${prepared.audience}\n`);
-  output.write('首次访问如出现本地证书提示，请只核对并继续到上面的 127.0.0.1 地址。\n');
-  output.write('在页面中直接选择丈夫或妻子身份登录；需要验证 proof 时可展开高级登录入口。\n\n');
+  output.write(
+    prepared.environment.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN === 'true'
+      ? '可在本机页面直接选择丈夫或妻子身份登录。\n'
+      : '请在配置的 HTTPS 域名使用通行密钥登录。\n',
+  );
   return await dependencies.start(prepared.environment);
 }
 
@@ -281,14 +280,14 @@ export async function runLocalRealTextAlphaManagedCommand(
   }
 
   const input = requiredOperatorInput(sourceEnvironment, {
-    validateWebAuth: command !== 'stop' && command !== 'logs',
+    validateServer: command !== 'stop' && command !== 'logs',
     validateReadStores: command === 'up' || command === 'restart',
   });
   if (command === 'status') {
     writeManagedStatus(
       output,
-      await dependencies.managedStatus(input.secretRoot),
-      input.webAuthDeployment,
+      await dependencies.managedStatus(input.secretRoot, input.server.listen),
+      input.server,
     );
     return 0;
   }
@@ -299,7 +298,7 @@ export async function runLocalRealTextAlphaManagedCommand(
     return 0;
   }
 
-  let status = await dependencies.managedStatus(input.secretRoot);
+  let status = await dependencies.managedStatus(input.secretRoot, input.server.listen);
   if (command === 'stop') {
     if (status.state === 'stopped') {
       output.write('本地 Alpha 后台服务已停止。\n');
@@ -308,7 +307,7 @@ export async function runLocalRealTextAlphaManagedCommand(
     if (status.state === 'unmanaged') {
       fail(
         'ALPHA_SERVICE_UNMANAGED',
-        '3444 端口正在由非后台管理入口占用；请先在原 alpha:web 终端按 Ctrl+C。',
+        '配置的端口正在由非后台管理入口占用；请先在原 alpha:web 终端按 Ctrl+C。',
       );
     }
     if (status.state === 'conflict') {
@@ -325,14 +324,20 @@ export async function runLocalRealTextAlphaManagedCommand(
   if (status.state === 'unmanaged') {
     fail(
       'ALPHA_SERVICE_UNMANAGED',
-      '3444 端口正在由非后台管理入口占用；请先在原 alpha:web 终端按 Ctrl+C。',
+      '配置的端口正在由非后台管理入口占用；请先在原 alpha:web 终端按 Ctrl+C。',
     );
   }
   if (status.state === 'conflict') {
     fail('ALPHA_SERVICE_STATE_CONFLICT', '后台状态对应的进程身份不匹配；请人工核对进程后再操作。');
   }
   if (command === 'up' && (status.state === 'running' || status.state === 'starting')) {
-    writeManagedStatus(output, status, input.webAuthDeployment);
+    if (hasDifferentListener(status, input.server.listen)) {
+      fail(
+        'ALPHA_SERVICE_RESTART_REQUIRED',
+        '后台服务仍在原地址运行，请使用 alpha:web:restart 切换监听地址。',
+      );
+    }
+    writeManagedStatus(output, status, input.server);
     return 0;
   }
   if (command === 'restart' && (status.state === 'running' || status.state === 'starting')) {
@@ -345,7 +350,11 @@ export async function runLocalRealTextAlphaManagedCommand(
 
   const prepared = await prepareLocalRealTextAlphaRuntime(sourceEnvironment, dependencies);
   writeDoctorSuccess(output, prepared);
-  const started = await dependencies.startManaged(prepared.environment, input.secretRoot);
+  const started = await dependencies.startManaged(
+    prepared.environment,
+    input.secretRoot,
+    input.server.listen,
+  );
   output.write(`\n本地 Alpha 后台服务已启动（PID ${started.pid}）。\n`);
   output.write(`Web UI：${prepared.audience}\n`);
   output.write(
@@ -354,20 +363,26 @@ export async function runLocalRealTextAlphaManagedCommand(
   return 0;
 }
 
-export function resolveOperatorWebAuthDeployment(environment) {
+export function resolveOperatorServerConfig(environment) {
   try {
-    return parseWebAuthDeployment(environment.PA_WEB_AUTH_ORIGIN, environment.PA_WEB_AUTH_RP_ID);
+    return parseServerConfig(environment);
   } catch {
-    fail(
-      'ALPHA_WEB_AUTH_CONFIGURATION_INVALID',
-      '请同时配置标准 HTTPS 来源和与域名完全一致的通行密钥 RP ID。',
-    );
+    if (
+      environment.PA_WEB_AUTH_ORIGIN !== undefined ||
+      environment.PA_WEB_AUTH_RP_ID !== undefined
+    ) {
+      fail(
+        'ALPHA_WEB_AUTH_CONFIGURATION_INVALID',
+        '请核对 HTTPS 网页入口、通行密钥 RP ID 以及部署配置。',
+      );
+    }
+    fail('ALPHA_SERVER_CONFIGURATION_INVALID', '请核对监听地址、网页入口、代理和数据库配置。');
   }
 }
 
 function requiredOperatorInput(
   environment,
-  { validateWebAuth = true, validateReadStores = true } = {},
+  { validateServer = true, validateReadStores = true } = {},
 ) {
   if (typeof environment !== 'object' || environment === null) {
     fail('ALPHA_ENVIRONMENT_INVALID', '运行环境无效。');
@@ -425,7 +440,7 @@ function requiredOperatorInput(
     secretRoot,
     ocrProvider,
     healthAnswersEnabled: healthAnswers === 'true',
-    webAuthDeployment: validateWebAuth ? resolveOperatorWebAuthDeployment(environment) : undefined,
+    server: validateServer ? resolveOperatorServerConfig(environment) : DEFAULT_SERVER,
   });
 }
 
@@ -457,26 +472,6 @@ function safeVersion(value) {
   return typeof value === 'string' && /^\d+(?:\.\d+){0,2}$/u.test(value) ? value : '未知版本';
 }
 
-function assertRuntimeDatabaseUrl(value) {
-  try {
-    const url = new URL(value);
-    if (
-      url.protocol !== 'postgresql:' ||
-      url.hostname !== ALPHA_HOST ||
-      url.port !== '5432' ||
-      url.pathname !== `/${ALPHA_DATABASE_NAME}` ||
-      decodeURIComponent(url.username) !== ALPHA_RUNTIME_ROLE ||
-      decodeURIComponent(url.password).length === 0 ||
-      url.search.length !== 0 ||
-      url.hash.length !== 0
-    ) {
-      throw new Error('invalid');
-    }
-  } catch {
-    fail('ALPHA_DATABASE_URL_INVALID', '私有 runtime database-url 与固定 Alpha 数据库边界不一致。');
-  }
-}
-
 function writeDoctorSuccess(output, prepared) {
   output.write('本地真实文字 Alpha 检查通过：\n');
   output.write(`- Node.js ${prepared.versions.node} / npm ${prepared.versions.npm}\n`);
@@ -487,7 +482,7 @@ function writeDoctorSuccess(output, prepared) {
       : '- OCR 使用已显式配置并批准的阿里云服务\n',
   );
   output.write(
-    prepared.environment.PA_WEB_AUTH_ORIGIN
+    prepared.environment.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN === 'false'
       ? `- 网页使用通行密钥登录。配置的网页入口为 ${prepared.audience}\n`
       : '- 本地快速登录已启用；Web UI 可直接选择丈夫或妻子身份\n',
   );
@@ -498,7 +493,7 @@ function writeDoctorSuccess(output, prepared) {
   );
   output.write('- 私有 runtime bundle 的文件、权限和证书有效\n');
   output.write('- PostgreSQL runtime 身份与当前数据库契约有效\n');
-  output.write('- 127.0.0.1:3444 可用于本次 HTTPS 服务\n');
+  output.write(`- ${prepared.listen.host}:${prepared.listen.port} 可用于本次 HTTPS 服务\n`);
   output.write('- productionReady=false；仅限受监督的本地 Alpha\n');
 }
 
@@ -519,11 +514,11 @@ function defaultDependencies() {
   });
 }
 
-async function checkTls(secrets) {
+async function checkTls(secrets, server) {
   const { createExactLocalPilotHttpsHost } = await import(
     new URL('../apps/pilot-api/dist/synthetic-https-host.js', import.meta.url).href
   );
-  const host = createExactLocalPilotHttpsHost(secrets);
+  const host = createExactLocalPilotHttpsHost(secrets, server);
   await host.dispose();
 }
 
@@ -558,17 +553,17 @@ async function assertConfiguration(environment) {
   assertLocalRealTextAlphaConfiguration(loadConfig(environment));
 }
 
-async function checkDatabase(databaseUrl) {
+async function checkDatabase(databaseUrl, server) {
   const { Client } = await import('pg');
-  const { assertLocalPilotRuntimeContract } = await import('@parenting-assistant/db');
+  const { assertLocalPilotRuntimeContract, buildPilotDatabaseConnectionOptions } =
+    await import('@parenting-assistant/db');
   const client = new Client({
-    connectionString: databaseUrl,
-    options: `-c search_path=${ALPHA_SCHEMA_NAME}`,
+    ...buildPilotDatabaseConnectionOptions(databaseUrl, server.deployment.host),
+    options: `-c search_path=${server.coordinates.schemaName}`,
     application_name: 'parenting-assistant-alpha-doctor-v1',
     connectionTimeoutMillis: 3_000,
     query_timeout: 5_000,
     statement_timeout: 5_000,
-    ssl: false,
   });
   try {
     await client.connect();
@@ -578,22 +573,17 @@ async function checkDatabase(databaseUrl) {
     const row = result.rows[0];
     if (
       result.rowCount !== 1 ||
-      row?.database_name !== ALPHA_DATABASE_NAME ||
-      row?.role_name !== ALPHA_RUNTIME_ROLE
+      row?.database_name !== server.deployment.databaseName ||
+      row?.role_name !== server.coordinates.runtimeRole
     ) {
       throw new Error('Unexpected database identity');
     }
     try {
-      await assertLocalPilotRuntimeContract(client, {
-        issuerRole: ALPHA_ISSUER_ROLE,
-        maintenanceRole: ALPHA_MAINTENANCE_ROLE,
-        runtimeRole: ALPHA_RUNTIME_ROLE,
-        schemaName: ALPHA_SCHEMA_NAME,
-      });
+      await assertLocalPilotRuntimeContract(client, server.coordinates);
     } catch {
       fail(
         'ALPHA_DATABASE_CONTRACT_INVALID',
-        '本地 Alpha 数据库尚未升级或契约已漂移；请停止服务后运行 npm run alpha:upgrade，再重新检查。',
+        '数据库结构或运行权限与部署配置不符。请核对该库的迁移和角色；本地默认环境可按 alpha:upgrade 手册检查。',
       );
     }
   } finally {
@@ -683,10 +673,11 @@ async function ensureManagedRoot(secretRoot) {
   return paths;
 }
 
-async function inspectManagedService(secretRoot) {
+async function inspectManagedService(secretRoot, listen) {
   const paths = await ensureManagedRoot(secretRoot);
   const state = await readManagedState(paths.state);
-  const portListening = await canConnect(ALPHA_HOST, ALPHA_PORT);
+  const target = state?.listen ?? listen;
+  const portListening = await canConnect(target.host, target.port);
   if (state === undefined) {
     return Object.freeze({ state: portListening ? 'unmanaged' : 'stopped' });
   }
@@ -698,14 +689,15 @@ async function inspectManagedService(secretRoot) {
   }
   return Object.freeze({
     state: portListening ? 'running' : 'starting',
+    listen: state.listen,
     pid: state.pid,
     startedAt: state.startedAt,
   });
 }
 
-async function startManagedService(environment, secretRoot) {
+async function startManagedService(environment, secretRoot, listen) {
   const paths = await ensureManagedRoot(secretRoot);
-  const existing = await inspectManagedService(secretRoot);
+  const existing = await inspectManagedService(secretRoot, listen);
   if (existing.state === 'running' || existing.state === 'starting') {
     return Object.freeze({ pid: existing.pid });
   }
@@ -718,6 +710,7 @@ async function startManagedService(environment, secretRoot) {
   const entrypoint = join(projectRoot, ALPHA_MANAGED_ENTRYPOINT);
   const logHandle = await openManagedLog(paths.log);
   let child;
+  let ownsState = false;
   try {
     await logHandle.write(`\n[${new Date().toISOString()}] local Alpha managed start\n`);
     child = spawn(process.execPath, [entrypoint], {
@@ -731,6 +724,7 @@ async function startManagedService(environment, secretRoot) {
     }
     const state = Object.freeze({
       schemaVersion: ALPHA_MANAGED_STATE_SCHEMA,
+      listen,
       pid: child.pid,
       startedAt: new Date().toISOString(),
       projectRoot,
@@ -738,6 +732,7 @@ async function startManagedService(environment, secretRoot) {
       nodeExecutable: process.execPath,
     });
     await writeManagedState(paths.state, state);
+    ownsState = true;
     child.unref();
     await waitForManagedPort(state, true, ALPHA_MANAGED_START_TIMEOUT_MS);
     return Object.freeze({ pid: state.pid });
@@ -749,10 +744,10 @@ async function startManagedService(environment, secretRoot) {
         // The child already exited; cleanup below remains exact and bounded.
       }
     }
-    await removeManagedStateFile(paths.state).catch(() => undefined);
+    if (ownsState) await removeManagedStateFile(paths.state).catch(() => undefined);
     throw new LocalRealTextAlphaRunnerError(
       'ALPHA_SERVICE_START_FAILED',
-      '后台服务未能在固定端口启动；请运行 alpha:web:logs 查看无密钥日志。',
+      '后台服务未能在配置的端口启动；请运行 alpha:web:logs 查看无密钥日志。',
     );
   } finally {
     await logHandle.close().catch(() => undefined);
@@ -787,7 +782,7 @@ async function stopManagedService(secretRoot) {
         '后台服务未在超时内正常退出；未使用强制终止，请人工检查。',
       );
     }
-    fail('ALPHA_SERVICE_STOP_FAILED', '后台进程已退出，但固定端口仍被占用；请人工检查。');
+    fail('ALPHA_SERVICE_STOP_FAILED', '后台进程已退出，但原监听端口仍被占用；请人工检查。');
   }
   if (isProcessAlive(state.pid)) {
     fail('ALPHA_SERVICE_STOP_TIMEOUT', '后台服务未在超时内正常退出；未使用强制终止，请人工检查。');
@@ -868,15 +863,22 @@ async function readManagedState(path) {
   } catch {
     throw safeManagedFilesystemError();
   }
+  const legacy = parsed?.schemaVersion === 'local-alpha-web-process-v1';
+  const keys = ['entrypoint', 'nodeExecutable', 'pid', 'projectRoot', 'schemaVersion', 'startedAt'];
+  if (!legacy) keys.push('listen');
   if (
     typeof parsed !== 'object' ||
     parsed === null ||
     Array.isArray(parsed) ||
-    Object.keys(parsed).sort().join('\n') !==
-      ['entrypoint', 'nodeExecutable', 'pid', 'projectRoot', 'schemaVersion', 'startedAt']
-        .sort()
-        .join('\n') ||
-    parsed.schemaVersion !== ALPHA_MANAGED_STATE_SCHEMA ||
+    Object.keys(parsed).sort().join('\n') !== keys.sort().join('\n') ||
+    (!legacy &&
+      (parsed.schemaVersion !== ALPHA_MANAGED_STATE_SCHEMA ||
+        !parsed.listen ||
+        typeof parsed.listen.host !== 'string' ||
+        isIP(parsed.listen.host) === 0 ||
+        !Number.isInteger(parsed.listen.port) ||
+        parsed.listen.port < 1 ||
+        parsed.listen.port > 65535)) ||
     !Number.isSafeInteger(parsed.pid) ||
     parsed.pid <= 1 ||
     typeof parsed.startedAt !== 'string' ||
@@ -889,7 +891,7 @@ async function readManagedState(path) {
   ) {
     throw safeManagedFilesystemError();
   }
-  return Object.freeze({ ...parsed });
+  return Object.freeze({ ...parsed, listen: legacy ? DEFAULT_SERVER.listen : parsed.listen });
 }
 
 async function privateRegularFileMetadata(path) {
@@ -934,7 +936,7 @@ async function waitForManagedPort(state, shouldListen, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const alive = isProcessAlive(state.pid);
-    const listening = await canConnect(ALPHA_HOST, ALPHA_PORT);
+    const listening = await canConnect(state.listen.host, state.listen.port);
     if (shouldListen && alive && listening && isExpectedManagedProcess(state)) return;
     if (!shouldListen && !alive && !listening) return;
     if (shouldListen && !alive) break;
@@ -943,9 +945,15 @@ async function waitForManagedPort(state, shouldListen, timeoutMs) {
   throw new Error('managed service transition timed out');
 }
 
+export function connectHost(listenHost) {
+  if (listenHost === '0.0.0.0') return '127.0.0.1';
+  if (listenHost === '::') return '::1';
+  return listenHost;
+}
+
 async function canConnect(host, port) {
   return await new Promise((resolve) => {
-    const socket = createConnection({ host, port });
+    const socket = createConnection({ host: connectHost(host), port });
     let settled = false;
     const finish = (value) => {
       if (settled) return;
@@ -964,12 +972,22 @@ async function removeManagedStateFile(path) {
   await unlink(path);
 }
 
-function writeManagedStatus(output, status, webAuthDeployment) {
+function hasDifferentListener(status, listen) {
+  return (
+    status.listen && (status.listen.port !== listen.port || status.listen.host !== listen.host)
+  );
+}
+
+function writeManagedStatus(output, status, server) {
+  if (hasDifferentListener(status, server.listen)) {
+    output.write(
+      `后台进程使用 ${status.listen.host}:${status.listen.port}；执行 alpha:web:restart 后新监听地址才会生效。\n`,
+    );
+    return;
+  }
   if (status.state === 'running') {
     output.write(`本地 Alpha 后台服务正在运行（PID ${status.pid}）。\n`);
-    output.write(
-      `当前配置的网页入口为 ${webAuthDeployment?.origin ?? ALPHA_AUDIENCE}。修改域名配置后请重启服务。\n`,
-    );
+    output.write(`当前配置的网页入口为 ${server.publicOrigin}。修改域名配置后请重启服务。\n`);
     return;
   }
   if (status.state === 'starting') {
@@ -977,7 +995,7 @@ function writeManagedStatus(output, status, webAuthDeployment) {
     return;
   }
   if (status.state === 'unmanaged') {
-    output.write('3444 端口正在运行 Alpha，但它不是由 alpha:web:up 管理的后台进程。\n');
+    output.write('配置的端口已被其他进程占用。\n');
     return;
   }
   if (status.state === 'stale') {

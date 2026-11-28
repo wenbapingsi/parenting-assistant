@@ -52,6 +52,22 @@ describe('local real-text Alpha HTTPS service', () => {
     expect(harness.close).toHaveBeenCalledTimes(1);
   });
 
+  it('binds and verifies the configured second listener while preserving the default', async () => {
+    const config = alphaConfig({ PA_LISTEN_PORT: '7344', PA_LISTEN_HOST: '127.0.0.1' });
+    harness.address.mockReturnValue({ address: '127.0.0.1', family: 'IPv4', port: 7344 });
+    const service = await startLocalPilotRealTextAlphaHttpsService({ config });
+    expect(harness.listen).toHaveBeenCalledWith(
+      expect.objectContaining({ host: '127.0.0.1', port: 7344 }),
+    );
+    await service.close();
+
+    harness.address.mockReturnValue({ address: '127.0.0.1', family: 'IPv4', port: 3444 });
+    await expect(startLocalPilotRealTextAlphaHttpsService({ config })).rejects.toEqual(
+      new LocalPilotRealTextAlphaHttpsServiceError(),
+    );
+    expect(harness.close).toHaveBeenCalledTimes(2);
+  });
+
   it('starts the browser-managed profile without an environment provider credential', async () => {
     const config = alphaConfig({
       GENERATION_PROVIDER: 'local_admin',
@@ -124,13 +140,12 @@ function serviceHarness() {
     },
   );
   const close = vi.fn(async () => undefined);
+  const address = vi.fn(() => ({ address: '127.0.0.1', family: 'IPv4', port: 3444 }));
   const app = {
     listen,
     close,
-    server: {
-      address: () => ({ address: '127.0.0.1', family: 'IPv4', port: 3444 }),
-    },
+    server: { address },
   } as unknown as FastifyInstance;
   const secrets = Object.freeze({ dispose: vi.fn() }) as unknown as LocalRealTextPilotSecretFiles;
-  return { app, close, listen, secrets };
+  return { app, close, listen, secrets, address };
 }
