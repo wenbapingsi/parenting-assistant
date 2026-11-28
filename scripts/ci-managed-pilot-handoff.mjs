@@ -14,6 +14,7 @@ import { verifyWebPasskeys } from './ci-managed-pilot-web-passkeys.mjs';
 import { verifyAccountClaims } from './ci-managed-pilot-account-claims.mjs';
 import { verifyMemberGovernance } from './ci-managed-pilot-member-governance.mjs';
 import { verifyGrowthUpgrade } from './ci-managed-pilot-growth-records.mjs';
+import { verifyKnowledgeCatalog } from './ci-managed-pilot-knowledge-catalog.mjs';
 import { verifyReportObjectWrites } from './ci-managed-pilot-report-object-writes.mjs';
 import { verifyReportUpgrade } from './ci-managed-pilot-report-upgrade.mjs';
 
@@ -21,7 +22,7 @@ const port = process.env.PA_J1_PG_PORT;
 assert.match(port ?? '', /^[1-9][0-9]{0,4}$/u);
 assert.ok(Number(port) <= 65535);
 const database = 'j1h_pilot';
-const latestVersion = 29;
+const latestVersion = 30;
 const schema = 'j1h_schema';
 const roles = {
   MIGRATOR: 'j1h_migrator',
@@ -205,6 +206,12 @@ try {
   await owner.query('GRANT SELECT ON local_pilot_report_object_writes TO j1h_runtime');
   runCli({ preflight: true, rejection: 'MANAGED_PILOT_CATALOG_INVALID' });
   await owner.query('REVOKE SELECT ON local_pilot_report_object_writes FROM j1h_runtime');
+  await owner.query('GRANT SELECT ON local_pilot_knowledge_versions TO j1h_runtime');
+  runCli({ preflight: true, rejection: 'MANAGED_PILOT_CATALOG_INVALID' });
+  await owner.query('REVOKE SELECT ON local_pilot_knowledge_versions FROM j1h_runtime');
+  await rewindFixtureTo(owner, first, 29);
+  migrateFrom(29);
+  assert.deepEqual((await owner.query(ledger)).rows.slice(0, 29), first.slice(0, 29));
   await rewindFixtureTo(owner, first, 28);
   migrateFrom(28);
   assert.equal((await owner.query(ledger)).rows[28].checksum, first[28].checksum);
@@ -451,24 +458,27 @@ try {
       journalPool,
       runtimePool: objectRuntime,
       maintenance,
-      downgrade: async () => {
+      downgrade: async (targetVersion = 28) => {
         const conn = await journalPool.connect();
         try {
           await conn.query(
             "SELECT set_config('app.local_pilot_schema',$1,false), set_config('app.local_pilot_runtime_role',$2,false), set_config('app.local_pilot_issuer_role',$3,false), set_config('app.local_pilot_maintenance_role',$4,false)",
             [schema, roles.RUNTIME, roles.ISSUER, roles.MAINTENANCE],
           );
-          await revertFixtureMigration(conn, first[28].name);
+          await conn.query('BEGIN');
+          for (const { name } of first.slice(targetVersion).reverse())
+            await revertFixtureMigration(conn, name, true);
+          await conn.query('COMMIT');
         } finally {
           await conn.query('ROLLBACK');
           conn.release();
         }
       },
-      upgradeFromV28: () =>
+      upgradeFrom: (previousVersion = 28) =>
         assert.deepEqual(runCli({ target: objectDatabase }), {
           status: 'ok',
           mode: 'migrate',
-          applied: 1,
+          applied: latestVersion - previousVersion,
           committed: latestVersion,
         }),
       coordinates: {
@@ -481,6 +491,22 @@ try {
   } finally {
     await Promise.all([journalPool.end(), objectRuntime.end(), maintenance.end()]);
   }
+
+  const knowledgeDb = 'j1h_knowledge';
+  assert.deepEqual(runCli({ target: knowledgeDb }), {
+    status: 'ok',
+    mode: 'migrate',
+    applied: latestVersion,
+    committed: latestVersion,
+  });
+  await verifyKnowledgeCatalog({
+    owner: client(roles.MIGRATOR, knowledgeDb),
+    peer: client(roles.MIGRATOR, knowledgeDb),
+    schema,
+    roles,
+    port: Number(port),
+    database: knowledgeDb,
+  });
 
   const invalid = '0'.repeat(64);
   await owner.query('UPDATE schema_migrations SET checksum = $1 WHERE name = $2', [
@@ -502,14 +528,16 @@ async function rewindFixtureTo(migrator, currentLedger, targetVersion) {
   }
 }
 
-async function revertFixtureMigration(migrator, name) {
-  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28|29)_[a-z_]+\.up\.sql$/u);
+async function revertFixtureMigration(migrator, name, inTransaction = false) {
+  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30)_[a-z_]+\.up\.sql$/u);
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
     new URL('../packages/db/pilot-migrations/' + file, import.meta.url),
     'utf8',
   );
-  await migrator.query(down);
+  await migrator.query(
+    inTransaction ? down.replace(/^BEGIN;/u, '').replace(/COMMIT;\s*$/u, '') : down,
+  );
   assert.equal(
     (await migrator.query('DELETE FROM schema_migrations WHERE name = $1', [name])).rowCount,
     1,

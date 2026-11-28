@@ -55,6 +55,7 @@ const MIGRATION_26_SHA256 = '631b176a133fc3840b26e81acef410df3022b21562f488ff308
 const MIGRATION_27_SHA256 = '3a57583e4c162fa4fef759e73a4590322e6f7a9316b7a18f3cbd85c677888ff1';
 const MIGRATION_28_SHA256 = '873e91cb81900a7dcb523c83d314a9de7841dbed500bbd5b75fc046d6189393a';
 const MIGRATION_29_SHA256 = '5d271270e21dc4e0d12efb13713f7ef5ac3ac081aef832e82bb1a24c558bcada';
+const MIGRATION_30_SHA256 = '3fb380aa3e22aa231d8d9accdaefa95bfee709a608f6fbe1efc45a0d721bd18f';
 const MIGRATION_22_SHA256 = '29254f4312730ca72249012e97c2a6e34426ebe25aca636ac323c8e9078ba1cb';
 const MIGRATION_21_SHA256 = '37c236aa586703e1f5745719f4bfad5e78f050d8e5c206ee1ebac1a1c9eb18ce';
 const MIGRATION_20_SHA256 = 'd6af9da35dc656c7a0b2d2cc065499d2690da612f1d42a01185248661d29cf2c';
@@ -181,6 +182,10 @@ const MIGRATIONS: LocalPilotPurgeFenceMigrations = Object.freeze([
     name: '0029_local_pilot_report_object_writes.up.sql',
     sha256: MIGRATION_29_SHA256,
   }),
+  Object.freeze({
+    name: '0030_local_pilot_knowledge_catalog.up.sql',
+    sha256: MIGRATION_30_SHA256,
+  }),
 ]);
 const INPUT: LocalPilotOfflinePurgeFenceInput = Object.freeze({
   initializerImageId: IMAGE_ID,
@@ -253,7 +258,9 @@ const CANONICAL =
   '{"name":"0028_local_pilot_report_source_locations.up.sql",' +
   `"sha256":"${MIGRATION_28_SHA256}"},` +
   '{"name":"0029_local_pilot_report_object_writes.up.sql",' +
-  `"sha256":"${MIGRATION_29_SHA256}"}],` +
+  `"sha256":"${MIGRATION_29_SHA256}"},` +
+  '{"name":"0030_local_pilot_knowledge_catalog.up.sql",' +
+  `"sha256":"${MIGRATION_30_SHA256}"}],` +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -278,7 +285,7 @@ describe('offline purge target-state fence contract', () => {
     expect(Object.isFrozen(createLocalPilotOfflinePurgeFence(INPUT).principals)).toBe(true);
   });
 
-  it('requires exact 0001 through 0029 evidence', () => {
+  it('requires exact 0001 through 0030 evidence', () => {
     for (const migrations of [
       INPUT.migrations.slice(0, 3),
       [...INPUT.migrations, INPUT.migrations[3]],

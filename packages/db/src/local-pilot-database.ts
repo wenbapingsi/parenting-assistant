@@ -31,6 +31,8 @@ import {
   WEB_POLICIES,
 } from './local-pilot-account-catalog.js';
 import {
+  KNOWLEDGE_CATALOG_CTES,
+  KNOWLEDGE_CATALOG_SHA256,
   REPORT_OBJECT_CATALOG_CTES,
   REPORT_OBJECT_CATALOG_SHA256,
 } from './local-pilot-report-object-catalog.js';
@@ -86,6 +88,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0027_local_pilot_web_account_recovery.up.sql',
   '0028_local_pilot_report_source_locations.up.sql',
   '0029_local_pilot_report_object_writes.up.sql',
+  '0030_local_pilot_knowledge_catalog.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -3192,12 +3195,13 @@ export async function assertLocalPilotIssuerContract(
 export async function assertLocalPilotMaintenanceCatalogContract(
   database: Queryable,
   coordinates: LocalPilotDatabaseCoordinates,
+  contract: 'report-object-writes' | 'knowledge-catalog' = 'knowledge-catalog',
 ): Promise<void> {
   try {
     const normalized = normalizeCoordinates(coordinates);
     const catalog = await database.query<{ contract_ok: boolean }>(
       runtimeAttestationSql(),
-      runtimeAttestationValues(normalized, false),
+      runtimeAttestationValues(normalized, false, contract),
     );
     if (catalog.rows.length !== 1 || catalog.rows[0]?.contract_ok !== true) {
       throw UNSAFE_CONNECTION;
@@ -3695,6 +3699,15 @@ async function bindMigrationSession(
   );
   if (current.rows.length === 1 && current.rows[0]?.contract_ok === true) {
     await assertExactPilotMigrationLedger(client);
+    return;
+  }
+
+  const objectWritesV29 = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'report-object-writes'),
+  );
+  if (objectWritesV29.rows.length === 1 && objectWritesV29.rows[0]?.contract_ok === true) {
+    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 29));
     return;
   }
 
@@ -4583,9 +4596,11 @@ function runtimeAttestationValues(
     | 'private-review'
     | 'web-recovery'
     | 'report-source-locations'
-    | 'report-object-writes' = 'report-object-writes',
+    | 'report-object-writes'
+    | 'knowledge-catalog' = 'knowledge-catalog',
 ): readonly unknown[] {
-  const hasObjectWrites = contractVersion === 'report-object-writes';
+  const hasKnowledge = contractVersion === 'knowledge-catalog';
+  const hasObjectWrites = hasKnowledge || contractVersion === 'report-object-writes';
   const hasReportSourceLocations = contractVersion === 'report-source-locations' || hasObjectWrites;
   const hasRecovery = contractVersion === 'web-recovery' || hasReportSourceLocations;
   const hasPrivateReview = contractVersion === 'private-review' || hasRecovery;
@@ -4848,6 +4863,7 @@ function runtimeAttestationValues(
       hasRecovery,
       hasReportSourceLocations,
       hasObjectWrites,
+      hasKnowledge,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -4973,6 +4989,8 @@ END;
     hasReportSourceLocations,
     hasObjectWrites,
     REPORT_OBJECT_CATALOG_SHA256,
+    hasKnowledge,
+    KNOWLEDGE_CATALOG_SHA256,
   ];
 }
 
@@ -5195,7 +5213,9 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasRecovery = false,
   hasReportSourceLocations = false,
   hasObjectWrites = false,
+  hasKnowledge = false,
 ): string {
+  if (hasKnowledge) return '618e6175d7c39240d1fa6f378dee14cedd8f47221f94f654ce1434d54460c436';
   if (hasObjectWrites) return 'ddd3d340685107e8edf245d3969598c590a07e63b7ae9fc674a774d74d16ac91';
   if (hasReportSourceLocations)
     return '6489d9a44181f55c7c070b2e4fa683885969c8152a440befe7aee0218925aba2';
@@ -6235,6 +6255,7 @@ function runtimeAttestationSql(): string {
             WHERE owner.oid = (SELECT schema.nspowner FROM target_schema AS schema)
           ),
           ${REPORT_OBJECT_CATALOG_CTES},
+          ${KNOWLEDGE_CATALOG_CTES},
           child_resource_relations(name) AS (
             VALUES
               ('local_pilot_child_toys'),
@@ -6312,6 +6333,7 @@ function runtimeAttestationSql(): string {
           )
           SELECT (
             (NOT $82::boolean OR (SELECT sha256 FROM report_object_catalog) = $83::text)
+            AND (NOT $84::boolean OR (SELECT sha256 FROM knowledge_catalog) = $85::text)
             AND role.rolcanlogin
             AND issuer.rolcanlogin
             AND maintenance.rolcanlogin
@@ -6555,6 +6577,7 @@ function runtimeAttestationSql(): string {
               FROM pg_catalog.pg_class AS relation
               WHERE relation.relnamespace = schema.oid
                 AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_relations))
+                AND (NOT $84::boolean OR relation.oid NOT IN (SELECT oid FROM knowledge_relations))
             )
             AND (
               SELECT count(*) = CASE WHEN $81::boolean THEN 50 WHEN $79::boolean THEN 48 WHEN $74::boolean THEN 46 WHEN $73::boolean THEN 44 WHEN $65::boolean THEN 42 WHEN $59::boolean THEN 36 WHEN $54::boolean THEN 34 WHEN $40::boolean THEN 20 WHEN $32::boolean THEN 18 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 14 WHEN $17::boolean THEN 12 ELSE 10 END
@@ -6611,6 +6634,7 @@ function runtimeAttestationSql(): string {
                      )
               FROM pg_catalog.pg_type AS type_row
               WHERE type_row.typnamespace = schema.oid
+                AND (NOT $84::boolean OR type_row.oid NOT IN (SELECT oid FROM knowledge_types))
                 AND (NOT $82::boolean OR type_row.typname NOT IN
                   ('local_pilot_report_object_writes','_local_pilot_report_object_writes',
                    'local_pilot_report_object_cleanup','_local_pilot_report_object_cleanup',
@@ -6820,6 +6844,7 @@ function runtimeAttestationSql(): string {
               WHERE relation.relnamespace = schema.oid
                 AND relation.relkind = 'r'
                 AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_tables))
+                AND (NOT $84::boolean OR relation.oid NOT IN (SELECT oid FROM knowledge_tables))
                 AND attribute.attnum > 0
                 AND NOT attribute.attisdropped
             )
@@ -6843,6 +6868,7 @@ function runtimeAttestationSql(): string {
               JOIN pg_catalog.pg_class AS relation ON relation.oid = constraint_row.conrelid
               WHERE relation.relnamespace = schema.oid
                 AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_tables))
+                AND (NOT $84::boolean OR relation.oid NOT IN (SELECT oid FROM knowledge_tables))
             )
             AND (
               SELECT COALESCE(
@@ -6878,6 +6904,7 @@ function runtimeAttestationSql(): string {
                 ON table_relation.oid = index_row.indrelid
               WHERE table_relation.relnamespace = schema.oid
                 AND (NOT $82::boolean OR table_relation.oid NOT IN (SELECT oid FROM report_object_tables))
+                AND (NOT $84::boolean OR table_relation.oid NOT IN (SELECT oid FROM knowledge_tables))
             )
             AND (
               SELECT count(*) = CASE WHEN $81::boolean THEN 24 WHEN $79::boolean THEN 23 WHEN $74::boolean THEN 22 WHEN $73::boolean THEN 21 WHEN $65::boolean THEN 20 WHEN $59::boolean THEN 17 WHEN $54::boolean THEN 16 WHEN $40::boolean THEN 9 WHEN $32::boolean THEN 8 WHEN $25::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
@@ -7373,6 +7400,7 @@ function runtimeAttestationSql(): string {
               JOIN pg_catalog.pg_language AS language ON language.oid = routine.prolang
               WHERE routine.pronamespace = schema.oid
                 AND (NOT $82::boolean OR routine.oid NOT IN (SELECT oid FROM report_object_new_routines))
+                AND (NOT $84::boolean OR routine.oid NOT IN (SELECT oid FROM knowledge_routines))
             )
             AND (
               (
@@ -7532,6 +7560,7 @@ function runtimeAttestationSql(): string {
                   JOIN pg_catalog.pg_proc AS routine ON routine.oid = trigger.tgfoid
                   WHERE relation.relnamespace = schema.oid AND NOT trigger.tgisinternal
                     AND (NOT $82::boolean OR trigger.oid NOT IN (SELECT oid FROM report_object_triggers))
+                    AND (NOT $84::boolean OR trigger.oid NOT IN (SELECT oid FROM knowledge_triggers))
                 )
               )
             )
@@ -8712,6 +8741,7 @@ function runtimeAttestationSql(): string {
               JOIN pg_catalog.pg_class AS relation ON relation.oid = policy.polrelid
               WHERE relation.relnamespace = schema.oid
                 AND (NOT $82::boolean OR policy.oid NOT IN (SELECT oid FROM report_object_policies))
+                AND (NOT $84::boolean OR policy.oid NOT IN (SELECT oid FROM knowledge_policies))
             )
             AND (
               SELECT count(*) = CASE WHEN $69::boolean THEN 26 WHEN $65::boolean THEN 27 WHEN $59::boolean THEN 24 WHEN $54::boolean THEN 22 WHEN $52::boolean THEN 8 WHEN $40::boolean THEN 7 WHEN $32::boolean THEN 6 WHEN $25::boolean THEN 4 ELSE 3 END

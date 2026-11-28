@@ -69,7 +69,8 @@ export type LocalRealTextAlphaUpgradeResult = Readonly<{
     | 23
     | 24
     | 25
-    | 26;
+    | 26
+    | 27;
 }>;
 
 type OwnedRuntimeConnection = Readonly<{
@@ -102,8 +103,8 @@ const DEFAULT_DEPENDENCIES = Object.freeze({
 }) satisfies LocalRealTextAlphaUpgradeDependencies;
 
 /**
- * Advances an existing fixed local Alpha installation from migration 0003 through 0028 to 0029.
- * Re-running against the exact 0029 contract is an attested no-op. The result contains no database
+ * Advances an existing fixed local Alpha installation from migration 0003 through 0029 to 0030.
+ * Re-running against the exact 0030 contract is an attested no-op. The result contains no database
  * URL, credential, secret-root path, or family profile data.
  */
 export async function upgradeLocalRealTextAlpha(

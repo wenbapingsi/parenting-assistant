@@ -66,6 +66,8 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build --workspace @parenting-assistant/config --workspace @parenting-assistant/db
+      - if: matrix.scenario == 'platform-handoff'
+        run: npm run build --workspace @parenting-assistant/pilot-api
       - name: Provide the simulated managed-service login
         if: matrix.scenario == 'tenant-counterexample'
         env:

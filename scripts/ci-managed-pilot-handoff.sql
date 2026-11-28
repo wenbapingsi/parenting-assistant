@@ -34,3 +34,11 @@ GRANT CONNECT ON DATABASE j1h_objects TO j1h_runtime, j1h_issuer, j1h_maintenanc
 \connect j1h_objects
 CREATE SCHEMA j1h_schema AUTHORIZATION j1h_migrator;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
+
+-- Knowledge import and rollback have a separate database and catalog namespace.
+CREATE DATABASE j1h_knowledge OWNER j1h_migrator TEMPLATE template0;
+REVOKE ALL ON DATABASE j1h_knowledge FROM PUBLIC;
+GRANT CONNECT ON DATABASE j1h_knowledge TO j1h_runtime, j1h_issuer, j1h_maintenance;
+\connect j1h_knowledge
+CREATE SCHEMA j1h_schema AUTHORIZATION j1h_migrator;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;

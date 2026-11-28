@@ -23,7 +23,10 @@ import {
   openTransferSource,
   readPrivateTransferFile,
 } from '../apps/pilot-api/dist/knowledge-catalog-transfer-source.js';
-import { MAX_CATALOG_BYTES } from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
+import {
+  MAX_CATALOG_BYTES,
+  assertSourceBytes,
+} from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
 import { pathBoundary, checkDisjoint } from './private-path-boundary.mjs';
 import { writeKnowledgeBytes, readKnowledgeBytes } from './knowledge-transfer-blobs.mjs';
 
@@ -221,7 +224,7 @@ async function exportCatalog(c, protector, stage) {
   };
 }
 
-async function restoreCatalog(c, protector, stage) {
+export async function openKnowledgeBundle(c, protector) {
   await privateDir(c.bundle);
   await checkEntries(c.bundle, new Set([manifestName, 'objects']), 'invalid-bundle');
   const manifestBytes = await readPrivateTransferFile(join(c.bundle, manifestName), 32 * 1024);
@@ -247,24 +250,29 @@ async function restoreCatalog(c, protector, stage) {
   const catalogBytes = encode(data.catalog);
   const catalog = decodeTransferCatalog(catalogBytes);
   check(data.catalog.version === 2, 'invalid-catalog');
+  return { catalog, originals: data.originals, store, index: manifest.index };
+}
+
+// Verify every referenced original even when no plaintext directory is requested.
+export async function verifyKnowledgeOriginals(
+  catalogId,
+  { catalog, originals, store, index },
+  protector,
+  objects,
+) {
   const groups = originalGroups(catalog);
   const objectDirs = new Set();
   const consume = (blob) => {
     for (const part of blob.parts) {
-      const name = c.catalogId + '.' + part.key;
+      const name = catalogId + '.' + part.key;
       check(!objectDirs.has(name), 'object-inventory');
       objectDirs.add(name);
     }
   };
-  consume(manifest.index);
-  check(
-    Array.isArray(data.originals) && data.originals.length === groups.size,
-    'original-inventory',
-  );
-  const ids = new Set([c.catalogId]);
-  const objects = join(stage, 'objects');
-  await mkdir(objects, { mode: 0o700 });
-  for (const entry of data.originals) {
+  if (index) consume(index);
+  check(Array.isArray(originals) && originals.length === groups.size, 'original-inventory');
+  const ids = new Set([catalogId]);
+  for (const entry of originals) {
     exact(entry, ['digest', 'id', 'blob']);
     const names = groups.get(entry.digest);
     check(names && uuid.test(entry.id) && !ids.has(entry.id), 'original-inventory');
@@ -273,7 +281,7 @@ async function restoreCatalog(c, protector, stage) {
     const bytes = await readKnowledgeBytes(
       store,
       protector,
-      identity(c.catalogId, entry.id, 'original'),
+      identity(catalogId, entry.id, 'original'),
       entry.blob,
     );
     try {
@@ -281,16 +289,23 @@ async function restoreCatalog(c, protector, stage) {
       consume(entry.blob);
       for (const [name, document] of names) {
         check(bytes.length === document.sizeBytes, 'original-size');
-        await writeNew(join(objects, name), bytes);
+        assertSourceBytes(bytes, document.mimeType, document.fileName);
+        if (objects) await writeNew(join(objects, name), bytes);
       }
     } finally {
       bytes.fill(0);
     }
   }
   check(!groups.size, 'original-inventory');
-  await checkEntries(bundleObjects, objectDirs, 'object-inventory');
+  return objectDirs;
+}
+export async function materializeKnowledgeDirectory(catalogId, snapshot, protector, stage) {
+  const objects = join(stage, 'objects');
+  await mkdir(objects, { mode: 0o700 });
+  const dirs = await verifyKnowledgeOriginals(catalogId, snapshot, protector, objects);
+  const { catalog } = snapshot;
   await syncDir(objects);
-  await writeNew(join(stage, 'catalog.json'), catalogBytes);
+  await writeNew(join(stage, 'catalog.json'), encode(catalogForTransfer(catalog)));
   // Re-read the exact files that will be published, checking content and MIME for every alias.
   const restored = await openTransferSource(stage);
   check(isDeepStrictEqual(restored.catalog, catalog), 'catalog-readback');
@@ -298,11 +313,17 @@ async function restoreCatalog(c, protector, stage) {
     for (const document of names.values()) (await restored.readOriginal(document)).fill(0);
   }
   await restored.confirmUnchanged();
+  return dirs;
+}
+async function restoreCatalog(c, protector, stage) {
+  const snapshot = await openKnowledgeBundle(c, protector);
+  const dirs = await materializeKnowledgeDirectory(c.catalogId, snapshot, protector, stage);
+  await checkEntries(join(c.bundle, 'objects'), dirs, 'object-inventory');
   return {
     status: 'restored',
     sha256: c.expectedSha256,
-    versions: catalog.sources.length,
-    originals: data.originals.length,
+    versions: snapshot.catalog.sources.length,
+    originals: snapshot.originals.length,
   };
 }
 
@@ -345,6 +366,21 @@ function diagnostic(error) {
   if (error?.code === 'EEXIST') return 'output-exists';
   return 'knowledge-transfer-failed';
 }
+
+// Shared by the offline catalog-to-PostgreSQL migration and the file round trip.
+export {
+  binding,
+  catalogForTransfer,
+  check,
+  checkEntries,
+  diagnostic,
+  exact,
+  keyProtector,
+  newOutput,
+  privateDir,
+  syncDir,
+  writeNew,
+};
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.umask(0o077);
