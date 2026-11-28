@@ -1,3 +1,8 @@
+import {
+  decodeReportSource,
+  reportSourceContext,
+  reportSourceFingerprint,
+} from './report-source-codec.js';
 import { OPAQUE_ID_PATTERN } from '@parenting-assistant/contracts';
 
 import {
@@ -23,8 +28,6 @@ const SOURCE_CHUNK_CIPHERTEXT_MAX_BYTES = 700_000;
 const SOURCE_CONTAINER_MAX_BYTES = 12 * 1024 * 1024;
 const MAX_REPORT_VERSION = 2_147_483_647;
 const REPORT_PROTECTION_PURPOSE = 'local-pilot-asq3-report:v1';
-const SOURCE_PROTECTION_PURPOSE = 'local-pilot-asq3-source-chunk:v1';
-const SOURCE_FINGERPRINT_PURPOSE = 'local-pilot-asq3-source-fingerprint:v1';
 
 export const LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES = 8 * 1024 * 1024;
 export const LOCAL_PILOT_ASQ3_MAX_RETAINED_REPORTS = 256;
@@ -1150,7 +1153,7 @@ export class PgLocalPilotAsq3ReportRepository {
         const encoded = Buffer.from(bytes.subarray(offset, end)).toString('base64url');
         const protectedChunk = await this.#protector.protectString(
           encoded,
-          sourceProtectionContext(householdId, reportId, index),
+          reportSourceContext('asq3_report', householdId, reportId, index),
         );
         chunks.push(validPaf2Ciphertext(protectedChunk, SOURCE_CHUNK_CIPHERTEXT_MAX_BYTES));
         offset = end;
@@ -1166,10 +1169,7 @@ export class PgLocalPilotAsq3ReportRepository {
 
   async #fingerprintSource(bytes: Uint8Array): Promise<string> {
     try {
-      const encoded = Buffer.from(bytes).toString('base64url');
-      return validFingerprint(
-        await this.#protector.keyedFingerprint(encoded, SOURCE_FINGERPRINT_PURPOSE),
-      );
+      return validFingerprint(await reportSourceFingerprint(this.#protector, 'asq3_report', bytes));
     } catch (error) {
       if (error instanceof LocalPilotAsq3ReportPersistenceError) throw error;
       throw new LocalPilotAsq3ReportPersistenceError();
@@ -1252,51 +1252,21 @@ export class PgLocalPilotAsq3ReportRepository {
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
     try {
-      if (row.source_ciphertext === undefined) {
-        throw new LocalPilotAsq3ReportPersistenceError();
-      }
-      const protectedChunks = parsePasq1(row.source_ciphertext, row.source_byte_size);
-      const output = Buffer.alloc(row.source_byte_size);
-      let outputOffset = 0;
-      for (const [index, protectedChunk] of protectedChunks.entries()) {
-        signal?.throwIfAborted();
-        const encoded = await this.#protector.revealString(
-          protectedChunk,
-          sourceProtectionContext(row.household_id, row.id, index),
-        );
-        if (!/^[A-Za-z0-9_-]+$/u.test(encoded)) {
-          output.fill(0);
-          throw new LocalPilotAsq3ReportPersistenceError();
-        }
-        const decoded = Buffer.from(encoded, 'base64url');
-        const expectedBytes = Math.min(SOURCE_CHUNK_BYTES, row.source_byte_size - outputOffset);
-        if (decoded.byteLength !== expectedBytes || decoded.toString('base64url') !== encoded) {
-          decoded.fill(0);
-          output.fill(0);
-          throw new LocalPilotAsq3ReportPersistenceError();
-        }
-        decoded.copy(output, outputOffset);
-        outputOffset += decoded.byteLength;
-        decoded.fill(0);
-      }
-      if (outputOffset !== row.source_byte_size) {
-        output.fill(0);
-        throw new LocalPilotAsq3ReportPersistenceError();
-      }
-      const fingerprint = await this.#fingerprintSource(output);
-      if (fingerprint !== row.source_fingerprint) {
-        output.fill(0);
-        throw new LocalPilotAsq3ReportPersistenceError();
-      }
-      const revealed = new Uint8Array(output);
-      output.fill(0);
-      return revealed;
-    } catch (error) {
+      if (row.source_ciphertext === undefined) throw new LocalPilotAsq3ReportPersistenceError();
+      return await decodeReportSource(
+        this.#protector,
+        {
+          documentType: 'asq3_report',
+          householdId: row.household_id,
+          reportId: row.id,
+          sourceByteSize: row.source_byte_size,
+          sourceFingerprint: row.source_fingerprint,
+        },
+        row.source_ciphertext,
+        signal,
+      );
+    } catch {
       signal?.throwIfAborted();
-      if (error instanceof FieldProtectionIntegrityError) {
-        throw new LocalPilotAsq3ReportPersistenceError();
-      }
-      if (error instanceof LocalPilotAsq3ReportPersistenceError) throw error;
       throw new LocalPilotAsq3ReportPersistenceError();
     }
   }
@@ -1909,48 +1879,6 @@ function encodePasq1(chunks: readonly Uint8Array[], sourceByteSize: number): Uin
   return new Uint8Array(container);
 }
 
-function parsePasq1(container: Uint8Array, sourceByteSize: number): readonly Uint8Array[] {
-  const value = Buffer.from(container);
-  if (
-    value.byteLength < PASQ1_HEADER_BYTES + PASQ1_LENGTH_BYTES + PAF2_MINIMUM_BYTES ||
-    value.byteLength > SOURCE_CONTAINER_MAX_BYTES ||
-    !value.subarray(0, PASQ1_MAGIC.byteLength).equals(PASQ1_MAGIC) ||
-    value.readUInt32BE(PASQ1_MAGIC.byteLength + 1) !== sourceByteSize
-  ) {
-    throw new LocalPilotAsq3ReportPersistenceError();
-  }
-  const chunkCount = value[PASQ1_MAGIC.byteLength];
-  if (
-    chunkCount === undefined ||
-    chunkCount < 1 ||
-    chunkCount > 16 ||
-    chunkCount !== Math.ceil(sourceByteSize / SOURCE_CHUNK_BYTES)
-  ) {
-    throw new LocalPilotAsq3ReportPersistenceError();
-  }
-  const chunks: Uint8Array[] = [];
-  let offset = PASQ1_HEADER_BYTES;
-  for (let index = 0; index < chunkCount; index += 1) {
-    if (offset + PASQ1_LENGTH_BYTES > value.byteLength) {
-      throw new LocalPilotAsq3ReportPersistenceError();
-    }
-    const chunkLength = value.readUInt32BE(offset);
-    offset += PASQ1_LENGTH_BYTES;
-    if (chunkLength < PAF2_MINIMUM_BYTES || offset + chunkLength > value.byteLength) {
-      throw new LocalPilotAsq3ReportPersistenceError();
-    }
-    chunks.push(
-      validPaf2Ciphertext(
-        value.subarray(offset, offset + chunkLength),
-        SOURCE_CHUNK_CIPHERTEXT_MAX_BYTES,
-      ),
-    );
-    offset += chunkLength;
-  }
-  if (offset !== value.byteLength) throw new LocalPilotAsq3ReportPersistenceError();
-  return Object.freeze(chunks);
-}
-
 function validPasq1Container(value: unknown): Uint8Array {
   if (!(value instanceof Uint8Array)) throw new LocalPilotAsq3ReportPersistenceError();
   const container = Buffer.from(value);
@@ -1993,19 +1921,6 @@ function reportProtectionContext(householdId: string, reportId: string): FieldPr
     householdId,
     recordId: reportId,
     fieldName: 'report',
-  });
-}
-
-function sourceProtectionContext(
-  householdId: string,
-  reportId: string,
-  chunkIndex: number,
-): FieldProtectionContext {
-  return Object.freeze({
-    purpose: SOURCE_PROTECTION_PURPOSE,
-    householdId,
-    recordId: reportId,
-    fieldName: `source:${String(chunkIndex)}`,
   });
 }
 

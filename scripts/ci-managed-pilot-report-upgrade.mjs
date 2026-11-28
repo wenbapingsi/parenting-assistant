@@ -11,7 +11,9 @@ import {
   PgLocalPilotHealthExamRepository,
 } from '@parenting-assistant/db';
 
-// This function runs only against the J1 disposable V19 database.
+import { verifyReportBlobRehearsal } from './ci-managed-pilot-report-blob-rehearsal.mjs';
+
+// Write V19 fixtures, then verify their behavior on the current disposable J1 schema.
 export async function verifyReportUpgrade({ owner, reportPool, active, coordinates, upgrade }) {
   const primary = { householdId: active.household, memberId: active.wife };
   const co = { householdId: active.household, memberId: active.husband };
@@ -95,6 +97,28 @@ export async function verifyReportUpgrade({ owner, reportPool, active, coordinat
     health.getSource({ principal: caregiver, examId }),
     LocalPilotHealthExamAuthorityError,
   );
+  await verifyReportBlobRehearsal({
+    owner,
+    ...options,
+    primary,
+    co,
+    caregiver,
+    fixtures: [
+      {
+        id: reportId,
+        documentType: 'asq3_report',
+        download: (principal) => asq.getSource({ principal, reportId }),
+        authorityError: LocalPilotAsq3ReportAuthorityError,
+      },
+      {
+        id: examId,
+        documentType: 'child_health_exam',
+        download: (principal) => health.getSource({ principal, examId }),
+        authorityError: LocalPilotHealthExamAuthorityError,
+      },
+    ],
+    expectedPlaintext: source.bytes,
+  });
   const asqRoot = await asq.confirmDraft({
     principal: co,
     reportId,

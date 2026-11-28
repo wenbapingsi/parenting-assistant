@@ -6,6 +6,8 @@
 
 ## 1. 范围与状态口径
 
+报告原件迁移分步交付。当前演练覆盖 PostgreSQL 受权读取、私有本地对象写入、反向导入临时目标和校验。后续切源涉及新增 SQL 迁移、引用更新和删除补偿。[演练规格](../openspec/changes/rehearse-report-source-transfer/specs/report-source-transfer/spec.md)
+
 阶段 2.4 首批提供不可变密文对象存储接口、本地私有文件适配器和可注入客户端的 S3 适配器。共同验收覆盖同键重试、不同密文冲突、密文长度与 SHA-256 校验、精确版本读取和删除。S3 使用模拟客户端。报告原件迁移和凭据迁移分别列在后续批次。[ADR-0007](adr/0007-object-storage-and-provider-credentials.md) · [验收规格](../openspec/changes/store-immutable-ciphertext-blobs/specs/ciphertext-blob-store/spec.md)
 
 阶段 2.3（E1）在配置加载时选取字段密钥来源。本地服务沿用原七文件目录，合成测试可注入受用途约束的模拟 KMS 信封。验收覆盖固定历史 PAF2 密文、指纹一致性、跨来源互读、密钥加载失败及临时字节清理。真实云 KMS 接入与密钥轮换另行安排。[ADR-0006](adr/0006-field-key-provider.md) · [验收规格](../openspec/changes/abstract-field-key-source/specs/field-key-source/spec.md)
