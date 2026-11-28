@@ -11,6 +11,8 @@ import {
   assertSourceBytes,
   LocalAlphaKnowledgeSourceCatalogError,
   prepareKnowledgeDraft,
+  prepareKnowledgePublication,
+  completeKnowledgePublication,
 } from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
 import { openKnowledgeDraftStage } from './knowledge-draft-stage.mjs';
 import { readKnowledgeBytes } from './knowledge-transfer-blobs.mjs';
@@ -39,6 +41,10 @@ const identifier = /^[a-z][a-z0-9_]{0,62}$/u;
 const jsonFile = async (file) =>
   JSON.parse((await readPrivateTransferFile(file, 16384)).toString('utf8'));
 
+function canSaveDrafts(c) {
+  return c.access === 'drafts' || c.access === 'publish';
+}
+
 async function checkConfig(action, c, configPath) {
   const importing = action === 'import';
   const comparing = action === 'compare';
@@ -58,7 +64,7 @@ async function checkConfig(action, c, configPath) {
     'expectedRevision',
     otherPath,
     ...(importing ? ['expectedSha256'] : []),
-    ...(serving && c.access === 'drafts' ? ['access'] : []),
+    ...(serving && canSaveDrafts(c) ? ['access'] : []),
   ]);
   check(
     typeof c.catalogId === 'string' &&
@@ -240,16 +246,19 @@ async function insertOriginal(db, id, entry) {
   }
 }
 
-async function insertVersion(db, id, i, row) {
+function encodeVersion(row) {
   // Legacy JSON files may contain code units that PostgreSQL cannot represent as text.
-  const metadata = JSON.stringify(row, (_key, value) => {
+  return JSON.stringify(row, (_key, value) => {
     if (typeof value === 'string')
       check(value.isWellFormed() && !value.includes('\0'), 'unsupported-catalog-text');
     return value;
   });
+}
+
+async function insertVersion(db, id, i, row) {
   await db.query(
     'INSERT INTO local_pilot_knowledge_versions(catalog_id,ordinal,metadata) VALUES ($1,$2,$3::jsonb)',
-    [id, i, metadata],
+    [id, i, encodeVersion(row)],
   );
 }
 
@@ -431,7 +440,7 @@ function observedObjectReads(store) {
 // The parity CLI and private reader both verify the catalog with two independent
 // read-only snapshots and never create a transfer or plaintext directory.
 export async function withKnowledgeReadSnapshot(c, compare, { current = false } = {}) {
-  check(!current || c.access === 'drafts', 'invalid-config');
+  check(!current || canSaveDrafts(c), 'invalid-config');
   const protector = await keyProtector(c.keyringFile);
   let db;
   try {
@@ -490,7 +499,7 @@ export async function withKnowledgeReadSnapshot(c, compare, { current = false } 
 // uses the revision observed by the caller; the first imported catalog remains a prerequisite.
 export async function createKnowledgeWebDraft(c, expectedRevision, input) {
   check(
-    c.access === 'drafts' &&
+    canSaveDrafts(c) &&
       Number.isSafeInteger(expectedRevision) &&
       expectedRevision >= c.expectedRevision,
     'invalid-config',
@@ -589,6 +598,60 @@ export async function createKnowledgeWebDraft(c, expectedRevision, input) {
   } finally {
     protector.dispose();
     if (db) await db.end();
+  }
+}
+
+// The remote upload occurs between these short transactions. Its pending record
+// survives process loss, and only one transaction can authorize the initial upload.
+export async function applyKnowledgeWebPublication(c, action, expectedCatalogRevision, input) {
+  check(
+    c.access === 'publish' &&
+      (action === 'begin' || action === 'complete') &&
+      Number.isSafeInteger(expectedCatalogRevision) &&
+      expectedCatalogRevision >= c.expectedRevision,
+    'invalid-config',
+  );
+  const db = await connect(c.connection, true);
+  try {
+    await db.query('BEGIN READ WRITE');
+    const origin = await verifyDatabase(db, c.connection);
+    const {
+      rows: [head],
+    } = await db.query(
+      'SELECT * FROM local_pilot_knowledge_catalogs WHERE catalog_id=$1 FOR UPDATE',
+      [c.catalogId],
+    );
+    check(head, 'catalog-missing');
+    if (Number(head.catalog_revision) !== expectedCatalogRevision)
+      throw new LocalAlphaKnowledgeSourceCatalogError('stale_revision');
+    await openStore(c.objectRoot, markerFor(origin, c.catalogId, head.manifest_sha256));
+    const snapshot = await readSnapshot(db, c.catalogId, head);
+    const transition =
+      action === 'begin' ? prepareKnowledgePublication : completeKnowledgePublication;
+    const { catalog, version } = transition(snapshot.catalog, input, () => new Date(), true);
+    catalogForTransfer(catalog);
+    const updated = await db.query(
+      'UPDATE local_pilot_knowledge_versions SET metadata=$4::jsonb WHERE catalog_id=$1 AND version_id=$2 AND record_revision=$3',
+      [c.catalogId, version.versionId, input.expectedRevision, encodeVersion(version)],
+    );
+    check(updated.rowCount === 1, 'catalog-revision-conflict');
+    // The 0030 version-update trigger has already advanced the catalog revision.
+    const latched = await db.query(
+      'UPDATE local_pilot_knowledge_catalogs SET governance_enabled=true WHERE catalog_id=$1 AND catalog_revision=$2',
+      [c.catalogId, catalog.catalogRevision],
+    );
+    check(latched.rowCount === 1, 'catalog-revision-conflict');
+    await db.query('COMMIT');
+    return {
+      versionId: version.versionId,
+      recordRevision: version.recordRevision,
+      catalogRevision: catalog.catalogRevision,
+    };
+  } catch (error) {
+    await db.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    await db.end();
   }
 }
 

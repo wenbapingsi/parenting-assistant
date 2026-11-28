@@ -70,6 +70,37 @@ function managedInput(
 }
 
 describe('AnythingLlmKnowledgeDocumentManager', () => {
+  it('confirms uncertain uploads by reading the exact managed document and workspace only', async () => {
+    let documents = [{ name: MANAGED_NAME, title: MANAGED_TITLE }];
+    let attached = false;
+    const manager = new AnythingLlmKnowledgeDocumentManager({
+      apiKey: 'test-only',
+      workspaceSlug: 'parenting-standards',
+      testOnlyFetch: async (url, init) => {
+        expect(init.method).toBe('GET');
+        if (url.endsWith('/workspace/parenting-standards')) {
+          return workspaceDetailResponse(attached ? [MANAGED_LOCATION] : []);
+        }
+        expect(url).toContain('/documents/folder/custom-documents?');
+        return documentListResponse(documents);
+      },
+    });
+    const input = { title: MANAGED_TITLE, fileName: 'pakb-version-1.pdf', timeoutMs: 1000 };
+    await expect(manager.confirmAttachedPublication(input)).rejects.toThrow();
+    attached = true;
+    await expect(manager.confirmAttachedPublication(input)).resolves.toEqual({
+      name: MANAGED_NAME,
+      title: MANAGED_TITLE,
+      location: MANAGED_LOCATION,
+    });
+    documents = [...documents, { name: 'pakb-version-1.pdf-other.json', title: MANAGED_TITLE }];
+    await expect(manager.confirmAttachedPublication(input)).rejects.toBeInstanceOf(
+      AnythingLlmManagedDocumentAmbiguousError,
+    );
+    documents = [];
+    await expect(manager.confirmAttachedPublication(input)).rejects.toThrow();
+  });
+
   it('preflights the exact workspace with one read-only request', async () => {
     const fetcher = vi.fn<AnythingLlmKnowledgeDocumentFetch>(async (_url, init) => {
       expect(init.method).toBe('GET');

@@ -3174,12 +3174,28 @@ describe('local real-text Alpha browser assets', () => {
       canManage: false,
     });
     expect(parse({ ...drafts, canCreateDraft: false })).toMatchObject({ canCreateDraft: false });
+    const first = {
+      ...catalog,
+      firstPublishOnly: true,
+      canCreateDraft: true,
+      engineConfigured: true,
+      publishSupported: true,
+    };
+    expect(parse(first)).toMatchObject({
+      firstPublishOnly: true,
+      canManage: false,
+      publishSupported: true,
+    });
     for (const invalid of [
       { ...drafts, readOnly: true },
       { ...drafts, canManage: true },
       { ...drafts, publishSupported: true },
       { ...catalog, draftOnly: true },
       { ...catalog, canCreateDraft: true },
+      { ...first, readOnly: true },
+      { ...first, draftOnly: true },
+      { ...first, engineConfigured: false },
+      { ...first, canCreateDraft: false },
     ])
       expect(parse(invalid)).toBeUndefined();
   });
@@ -3189,12 +3205,35 @@ describe('local real-text Alpha browser assets', () => {
     const displayed: string[] = [];
     const actions: string[] = [];
     const node = () => ({ dataset: {}, append() {}, replaceChildren() {}, addEventListener() {} });
-    new Script(
+    const state = {
+      knowledgeSourcePublishSupported: false,
+      knowledgeSourceLimited: true,
+      knowledgeSources: [
+        {
+          title: '合成参考资料',
+          versionLabel: '2026',
+          sourceKey: 'fixture-reference',
+          sourceType: 'other',
+          publisher: '合成发布机构',
+          documentNumber: 'DOC-2026',
+          publishedOn: '2026-01-01',
+          effectiveOn: '2026-03-01',
+          sourceUrl: 'https://example.test/reference',
+          fileName: '参考资料.pdf',
+          sourceAvailable: true,
+          contentSha256: '1'.repeat(64),
+          sizeBytes: 100,
+          syncState: null,
+          status: 'draft',
+        },
+      ],
+    };
+    const render = new Script(
       sourceSection(
         script,
         'const KNOWLEDGE_SOURCE_STATUS_LABELS',
         'function applyKnowledgeSourceCollection(',
-      ) + 'renderKnowledgeSources()',
+      ) + 'renderKnowledgeSources',
     ).runInNewContext({
       createElement: (tag: string, _cls?: string, text?: string) => {
         if (text) displayed.push(text);
@@ -3203,29 +3242,9 @@ describe('local real-text Alpha browser assets', () => {
       },
       elements: { knowledgeSourceList: node() },
       setText: (_element: unknown, text: string) => displayed.push(text),
-      clientState: {
-        knowledgeSourceDraftOnly: true,
-        knowledgeSources: [
-          {
-            title: '合成参考资料',
-            versionLabel: '2026',
-            sourceKey: 'fixture-reference',
-            sourceType: 'other',
-            publisher: '合成发布机构',
-            documentNumber: 'DOC-2026',
-            publishedOn: '2026-01-01',
-            effectiveOn: '2026-03-01',
-            sourceUrl: 'https://example.test/reference',
-            fileName: '参考资料.pdf',
-            sourceAvailable: true,
-            contentSha256: '1'.repeat(64),
-            sizeBytes: 100,
-            syncState: null,
-            status: 'draft',
-          },
-        ],
-      },
-    });
+      clientState: state,
+    }) as () => void;
+    render();
     const text = displayed.join(' ');
     for (const value of [
       '合成参考资料',
@@ -3242,6 +3261,15 @@ describe('local real-text Alpha browser assets', () => {
       expect(text).toContain(value);
     }
     expect(actions).toEqual(['下载原件']);
+    state.knowledgeSourcePublishSupported = true;
+    actions.length = 0;
+    render();
+    expect(actions).toEqual(['下载原件', '审核并发布到 AnythingLLM']);
+    const source = state.knowledgeSources[0]!;
+    state.knowledgeSources.push({ ...source, status: 'published', versionLabel: '2025' });
+    actions.length = 0;
+    render();
+    expect(actions).toEqual(['下载原件', '下载原件']);
   });
 
   it('detaches and fences a knowledge lifecycle request when its routed module is left', async () => {

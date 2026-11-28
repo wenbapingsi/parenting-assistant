@@ -18,6 +18,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   LocalAlphaKnowledgeSourceCatalogError,
   openLocalAlphaKnowledgeSourceCatalog,
+  completeKnowledgePublication,
+  prepareKnowledgeDraft,
+  prepareKnowledgePublication,
+  publicationPreflightFor,
 } from './local-knowledge-source-catalog.js';
 
 const roots = new Set<string>();
@@ -28,6 +32,76 @@ afterEach(async () => {
 });
 
 describe('LocalAlphaKnowledgeSourceCatalog', () => {
+  it('permits only the first publish and binds its pending revision to the exact target', () => {
+    const now = () => new Date('2026-11-29T10:00:00Z');
+    const input = {
+      sourceKey: 'synthetic-guide',
+      title: '合成指南',
+      versionLabel: 'v1',
+      publisher: '合成机构',
+      sourceType: 'other' as const,
+      fileName: 'guide.txt',
+      mimeType: 'text/plain' as const,
+      bytes: new TextEncoder().encode('test guide'),
+      approvedForKnowledge: true as const,
+    };
+    const a = prepareKnowledgeDraft(
+      { version: 2, catalogRevision: 0, governanceEnabled: false, sources: [] },
+      input,
+    );
+    const b = prepareKnowledgeDraft(a.catalog, { ...input, versionLabel: 'v2' });
+    const first = { versionId: a.version.versionId, expectedRevision: 1, workspaceSlug: 'home' };
+    const other = { versionId: b.version.versionId, expectedRevision: 1, workspaceSlug: 'home' };
+    const pending = prepareKnowledgePublication(b.catalog, first, now, true);
+    const resumed = { ...first, expectedRevision: pending.version.recordRevision };
+    expect(
+      publicationPreflightFor(
+        pending.catalog,
+        { versionId: resumed.versionId, expectedRevision: resumed.expectedRevision },
+        true,
+      ).workspaceSlug,
+    ).toBe('home');
+    expect(() => prepareKnowledgePublication(pending.catalog, resumed, now, true)).toThrow();
+    expect(() => prepareKnowledgePublication(pending.catalog, other, now, true)).toThrow();
+    const verified = {
+      ...resumed,
+      documentName: 'guide.json',
+      documentLocation: 'custom-documents/guide.json',
+      managedTitle: pending.version.publishAttempt!.managedTitle,
+    };
+    expect(() =>
+      completeKnowledgePublication(
+        pending.catalog,
+        { ...verified, workspaceSlug: 'other' },
+        now,
+        true,
+      ),
+    ).toThrow();
+    expect(() =>
+      completeKnowledgePublication(
+        pending.catalog,
+        { ...verified, managedTitle: verified.managedTitle + '?' },
+        now,
+        true,
+      ),
+    ).toThrow();
+    const published = completeKnowledgePublication(pending.catalog, verified, now, true);
+    expect(published.version.status).toBe('published');
+    expect(() => prepareKnowledgePublication(published.catalog, other, now, true)).toThrow();
+    const independent = prepareKnowledgeDraft(published.catalog, {
+      ...input,
+      sourceKey: 'other-guide',
+    });
+    expect(() =>
+      prepareKnowledgePublication(
+        independent.catalog,
+        { ...first, versionId: independent.version.versionId, workspaceSlug: 'other' },
+        now,
+        true,
+      ),
+    ).toThrow();
+  });
+
   it('persists a publication fence before remote work and resumes it with one exact identity', async () => {
     const temporaryRoot = await realpath(await mkdtemp(join(tmpdir(), 'pa-knowledge-catalog-')));
     roots.add(temporaryRoot);

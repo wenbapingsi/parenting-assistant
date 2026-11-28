@@ -1295,7 +1295,7 @@ const clientState = {
   knowledgeSourceAbortController: undefined,
   knowledgeSourceCanManage: false,
   knowledgeSourceCanCreate: false,
-  knowledgeSourceDraftOnly: false,
+  knowledgeSourceLimited: false,
   knowledgeSourceReadOnly: false,
   knowledgeSourceLoadState: 'idle',
   knowledgeSourcePublishSupported: false,
@@ -13931,7 +13931,7 @@ function updateKnowledgeSourceAvailability() {
   }
   for (const button of elements.knowledgeSourceList.querySelectorAll('[data-knowledge-action]')) {
     const action = button.dataset.knowledgeAction;
-    const requiresManagement = action !== 'download';
+    const requiresManagement = action !== 'download' && action !== 'publish';
     const requiresAnythingLlm = ['publish', 'check', 'rebuild', 'withdraw', 'cleanup'].includes(
       action,
     );
@@ -13943,6 +13943,7 @@ function updateKnowledgeSourceAvailability() {
       clientState.knowledgeSourceBusy ||
       clientState.knowledgeSourceLoadState !== 'ready' ||
       (requiresManagement && !clientState.knowledgeSourceCanManage) ||
+      (action === 'publish' && !clientState.knowledgeSourceCanCreate) ||
       (requiresAnythingLlm && !clientState.knowledgeSourcePublishSupported);
   }
 }
@@ -13955,7 +13956,7 @@ function clearKnowledgeSources() {
   clientState.knowledgeSourceBusy = false;
   clientState.knowledgeSourceCanManage = false;
   clientState.knowledgeSourceCanCreate = false;
-  clientState.knowledgeSourceDraftOnly = false;
+  clientState.knowledgeSourceLimited = false;
   clientState.knowledgeSourceReadOnly = false;
   clientState.knowledgeSourceLoadState = 'idle';
   clientState.knowledgeSourcePublishSupported = false;
@@ -14064,19 +14065,24 @@ function knowledgeSourceFromPayload(value) {
 }
 
 function knowledgeSourceCollectionFromPayload(payload) {
+  if (!isRecord(payload)) return undefined;
+  const modes = [payload.readOnly, payload.draftOnly, payload.firstPublishOnly].filter(
+    (mode) => mode !== undefined,
+  );
   if (
-    !isRecord(payload) ||
     typeof payload.canManage !== 'boolean' ||
     typeof payload.engineConfigured !== 'boolean' ||
     typeof payload.publishSupported !== 'boolean' ||
-    (payload.readOnly !== undefined && payload.readOnly !== true) ||
-    (payload.draftOnly !== undefined && payload.draftOnly !== true) ||
-    (payload.draftOnly === true
-      ? typeof payload.canCreateDraft !== 'boolean'
+    modes.some((mode) => mode !== true) ||
+    modes.length > 1 ||
+    (payload.draftOnly || payload.firstPublishOnly
+      ? typeof payload.canCreateDraft !== 'boolean' || payload.canManage
       : payload.canCreateDraft !== undefined) ||
-    (payload.readOnly === true && payload.draftOnly === true) ||
-    ((payload.readOnly === true || payload.draftOnly === true) &&
-      (payload.canManage || payload.publishSupported)) ||
+    (payload.readOnly && (payload.canManage || payload.publishSupported)) ||
+    (payload.draftOnly && payload.publishSupported) ||
+    (payload.firstPublishOnly &&
+      payload.publishSupported &&
+      (!payload.canCreateDraft || !payload.engineConfigured)) ||
     typeof payload.managedRetrievalEnforced !== 'boolean' ||
     !Array.isArray(payload.sources) ||
     payload.sources.length > 256
@@ -14094,6 +14100,7 @@ function knowledgeSourceCollectionFromPayload(payload) {
     publishSupported: payload.publishSupported,
     readOnly: payload.readOnly === true,
     draftOnly: payload.draftOnly === true,
+    firstPublishOnly: payload.firstPublishOnly === true,
     canCreateDraft: payload.canManage || payload.canCreateDraft === true,
     managedRetrievalEnforced: payload.managedRetrievalEnforced,
     sources: Object.freeze(sources),
@@ -14169,7 +14176,7 @@ function renderKnowledgeSources() {
     ].filter((value) => value !== null);
     setText(facts, factParts.join(' · '));
     card.append(heading, facts);
-    if (clientState.knowledgeSourceDraftOnly) {
+    if (clientState.knowledgeSourceLimited) {
       const details = createElement('details');
       details.append(createElement('summary', undefined, '查看资料信息'));
       for (const [label, value] of [
@@ -14207,17 +14214,34 @@ function renderKnowledgeSources() {
     if (source.sourceAvailable) {
       addAction('download', '下载原件', 'text-button', () => void downloadKnowledgeSource(source));
     }
-    if (clientState.knowledgeSourceDraftOnly) {
-      if (actionCount > 0) card.append(actions);
-      return card;
-    }
-    if (source.status === 'draft') {
+    const limited = clientState.knowledgeSourceLimited;
+    if (
+      source.status === 'draft' &&
+      (!limited ||
+        (clientState.knowledgeSourcePublishSupported &&
+          !clientState.knowledgeSources.some(
+            (row) =>
+              row !== source &&
+              row.sourceKey === source.sourceKey &&
+              (row.status === 'published' || row.syncState === 'publish_pending'),
+          )))
+    ) {
       addAction(
         'publish',
-        source.syncState === 'publish_pending' ? '重试并确认发布结果' : '审核并发布到 AnythingLLM',
+        source.syncState === 'publish_pending'
+          ? limited
+            ? '核对发布结果'
+            : '重试并确认发布结果'
+          : '审核并发布到 AnythingLLM',
         'secondary-button',
         () => void publishKnowledgeSource(source),
       );
+    }
+    if (limited) {
+      if (actionCount) card.append(actions);
+      return card;
+    }
+    if (source.status === 'draft') {
       if (source.syncState !== 'publish_pending') {
         addAction(
           'delete',
@@ -14277,18 +14301,20 @@ function renderKnowledgeSources() {
 function applyKnowledgeSourceCollection(collection) {
   clientState.knowledgeSourceCanManage = collection.canManage;
   clientState.knowledgeSourceCanCreate = collection.canCreateDraft;
-  clientState.knowledgeSourceDraftOnly = collection.draftOnly;
+  clientState.knowledgeSourceLimited = collection.draftOnly || collection.firstPublishOnly;
   clientState.knowledgeSourceReadOnly = collection.readOnly;
   clientState.knowledgeSourcePublishSupported = collection.publishSupported;
   clientState.knowledgeSourceLoadState = 'ready';
   clientState.knowledgeSources = collection.sources;
   elements.knowledgeSources.querySelector('.knowledge-sources__heading small').hidden =
-    collection.draftOnly || collection.readOnly;
+    clientState.knowledgeSourceLimited || collection.readOnly;
   setText(
     elements.knowledgeSourcesState,
-    collection.draftOnly
+    clientState.knowledgeSourceLimited
       ? collection.canCreateDraft
-        ? 'PostgreSQL 测试目录 · 可保存草稿'
+        ? collection.firstPublishOnly
+          ? 'PostgreSQL 测试目录 · 首次发布'
+          : 'PostgreSQL 测试目录 · 可保存草稿'
         : 'PostgreSQL 测试目录 · 可查看'
       : collection.readOnly
         ? 'PostgreSQL 测试目录 · 只读'
@@ -14303,22 +14329,14 @@ function applyKnowledgeSourceCollection(collection) {
   elements.knowledgeSourcesState.className = `connection-state${
     collection.managedRetrievalEnforced ? ' is-ready' : ''
   }`;
-  setText(
-    elements.knowledgeSourceResult,
-    collection.draftOnly
-      ? collection.canCreateDraft
-        ? '上传原件并保存草稿后，可在「查询知识资料」查看资料信息、下载原件。'
-        : '可查看资料信息并下载原件。'
-      : collection.readOnly
-        ? '可查看资料版本、下载保留的原件，并在会话中验证引用。'
-        : collection.canManage
-          ? collection.publishSupported
-            ? '可下载原件、删除草稿、检查或重建索引；撤回会先停止回答引用，再清理 AnythingLLM。'
-            : collection.engineConfigured
-              ? '资料草稿可保存；发布目前只支持 AnythingLLM，请先切换知识引擎。'
-              : '资料草稿可保存；发布前需要先配置 AnythingLLM。'
-          : '当前账号可以查看目录和下载仍保留的原件；只有本地管理员可以发布、撤回或修复同步。',
-  );
+  let note = '可查询资料版本、下载保留的原件。';
+  if (collection.canCreateDraft) {
+    if (collection.firstPublishOnly) note = '可保存草稿，配置 AnythingLLM 后可审核并首次发布。';
+    else if (collection.draftOnly) note = '可保存草稿、查询资料并下载原件。';
+    else if (collection.publishSupported) note = '可维护版本与索引，撤回后会话停止引用。';
+    else note = '可保存草稿。发布前请选择并配置 AnythingLLM。';
+  }
+  setText(elements.knowledgeSourceResult, note);
   elements.knowledgeSourceResult.className = 'provider-test-result';
   renderKnowledgeSources();
   updateKnowledgeSourceAvailability();
@@ -14383,7 +14401,7 @@ async function loadKnowledgeSources(announce = false) {
     ) {
       const normalized = normalizeError(error);
       clientState.knowledgeSourceLoadState = 'error';
-      if (clientState.knowledgeSourceReadOnly || clientState.knowledgeSourceDraftOnly) {
+      if (clientState.knowledgeSourceReadOnly || clientState.knowledgeSourceLimited) {
         clientState.knowledgeSources = [];
         elements.knowledgeSourceList.replaceChildren();
       }
@@ -14708,7 +14726,7 @@ async function handleKnowledgeSourceCreate(event) {
     if (clientState.authenticated && generation === clientState.knowledgeSourceRequestGeneration) {
       const normalized = normalizeError(error);
       const message =
-        clientState.knowledgeSourceDraftOnly &&
+        clientState.knowledgeSourceLimited &&
         (normalized.status === 0 ||
           normalized.status >= 500 ||
           normalized.code === 'invalid_response')
@@ -14727,7 +14745,7 @@ async function handleKnowledgeSourceCreate(event) {
 async function publishKnowledgeSource(source) {
   if (
     !clientState.authenticated ||
-    !clientState.knowledgeSourceCanManage ||
+    !clientState.knowledgeSourceCanCreate ||
     !clientState.knowledgeSourcePublishSupported ||
     clientState.knowledgeSourceBusy ||
     source.status !== 'draft'
@@ -14738,7 +14756,9 @@ async function publishKnowledgeSource(source) {
   if (
     !globalThis.confirm(
       retrying
-        ? `确认重试“${source.title}（${source.versionLabel}）”的发布吗？系统会沿用原文档身份检查并完成发布。`
+        ? clientState.knowledgeSourceLimited
+          ? '仅核对已发送资料的发布结果，是否继续？'
+          : `确认重试“${source.title}（${source.versionLabel}）”的发布吗？系统会沿用原文档身份检查并完成发布。`
         : `确认发布“${source.title}（${source.versionLabel}）”吗？原件将发送到本机 AnythingLLM 并加入当前 Workspace。`,
     )
   ) {
@@ -14748,7 +14768,7 @@ async function publishKnowledgeSource(source) {
   setText(
     elements.knowledgeSourceResult,
     retrying
-      ? '正在按原文档身份检查并确认 AnythingLLM 发布结果；请不要重复提交。'
+      ? '正在核对 AnythingLLM 发布结果…'
       : '正在解析、切分并写入 AnythingLLM；请不要重复提交。',
   );
   updateKnowledgeSourceAvailability();
@@ -14796,7 +14816,9 @@ async function publishKnowledgeSource(source) {
       refreshAfterFailure = true;
       setText(
         elements.knowledgeSourceResult,
-        `${normalized.publicMessage} 发布结果尚未确认，正在重新读取目录；请勿重复提交。`,
+        clientState.knowledgeSourceLimited
+          ? '发布结果待核对，请刷新目录。待确认时可核对原工作区的索引，系统不会再次上传。'
+          : `${normalized.publicMessage} 发布结果尚未确认，正在重新读取目录；请勿重复提交。`,
       );
       elements.knowledgeSourceResult.className = 'provider-test-result is-error';
       showToast(normalized.publicMessage, true);

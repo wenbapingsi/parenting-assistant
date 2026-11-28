@@ -537,62 +537,23 @@ class FileLocalAlphaKnowledgeSourceCatalog implements LocalAlphaKnowledgeSourceC
   async publicationPreflight(
     input: LocalAlphaKnowledgeVersionMutationInput,
   ): Promise<LocalAlphaKnowledgePublicationPreflight> {
-    return await this.#serialize(async () => {
-      const normalized = normalizeVersionMutation(input);
-      const source = findVersion(this.#state, normalized.versionId);
-      assertExpectedRevision(source, normalized.expectedRevision);
-      if (source.status !== 'draft' || source.engine !== null) invalid('not_allowed');
-      if (
-        (source.publishAttempt === null && source.syncState !== null) ||
-        (source.publishAttempt !== null && source.syncState !== 'publish_pending')
-      ) {
-        invalid('not_allowed');
-      }
-      return Object.freeze({
-        version: publicVersion(source),
-        workspaceSlug: source.publishAttempt?.workspaceSlug ?? null,
-      });
-    });
+    return await this.#serialize(() =>
+      Promise.resolve(publicationPreflightFor(this.#state, input)),
+    );
   }
 
   async beginPublication(
     input: BeginLocalAlphaKnowledgePublicationInput,
   ): Promise<LocalAlphaKnowledgePublicationMaterial> {
     return await this.#serialize(async () => {
-      const normalized = normalizeBeginPublication(input);
-      const source = findVersion(this.#state, normalized.versionId);
-      assertExpectedRevision(source, normalized.expectedRevision);
-      if (source.status !== 'draft' || source.engine !== null) invalid('not_allowed');
-      const bytes = await readVerifiedObject(this.#objectsRoot, source);
+      const { catalog, version } = prepareKnowledgePublication(this.#state, input, this.#now);
+      const bytes = await readVerifiedObject(this.#objectsRoot, version);
       try {
-        if (source.publishAttempt !== null) {
-          if (
-            source.syncState !== 'publish_pending' ||
-            source.publishAttempt.workspaceSlug !== normalized.workspaceSlug
-          ) {
-            invalid('not_allowed');
-          }
-          return publicationMaterialFor(source, bytes, source.publishAttempt);
+        if (catalog !== this.#state) {
+          await persistCatalog(this.#root, catalog);
+          this.#state = catalog;
         }
-        const startedAt = validNow(this.#now());
-        const attempt = publishAttemptSchema.parse({
-          provider: 'anythingllm',
-          workspaceSlug: normalized.workspaceSlug,
-          managedFileName: managedFileNameFor(source),
-          managedTitle: managedTitleFor(source),
-          startedAt,
-        });
-        const pending = sourceVersionSchema.parse({
-          ...source,
-          recordRevision: source.recordRevision + 1,
-          syncState: 'publish_pending',
-          lastSyncAt: startedAt,
-          publishAttempt: attempt,
-        });
-        const next = nextCatalog(this.#state, replaceSource(this.#state.sources, pending), true);
-        await persistCatalog(this.#root, next);
-        this.#state = next;
-        return publicationMaterialFor(pending, bytes, attempt);
+        return publicationMaterialForPending(version, bytes);
       } catch (error) {
         bytes.fill(0);
         throw error;
@@ -604,48 +565,10 @@ class FileLocalAlphaKnowledgeSourceCatalog implements LocalAlphaKnowledgeSourceC
     input: CompleteLocalAlphaKnowledgePublicationInput,
   ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
     return await this.#serialize(async () => {
-      const normalized = normalizePublication(input);
-      const target = findVersion(this.#state, normalized.versionId);
-      assertExpectedRevision(target, normalized.expectedRevision);
-      if (
-        target.status !== 'draft' ||
-        target.engine !== null ||
-        target.syncState !== 'publish_pending' ||
-        target.publishAttempt === null ||
-        target.publishAttempt.workspaceSlug !== normalized.workspaceSlug ||
-        target.publishAttempt.managedTitle !== normalized.managedTitle
-      ) {
-        invalid('not_allowed');
-      }
-      const publishedAt = validNow(this.#now());
-      const engine = storedEngine(normalized, publishedAt);
-      let completed!: StoredSourceVersion;
-      const sources = this.#state.sources.map((entry) => {
-        if (entry.versionId === target.versionId) {
-          completed = sourceVersionSchema.parse({
-            ...entry,
-            status: 'published',
-            recordRevision: entry.recordRevision + 1,
-            syncState: 'indexed',
-            lastSyncAt: publishedAt,
-            engine,
-            publishAttempt: null,
-          });
-          return completed;
-        }
-        if (entry.sourceKey === target.sourceKey && entry.status === 'published') {
-          return sourceVersionSchema.parse({
-            ...entry,
-            status: 'superseded',
-            recordRevision: entry.recordRevision + 1,
-          });
-        }
-        return entry;
-      });
-      const next = nextCatalog(this.#state, sources, true);
-      await persistCatalog(this.#root, next);
-      this.#state = next;
-      return publicVersion(completed);
+      const { catalog, version } = completeKnowledgePublication(this.#state, input, this.#now);
+      await persistCatalog(this.#root, catalog);
+      this.#state = catalog;
+      return publicVersion(version);
     });
   }
 
@@ -968,6 +891,133 @@ function migrateLegacyCatalog(legacy: LegacyCatalog): StoredCatalog {
       publishAttempt: null,
     })),
   });
+}
+
+function publicationTarget(
+  current: StoredCatalog,
+  versionId: string,
+  expectedRevision: number,
+  firstOnly: boolean,
+): StoredSourceVersion {
+  const source = findVersion(current, versionId);
+  assertExpectedRevision(source, expectedRevision);
+  if (
+    source.status !== 'draft' ||
+    source.engine !== null ||
+    (source.publishAttempt === null
+      ? source.syncState !== null
+      : source.syncState !== 'publish_pending')
+  )
+    invalid('not_allowed');
+  if (
+    firstOnly &&
+    current.sources.some(
+      (other) =>
+        other.sourceKey === source.sourceKey &&
+        other.versionId !== source.versionId &&
+        (other.status === 'published' || other.syncState === 'publish_pending'),
+    )
+  )
+    invalid('not_allowed');
+  return source;
+}
+
+export function publicationPreflightFor(
+  current: StoredCatalog,
+  input: LocalAlphaKnowledgeVersionMutationInput,
+  firstOnly = false,
+): LocalAlphaKnowledgePublicationPreflight {
+  const { versionId, expectedRevision } = normalizeVersionMutation(input);
+  const version = publicationTarget(current, versionId, expectedRevision, firstOnly);
+  return Object.freeze({
+    version: publicVersion(version),
+    workspaceSlug: version.publishAttempt?.workspaceSlug ?? null,
+  });
+}
+
+export function prepareKnowledgePublication(
+  current: StoredCatalog,
+  input: BeginLocalAlphaKnowledgePublicationInput,
+  now: () => Date,
+  firstOnly = false,
+) {
+  const { versionId, expectedRevision, workspaceSlug } = normalizeBeginPublication(input);
+  const source = publicationTarget(current, versionId, expectedRevision, firstOnly);
+  if (source.publishAttempt !== null) {
+    // A resumed PostgreSQL request may inspect an existing remote result, but cannot begin a second upload.
+    if (firstOnly || source.publishAttempt.workspaceSlug !== workspaceSlug) invalid('not_allowed');
+    return { catalog: current, version: source };
+  }
+  if (firstOnly && !allowsKnowledgeEngineTarget(current, 'anythingllm', workspaceSlug))
+    invalid('not_allowed');
+  const startedAt = validNow(now());
+  const attempt = publishAttemptSchema.parse({
+    provider: 'anythingllm',
+    workspaceSlug,
+    managedFileName: managedFileNameFor(source),
+    managedTitle: managedTitleFor(source),
+    startedAt,
+  });
+  const version = sourceVersionSchema.parse({
+    ...source,
+    recordRevision: source.recordRevision + 1,
+    syncState: 'publish_pending',
+    lastSyncAt: startedAt,
+    publishAttempt: attempt,
+  });
+  return { catalog: nextCatalog(current, replaceSource(current.sources, version), true), version };
+}
+
+export function publicationMaterialForPending(
+  source: StoredSourceVersion,
+  bytes: Uint8Array,
+): LocalAlphaKnowledgePublicationMaterial {
+  if (source.publishAttempt === null || source.syncState !== 'publish_pending')
+    invalid('not_allowed');
+  return publicationMaterialFor(source, bytes, source.publishAttempt);
+}
+
+export function completeKnowledgePublication(
+  current: StoredCatalog,
+  input: CompleteLocalAlphaKnowledgePublicationInput,
+  now: () => Date,
+  firstOnly = false,
+) {
+  const normalized = normalizePublication(input);
+  const source = publicationTarget(
+    current,
+    normalized.versionId,
+    normalized.expectedRevision,
+    firstOnly,
+  );
+  if (
+    source.publishAttempt === null ||
+    source.publishAttempt.workspaceSlug !== normalized.workspaceSlug ||
+    source.publishAttempt.managedTitle !== normalized.managedTitle
+  )
+    invalid('not_allowed');
+  const publishedAt = validNow(now());
+  const version = sourceVersionSchema.parse({
+    ...source,
+    status: 'published',
+    recordRevision: source.recordRevision + 1,
+    syncState: 'indexed',
+    lastSyncAt: publishedAt,
+    engine: storedEngine(normalized, publishedAt),
+    publishAttempt: null,
+  });
+  const sources = current.sources.map((entry) => {
+    if (entry.versionId === version.versionId) return version;
+    if (entry.sourceKey === version.sourceKey && entry.status === 'published') {
+      return sourceVersionSchema.parse({
+        ...entry,
+        status: 'superseded',
+        recordRevision: entry.recordRevision + 1,
+      });
+    }
+    return entry;
+  });
+  return { catalog: nextCatalog(current, sources, true), version };
 }
 
 export function prepareKnowledgeDraft(

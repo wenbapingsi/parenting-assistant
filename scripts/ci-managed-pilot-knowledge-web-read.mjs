@@ -35,6 +35,7 @@ import {
 
 import { verifyKnowledgeWebTurn } from './ci-managed-pilot-knowledge-web-turn.mjs';
 import { verifyKnowledgeWebDrafts } from './ci-managed-pilot-knowledge-web-drafts.mjs';
+import { verifyKnowledgeWebPublication } from './ci-managed-pilot-knowledge-web-publication.mjs';
 
 const service = fileURLToPath(new URL('./knowledge-web-reader.mjs', import.meta.url));
 const host = '127.0.0.1:3443';
@@ -114,6 +115,7 @@ export async function verifyKnowledgeWebRead({
   workspace,
   alias,
   restoreCatalog,
+  publicationConfig,
 }) {
   const { catalogId, expectedRevision, connection } = readerConfig;
   const { schema, roles, database, port } = connection;
@@ -438,6 +440,15 @@ export async function verifyKnowledgeWebRead({
       restoreCatalog,
     });
     assert.equal(fetches, before);
+    await verifyKnowledgeWebPublication({
+      config: await publicationConfig(fileRoot),
+      owner,
+      file,
+      sockDir,
+      workspace,
+      startReader,
+      openWeb,
+    });
   } finally {
     globalThis.fetch = fetchBefore;
     await web?.app.close();

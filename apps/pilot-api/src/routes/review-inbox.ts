@@ -145,6 +145,22 @@ export function registerLocalAlphaReviewInboxRoutes(
           const reportedIncompleteSources = reconciliationApplied
             ? incompleteSources
             : [...LOCAL_ALPHA_REVIEW_INBOX_SUBJECT_KINDS];
+          const access = providerAdmin?.knowledgeCatalogAccess;
+          const firstPublications = new Set<string>();
+          if (access === 'publish' && knowledge.status === 'fulfilled') {
+            for (const source of knowledge.value) {
+              if (
+                source.status === 'draft' &&
+                !knowledge.value.some(
+                  (other) =>
+                    other.sourceKey === source.sourceKey &&
+                    other.versionId !== source.versionId &&
+                    (other.status === 'published' || other.syncState === 'publish_pending'),
+                )
+              )
+                firstPublications.add(source.versionId);
+            }
+          }
           return {
             items: page.items.map((item) => {
               if (
@@ -165,7 +181,13 @@ export function registerLocalAlphaReviewInboxRoutes(
                 canAct: canActOnReviewInboxItem(
                   item.subjectKind,
                   member,
-                  providerAdmin !== undefined && providerAdmin.knowledgeCatalogAccess !== 'full',
+                  access !== undefined &&
+                    access !== 'full' &&
+                    !(
+                      firstPublications.has(item.subjectId) &&
+                      (item.action === 'publish_knowledge_source' ||
+                        item.action === 'resume_knowledge_publication')
+                    ),
                 ),
                 createdAt: item.createdAt,
                 updatedAt: item.updatedAt,

@@ -245,6 +245,8 @@ OCR/RawDocument、provider 输出或 AnythingLLM/RAGFlow 坐标。基础资料�
 
 在隔离测试 Web 的 PostgreSQL 草稿模式下，系统管理员可使用原有知识资料表单确认并保存公共参考资料，普通成员可浏览版本和下载保留的原件。关闭并重开页面或重启目录服务后，标题、版本、机构、草稿状态和上传文件内容应可核对。重复保存同一资料标识和版本须提示冲突并保留已有资料。该模式的维护入口仅提供保存草稿，保存无需连接知识引擎。[草稿验收](../openspec/changes/save-test-web-knowledge-drafts/specs/knowledge-web-drafts/spec.md)
 
+启用 PostgreSQL 首次发布模式后，系统管理员可选择一份草稿，确认将原件发给已配置的 AnythingLLM 工作区。同一资料一次只能有一个生效版。记录等待外部确认时，界面应能让管理员核对发布结果，且该版本尚无引用资格。成员提问命中已确认的版本后，回答的参考资料显示标题与版本，并可在重开会话后核对。[发布与引用验收](../openspec/changes/publish-test-web-knowledge-drafts/specs/knowledge-web-publication/spec.md)
+
 E1.6/C3.1B 把知识资料目录从 v1 原子升级为 v2，并把“是否进入产品治理”与当前 published 数量分开；已有
 published/superseded engine mapping 的 v1 目录直接以治理开启状态升级。首次发布先完成本地 revision 与
 Workspace 只读预检，再在任何远端写入前持久化 `publish_pending` fence 并永久开启
