@@ -37,14 +37,22 @@ const jsonFile = async (file) =>
 async function checkConfig(action, c, configPath) {
   const importing = action === 'import';
   const comparing = action === 'compare';
-  check(importing || action === 'restore' || comparing, 'invalid-command');
+  const serving = action === 'serve';
+  check(importing || action === 'restore' || comparing || serving, 'invalid-command');
+  const otherPath = {
+    import: 'bundle',
+    restore: 'output',
+    compare: 'sourceRoot',
+    serve: 'socketPath',
+  }[action];
   exact(c, [
     'connection',
     'catalogId',
     'objectRoot',
     'keyringFile',
     'expectedRevision',
-    ...(importing ? ['bundle', 'expectedSha256'] : comparing ? ['sourceRoot'] : ['output']),
+    otherPath,
+    ...(importing ? ['expectedSha256'] : []),
   ]);
   check(
     typeof c.catalogId === 'string' &&
@@ -77,25 +85,19 @@ async function checkConfig(action, c, configPath) {
       conn.port < 65536,
     'invalid-connection',
   );
-  const paths = [
-    configPath,
-    conn.passwordFile,
-    c.keyringFile,
-    c.objectRoot,
-    importing ? c.bundle : comparing ? c.sourceRoot : c.output,
-  ];
+  const paths = [configPath, conn.passwordFile, c.keyringFile, c.objectRoot, c[otherPath]];
   const previous = [];
   for (const path of paths) {
     const boundary = await pathBoundary(
       path,
-      !comparing && path === (importing ? c.objectRoot : c.output),
+      !comparing && path === (importing ? c.objectRoot : c[otherPath]),
     );
     for (const other of previous) checkDisjoint(boundary, other);
     previous.push(boundary);
   }
 }
 
-async function connect(c) {
+async function connect(c, webReader = false) {
   const raw = await readPrivateTransferFile(c.passwordFile, 8192);
   let client;
   try {
@@ -106,11 +108,22 @@ async function connect(c) {
       password: raw.toString('utf8').replace(/\r?\n$/u, ''),
       database: c.database,
       ssl: false,
-      options: '-c search_path=' + c.schema,
+      options:
+        '-c search_path=' + c.schema + (webReader ? ' -c default_transaction_read_only=on' : ''),
+      ...(webReader && {
+        statement_timeout: 15_000,
+        lock_timeout: 5_000,
+        idle_in_transaction_session_timeout: 15_000,
+      }),
       connectionTimeoutMillis: 8000,
     });
   } finally {
     raw.fill(0);
+  }
+  if (webReader) {
+    // pg invalidates this client and rejects its queries on transport failure. Handle
+    // the additional EventEmitter notification so it cannot terminate the Unix reader.
+    client.on('error', () => {});
   }
   await client.connect();
   return client;
@@ -330,6 +343,12 @@ export async function readKnowledgeParityConfig(path) {
   return c;
 }
 
+export async function readKnowledgeWebServiceConfig(path) {
+  const c = await jsonFile(path);
+  await checkConfig('serve', c, path);
+  return c;
+}
+
 async function loadKnowledgeReadSnapshot(db, c, previous) {
   await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   try {
@@ -384,13 +403,13 @@ function observedObjectReads(store) {
   return { binding: store.binding, read, confirm };
 }
 
-// c is returned by readKnowledgeParityConfig. Both catalog observations use independent
-// read-only snapshots; filesystem verification never creates a transfer or plaintext directory.
+// The parity CLI and private reader both verify the catalog with two independent
+// read-only snapshots and never create a transfer or plaintext directory.
 export async function withKnowledgeReadSnapshot(c, compare) {
   const protector = await keyProtector(c.keyringFile);
   let db;
   try {
-    db = await connect(c.connection);
+    db = await connect(c.connection, c.socketPath !== undefined);
     const start = await loadKnowledgeReadSnapshot(db, c);
     const { catalog, originals } = start.data;
     const store = observedObjectReads(await openStore(c.objectRoot, start.marker));

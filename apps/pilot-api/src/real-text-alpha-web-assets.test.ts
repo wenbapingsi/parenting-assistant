@@ -3144,6 +3144,31 @@ describe('local real-text Alpha browser assets', () => {
     expect(styles).toContain('.knowledge-source-card__actions');
   });
 
+  it('accepts a read-only Web catalog only when both write capabilities are disabled', async () => {
+    const script = await asset('app.js');
+    const parse = new Script(
+      sourceSection(
+        script,
+        'function knowledgeSourceCollectionFromPayload(',
+        'const KNOWLEDGE_SOURCE_STATUS_LABELS',
+      ) + 'knowledgeSourceCollectionFromPayload',
+    ).runInNewContext({
+      isRecord: (value: unknown) => typeof value === 'object' && value !== null,
+      knowledgeSourceFromPayload: (value: unknown) => value,
+    }) as (payload: object) => { readOnly: boolean } | undefined;
+    const catalog = {
+      canManage: false,
+      engineConfigured: false,
+      publishSupported: false,
+      managedRetrievalEnforced: false,
+      sources: [],
+    };
+    expect(parse({ ...catalog, canManage: true })?.readOnly).toBe(false);
+    expect(parse({ ...catalog, readOnly: true })?.readOnly).toBe(true);
+    expect(parse({ ...catalog, readOnly: true, canManage: true })).toBeUndefined();
+    expect(parse({ ...catalog, readOnly: true, publishSupported: true })).toBeUndefined();
+  });
+
   it('detaches and fences a knowledge lifecycle request when its routed module is left', async () => {
     const script = await asset('app.js');
     const harness = new Script(`

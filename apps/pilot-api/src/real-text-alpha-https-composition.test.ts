@@ -144,13 +144,14 @@ const compositionMocks = vi.hoisted(() => {
 
     constructor(
       readonly vault: TestVault,
-      readonly catalog: TestCatalog,
+      readonly catalog?: TestCatalog,
+      readonly reader?: unknown,
     ) {
       this.close = vi.fn(async () => {
         if (this.#closed) return;
         this.#closed = true;
         this.vault.dispose();
-        this.catalog.dispose();
+        this.catalog?.dispose();
       });
       providerAdmins.push(this);
     }
@@ -191,6 +192,7 @@ const compositionMocks = vi.hoisted(() => {
   const createHost = vi.fn(() => new TestHost());
   const createLegacyConversation = vi.fn();
   const openVault = vi.fn(async () => Promise.resolve(new TestVault()));
+  const createReader = vi.fn(() => ({ snapshot: vi.fn() }));
   const openCatalog = vi.fn(async () => Promise.resolve(new TestCatalog()));
   const buildApp = vi.fn(
     async (
@@ -236,6 +238,7 @@ const compositionMocks = vi.hoisted(() => {
     hosts,
     openVault,
     openCatalog,
+    createReader,
     ocrProvider,
     providerAdmins,
     setConversationFailure(error?: Error) {
@@ -286,6 +289,10 @@ vi.mock('./local-provider-vault.js', () => ({
   openLocalAlphaProviderVault: compositionMocks.openVault,
 }));
 
+vi.mock('./knowledge-web-read-socket.js', () => ({
+  createUnixKnowledgeWebReader: compositionMocks.createReader,
+}));
+
 vi.mock('./local-knowledge-source-catalog.js', () => ({
   openLocalAlphaKnowledgeSourceCatalog: compositionMocks.openCatalog,
 }));
@@ -333,6 +340,37 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     compositionMocks.createLegacyConversation.mockReset();
     compositionMocks.openVault.mockClear();
     compositionMocks.openCatalog.mockClear();
+    compositionMocks.createReader.mockClear();
+  });
+
+  it('uses only the bound reader for the PostgreSQL test profile and reopens files on switchback', async () => {
+    const base = managedConfig();
+    const env = {
+      PA_KNOWLEDGE_READ_SOCKET: '/private/tmp/synthetic-sockets/read.sock',
+      PA_KNOWLEDGE_READ_CATALOG_ID: '69ec9b85-d094-43a8-8c14-f578e978bd05',
+      PA_KNOWLEDGE_READ_REVISION: '0',
+    };
+    const app = await buildExactLocalPilotRealTextAlphaHttpsApp({
+      config: { ...base, ...env, PA_KNOWLEDGE_READ_MODE: 'postgres-test' },
+      secrets: fakeSecrets(base.DATABASE_URL),
+    });
+    expect(compositionMocks.openCatalog).not.toHaveBeenCalled();
+    expect(compositionMocks.createReader).toHaveBeenCalledWith({
+      socketPath: env.PA_KNOWLEDGE_READ_SOCKET,
+      catalogId: env.PA_KNOWLEDGE_READ_CATALOG_ID,
+      expectedRevision: 0,
+    });
+    expect(compositionMocks.providerAdmins[0]?.reader).toBe(
+      compositionMocks.createReader.mock.results[0]?.value,
+    );
+    await app.close();
+    const file = await buildExactLocalPilotRealTextAlphaHttpsApp({
+      config: { ...base, ...env, PA_KNOWLEDGE_READ_MODE: 'file' },
+      secrets: fakeSecrets(base.DATABASE_URL),
+    });
+    expect(compositionMocks.openCatalog).toHaveBeenCalledTimes(1);
+    expect(compositionMocks.createReader).toHaveBeenCalledTimes(1);
+    await file.close();
   });
 
   it('passes the configured browser origin to the HTTPS kernel and keeps its physical listener separate', async () => {

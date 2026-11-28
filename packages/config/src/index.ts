@@ -1,7 +1,13 @@
 import { z } from 'zod';
+import { parseKnowledgeWebReadDeployment } from './knowledge-web-read-deployment.js';
 import { parseReportBlobReadDeployment } from './report-blob-read-deployment.js';
 import { parseWebAuthDeployment } from './web-auth-deployment.js';
 
+export {
+  assertKnowledgeWebBinding,
+  parseKnowledgeWebReadDeployment,
+  type KnowledgeWebReadBinding,
+} from './knowledge-web-read-deployment.js';
 export { parseReportBlobReadDeployment } from './report-blob-read-deployment.js';
 export { parseWebAuthDeployment, type WebAuthDeployment } from './web-auth-deployment.js';
 
@@ -153,6 +159,10 @@ export const RuntimeConfigSchema = z
     PA_LOCAL_REAL_TEXT_PILOT: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: booleanString,
+    PA_KNOWLEDGE_READ_MODE: z.enum(['file', 'postgres-test']).optional(),
+    PA_KNOWLEDGE_READ_SOCKET: z.string().optional(),
+    PA_KNOWLEDGE_READ_CATALOG_ID: z.string().optional(),
+    PA_KNOWLEDGE_READ_REVISION: z.string().optional(),
     PA_REPORT_BLOB_READ_ROOT: z.string().optional(),
     PA_REPORT_BLOB_WRITE_SOCKET: z.string().optional(),
     PA_REPORT_BLOB_BACKEND_ID: z.string().optional(),
@@ -231,6 +241,27 @@ export const RuntimeConfigSchema = z
     ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA: booleanString,
   })
   .superRefine((config, context) => {
+    try {
+      if (
+        parseKnowledgeWebReadDeployment(config) &&
+        (!config.PA_LOCAL_REAL_TEXT_ALPHA ||
+          config.NODE_ENV !== 'development' ||
+          config.GENERATION_PROVIDER !== 'local_admin')
+      ) {
+        context.addIssue({
+          code: 'custom',
+          path: ['PA_KNOWLEDGE_READ_MODE'],
+          message:
+            'The PostgreSQL knowledge reader requires the local administrator Web test profile',
+        });
+      }
+    } catch {
+      context.addIssue({
+        code: 'custom',
+        path: ['PA_KNOWLEDGE_READ_MODE'],
+        message: 'Supply postgres-test with a private socket, catalog UUID and expected revision',
+      });
+    }
     try {
       if (parseReportBlobReadDeployment(config) && !config.PA_LOCAL_REAL_TEXT_ALPHA) {
         context.addIssue({

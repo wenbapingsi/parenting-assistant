@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 
 import {
   assertLocalRealTextAlphaConfiguration,
+  parseKnowledgeWebReadDeployment,
   parseReportBlobReadDeployment,
   parseWebAuthDeployment,
   isLocalRealTextPilotSecretFiles,
@@ -30,6 +31,7 @@ import {
   LocalPilotLocalReplyPolicy,
 } from './local-reply-policy.js';
 import { LocalAlphaProviderAdmin } from './local-provider-admin.js';
+import { createUnixKnowledgeWebReader } from './knowledge-web-read-socket.js';
 import { openLocalAlphaKnowledgeSourceCatalog } from './local-knowledge-source-catalog.js';
 import { openLocalAlphaProviderVault } from './local-provider-vault.js';
 import { buildLocalPilotRealTextAlphaHttpsApp } from './real-text-alpha-app.js';
@@ -169,6 +171,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
             `${options.config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT}-provider-vault`,
             `${options.config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT}-knowledge-catalog`,
             options.config.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED,
+            parseKnowledgeWebReadDeployment(options.config),
           )
         : Object.freeze({
             conversation: createOpenAIAlphaConversationFromConfig({
@@ -311,6 +314,7 @@ async function createProviderAdminConversation(
   vaultRoot: string,
   knowledgeCatalogRoot: string,
   healthAnswersEnabled: boolean,
+  binding: ReturnType<typeof parseKnowledgeWebReadDeployment>,
 ): Promise<
   Readonly<{
     conversation: LocalRealTextAlphaConversation;
@@ -318,15 +322,14 @@ async function createProviderAdminConversation(
   }>
 > {
   const vault = await openLocalAlphaProviderVault({ root: vaultRoot });
-  const knowledgeCatalog = await openLocalAlphaKnowledgeSourceCatalog({
-    root: knowledgeCatalogRoot,
-  }).catch((error: unknown) => {
-    vault.dispose();
-    throw error;
-  });
+  let knowledgeCatalog:
+    Awaited<ReturnType<typeof openLocalAlphaKnowledgeSourceCatalog>> | undefined;
   let providerAdmin: LocalAlphaProviderAdmin | undefined;
   try {
-    providerAdmin = new LocalAlphaProviderAdmin(vault, knowledgeCatalog);
+    const reader = binding && createUnixKnowledgeWebReader(binding);
+    if (!reader)
+      knowledgeCatalog = await openLocalAlphaKnowledgeSourceCatalog({ root: knowledgeCatalogRoot });
+    providerAdmin = new LocalAlphaProviderAdmin(vault, knowledgeCatalog, reader);
     const conversation = new LocalRealTextAlphaConversation({
       turns: runtimeDatabase.turns,
       childProfiles: runtimeDatabase.childProfiles,
@@ -345,7 +348,7 @@ async function createProviderAdminConversation(
     if (providerAdmin !== undefined) await providerAdmin.close().catch(() => undefined);
     else {
       vault.dispose();
-      knowledgeCatalog.dispose();
+      knowledgeCatalog?.dispose();
     }
     throw error;
   }

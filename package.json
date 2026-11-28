@@ -23,6 +23,8 @@
     "format:check": "prettier --check .",
     "test": "npm run build && vitest run",
     "account:claim": "node scripts/account-claim.mjs",
+    "preknowledge:web-reader": "npm run --silent build --workspace @parenting-assistant/pilot-api",
+    "knowledge:web-reader": "node scripts/knowledge-web-reader.mjs",
     "preknowledge:compare": "npm run --silent build --workspace @parenting-assistant/pilot-api",
     "knowledge:compare": "node scripts/knowledge-read-parity.mjs",
     "preknowledge:postgres": "npm run build --workspace @parenting-assistant/pilot-api",

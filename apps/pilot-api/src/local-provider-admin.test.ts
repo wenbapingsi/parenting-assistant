@@ -6,6 +6,7 @@ import { inspect } from 'node:util';
 import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createKnowledgeReadView } from './knowledge-catalog-read-view.js';
 import { ReadOnlyGenerationOutputSchema } from '@parenting-assistant/contracts';
 import {
   DEFAULT_QWEN_WEB_CATALOG_MODEL,
@@ -342,6 +343,99 @@ describe('local Alpha provider administration', () => {
       authorization: `Bearer ${KNOWLEDGE_API_KEY}`,
       'content-type': 'application/json',
     });
+  });
+
+  it('requires the bound read snapshot before fetching and after retrieval before returning citations', async () => {
+    const { admin, vault } = await createAdmin();
+    await admin.configureKnowledgeEngine({
+      engineId: 'anythingllm',
+      apiKey: KNOWLEDGE_API_KEY,
+      targetId: KNOWLEDGE_WORKSPACE_SLUG,
+      approvedForLocalKnowledge: true,
+    });
+    const view = (catalogRevision: number) =>
+      createKnowledgeReadView(
+        {
+          version: 2,
+          catalogRevision,
+          governanceEnabled: true,
+          sources: [],
+        },
+        async () => {
+          throw new Error('unexpected original');
+        },
+      );
+    const snapshot = vi.fn(async () => view(5));
+    const reader = new LocalAlphaProviderAdmin(vault, undefined, { snapshot });
+    admins.push(reader);
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ results: [] }));
+    vi.stubGlobal('fetch', fetcher);
+    snapshot.mockRejectedValueOnce(new Error('private socket failure'));
+    await expect(reader.previewKnowledge('synthetic question')).rejects.toThrow(
+      'Knowledge catalog read unavailable',
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+    snapshot.mockResolvedValueOnce(view(5)).mockResolvedValueOnce(view(6));
+    await expect(reader.previewKnowledge('synthetic question')).rejects.toThrow(
+      'Knowledge catalog read unavailable',
+    );
+    expect(fetcher).toHaveBeenCalledOnce();
+    snapshot
+      .mockResolvedValueOnce(view(5))
+      .mockRejectedValueOnce(new Error('private socket failure'));
+    await expect(reader.previewKnowledge('synthetic question')).rejects.toThrow(
+      'Knowledge catalog read unavailable',
+    );
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks the selected read authority before saving knowledge-engine settings', async () => {
+    const { vault } = await createAdmin();
+    const view = createKnowledgeReadView(
+      {
+        version: 2,
+        catalogRevision: 5,
+        governanceEnabled: false,
+        sources: [],
+      },
+      async () => {
+        throw new Error('unexpected original');
+      },
+    );
+    const snapshot = vi.fn(async () => view);
+    const reader = new LocalAlphaProviderAdmin(vault, undefined, { snapshot });
+    admins.push(reader);
+    const initial = vault.snapshot();
+    const config = {
+      engineId: 'anythingllm' as const,
+      apiKey: KNOWLEDGE_API_KEY,
+      targetId: KNOWLEDGE_WORKSPACE_SLUG,
+      approvedForLocalKnowledge: true as const,
+    };
+    snapshot.mockRejectedValueOnce(new Error('backend unavailable'));
+    await expect(reader.configureKnowledgeEngine(config)).rejects.toThrow(
+      'Knowledge catalog read unavailable',
+    );
+    expect(vault.snapshot()).toEqual(initial);
+    await reader.configureKnowledgeEngine(config);
+    expect(reader.publicKnowledgeState(true)).toMatchObject({
+      canManage: true,
+      configured: true,
+      targetId: KNOWLEDGE_WORKSPACE_SLUG,
+    });
+    const configured = vault.snapshot();
+    const checkTarget = vi.fn(() => false);
+    snapshot.mockResolvedValueOnce({ ...view, allowsKnowledgeEngineTarget: checkTarget });
+    await expect(
+      reader.retargetKnowledgeEngine({
+        engineId: 'anythingllm',
+        targetId: 'different-workspace',
+        approvedForLocalKnowledge: true,
+      }),
+    ).rejects.toMatchObject({ code: 'LOCAL_ALPHA_KNOWLEDGE_TARGET_IN_USE' });
+    expect(checkTarget).toHaveBeenCalledWith('anythingllm', 'different-workspace');
+    expect(vault.snapshot()).toEqual(configured);
+    expect(reader.publicKnowledgeState(true).targetId).toBe(KNOWLEDGE_WORKSPACE_SLUG);
   });
 
   it('retargets the configured knowledge engine without replacing its API key', async () => {

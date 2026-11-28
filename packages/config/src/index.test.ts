@@ -29,6 +29,34 @@ import {
 } from './index.js';
 
 describe('runtime config', () => {
+  it('selects the complete PostgreSQL knowledge binding only in the local administrator Web profile', () => {
+    const env = {
+      GENERATION_PROVIDER: 'local_admin',
+      PA_KNOWLEDGE_READ_MODE: 'postgres-test',
+      PA_KNOWLEDGE_READ_SOCKET: '/private/tmp/synthetic-sockets/read.sock',
+      PA_KNOWLEDGE_READ_CATALOG_ID: '69ec9b85-d094-43a8-8c14-f578e978bd05',
+      PA_KNOWLEDGE_READ_REVISION: '0',
+    };
+    expect(localRealTextAlphaConfig(env)).toMatchObject(env);
+    expect(() => loadConfig(env)).toThrow();
+    for (const override of [
+      { PA_KNOWLEDGE_READ_MODE: undefined },
+      { PA_KNOWLEDGE_READ_MODE: 'postgres' },
+      { PA_KNOWLEDGE_READ_SOCKET: undefined },
+      { PA_KNOWLEDGE_READ_SOCKET: '../read.sock' },
+      { PA_KNOWLEDGE_READ_CATALOG_ID: 'invalid' },
+      { PA_KNOWLEDGE_READ_REVISION: '9007199254740992' },
+      { PA_KNOWLEDGE_READ_REVISION: '01' },
+      { NODE_ENV: 'production' },
+      { GENERATION_PROVIDER: 'openai' },
+    ]) {
+      expect(() => localRealTextAlphaConfig({ ...env, ...override })).toThrow();
+    }
+    expect(
+      localRealTextAlphaConfig({ ...env, PA_KNOWLEDGE_READ_MODE: 'file' }).PA_KNOWLEDGE_READ_MODE,
+    ).toBe('file');
+  });
+
   it('accepts a complete report read binding only for the local Alpha deployment', () => {
     const binding = {
       PA_REPORT_BLOB_READ_ROOT: '/private/tmp/synthetic-reports',

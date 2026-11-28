@@ -71,10 +71,10 @@ export function registerLocalAlphaReviewInboxRoutes(
             { principal: session.principal },
             operation.signal,
           ),
-          Promise.resolve().then(() => {
+          Promise.resolve().then(async () => {
             operation.signal.throwIfAborted();
             if (providerAdmin === undefined) throw new Error('Knowledge catalog unavailable');
-            return providerAdmin.publicKnowledgeSources();
+            return (await providerAdmin.readKnowledgeCollection(operation.signal)).sources;
           }),
         ] as const);
         operation.signal.throwIfAborted();
@@ -162,7 +162,11 @@ export function registerLocalAlphaReviewInboxRoutes(
                 requiredRole: item.requiredRole,
                 status: item.status,
                 read: item.isRead,
-                canAct: canActOnReviewInboxItem(item.subjectKind, member),
+                canAct: canActOnReviewInboxItem(
+                  item.subjectKind,
+                  member,
+                  providerAdmin?.knowledgeSourcesReadOnly === true,
+                ),
                 createdAt: item.createdAt,
                 updatedAt: item.updatedAt,
               };
@@ -217,6 +221,7 @@ export function registerLocalAlphaReviewInboxRoutes(
 function canActOnReviewInboxItem(
   subjectKind: LocalAlphaReviewInboxSubjectKind,
   member: FamilyMemberAuthority,
+  knowledgeReadOnly: boolean,
 ): boolean {
   switch (subjectKind) {
     case 'child_profile':
@@ -225,7 +230,7 @@ function canActOnReviewInboxItem(
     case 'health_exam':
       return can(member, 'report:confirm', member);
     case 'knowledge_source':
-      return can(member, 'reference_knowledge:publish', member);
+      return !knowledgeReadOnly && can(member, 'reference_knowledge:publish', member);
   }
 }
 

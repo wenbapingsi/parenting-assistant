@@ -60,15 +60,17 @@
 
 ## 知识目录迁移
 
-第一批实现离线往返迁移。按目录标识转存仍被引用的各份原件，按内容去重，分块加密并在写入后解密核验。独立加密的索引保留治理状态、所有修订、发布尝试、清理状态及工作区文档别名。还原生成新的 v2 目录，供原有读取与引用规则使用。Web 继续以当前文件目录为权威。[操作手册](../runbooks/knowledge-catalog-transfer.md) · [验收规格](../../openspec/changes/transfer-knowledge-catalog-to-encrypted-objects/specs/knowledge-catalog-transfer/spec.md)
+第一批实现离线往返迁移。按目录标识转存仍被引用的各份原件，按内容去重，分块加密并在写入后解密核验。独立加密的索引保留治理状态、所有修订、发布尝试、清理状态及工作区文档别名。还原生成新的 v2 目录，供原有读取与引用规则使用。默认 Web 以本地文件目录为权威。[操作手册](../runbooks/knowledge-catalog-transfer.md) · [验收规格](../../openspec/changes/transfer-knowledge-catalog-to-encrypted-objects/specs/knowledge-catalog-transfer/spec.md)
 
-迁移 0030 为已转存的公共参考资料增加 PostgreSQL 目录。部署操作员可离线导入并从数据库和独立的密文对象目录还原资料。Web 切换另行验收。[数据库目录规格](../../openspec/changes/persist-knowledge-catalog-in-postgres/specs/knowledge-catalog-database/spec.md)
+迁移 0030 为已转存的公共参考资料增加 PostgreSQL 目录。部署操作员可离线导入并从数据库和独立的密文对象目录还原资料。测试 Web 的读取来源见下文的读取试验。[数据库目录规格](../../openspec/changes/persist-knowledge-catalog-in-postgres/specs/knowledge-catalog-database/spec.md)
 
 - 目录记录保存目录标识、治理开关和当前修订号。版本记录由目录标识与版本 ID 定位，并约束同一资料的版本标签唯一、至多一个当前发布版本。保留已撤回的版本和发布、恢复清理所需的引擎记录。
 - 同一目录内按内容摘要关联原件，原件登记保存加密记录标识及每块的精确对象引用。任何版本仍需保留原件时继续保留引用。最后一次释放与清理登记在同一事务提交。
 - 初次导入在停写窗口从已验证的迁移包取得一致快照，在事务内核对目录修订并提交。重试核对同一快照及对象引用。目录管理仍走现有管理员权限，模型只能取得现有治理规则允许的引用。用合成目录比较数据库与原目录的业务结果，演练回退后再独立安排 Web 的存储切换。
 
 切换 Web 读取前，部署操作员可对停写的文件目录和同一修订的 0030 目录运行离线校验。两端共用 Web 的列表、下载和文档匹配逻辑。数据库侧按精确版本解封原件，结束时重新核对目录与已观察的对象。旧目录的标识由操作员从转存登记中指定。差异只记录版本 ID、字段与方向。成员身份与管理权限仍由原路由判断。[读取校验规格](../../openspec/changes/compare-knowledge-catalog-reads/specs/knowledge-catalog-read-parity/spec.md)
+
+**Web 读取试验。** 隔离测试部署可把知识目录读取来源指定为 0030。Web 进程持有私有 Unix socket、目录 UUID 和预期修订号。独立读取服务持有数据库凭据、原件密钥和密文目录，只接受目录与原件读取。每次请求核对绑定，检索返回后再次核对目录。错误或修订漂移时结束本次读取。系统管理员仍可按现有工作区兼容规则配置引擎；目录写入待下一批接入。切回文件模式后重新启动测试 Web 即可恢复原有维护流程。[Web 读取规格](../../openspec/changes/enable-test-web-postgres-knowledge-reads/specs/knowledge-web-read/spec.md)
 
 ## 后续直传（阶段 3）
 
