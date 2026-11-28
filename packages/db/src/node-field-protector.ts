@@ -417,6 +417,17 @@ function parseKeyringOptions(options: NodeFieldProtectionKeyringOptions): Readon
   }
 }
 
+/** Structural check for opaque ciphertext stores. Authentication happens on reveal. */
+export function isPaf2Envelope(envelope: Buffer): boolean {
+  if (!hasEnvelopeMagic(envelope, PAF2_ENVELOPE_MAGIC)) return false;
+  try {
+    parsePaf2Envelope(envelope);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function parsePaf2Envelope(envelope: Buffer): Readonly<{
   keyId: string;
   nonceStart: number;

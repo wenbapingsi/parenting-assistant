@@ -1,6 +1,6 @@
 # ADR-0007 报告原件、知识资料与供应商凭据的存储
 
-2026-11-28 · 阶段 2.4（D2–D4）· 提案，待审核。
+2026-11-28 · 阶段 2.4（D2–D4）· 用户已批准。首批实现密文对象存储接口；报告、知识资料与凭据分批迁移。[首批验收规格](../../openspec/changes/store-immutable-ciphertext-blobs/specs/ciphertext-blob-store/spec.md)
 
 ## 目标与现状
 

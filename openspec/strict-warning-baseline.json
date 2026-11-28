@@ -66,6 +66,7 @@
     "reorganize-local-alpha-management-console",
     "run-synthetic-only-local-pilot-shell",
     "stabilize-local-alpha-operator-baseline",
+    "store-immutable-ciphertext-blobs",
     "verify-managed-postgres-migrations"
   ],
   "warnings": [
