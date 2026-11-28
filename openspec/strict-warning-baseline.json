@@ -73,6 +73,7 @@
     "run-synthetic-only-local-pilot-shell",
     "stabilize-local-alpha-operator-baseline",
     "store-immutable-ciphertext-blobs",
+    "transfer-knowledge-catalog-to-encrypted-objects",
     "verify-managed-postgres-migrations",
     "write-report-originals-to-object-storage"
   ],

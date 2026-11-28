@@ -10,6 +10,8 @@
 
 恢复演练现可把原库截止点的逐报告删除、上传放弃和整户清除应用到同一旧备份，按独立密钥组核验仍保留的原件。PG17 平台交接覆盖内联与对象原件、报告 ID 重建、旧上传、正式整户回执和 v1 归档兼容性。[删除回放规格](../openspec/changes/replay-report-deletions-at-recovery/specs/report-recovery-deletion/spec.md)
 
+阶段 2.4 D3 已实现离线知识目录转存与还原。合成资料经过实际 CLI 迁移后，由现有目录服务读取原件并解析引用，覆盖历史版本、共享字节、工作区别名、发布中断及撤回记录。数据库目录和 Web 切换待后续实施。[验收规格](../openspec/changes/transfer-knowledge-catalog-to-encrypted-objects/specs/knowledge-catalog-transfer/spec.md) · [演练步骤](runbooks/knowledge-catalog-transfer.md)
+
 PG17 合成演练通过 `reports:backup -- assess` 核对当前权威报告和拟用于启动的凭据。覆盖同一报告版本变化、报告集合变化、完整的有效配置、旧 API key、空凭据库以及整户清除。普通还原继续使用 `restore`。[恢复验收规格](../openspec/changes/assess-offline-report-recovery/specs/report-recovery-assessment/spec.md) · [恢复操作手册](runbooks/report-object-storage-operations.md)
 
 阶段 2.4 首批提供不可变密文对象存储接口、本地私有文件适配器和可注入客户端的 S3 适配器。共同验收覆盖同键重试、不同密文冲突、密文长度与 SHA-256 校验、精确版本读取和删除。S3 使用模拟客户端。报告原件迁移和凭据迁移分别列在后续批次。[ADR-0007](adr/0007-object-storage-and-provider-credentials.md) · [验收规格](../openspec/changes/store-immutable-ciphertext-blobs/specs/ciphertext-blob-store/spec.md)

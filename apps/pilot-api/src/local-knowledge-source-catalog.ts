@@ -58,7 +58,7 @@ const OBJECTS_BASENAME = 'objects';
 const LEGACY_CATALOG_VERSION = 1 as const;
 const CATALOG_VERSION = 2 as const;
 const MAX_SOURCE_VERSIONS = 256;
-const MAX_CATALOG_BYTES = 1 * 1_024 * 1_024;
+export const MAX_CATALOG_BYTES = 1 * 1_024 * 1_024;
 const SOURCE_KEY_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u;
 const WORKSPACE_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const VERSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
@@ -1007,13 +1007,9 @@ export async function openLocalAlphaKnowledgeSourceCatalog(
       ) {
         invalid();
       }
-      const decoded: unknown = JSON.parse(UTF8.decode(await readFile(catalogPath)));
-      if (isVersion(decoded, LEGACY_CATALOG_VERSION)) {
-        state = migrateLegacyCatalog(legacyCatalogSchema.parse(decoded));
-        await persistCatalog(root, state);
-      } else {
-        state = catalogSchema.parse(decoded);
-      }
+      const decoded = decodeStoredKnowledgeCatalog(await readFile(catalogPath));
+      state = decoded.catalog;
+      if (decoded.upgraded) await persistCatalog(root, state);
     } catch (error) {
       if (!isMissingFile(error)) throw error;
       state = {
@@ -1035,6 +1031,18 @@ export async function openLocalAlphaKnowledgeSourceCatalog(
     if (error instanceof LocalAlphaKnowledgeSourceCatalogError) throw error;
     throw new LocalAlphaKnowledgeSourceCatalogError();
   }
+}
+
+export function decodeStoredKnowledgeCatalog(bytes: Uint8Array): {
+  catalog: StoredCatalog;
+  upgraded: boolean;
+} {
+  if (!bytes.byteLength || bytes.byteLength > MAX_CATALOG_BYTES) invalid();
+  const decoded: unknown = JSON.parse(UTF8.decode(bytes));
+  if (isVersion(decoded, LEGACY_CATALOG_VERSION)) {
+    return { catalog: migrateLegacyCatalog(legacyCatalogSchema.parse(decoded)), upgraded: true };
+  }
+  return { catalog: catalogSchema.parse(decoded), upgraded: false };
 }
 
 function migrateLegacyCatalog(legacy: LegacyCatalog): StoredCatalog {
@@ -1249,7 +1257,7 @@ function assertExpectedRevision(source: StoredSourceVersion, expectedRevision: n
   if (source.recordRevision !== expectedRevision) invalid('stale_revision');
 }
 
-function assertSourceBytes(
+export function assertSourceBytes(
   bytes: Uint8Array,
   mimeType: LocalAlphaKnowledgeMimeType,
   fileName: string,
@@ -1312,7 +1320,7 @@ function validRevision(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 }
 
-function extensionFor(mimeType: LocalAlphaKnowledgeMimeType): 'pdf' | 'md' | 'txt' {
+export function extensionFor(mimeType: LocalAlphaKnowledgeMimeType): 'pdf' | 'md' | 'txt' {
   if (mimeType === 'application/pdf') return 'pdf';
   if (mimeType === 'text/markdown') return 'md';
   return 'txt';
