@@ -24,9 +24,16 @@ function unavailable(): never {
   throw new Error('OpenAPI generation must not access a runtime service');
 }
 
+type CopySchema = (schema: FastifySchema) => FastifySchema;
+
 // Only registration runs. No listener, session, DB, credential or provider is needed.
 // Keep this module outside the live kernel's import graph.
-async function capture(profile: Profile, disabled?: Feature, configuredWeb = false) {
+async function capture(
+  copySchema: CopySchema,
+  profile: Profile,
+  disabled?: Feature,
+  configuredWeb = false,
+) {
   const app = Fastify({ exposeHeadRoutes: false });
   // Closing a Fastify instance boots its compilers. In this recorder, skip them so
   // fast-json-stringify cannot reorder nullable types in shared runtime schemas.
@@ -41,7 +48,7 @@ async function capture(profile: Profile, disabled?: Feature, configuredWeb = fal
     for (const verb of Array.isArray(method) ? method : [method]) {
       const key = `${verb} ${url}`;
       if (registrations.has(key)) throw new Error(`Duplicate route: ${key}`);
-      registrations.set(key, { method: verb, url, schema: structuredClone(schema) });
+      registrations.set(key, { method: verb, url, schema: copySchema(schema) });
     }
   });
   const turns = {
@@ -108,10 +115,12 @@ function mergeProfileSchemas(
 }
 
 /** Versioned routes as registered, including optional features and synthetic-only endpoints. */
-export async function collectOpenApiRoutes(): Promise<OpenApiRoute[]> {
-  const alpha = await capture('alpha');
-  const synthetic = await capture('synthetic');
-  const web = await capture('alpha', undefined, true);
+export async function collectOpenApiRoutes(
+  copySchema: CopySchema = structuredClone,
+): Promise<OpenApiRoute[]> {
+  const alpha = await capture(copySchema, 'alpha');
+  const synthetic = await capture(copySchema, 'synthetic');
+  const web = await capture(copySchema, 'alpha', undefined, true);
   // A future mutually exclusive operation or schema must not disappear from the export.
   function verifySubset(variant: Map<string, Registration>, name: string) {
     for (const [key, route] of variant) {
@@ -123,7 +132,7 @@ export async function collectOpenApiRoutes(): Promise<OpenApiRoute[]> {
   verifySubset(web, 'configured Web');
   const required = new Map<string, Feature[]>();
   for (const feature of features) {
-    const without = await capture('alpha', feature);
+    const without = await capture(copySchema, 'alpha', feature);
     verifySubset(without, 'Alpha without ' + feature);
     for (const key of alpha.keys()) {
       if (!without.has(key)) required.set(key, [...(required.get(key) ?? []), feature]);

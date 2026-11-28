@@ -619,7 +619,7 @@ const childProfileCompleteDataSchema = strictObjectSchema(
   },
 );
 
-const childProfileDataSchema = {
+export const childProfileDataSchema = {
   anyOf: [childProfileIdentityDataSchema, childProfileCompleteDataSchema],
 } as const;
 
@@ -659,7 +659,7 @@ const childProfileVersionBodySchema = strictObjectSchema(['expectedVersion'], {
   expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
 });
 
-const childProfileSnapshotResponseSchema = strictObjectSchema(
+export const childProfileSnapshotResponseSchema = strictObjectSchema(
   ['version', 'status', 'profile', 'updatedAt', 'confirmedAt'],
   {
     version: { type: 'integer', minimum: 1 },
@@ -688,7 +688,7 @@ const childProfileHistoryEntryResponseSchema = strictObjectSchema(
   },
 );
 
-const childProfileStateResponseSchema = strictObjectSchema(
+export const childProfileStateResponseSchema = strictObjectSchema(
   [
     'version',
     'canEdit',

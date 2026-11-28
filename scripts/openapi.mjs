@@ -12,6 +12,7 @@ import ts from 'typescript';
 
 import { errorResponseSchemas } from '../apps/pilot-api/dist/http/schema.js';
 import { collectOpenApiRoutes } from '../apps/pilot-api/dist/openapi-routes.js';
+import { createBusinessSchemaRegistry } from './openapi-business-schemas.mjs';
 import { applyHttpContract, httpComponents, transportDescription } from './openapi-http.mjs';
 
 const version = '3.1.0';
@@ -77,16 +78,26 @@ function normalizeSchemaDialect(node) {
   for (const child of Object.values(node)) normalizeSchemaDialect(child);
 }
 
-export async function buildDocument(routes) {
+export async function buildDocument(routes, definitions = new Map()) {
   // Only the Swagger recorder sees these registrations. Never boot a listening Web runtime.
   const recorder = Fastify({ exposeHeadRoutes: false });
   try {
     await recorder.register(swagger, {
+      refResolver: {
+        buildLocalReference: (schema, _base, _fragment, index) =>
+          definitions.has(schema.$id) ? schema.$id : 'def-' + index,
+      },
       openapi: {
         openapi: version,
         info: { title: 'Parenting Assistant API', version: '1', description: transportDescription },
       },
     });
+    const shared = sharedComponents();
+    for (const name of [...definitions.keys()].sort()) {
+      if (Object.hasOwn(shared.schemas, name))
+        throw new Error('Duplicate OpenAPI component: ' + name);
+      recorder.addSchema(definitions.get(name));
+    }
     const seen = new Set();
     for (const { method, url, schema } of routes) {
       const key = method + ' ' + canonicalPath(url);
@@ -105,7 +116,6 @@ export async function buildDocument(routes) {
     }
     await recorder.ready();
     const document = recorder.swagger();
-    const shared = sharedComponents();
     document.components = {
       ...document.components,
       ...shared,
@@ -140,6 +150,7 @@ export async function buildDocument(routes) {
       Object.entries(document.paths).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
     );
     normalizeSchemaDialect(document.paths);
+    normalizeSchemaDialect(document.components.schemas);
     return document;
   } finally {
     await recorder.close();
@@ -147,7 +158,9 @@ export async function buildDocument(routes) {
 }
 
 export async function generateFiles() {
-  const document = await buildDocument(await collectOpenApiRoutes());
+  const registry = createBusinessSchemaRegistry();
+  const routes = await collectOpenApiRoutes(registry.copyWithReferences);
+  const document = await buildDocument(routes, registry.definitions);
   const json = JSON.stringify(document, null, 2) + '\n';
   const config = await createConfig({
     rules: {

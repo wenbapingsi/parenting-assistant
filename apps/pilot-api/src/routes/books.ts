@@ -570,7 +570,7 @@ const childResourceStringArraySchema = {
   items: { type: 'string' },
 } as const;
 
-const bookDataSchema = strictObjectSchema(
+export const bookDataSchema = strictObjectSchema(
   [
     'title',
     'subtitle',
@@ -633,7 +633,7 @@ const bookDataSchema = strictObjectSchema(
   },
 );
 
-const bookRecordResponseSchema = strictObjectSchema(
+export const bookRecordResponseSchema = strictObjectSchema(
   ['bookId', 'version', 'status', 'book', 'createdAt', 'updatedAt'],
   {
     bookId: childResourceIdSchema,
@@ -653,7 +653,7 @@ const bookGoalDataSchema = strictObjectSchema(['type', 'title', 'successCriteria
   sortOrder: { type: 'integer', minimum: 0, maximum: 10_000 },
 });
 
-const bookGoalResponseSchema = strictObjectSchema(
+export const bookGoalResponseSchema = strictObjectSchema(
   ['goalId', 'bookId', 'version', 'status', 'goal', 'createdAt', 'updatedAt'],
   {
     goalId: childResourceIdSchema,
@@ -696,7 +696,7 @@ const bookReadingEventDataSchema = strictObjectSchema(
   },
 );
 
-const bookReadingEventResponseSchema = strictObjectSchema(
+export const bookReadingEventResponseSchema = strictObjectSchema(
   ['eventId', 'bookId', 'version', 'event', 'createdAt', 'updatedAt'],
   {
     eventId: childResourceIdSchema,
@@ -750,7 +750,9 @@ const updateBookReadingEventBodySchema = strictObjectSchema(['expectedVersion', 
   event: bookReadingEventDataSchema,
 });
 
-const bookMutationResponseSchema = strictObjectSchema(['book'], { book: bookRecordResponseSchema });
+export const bookMutationResponseSchema = strictObjectSchema(['book'], {
+  book: bookRecordResponseSchema,
+});
 
 const bookPageResponseSchema = strictObjectSchema(['items', 'nextCursor', 'permissions'], {
   permissions: resourcePermissionsSchema(bookPermissionActions),

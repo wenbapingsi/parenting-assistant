@@ -399,6 +399,10 @@ type CurrentSession =
   paths['/v1/auth/session']['get']['responses'][200]['content']['application/json'];
 ```
 
+查阅 ASQ-3、体检报告或宝宝档案时，多个操作的成功响应可能引用同一个业务结构。沿 `$ref` 到本文档的 `components.schemas` 即可查看完整字段和必填项。TypeScript 中既可以像上例一样从路径取得类型，也可以从生成的 `components` 类型中按同名结构取用。
+
+新增一类共享结构时，让相关路由使用同一个 schema 常量，再把它的稳定名称登记到 [业务结构清单](scripts/openapi-business-schemas.mjs)。此后字段只需在原常量中维护。
+
 修改路由或请求、响应结构后，在仓库根目录用 Node 24.18.0 运行以下命令。
 
 ```bash

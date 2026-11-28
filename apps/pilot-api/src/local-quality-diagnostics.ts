@@ -496,7 +496,7 @@ const knowledgeContextSchema = strictObjectSchema(['status', 'sourceCount', 'use
   usedForGeneration: { type: 'null' },
 });
 
-const runDataScopeSchema = strictObjectSchema(
+export const runDataScopeSchema = strictObjectSchema(
   ['childProfile', 'asq3', 'healthExam', 'growthJournal', 'childResources', 'knowledge'],
   {
     childProfile: versionedContextSchema,
