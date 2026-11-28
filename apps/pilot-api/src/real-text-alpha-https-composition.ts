@@ -19,6 +19,7 @@ import {
 } from '@parenting-assistant/local-alpha-core';
 import { DoclingRawDocumentProvider } from '@parenting-assistant/providers';
 
+import { createPilotFieldProtector } from './field-protector-composition.js';
 import { DbBackedLocalPilotProofConsumer, HmacLocalPilotLoginProofCodec } from './login-proof.js';
 import {
   createLocalPilotLocalReplyPolicy,
@@ -97,15 +98,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
       replyPolicy = createLocalPilotLocalReplyPolicy();
       if (!LocalPilotLocalReplyPolicy.isRuntimeInstance(replyPolicy)) fail();
 
-      const borrowedKeyring = secrets.paf2Keyring;
-      fieldProtector = new NodeAes256GcmKeyringFieldProtector({
-        activeKeyId: borrowedKeyring.activeKeyId,
-        fingerprintKeyId: borrowedKeyring.fingerprintKeyId,
-        keys: borrowedKeyring.keys.map((entry) => ({
-          keyId: entry.keyId,
-          masterKey: entry.masterKey,
-        })),
-      });
+      fieldProtector = createPilotFieldProtector(secrets.paf2Keyring);
       proofCodec = new HmacLocalPilotLoginProofCodec({ signingKey: secrets.proofSigningKey });
       sessionCodec = new HmacLocalPilotSessionCodec({
         signingKey: secrets.sessionSigningKey,

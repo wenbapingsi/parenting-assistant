@@ -2,6 +2,7 @@
   "$schema": "./strict-warning-baseline.schema.json",
   "version": 2,
   "changeIds": [
+    "abstract-field-key-source",
     "add-anythingllm-local-knowledge-engine",
     "add-local-alpha-asq3-report-deletion",
     "add-local-alpha-asq3-reports",
