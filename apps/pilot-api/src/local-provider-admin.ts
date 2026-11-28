@@ -349,6 +349,10 @@ export class LocalAlphaKnowledgeTargetInUseError extends Error {
 type KnowledgeReadView = ReturnType<typeof createKnowledgeReadView>;
 export interface LocalKnowledgeReadPort {
   snapshot(signal?: AbortSignal): Promise<KnowledgeReadView>;
+  createDraft?(
+    input: CreateLocalAlphaKnowledgeSourceDraftInput,
+    signal?: AbortSignal,
+  ): Promise<string>;
 }
 
 export class LocalKnowledgeReadUnavailableError extends Error {
@@ -577,8 +581,9 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     });
   }
 
-  get knowledgeSourcesReadOnly(): boolean {
-    return this.#knowledgeReader !== undefined;
+  get knowledgeCatalogAccess(): 'full' | 'drafts' | 'read' {
+    if (!this.#knowledgeReader) return 'full';
+    return this.#knowledgeReader.createDraft ? 'drafts' : 'read';
   }
 
   async readKnowledgeCollection(signal?: AbortSignal) {
@@ -595,17 +600,20 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
 
   managedKnowledgeRetrievalEnforced(): boolean {
     this.#assertActive();
-    if (this.knowledgeSourcesReadOnly) throw new LocalKnowledgeReadUnavailableError();
+    if (this.#knowledgeReader) throw new LocalKnowledgeReadUnavailableError();
     if (this.#knowledgeCatalog === undefined) return false;
     return this.#knowledgeCatalog.governanceEnabled();
   }
 
   async createKnowledgeSourceDraft(
     input: CreateLocalAlphaKnowledgeSourceDraftInput,
-  ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
+    signal?: AbortSignal,
+  ): Promise<string> {
     this.#assertActive();
-    const catalog = this.#knowledgeWriter();
-    return await catalog.createDraft(input);
+    if (this.#knowledgeReader?.createDraft) {
+      return await this.#knowledgeReader.createDraft(input, signal);
+    }
+    return (await this.#knowledgeWriter().createDraft(input)).versionId;
   }
 
   async publishKnowledgeSource(
@@ -1116,7 +1124,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   /** Preview and conversation use the same current governance rules and engine. */
   async retrieve(request: KnowledgeRetrievalRequest): Promise<KnowledgeRetrievalResult> {
     const before = await this.#readKnowledgeView(request.signal);
-    const revision = this.knowledgeSourcesReadOnly ? before?.catalogRevision() : undefined;
+    const revision = this.#knowledgeReader ? before?.catalogRevision() : undefined;
     const provider = await this.#knowledgeProvider(request.signal);
     const result = await provider.retrieve({
       ...request,
@@ -1353,8 +1361,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   }
 
   #knowledgeWriter(): LocalAlphaKnowledgeSourceCatalog {
-    if (this.knowledgeSourcesReadOnly)
-      throw new LocalAlphaKnowledgeSourceCatalogError('not_allowed');
+    if (this.#knowledgeReader) throw new LocalAlphaKnowledgeSourceCatalogError('not_allowed');
     if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
     return this.#knowledgeCatalog;
   }

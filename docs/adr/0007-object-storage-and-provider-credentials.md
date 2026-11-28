@@ -60,6 +60,8 @@
 
 ## 知识目录迁移
 
+**Web 草稿写入。** 隔离环境可在 Web 与私有目录服务两侧显式启用草稿模式。管理员沿用既有上传入口。目录服务复用 0030 保存元数据和原件引用，按目录当前修订提交新版本。原件沿用分块加密与同目录内容去重。后续读取跟随当前修订，下载按列表快照的修订核对。Web 仅持有 socket 绑定；目录进程持有数据库连接与密钥。写草稿不会触发外部发布。需要带着新草稿切回文件存储时，先停写，从最新修订还原并核对。[运行手册](../runbooks/knowledge-catalog-transfer.md#在测试-web-保存并重开草稿)
+
 第一批实现离线往返迁移。按目录标识转存仍被引用的各份原件，按内容去重，分块加密并在写入后解密核验。独立加密的索引保留治理状态、所有修订、发布尝试、清理状态及工作区文档别名。还原生成新的 v2 目录，供原有读取与引用规则使用。默认 Web 以本地文件目录为权威。[操作手册](../runbooks/knowledge-catalog-transfer.md) · [验收规格](../../openspec/changes/transfer-knowledge-catalog-to-encrypted-objects/specs/knowledge-catalog-transfer/spec.md)
 
 迁移 0030 为已转存的公共参考资料增加 PostgreSQL 目录。部署操作员可离线导入并从数据库和独立的密文对象目录还原资料。测试 Web 的读取来源见下文的读取试验。[数据库目录规格](../../openspec/changes/persist-knowledge-catalog-in-postgres/specs/knowledge-catalog-database/spec.md)

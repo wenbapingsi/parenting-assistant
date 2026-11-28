@@ -355,6 +355,17 @@ export async function verifyKnowledgeReadParity({
     bytes,
     workspace,
     alias,
+    async restoreCatalog(revision) {
+      const output = join(root, 'restored-web-drafts');
+      await command(postgres, 'restore', {
+        ...cfg,
+        connection,
+        objectRoot,
+        expectedRevision: revision,
+        output,
+      });
+      return openLocalAlphaKnowledgeSourceCatalog({ root: output });
+    },
   });
   process.stdout.write(
     'J1: file and PostgreSQL Web read projections matched on a synthetic lifecycle; the real read-only CLI reported public-field, citation and original-byte discrepancies, detected file and database changes during a read and preserved both stores.\n',

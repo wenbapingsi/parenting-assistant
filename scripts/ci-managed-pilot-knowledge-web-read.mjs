@@ -34,6 +34,7 @@ import {
 } from '../apps/pilot-api/dist/login-proof.js';
 
 import { verifyKnowledgeWebTurn } from './ci-managed-pilot-knowledge-web-turn.mjs';
+import { verifyKnowledgeWebDrafts } from './ci-managed-pilot-knowledge-web-drafts.mjs';
 
 const service = fileURLToPath(new URL('./knowledge-web-reader.mjs', import.meta.url));
 const host = '127.0.0.1:3443';
@@ -112,6 +113,7 @@ export async function verifyKnowledgeWebRead({
   bytes,
   workspace,
   alias,
+  restoreCatalog,
 }) {
   const { catalogId, expectedRevision, connection } = readerConfig;
   const { schema, roles, database, port } = connection;
@@ -425,6 +427,17 @@ export async function verifyKnowledgeWebRead({
     process.stdout.write(
       'J1: authenticated Web routes read PostgreSQL versions, original bytes and scoped citations via a private reader, refused writes before engine calls, recovered after an interrupted PostgreSQL connection, failed closed on stale or stopped readers, and reopened the default file catalog.\n',
     );
+    await verifyKnowledgeWebDrafts({
+      owner,
+      file,
+      readerConfig: { ...readerConfig, expectedRevision: expectedRevision + 1 },
+      socketDirectory: sockDir,
+      startReader,
+      openWeb,
+      publicHeaders: requestHeaders,
+      restoreCatalog,
+    });
+    assert.equal(fetches, before);
   } finally {
     globalThis.fetch = fetchBefore;
     await web?.app.close();
