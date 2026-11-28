@@ -1,6 +1,6 @@
 # ADR-0007 报告原件、知识资料与供应商凭据的存储
 
-2026-11-28 · 阶段 2.4（D2–D4）· 用户已批准。首批实现密文对象存储接口。2026-11-29 用户明确首次上云可从空库开始，以下补充设计待审核。[首批验收规格](../../openspec/changes/store-immutable-ciphertext-blobs/specs/ciphertext-blob-store/spec.md)
+2026-11-28 · 阶段 2.4（D2–D4）· 用户已批准。首批实现密文对象存储接口。2026-11-29 已批准首次上云从空库开始，以同机重新部署和计划换机分别验收云端数据保留。[首批验收规格](../../openspec/changes/store-immutable-ciphertext-blobs/specs/ciphertext-blob-store/spec.md)
 
 ## 目标与现状
 
@@ -26,6 +26,8 @@
 数据库保留业务记录、权限、修订、引用和已删除状态。每份外部原件与数据库登记的版本、长度和摘要一一核对。单独保管可解封全部历史数据的字段密钥及指纹材料。在 B 恢复同一逻辑部署和知识工作区身份。若索引需要重建，用已保存的知识原件和已发布版本重建并实测检索。家长无需重新上传。切换前发现缺少资料、密钥或工作区绑定时，继续由 A 保有权威数据。B 开放写入后再回切须先保全其新增记录。
 
 整体验收使用合成数据、独立应用实例及存储副本，覆盖宝宝档案、成长日志、玩具与图书活动、体检和 ASQ-3 原件、成员私聊、知识引用和供应商设置。现有分项恢复证据可复用，整站演练及真实云部署分别记录结果。本次规划针对允许短暂停写的计划换机。[验收规格](../../openspec/changes/preserve-cloud-family-data-across-hosts/specs/cloud-data-continuity/spec.md)
+
+**同机替换 Web。** 运维在已使用的安装上只读登记原数据库与家庭、登录域名与方式、部署密钥、报告原件存储、供应商凭据目录和知识目录。替代进程在开放 HTTPS 前核对登记值。首次登记与后续启动使用不同命令，已有部署的启动命令要求运维提供原登记值。确认向另一台主机完整恢复数据仍需独立验收。[操作步骤](../runbooks/local-real-text-alpha.md#在同一台服务器上重新部署-web) · [同机验收规格](../../openspec/changes/verify-same-host-web-redeployment/specs/web-redeployment/spec.md)
 
 ## 对象、引用与权限
 

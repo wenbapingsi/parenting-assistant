@@ -805,6 +805,7 @@ export async function openLocalAlphaKnowledgeSourceCatalog(
     testOnlyNow?: () => Date;
     testOnlyRandomUuid?: () => string;
   }>,
+  existingOnly = false,
 ): Promise<LocalAlphaKnowledgeSourceCatalog> {
   try {
     if (
@@ -815,16 +816,16 @@ export async function openLocalAlphaKnowledgeSourceCatalog(
       invalid();
     }
     const root = validRoot(input.root);
-    await mkdir(root, { mode: 0o700, recursive: true });
+    if (!existingOnly) await mkdir(root, { mode: 0o700, recursive: true });
     const rootStats = await lstat(root);
     if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) invalid();
-    await chmod(root, 0o700);
+    if (!existingOnly) await chmod(root, 0o700);
     if ((await realpath(root)) !== root) invalid();
     const objectsRoot = join(root, OBJECTS_BASENAME);
-    await mkdir(objectsRoot, { mode: 0o700, recursive: true });
+    if (!existingOnly) await mkdir(objectsRoot, { mode: 0o700, recursive: true });
     const objectStats = await lstat(objectsRoot);
     if (!objectStats.isDirectory() || objectStats.isSymbolicLink()) invalid();
-    await chmod(objectsRoot, 0o700);
+    if (!existingOnly) await chmod(objectsRoot, 0o700);
     const catalogPath = join(root, CATALOG_BASENAME);
     let state: StoredCatalog;
     try {
@@ -840,9 +841,9 @@ export async function openLocalAlphaKnowledgeSourceCatalog(
       }
       const decoded = decodeStoredKnowledgeCatalog(await readFile(catalogPath));
       state = decoded.catalog;
-      if (decoded.upgraded) await persistCatalog(root, state);
+      if (decoded.upgraded && !existingOnly) await persistCatalog(root, state);
     } catch (error) {
-      if (!isMissingFile(error)) throw error;
+      if (existingOnly || !isMissingFile(error)) throw error;
       state = {
         version: CATALOG_VERSION,
         catalogRevision: 0,
@@ -851,7 +852,8 @@ export async function openLocalAlphaKnowledgeSourceCatalog(
       };
       await persistCatalog(root, state);
     }
-    await garbageCollectOrphans(objectsRoot, state.sources);
+    if (existingOnly) await verifyExistingOriginals(objectsRoot, state.sources);
+    else await garbageCollectOrphans(objectsRoot, state.sources);
     return new FileLocalAlphaKnowledgeSourceCatalog(
       root,
       state,
@@ -1603,6 +1605,36 @@ async function assertGarbageCollectableObject(
     if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1) invalid();
   } catch (error) {
     if (!isMissingFile(error)) throw error;
+  }
+}
+
+// An unreferenced file can mean a stale or truncated catalog was mounted. Protected
+// startup checks references in both directions and leaves all originals untouched.
+async function verifyExistingOriginals(
+  objectsRoot: string,
+  sources: readonly StoredSourceVersion[],
+) {
+  const expected = new Map<string, number>();
+  for (const { objectName, sizeBytes } of sources) {
+    if (objectName === null) continue;
+    const previous = expected.get(objectName);
+    if (previous !== undefined && previous !== sizeBytes) invalid();
+    expected.set(objectName, sizeBytes);
+  }
+  const names = await readdir(objectsRoot);
+  if (names.length !== expected.size) invalid();
+  for (const name of names) {
+    const size = expected.get(name);
+    if (size === undefined) invalid();
+    const stats = await lstat(join(objectsRoot, name));
+    if (
+      !stats.isFile() ||
+      stats.nlink !== 1 ||
+      stats.size !== size ||
+      (stats.mode & 0o7777) !== 0o600 ||
+      stats.uid !== process.geteuid?.()
+    )
+      invalid();
   }
 }
 

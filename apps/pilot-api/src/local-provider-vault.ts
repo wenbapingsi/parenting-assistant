@@ -463,21 +463,23 @@ class LocalAlphaProviderVaultImpl implements LocalAlphaProviderVault {
  */
 export async function openLocalAlphaProviderVault(
   input: Readonly<{ root: string }>,
+  existingOnly = false,
 ): Promise<LocalAlphaProviderVault> {
   let state: OwnedVaultState | undefined;
   try {
     const root = exactRoot(input);
     const effectiveUserId = posixEffectiveUserId();
-    const rootStats = await ensureSecureRoot(root, effectiveUserId);
+    const rootStats = existingOnly
+      ? await verifySecureRoot(root, effectiveUserId)
+      : await ensureSecureRoot(root, effectiveUserId);
     const rootIdentity = identity(rootStats);
-    const entries = await removeOrphanTemporaryFiles(
-      root,
-      rootIdentity,
-      effectiveUserId,
-      await readdir(root),
-    );
+    const names = await readdir(root);
+    const entries = existingOnly
+      ? names
+      : await removeOrphanTemporaryFiles(root, rootIdentity, effectiveUserId, names);
     assertSteadyDirectory(entries);
-    state = entries.length === 0 ? emptyState() : await readState(root, effectiveUserId);
+    state =
+      !existingOnly && entries.length === 0 ? emptyState() : await readState(root, effectiveUserId);
     await assertStableRoot(root, rootIdentity, effectiveUserId);
     assertSteadyDirectory(await readdir(root));
     const vault = new LocalAlphaProviderVaultImpl(root, effectiveUserId, rootIdentity, state);
@@ -560,10 +562,15 @@ async function ensureSecureRoot(root: string, effectiveUserId: number): Promise<
       await handle.close();
     }
   }
+  const stats = await verifySecureRoot(root, effectiveUserId);
+  if (createdIdentity !== undefined) assertSameIdentity(createdIdentity, identity(stats));
+  return stats;
+}
+
+async function verifySecureRoot(root: string, effectiveUserId: number) {
   if ((await realpath(root)) !== root) invalid();
   const stats = await lstat(root, { bigint: true });
   assertSecureRoot(stats, effectiveUserId);
-  if (createdIdentity !== undefined) assertSameIdentity(createdIdentity, identity(stats));
   return stats;
 }
 

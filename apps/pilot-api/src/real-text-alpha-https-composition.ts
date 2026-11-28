@@ -24,6 +24,10 @@ import {
 } from '@parenting-assistant/local-alpha-core';
 import { DoclingRawDocumentProvider } from '@parenting-assistant/providers';
 
+import {
+  SameHostRedeploymentError,
+  verifySameHostRedeploymentBinding,
+} from './same-host-redeployment.js';
 import { createPilotFieldProtector } from './field-protector-composition.js';
 import { DbBackedLocalPilotProofConsumer, HmacLocalPilotLoginProofCodec } from './login-proof.js';
 import {
@@ -88,6 +92,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
 
   try {
     assertLocalRealTextAlphaConfiguration(options.config);
+    await verifySameHostRedeploymentBinding(options.config, secrets);
     const server = parseServerConfig(options.config);
     const { webAuthDeployment, coordinates, deployment } = server;
     // Only the development proof/HMAC flow uses this audience. Formal Web sessions
@@ -171,6 +176,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
             `${options.config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT}-knowledge-catalog`,
             options.config.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED,
             parseKnowledgeWebReadDeployment(options.config),
+            options.config.PA_REDEPLOYMENT_BINDING !== undefined,
           )
         : Object.freeze({
             conversation: createOpenAIAlphaConversationFromConfig({
@@ -219,7 +225,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
     runtimeDatabase = undefined;
     providerAdmin = undefined;
     return app;
-  } catch {
+  } catch (error) {
     await disposePartial({
       host,
       fieldProtector,
@@ -230,6 +236,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
       runtimeDatabase,
       providerAdmin,
     });
+    if (error instanceof SameHostRedeploymentError) throw error;
     throw new LocalPilotRealTextAlphaHttpsCompositionError();
   } finally {
     disposeSecrets();
@@ -314,20 +321,24 @@ async function createProviderAdminConversation(
   knowledgeCatalogRoot: string,
   healthAnswersEnabled: boolean,
   binding: ReturnType<typeof parseKnowledgeWebReadDeployment>,
+  existingOnly: boolean,
 ): Promise<
   Readonly<{
     conversation: LocalRealTextAlphaConversation;
     providerAdmin: LocalAlphaProviderAdmin;
   }>
 > {
-  const vault = await openLocalAlphaProviderVault({ root: vaultRoot });
+  const vault = await openLocalAlphaProviderVault({ root: vaultRoot }, existingOnly);
   let knowledgeCatalog:
     Awaited<ReturnType<typeof openLocalAlphaKnowledgeSourceCatalog>> | undefined;
   let providerAdmin: LocalAlphaProviderAdmin | undefined;
   try {
     const reader = binding && createUnixKnowledgeWebReader(binding);
     if (!reader)
-      knowledgeCatalog = await openLocalAlphaKnowledgeSourceCatalog({ root: knowledgeCatalogRoot });
+      knowledgeCatalog = await openLocalAlphaKnowledgeSourceCatalog(
+        { root: knowledgeCatalogRoot },
+        existingOnly,
+      );
     providerAdmin = new LocalAlphaProviderAdmin(vault, knowledgeCatalog, reader);
     const conversation = new LocalRealTextAlphaConversation({
       turns: runtimeDatabase.turns,

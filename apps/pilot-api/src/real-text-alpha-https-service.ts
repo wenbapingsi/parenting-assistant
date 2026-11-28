@@ -10,6 +10,7 @@ import {
   type RuntimeConfig,
 } from '@parenting-assistant/config';
 
+import { SameHostRedeploymentError } from './same-host-redeployment.js';
 import { buildExactLocalPilotRealTextAlphaHttpsApp } from './real-text-alpha-https-composition.js';
 
 const PROFILE = LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE;
@@ -45,9 +46,14 @@ export async function startLocalPilotRealTextAlphaHttpsService(
     const config = options.config ?? loadConfig();
     assertLocalRealTextAlphaConfiguration(config);
     const { listen } = parseServerConfig(config);
-    secrets = await loadLocalRealTextPilotSecretFiles({
-      secretRoot: config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT,
-    });
+    try {
+      secrets = await loadLocalRealTextPilotSecretFiles({
+        secretRoot: config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT,
+      });
+    } catch (error) {
+      if (config.PA_REDEPLOYMENT_BINDING !== undefined) throw new SameHostRedeploymentError('KEYS');
+      throw error;
+    }
     app = await buildExactLocalPilotRealTextAlphaHttpsApp({ config, secrets });
     secrets = undefined;
     await app.listen({
@@ -65,7 +71,7 @@ export async function startLocalPilotRealTextAlphaHttpsService(
       fail();
     }
     return exposeService(app);
-  } catch {
+  } catch (error) {
     try {
       await app?.close();
     } catch {
@@ -76,6 +82,7 @@ export async function startLocalPilotRealTextAlphaHttpsService(
     } catch {
       // Preserve the fixed startup failure.
     }
+    if (error instanceof SameHostRedeploymentError) throw error;
     throw new LocalPilotRealTextAlphaHttpsServiceError();
   }
 }

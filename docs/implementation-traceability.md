@@ -17,7 +17,9 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **D3 当前验收。** 第一笔已合并，可从 Web 保存草稿、重开并下载原件。第二笔交付到首次发布与会话引用：管理员确认发布到指定 AnythingLLM 工作区，成员提问时可以引用命中的已发布资料及其版本。发布结果不明时保留待核对记录。[草稿验收](../openspec/changes/save-test-web-knowledge-drafts/specs/knowledge-web-drafts/spec.md) · [发布验收](../openspec/changes/publish-test-web-knowledge-drafts/specs/knowledge-web-publication/spec.md)
 
-**下一笔验收。** 从空环境通过 Web 建立合成资料和供应商设置，替换应用实例后用原账号读写。随后把同一组数据恢复到独立 B 环境，断开 A，验证最后一次写入、原件下载、权限及会话引用。两项均待实施。原件和凭据的本地历史导入已移出首次上云范围。知识资料换版与撤回继续列为全面切换知识目录的条件。完成换机演练后回到 F1 接口契约。[云端数据保留设计](adr/0007-object-storage-and-provider-credentials.md#云端重新部署和计划换机)
+**D2–D4 同机重新部署。** 隔离 PostgreSQL 17 演练在新部署上通过 HTTPS 登记合成通行密钥，录入并选择 Qwen，上传 ASQ-3 报告。替换 Web 进程后，原账号再次登录，读取结构化分数、下载字节一致的原件并新增另一份报告；模拟供应商收到了相同配置的模型及凭据。接错数据库、密钥或存储时，替代实例在监听前报错。[同机验收规格](../openspec/changes/verify-same-host-web-redeployment/specs/web-redeployment/spec.md) · [操作手册](runbooks/local-real-text-alpha.md#在同一台服务器上重新部署-web)
+
+**下一笔验收。** 停止 A 写入，把同一组数据恢复到独立 B 环境，断开 A 后验证最后一次写入、原件下载、权限及会话引用。跨主机验收待实施。首次上云仍由管理员上传原件并录入供应商配置。知识资料换版与撤回留到知识目录全面切换前，完成换机演练后回到 F1 接口契约。[云端数据保留设计](adr/0007-object-storage-and-provider-credentials.md#云端重新部署和计划换机)
 
 更新日期：2026-11-29
 
