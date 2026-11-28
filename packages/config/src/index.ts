@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { parseReportBlobReadDeployment } from './report-blob-read-deployment.js';
 import { parseWebAuthDeployment } from './web-auth-deployment.js';
 
+export { parseReportBlobReadDeployment } from './report-blob-read-deployment.js';
 export { parseWebAuthDeployment, type WebAuthDeployment } from './web-auth-deployment.js';
 
 export {
@@ -150,6 +152,9 @@ export const RuntimeConfigSchema = z
     PA_LOCAL_REAL_TEXT_PILOT: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: booleanString,
+    PA_REPORT_BLOB_READ_ROOT: z.string().optional(),
+    PA_REPORT_BLOB_BACKEND_ID: z.string().optional(),
+    PA_REPORT_BLOB_NAMESPACE_ID: z.string().optional(),
     PA_WEB_AUTH_ORIGIN: z.string().optional(),
     PA_WEB_AUTH_RP_ID: z.string().optional(),
     PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED: booleanString,
@@ -224,6 +229,22 @@ export const RuntimeConfigSchema = z
     ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA: booleanString,
   })
   .superRefine((config, context) => {
+    try {
+      if (parseReportBlobReadDeployment(config) && !config.PA_LOCAL_REAL_TEXT_ALPHA) {
+        context.addIssue({
+          code: 'custom',
+          path: ['PA_REPORT_BLOB_READ_ROOT'],
+          message: 'Local report object reads require the local real-text Alpha profile',
+        });
+      }
+    } catch {
+      context.addIssue({
+        code: 'custom',
+        path: ['PA_REPORT_BLOB_READ_ROOT'],
+        message: 'Supply a canonical report directory, backend ID and namespace UUID together',
+      });
+    }
+
     try {
       const deployment = parseWebAuthDeployment(
         config.PA_WEB_AUTH_ORIGIN,
@@ -487,6 +508,12 @@ export const LOCAL_REAL_TEXT_PILOT_PROFILE = 'local-real-text-pilot-v1' as const
 export const LOCAL_REAL_TEXT_ALPHA_PROVIDER_REVIEWED_APPROVAL_ID =
   'openai-responses-family-sensitive-alpha-reviewed-v1' as const;
 export const LOCAL_REAL_TEXT_ALPHA_OPENAI_MODEL = 'gpt-5.4-mini-2026-03-17' as const;
+export const LOCAL_REAL_TEXT_ALPHA_PRINCIPALS = Object.freeze({
+  householdId: '00000000-0000-7000-8000-000000000061',
+  husbandMemberId: '00000000-0000-7000-8000-000000000062',
+  wifeMemberId: '00000000-0000-7000-8000-000000000063',
+});
+
 export const LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE = Object.freeze({
   profile: 'local-real-text-alpha-v1' as const,
   audience: 'https://127.0.0.1:3444' as const,

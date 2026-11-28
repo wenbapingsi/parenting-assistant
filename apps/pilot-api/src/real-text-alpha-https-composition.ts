@@ -2,9 +2,11 @@ import type { FastifyInstance } from 'fastify';
 
 import {
   assertLocalRealTextAlphaConfiguration,
+  parseReportBlobReadDeployment,
   parseWebAuthDeployment,
   isLocalRealTextPilotSecretFiles,
   LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE,
+  LOCAL_REAL_TEXT_ALPHA_PRINCIPALS,
   type LocalRealTextPilotSecretFiles,
   type RuntimeConfig,
 } from '@parenting-assistant/config';
@@ -13,6 +15,7 @@ import {
   LocalPilotRuntimeDatabaseBundle,
   NodeAes256GcmKeyringFieldProtector,
 } from '@parenting-assistant/db';
+import { LocalFsBlobStore, ReportSourceBlobReader } from '@parenting-assistant/db/blob-store';
 import {
   createOpenAIAlphaConversationFromConfig,
   LocalRealTextAlphaConversation,
@@ -119,7 +122,20 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
       disposeSecrets();
     }
 
+    const blobDeployment = parseReportBlobReadDeployment(options.config);
+    const reportSourceBlobReader = blobDeployment
+      ? new ReportSourceBlobReader([
+          {
+            householdId: LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId,
+            store: await LocalFsBlobStore.open(blobDeployment.root, {
+              backendId: blobDeployment.backendId,
+              namespaceId: blobDeployment.namespaceId,
+            }),
+          },
+        ])
+      : undefined;
     runtimeDatabase = await createLocalPilotRuntimeDatabaseBundle({
+      ...(reportSourceBlobReader && { reportSourceBlobReader }),
       databaseUrl,
       coordinates: RUNTIME_COORDINATES,
       deployment: PROFILE.deployment,

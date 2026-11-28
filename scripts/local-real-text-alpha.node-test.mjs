@@ -306,6 +306,29 @@ test('runtime environment admits only an explicitly selected and approved cloud 
   assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER, undefined);
 });
 
+test('runtime forwards the configured private report namespace and rejects an incomplete binding', () => {
+  const binding = {
+    PA_REPORT_BLOB_READ_ROOT: '/private/tmp/synthetic-ciphertexts',
+    PA_REPORT_BLOB_BACKEND_ID: 'reports-test',
+    PA_REPORT_BLOB_NAMESPACE_ID: '11111111-1111-4111-8111-111111111111',
+  };
+  const environment = buildLocalRealTextAlphaRuntimeEnvironment(
+    operatorEnvironment(binding),
+    DATABASE_URL,
+    VERSIONS,
+  );
+  for (const [key, value] of Object.entries(binding)) assert.equal(environment[key], value);
+  assert.throws(
+    () =>
+      buildLocalRealTextAlphaRuntimeEnvironment(
+        operatorEnvironment({ PA_REPORT_BLOB_READ_ROOT: binding.PA_REPORT_BLOB_READ_ROOT }),
+        DATABASE_URL,
+        VERSIONS,
+      ),
+    { code: 'ALPHA_REPORT_BLOB_CONFIGURATION_INVALID' },
+  );
+});
+
 test('runtime environment enables local health answers by default and accepts an explicit off switch', () => {
   const enabled = buildLocalRealTextAlphaRuntimeEnvironment(
     operatorEnvironment(),

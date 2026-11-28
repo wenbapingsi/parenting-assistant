@@ -8,6 +8,10 @@ import type {
 } from './index.js';
 import { LocalPilotPrincipalTransactionPort, NodeAes256GcmKeyringFieldProtector } from './index.js';
 import {
+  inlineReportSourceRows,
+  isReportSourceLookup,
+} from './local-pilot-report-source.test-support.js';
+import {
   LOCAL_PILOT_HEALTH_EXAM_MAX_RETAINED_REPORTS,
   LocalPilotHealthExamAuthorityError,
   LocalPilotHealthExamLineageError,
@@ -150,11 +154,7 @@ describe('PgLocalPilotHealthExamRepository correction lineage', () => {
     });
     database.retainedCountOverride = LOCAL_PILOT_HEALTH_EXAM_MAX_RETAINED_REPORTS;
     await expect(repository.createCorrectionDraft(correctionInput)).resolves.toEqual(correction);
-    expect(
-      database.queries.some((sql) =>
-        sql.includes('pa_local_pilot_read_report_source(id, document_type)'),
-      ),
-    ).toBe(false);
+    expect(database.queries.some(isReportSourceLookup)).toBe(false);
     await expect(
       repository.createCorrectionDraft({
         ...correctionInput,
@@ -448,6 +448,11 @@ class HealthExamLineageDatabase implements Queryable {
       const member = memberAuthority.get(String(values?.[1]));
       return result(member ? [member] : []) as unknown as QueryResult<R>;
     }
+    if (isReportSourceLookup(text)) {
+      return result(
+        inlineReportSourceRows(this.rows, 'child_health_exam', values),
+      ) as unknown as QueryResult<R>;
+    }
     if (text.includes('count(*)::integer AS retained_count')) {
       return result([
         { retained_count: this.retainedCountOverride ?? this.rows.length },
@@ -562,11 +567,7 @@ class HealthExamLineageDatabase implements Queryable {
               (row.status === 'confirmed' && row.is_current)),
         )
         .sort((left, right) => right.id.localeCompare(left.id))
-        .map((row) =>
-          text.includes('pa_local_pilot_read_report_source(id, document_type)')
-            ? { ...row }
-            : withoutHealthSource(row),
-        );
+        .map(withoutHealthSource);
       return result(rows) as unknown as QueryResult<R>;
     }
     throw new Error(`Unexpected health-exam lineage SQL: ${text}`);

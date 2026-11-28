@@ -3,7 +3,9 @@ import { Buffer } from 'node:buffer';
 
 import {
   LocalPilotAsq3ReportAuthorityError,
+  LocalPilotAsq3ReportPersistenceError,
   LocalPilotHealthExamAuthorityError,
+  LocalPilotHealthExamPersistenceError,
   LocalPilotPrincipalTransactionPort,
   NodeAes256GcmKeyringFieldProtector,
   PgIsolatedPrincipalTransactionPort,
@@ -114,59 +116,109 @@ export async function verifyReportUpgrade({
       {
         id: reportId,
         documentType: 'asq3_report',
-        download: (principal) => asq.getSource({ principal, reportId }),
+        download: (principal, reader) => {
+          const repository = reader
+            ? new PgLocalPilotAsq3ReportRepository({ ...options, reportSourceBlobReader: reader })
+            : asq;
+          return repository.getSource({ principal, reportId });
+        },
+        persistenceError: LocalPilotAsq3ReportPersistenceError,
         authorityError: LocalPilotAsq3ReportAuthorityError,
       },
       {
         id: examId,
         documentType: 'child_health_exam',
-        download: (principal) => health.getSource({ principal, examId }),
+        download: (principal, reader) => {
+          const repository = reader
+            ? new PgLocalPilotHealthExamRepository({ ...options, reportSourceBlobReader: reader })
+            : health;
+          return repository.getSource({ principal, examId });
+        },
+        persistenceError: LocalPilotHealthExamPersistenceError,
         authorityError: LocalPilotHealthExamAuthorityError,
       },
     ],
     expectedPlaintext: source.bytes,
     downgradeSourceSchema,
+    verifyRegisteredCorrections,
   });
-  const asqRoot = await asq.confirmDraft({
-    principal: co,
-    reportId,
-    expectedVersion: beforeAsq.version,
-  });
-  const healthRoot = await health.confirmDraft({
-    principal: primary,
-    examId,
-    expectedVersion: beforeExam.version,
-  });
-  const revision = {
-    principal: caregiver,
-    correctsReportId: reportId,
-    reportId: '00000000-0000-7000-8000-000000000071',
-    expectedVersion: asqRoot.version,
-    report: { ...report, notes: 'J1 revised ASQ' },
-  };
-  await assert.rejects(asq.createCorrectionDraft(revision), LocalPilotAsq3ReportAuthorityError);
-  const asqDraft = await asq.createCorrectionDraft({
-    ...revision,
-    source: { ...source, bytes: Buffer.from('%PDF-1.4\nJ1 replacement\n') },
-  });
-  const examDraft = await health.createCorrectionDraft({
-    principal: co,
-    correctsExamId: examId,
-    examId: '00000000-0000-7000-8000-000000000072',
-    expectedVersion: healthRoot.version,
-    exam: { ...exam, assessment: 'J1 revised exam' },
-  });
-  // The parent was confirmed by the other guardian in both chains.
-  const asqCurrent = await asq.confirmDraft({
-    principal: primary,
-    reportId: asqDraft.reportId,
-    expectedVersion: asqDraft.version,
-  });
-  const examCurrent = await health.confirmDraft({
-    principal: co,
-    examId: examDraft.examId,
-    expectedVersion: examDraft.version,
-  });
-  assert.deepEqual(await asq.listCurrentConfirmed({ principal: caregiver }), [asqCurrent]);
-  assert.deepEqual(await health.listCurrentConfirmed({ principal: caregiver }), [examCurrent]);
+
+  async function verifyRegisteredCorrections(reportSourceBlobReader) {
+    const boundAsq = new PgLocalPilotAsq3ReportRepository({ ...options, reportSourceBlobReader });
+    const boundHealth = new PgLocalPilotHealthExamRepository({
+      ...options,
+      reportSourceBlobReader,
+    });
+    const asqRoot = await asq.confirmDraft({
+      principal: co,
+      reportId,
+      expectedVersion: beforeAsq.version,
+    });
+    const healthRoot = await health.confirmDraft({
+      principal: primary,
+      examId,
+      expectedVersion: beforeExam.version,
+    });
+    const revision = {
+      principal: caregiver,
+      correctsReportId: reportId,
+      reportId: '00000000-0000-7000-8000-000000000071',
+      expectedVersion: asqRoot.version,
+      report: { ...report, notes: 'J1 revised ASQ' },
+    };
+    await assert.rejects(
+      boundAsq.createCorrectionDraft(revision),
+      LocalPilotAsq3ReportAuthorityError,
+    );
+    const inherited = await boundAsq.createCorrectionDraft({
+      ...revision,
+      principal: co,
+      reportId: '00000000-0000-7000-8000-000000000073',
+    });
+    assert.deepEqual(
+      Buffer.from(
+        (await asq.getSource({ principal: primary, reportId: inherited.reportId })).bytes,
+      ),
+      source.bytes,
+    );
+    const discarded = await asq.discardDraft({
+      principal: primary,
+      reportId: inherited.reportId,
+      expectedVersion: inherited.version,
+    });
+    await asq.deleteReport({
+      principal: primary,
+      reportId: inherited.reportId,
+      expectedVersion: discarded.version,
+    });
+    // This repository has no object reader. A caregiver supplying a replacement never needs the parent bytes.
+    const asqDraft = await asq.createCorrectionDraft({
+      ...revision,
+      source: { ...source, bytes: Buffer.from('%PDF-1.4\nJ1 replacement\n') },
+    });
+    const examDraft = await boundHealth.createCorrectionDraft({
+      principal: co,
+      correctsExamId: examId,
+      examId: '00000000-0000-7000-8000-000000000072',
+      expectedVersion: healthRoot.version,
+      exam: { ...exam, assessment: 'J1 revised exam' },
+    });
+    assert.deepEqual(
+      Buffer.from((await health.getSource({ principal: primary, examId: examDraft.examId })).bytes),
+      source.bytes,
+    );
+    // The parent was confirmed by the other guardian in both chains.
+    const asqCurrent = await asq.confirmDraft({
+      principal: primary,
+      reportId: asqDraft.reportId,
+      expectedVersion: asqDraft.version,
+    });
+    const examCurrent = await health.confirmDraft({
+      principal: co,
+      examId: examDraft.examId,
+      expectedVersion: examDraft.version,
+    });
+    assert.deepEqual(await asq.listCurrentConfirmed({ principal: caregiver }), [asqCurrent]);
+    assert.deepEqual(await health.listCurrentConfirmed({ principal: caregiver }), [examCurrent]);
+  }
 }

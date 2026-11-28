@@ -15,6 +15,7 @@ import {
   type LocalPilotDatabaseCoordinates,
   LocalPilotPrincipalTransactionPort,
 } from './local-pilot-database.js';
+import { ReportSourceBlobReader } from './report-source-reader.js';
 import { PgLocalPilotAsq3ReportRepository } from './local-pilot-asq3-reports.js';
 import { PgLocalPilotMemberGovernanceRepository } from './local-pilot-member-governance.js';
 import { PgLocalPilotBookRepository } from './local-pilot-books.js';
@@ -100,6 +101,7 @@ export type CreateLocalPilotRuntimeDatabaseBundleOptions = Readonly<{
   deployment: LocalPilotRuntimeDatabaseDeploymentCoordinates;
   /** Ownership transfers to the returned bundle only after startup succeeds. */
   fieldProtector: NodeAes256GcmKeyringFieldProtector;
+  reportSourceBlobReader?: ReportSourceBlobReader;
   /** The application composition must first prove its exact code-owned policy brand. */
   replyPolicy: LocalPilotTurnReplyPolicy;
 }>;
@@ -372,10 +374,16 @@ export async function createLocalPilotRuntimeDatabaseBundle(
       fieldProtector: normalized.fieldProtector,
     });
     const asq3Reports = new PgLocalPilotAsq3ReportRepository({
+      ...(normalized.reportSourceBlobReader && {
+        reportSourceBlobReader: normalized.reportSourceBlobReader,
+      }),
       transactionPort: transactions,
       fieldProtector: normalized.fieldProtector,
     });
     const healthExams = new PgLocalPilotHealthExamRepository({
+      ...(normalized.reportSourceBlobReader && {
+        reportSourceBlobReader: normalized.reportSourceBlobReader,
+      }),
       transactionPort: transactions,
       fieldProtector: normalized.fieldProtector,
     });
@@ -670,11 +678,22 @@ type NormalizedBundleOptions = Readonly<{
   coordinates: LocalPilotDatabaseCoordinates;
   deployment: LocalPilotRuntimeDatabaseDeploymentCoordinates;
   fieldProtector: NodeAes256GcmKeyringFieldProtector;
+  reportSourceBlobReader?: ReportSourceBlobReader;
   replyPolicy: LocalPilotTurnReplyPolicy;
 }>;
 
 function normalizeBundleOptions(options: unknown): NormalizedBundleOptions {
-  const candidate = exactDataRecord(options, BUNDLE_OPTION_KEYS);
+  const hasReader =
+    typeof options === 'object' &&
+    options !== null &&
+    Object.hasOwn(options, 'reportSourceBlobReader');
+  const candidate = exactDataRecord(
+    options,
+    hasReader ? ([...BUNDLE_OPTION_KEYS, 'reportSourceBlobReader'] as const) : BUNDLE_OPTION_KEYS,
+  );
+  const value = hasReader ? candidate['reportSourceBlobReader'] : undefined;
+  const reader = ReportSourceBlobReader.isInstance(value) ? value : undefined;
+  if (hasReader && !reader) throw new LocalPilotRuntimeDatabaseError();
   const coordinates = normalizeCoordinates(candidate['coordinates']);
   const deployment = normalizeDeployment(candidate['deployment']);
   const databaseUrl = normalizeRuntimeDatabaseUrl(
@@ -706,6 +725,7 @@ function normalizeBundleOptions(options: unknown): NormalizedBundleOptions {
     coordinates,
     deployment,
     fieldProtector,
+    ...(reader && { reportSourceBlobReader: reader }),
     replyPolicy: replyPolicy as LocalPilotTurnReplyPolicy,
   });
 }

@@ -11,6 +11,7 @@ import {
   isLocalRealTextPilotSecretFiles,
   loadLocalRealTextPilotSecretFiles,
   LOCAL_REAL_TEXT_ALPHA_HTTPS_PROFILE,
+  LOCAL_REAL_TEXT_ALPHA_PRINCIPALS,
   LOCAL_REAL_TEXT_PILOT_SECRET_FILE_SPEC,
 } from '@parenting-assistant/config';
 import {
@@ -47,11 +48,7 @@ const BOOTSTRAP_ADVISORY_LOCK = 'parenting-assistant.local-real-text-alpha-boots
 export const LOCAL_REAL_TEXT_ALPHA_BOOTSTRAP_ERROR_CODE =
   'LOCAL_REAL_TEXT_ALPHA_BOOTSTRAP_FAILED' as const;
 
-export const LOCAL_REAL_TEXT_ALPHA_PRINCIPALS = Object.freeze({
-  householdId: '00000000-0000-7000-8000-000000000061',
-  husbandMemberId: '00000000-0000-7000-8000-000000000062',
-  wifeMemberId: '00000000-0000-7000-8000-000000000063',
-});
+export { LOCAL_REAL_TEXT_ALPHA_PRINCIPALS } from '@parenting-assistant/config';
 
 export type LocalRealTextAlphaBootstrapInput = Readonly<{
   adminDatabaseUrl: string;

@@ -29,6 +29,25 @@ import {
 } from './index.js';
 
 describe('runtime config', () => {
+  it('accepts a complete report read binding only for the local Alpha deployment', () => {
+    const binding = {
+      PA_REPORT_BLOB_READ_ROOT: '/private/tmp/synthetic-reports',
+      PA_REPORT_BLOB_BACKEND_ID: 'reports-test',
+      PA_REPORT_BLOB_NAMESPACE_ID: '11111111-1111-4111-8111-111111111111',
+    };
+    expect(localRealTextAlphaConfig(binding)).toMatchObject(binding);
+    expect(() => loadConfig(binding)).toThrow();
+    for (const override of [
+      { PA_REPORT_BLOB_READ_ROOT: undefined },
+      { PA_REPORT_BLOB_READ_ROOT: '../reports' },
+      { PA_REPORT_BLOB_READ_ROOT: '/tmp/reports/../other' },
+      { PA_REPORT_BLOB_BACKEND_ID: '/tmp/unexpected' },
+      { PA_REPORT_BLOB_NAMESPACE_ID: '11111111-1111-1111-8111-111111111111' },
+    ]) {
+      expect(() => localRealTextAlphaConfig({ ...binding, ...override })).toThrow();
+    }
+  });
+
   it('accepts the configured HTTPS origin only with its own DNS hostname', () => {
     for (const origin of ['https://family.example.test', 'https://family.example.test:8443']) {
       const config = localRealTextAlphaConfig({

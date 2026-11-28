@@ -28,6 +28,9 @@ export async function verifyReportSourceLocation({
   ciphertext,
   store,
   downgradeSourceSchema,
+  reader,
+  fixture,
+  expectedPlaintext,
 }) {
   const { source, blob } = receipt;
   const query = (principal, sql, args) =>
@@ -95,7 +98,13 @@ export async function verifyReportSourceLocation({
     assert.deepEqual(row, locator);
     assert.deepEqual(await legacy(principal), [{ bytes: null }]);
     assert.deepEqual(Buffer.from(await readObject(row)), ciphertext);
+    assert.deepEqual(
+      Buffer.from((await fixture.download(principal, reader)).bytes),
+      expectedPlaintext,
+    );
   }
+  await assert.rejects(fixture.download(primary), fixture.persistenceError);
+  await assert.rejects(fixture.download(caregiver, reader), fixture.authorityError);
   const otherType = source.documentType === 'asq3_report' ? 'child_health_exam' : 'asq3_report';
   assert.deepEqual(await lookup(caregiver), []);
   assert.deepEqual(
@@ -158,6 +167,7 @@ export async function verifyReportSourceLocation({
   const [missing] = await lookup(primary);
   assert.equal(missing.object_version, 'missing-fixture-version');
   await assert.rejects(readObject(missing), { code: 'not_found' });
+  await assert.rejects(fixture.download(primary, reader), fixture.persistenceError);
   assert.deepEqual(await legacy(primary), [{ bytes: null }]);
 
   // A syntactically valid digest for a different ciphertext must not authorize a different source.
@@ -167,6 +177,7 @@ export async function verifyReportSourceLocation({
   );
   assert.deepEqual(await lookup(primary), []);
   assert.deepEqual(await legacy(primary), [{ bytes: null }]);
+  await assert.rejects(fixture.download(co, reader), fixture.persistenceError);
 
   const cleared = await owner.query(
     `DELETE FROM ${sourceTable} WHERE household_id=$1 AND report_id=$2`,
@@ -174,4 +185,6 @@ export async function verifyReportSourceLocation({
   );
   assert.equal(cleared.rowCount, 1);
   assert.deepEqual(await lookup(primary), [inline]);
+  // Leave a verified object registered for the repository correction workflow.
+  await register(blob.format, blob.version);
 }
