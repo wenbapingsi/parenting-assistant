@@ -45,7 +45,7 @@ UI-A 的目标是先在不修改业务 API、数据库和权限合同的前提�
 
 体检和 ASQ-3 原件往返迁移后，两位监护人应能按原权限打开同一文件，照护者继续受原件读取权限限制。合成演练应核对原件字节、报告版本和既有指纹。[验收规格](../openspec/changes/rehearse-report-source-transfer/specs/report-source-transfer/spec.md)
 
-升级后，家庭成员仍能在原有界面打开历史报告。后端须对当前报告版本核验原件权限，两位监护人可下载，照护者只能按既有权限查看结构化资料。日常列表和详情只展示业务信息。存储后端、对象键和对象版本仅供服务端定位原件。[来源登记规格](../openspec/changes/register-report-source-locations/specs/report-source-location/spec.md)
+升级后，家庭成员仍能在原有界面打开历史报告。后端须对当前报告版本核验原件权限，两位监护人可下载，照护者只能按既有权限查看结构化资料。日常列表和详情只展示业务信息。存储后端、对象键和对象版本仅供服务端定位原件。原件已登记在对象存储时，监护人仍使用相同的下载入口；沿用原件建立修订时，文件按新报告标识重新加密。照护者提交新文件遵循原有权限。缺少登记的对象版本时，操作失败并保留原报告。[来源登记规格](../openspec/changes/register-report-source-locations/specs/report-source-location/spec.md) · [原件读取规格](../openspec/changes/read-registered-report-originals/specs/report-original-read/spec.md)
 
 ### 家庭成员与权限
 

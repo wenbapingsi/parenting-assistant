@@ -573,11 +573,19 @@ unset PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL
 
 ### 原件存储的当前范围
 
-体检与 ASQ-3 原件仍由 PostgreSQL 保存，知识资料和供应商凭据继续使用各自的本地目录。对象存储首批仅通过私有临时目录和模拟 S3 客户端验收，日常升级沿用现有配置和备份流程；示例中的 `OBJECT_STORAGE_*` 参数不会切换这些资料的读写位置。[分批迁移与回退设计](../adr/0007-object-storage-and-provider-credentials.md)
+新上传的体检与 ASQ-3 原件由 PostgreSQL 保存，知识资料和供应商凭据继续使用各自的本地目录。对象存储首批仅通过私有临时目录和模拟 S3 客户端验收，日常升级沿用现有配置和备份流程；示例中的 `OBJECT_STORAGE_*` 参数不会切换这些资料的读写位置。[分批迁移与回退设计](../adr/0007-object-storage-and-provider-credentials.md)
 
 核对本批演练时，查看 CI 的 `Managed PostgreSQL 17 / platform-handoff` 作业。它使用隔离数据库、合成体检和 ASQ-3 报告及私有临时文件目录；反向导入写入数据库临时目标。本地 Alpha 沿用原有启动、下载和备份流程。[演练验收条件](../../openspec/changes/rehearse-report-source-transfer/specs/report-source-transfer/spec.md)
 
-0028 为原件增加来源登记。正常升级后，私有登记表为空，已有报告的来源为 PostgreSQL、代次为 0。应用继续读写数据库密文。当前只有隔离 PostgreSQL 作业使用合成登记验证对象版本和访问权限；有登记时旧下载路径拒绝返回备用密文，降级也会停止。遇到该情况请保留当前数据库及配套备份，核对登记来源。[数据库验收条件](../../openspec/changes/register-report-source-locations/specs/report-source-location/spec.md)
+升级到 0028 后，报告默认从 PostgreSQL 下载。验证已登记的合成文件时，在隔离服务的启动环境同时设置以下三项；三项都不设置即可沿用默认配置。登记表和配置不会迁移已有文件。[原件读取验收条件](../../openspec/changes/read-registered-report-originals/specs/report-original-read/spec.md)
+
+| 配置项                        | 合成测试环境中的取值                                                      |
+| ----------------------------- | ------------------------------------------------------------------------- |
+| `PA_REPORT_BLOB_READ_ROOT`    | 预先准备的私有原件目录，使用实际绝对路径，归服务进程用户所有，权限为 0700 |
+| `PA_REPORT_BLOB_BACKEND_ID`   | 合成对象写入时使用的后端标识                                              |
+| `PA_REPORT_BLOB_NAMESPACE_ID` | 合成对象写入时使用的同一个 UUIDv4 命名空间，绑定本地 Alpha 的固定家庭     |
+
+在体检或 ASQ-3 模块点击下载，然后沿用原件创建修订。已登记对象会读取指定版本；文件缺失、配置与登记不符或指纹校验失败时保留原报告。上传或在修订中另选文件继续使用数据库。仓库 CI 的 `Managed PostgreSQL 17 / platform-handoff` 包含可重复的合成验收；本地真实家庭无需创建登记。
 
 ### 从旧版 Alpha 安全升级
 

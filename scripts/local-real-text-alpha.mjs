@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, URL } from 'node:url';
+import { parseReportBlobReadDeployment } from '../packages/config/src/report-blob-read-deployment.ts';
 import { parseWebAuthDeployment } from '../packages/config/src/web-auth-deployment.ts';
 
 const REQUIRED_NODE_MAJOR = 24;
@@ -276,6 +277,7 @@ export async function runLocalRealTextAlphaManagedCommand(
 
   const input = requiredOperatorInput(sourceEnvironment, {
     validateWebAuth: command !== 'stop' && command !== 'logs',
+    validateReportStore: command === 'up' || command === 'restart',
   });
   if (command === 'status') {
     writeManagedStatus(
@@ -358,9 +360,22 @@ export function resolveOperatorWebAuthDeployment(environment) {
   }
 }
 
-function requiredOperatorInput(environment, { validateWebAuth = true } = {}) {
+function requiredOperatorInput(
+  environment,
+  { validateWebAuth = true, validateReportStore = true } = {},
+) {
   if (typeof environment !== 'object' || environment === null) {
     fail('ALPHA_ENVIRONMENT_INVALID', '运行环境无效。');
+  }
+  if (validateReportStore) {
+    try {
+      parseReportBlobReadDeployment(environment);
+    } catch {
+      fail(
+        'ALPHA_REPORT_BLOB_CONFIGURATION_INVALID',
+        '请同时配置报告对象目录的规范绝对路径、后端标识和命名空间 UUID。',
+      );
+    }
   }
   const secretRoot =
     environment['PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT'] === undefined

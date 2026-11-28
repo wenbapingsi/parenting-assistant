@@ -3,6 +3,8 @@ import {
   reportSourceContext,
   reportSourceFingerprint,
 } from './report-source-codec.js';
+import { ReportSourceBlobReader, resolveReportSourceCiphertext } from './report-source-reader.js';
+import type { ReportSourceRevision } from './report-source-transfer.js';
 import { OPAQUE_ID_PATTERN } from '@parenting-assistant/contracts';
 
 import {
@@ -156,6 +158,7 @@ export type GetConfirmedExactLocalPilotHealthExamInput = Readonly<{
 export type PgLocalPilotHealthExamRepositoryOptions = Readonly<{
   transactionPort: LocalPilotPrincipalTransactionPort;
   fieldProtector?: FieldProtector;
+  reportSourceBlobReader?: ReportSourceBlobReader;
 }>;
 
 export class LocalPilotHealthExamValidationError extends Error {
@@ -234,7 +237,6 @@ type HealthExamRow = Readonly<{
   source_media_type: unknown;
   source_byte_size: unknown;
   source_fingerprint: unknown;
-  source_ciphertext?: unknown;
   created_at: unknown;
   updated_at: unknown;
   confirmed_by_member_id: unknown;
@@ -257,7 +259,6 @@ type ValidHealthExamRow = Readonly<{
   source_media_type: LocalPilotHealthExamSourceMediaType;
   source_byte_size: number;
   source_fingerprint: string;
-  source_ciphertext?: Uint8Array;
   created_at: string;
   updated_at: string;
   confirmed_by_member_id?: string;
@@ -277,6 +278,7 @@ const requireReportAuthority = createFamilyRecordAuthorityGuard(
 export class PgLocalPilotHealthExamRepository {
   readonly #transactions: LocalPilotPrincipalTransactionPort;
   readonly #protector: FieldProtector;
+  readonly #sourceReader?: ReportSourceBlobReader;
 
   constructor(options: PgLocalPilotHealthExamRepositoryOptions) {
     const candidate = strictOptions(options);
@@ -286,6 +288,12 @@ export class PgLocalPilotHealthExamRepository {
     if (candidate.fieldProtector === undefined) throw new MissingFieldProtectorError();
     this.#transactions = candidate.transactionPort;
     this.#protector = candidate.fieldProtector;
+    if (Object.hasOwn(candidate, 'reportSourceBlobReader')) {
+      if (!ReportSourceBlobReader.isInstance(candidate.reportSourceBlobReader)) {
+        throw new LocalPilotHealthExamPersistenceError();
+      }
+      this.#sourceReader = candidate.reportSourceBlobReader;
+    }
   }
 
   async list(
@@ -472,7 +480,6 @@ export class PgLocalPilotHealthExamRepository {
             transaction,
             normalized.principal,
             normalized.correctsExamId,
-            normalized.source === undefined,
             true,
           );
           if (parent === undefined) throw new LocalPilotHealthExamNotFoundError();
@@ -530,7 +537,7 @@ export class PgLocalPilotHealthExamRepository {
             parent.lineage_root_id,
           );
           if (normalized.source === undefined) {
-            inheritedSourceBytes = await this.#revealSource(parent, signal);
+            inheritedSourceBytes = await this.#revealSource(transaction, parent, signal);
           }
           const inheritedBytes = inheritedSourceBytes;
           if (normalized.source === undefined && inheritedBytes === undefined) {
@@ -829,17 +836,11 @@ export class PgLocalPilotHealthExamRepository {
         if (observed === undefined) throw new LocalPilotHealthExamNotFoundError();
         let parent: ValidHealthExamRow | undefined;
         if (action === 'confirm' && observed.corrects_id !== undefined) {
-          parent = await selectById(
-            transaction,
-            normalized.principal,
-            observed.corrects_id,
-            false,
-            true,
-          );
+          parent = await selectById(transaction, normalized.principal, observed.corrects_id, true);
         }
         const current =
           action === 'confirm'
-            ? await selectById(transaction, normalized.principal, normalized.examId, false, true)
+            ? await selectById(transaction, normalized.principal, normalized.examId, true)
             : observed;
         if (current === undefined) throw new LocalPilotHealthExamNotFoundError();
         const expectedStatus = action === 'deactivate' ? 'confirmed' : 'draft';
@@ -973,10 +974,10 @@ export class PgLocalPilotHealthExamRepository {
       normalized.principal,
       async (transaction) => {
         await requireReportAuthority(transaction, normalized.principal, 'report:read_source');
-        const row = await selectById(transaction, normalized.principal, normalized.examId, true);
+        const row = await selectById(transaction, normalized.principal, normalized.examId);
         if (row === undefined) throw new LocalPilotHealthExamNotFoundError();
         const envelope = await this.#revealEnvelope(row, signal);
-        const bytes = await this.#revealSource(row, signal);
+        const bytes = await this.#revealSource(transaction, row, signal);
         return Object.freeze({
           examId: row.id,
           version: row.version,
@@ -1091,21 +1092,23 @@ export class PgLocalPilotHealthExamRepository {
     }
   }
 
-  async #revealSource(row: ValidHealthExamRow, signal?: AbortSignal) {
+  async #revealSource(transaction: Queryable, row: ValidHealthExamRow, signal?: AbortSignal) {
     try {
-      if (row.source_ciphertext === undefined) throw new LocalPilotHealthExamPersistenceError();
-      return await decodeReportSource(
-        this.#protector,
-        {
-          documentType: 'child_health_exam',
-          householdId: row.household_id,
-          reportId: row.id,
-          sourceByteSize: row.source_byte_size,
-          sourceFingerprint: row.source_fingerprint,
-        },
-        row.source_ciphertext,
+      const source: ReportSourceRevision = {
+        documentType: DOCUMENT_TYPE,
+        householdId: row.household_id,
+        reportId: row.id,
+        version: row.version,
+        sourceByteSize: row.source_byte_size,
+        sourceFingerprint: row.source_fingerprint,
+      };
+      const ciphertext = await resolveReportSourceCiphertext({
+        transaction,
+        source,
+        reader: this.#sourceReader,
         signal,
-      );
+      });
+      return await decodeReportSource(this.#protector, source, ciphertext, signal);
     } catch {
       signal?.throwIfAborted();
       throw new LocalPilotHealthExamPersistenceError();
@@ -1145,7 +1148,6 @@ async function selectById(
   transaction: Queryable,
   principal: PrincipalTransactionScope,
   examId: string,
-  includeSource = false,
   forUpdate = false,
 ): Promise<ValidHealthExamRow | undefined> {
   try {
@@ -1153,7 +1155,6 @@ async function selectById(
       `SELECT household_id, id, lineage_root_id, corrects_id, revision_number,
               is_current, version, status, report_ciphertext,
               source_media_type, source_byte_size, source_fingerprint,
-              ${includeSource ? 'pa_local_pilot_read_report_source(id, document_type) AS source_ciphertext,' : ''}
               created_at, updated_at, confirmed_by_member_id, confirmed_at,
               retirement_reason, retired_at, retired_by_member_id
        FROM local_pilot_asq3_reports
@@ -1165,7 +1166,7 @@ async function selectById(
     if (result.rowCount !== 1 || result.rows.length !== 1) {
       throw new LocalPilotHealthExamPersistenceError();
     }
-    return validRow(result.rows[0], principal.householdId, includeSource);
+    return validRow(result.rows[0], principal.householdId);
   } catch (error) {
     if (error instanceof LocalPilotHealthExamPersistenceError) throw error;
     throw new LocalPilotHealthExamPersistenceError();
@@ -1294,11 +1295,7 @@ async function mutate(
   }
 }
 
-function validRow(
-  candidate: HealthExamRow | undefined,
-  householdId: string,
-  requireSource = false,
-): ValidHealthExamRow {
+function validRow(candidate: HealthExamRow | undefined, householdId: string): ValidHealthExamRow {
   const id = candidate?.id;
   const status = candidate?.status;
   const lineageRootId = candidate?.lineage_root_id;
@@ -1331,10 +1328,6 @@ function validRow(
   const confirmedBy = optionalMemberId(candidate.confirmed_by_member_id);
   const retiredBy = optionalMemberId(candidate.retired_by_member_id);
   const retirementReason = optionalRetirementReason(candidate.retirement_reason);
-  const sourceCiphertext =
-    candidate.source_ciphertext === undefined
-      ? undefined
-      : validSourceContainer(candidate.source_ciphertext);
   if (
     (confirmedAt === undefined) !== (confirmedBy === undefined) ||
     (retiredAt === undefined) !== (retiredBy === undefined) ||
@@ -1350,8 +1343,7 @@ function validRow(
     typeof isCurrent !== 'boolean' ||
     (isCurrent && status !== 'confirmed') ||
     (correctsId === null && (lineageRootId !== id || revisionNumber !== 1)) ||
-    (correctsId !== null && (correctsId === id || lineageRootId === id || revisionNumber < 2)) ||
-    (requireSource && sourceCiphertext === undefined)
+    (correctsId !== null && (correctsId === id || lineageRootId === id || revisionNumber < 2))
   ) {
     throw new LocalPilotHealthExamPersistenceError();
   }
@@ -1368,7 +1360,6 @@ function validRow(
     source_media_type: mediaType,
     source_byte_size: byteSize,
     source_fingerprint: validFingerprint(candidate.source_fingerprint),
-    ...(sourceCiphertext === undefined ? {} : { source_ciphertext: sourceCiphertext }),
     created_at: createdAt,
     updated_at: updatedAt,
     ...(confirmedBy === undefined ? {} : { confirmed_by_member_id: confirmedBy }),
@@ -1652,19 +1643,6 @@ function encodeSource(chunks: readonly Uint8Array[], sourceByteSize: number) {
   return new Uint8Array(container);
 }
 
-function validSourceContainer(value: unknown) {
-  if (!(value instanceof Uint8Array)) throw new LocalPilotHealthExamPersistenceError();
-  const container = Buffer.from(value);
-  if (
-    container.byteLength < SOURCE_HEADER_BYTES + SOURCE_LENGTH_BYTES + PAF2_MINIMUM_BYTES ||
-    container.byteLength > SOURCE_CONTAINER_MAX_BYTES ||
-    !container.subarray(0, SOURCE_MAGIC.byteLength).equals(SOURCE_MAGIC)
-  ) {
-    throw new LocalPilotHealthExamPersistenceError();
-  }
-  return new Uint8Array(container);
-}
-
 function validPaf2(value: unknown, maximumBytes: number) {
   if (!(value instanceof Uint8Array)) throw new LocalPilotHealthExamPersistenceError();
   const envelope = Buffer.from(value);
@@ -1896,11 +1874,14 @@ function strictOptions(options: unknown): PgLocalPilotHealthExamRepositoryOption
   }
   const keys = Reflect.ownKeys(options);
   if (
-    keys.length !== 2 ||
+    !hasOwnDataProperty(options, 'transactionPort') ||
+    !hasOwnDataProperty(options, 'fieldProtector') ||
     keys.some(
       (key) =>
         typeof key !== 'string' ||
-        (key !== 'transactionPort' && key !== 'fieldProtector') ||
+        (key !== 'transactionPort' &&
+          key !== 'fieldProtector' &&
+          key !== 'reportSourceBlobReader') ||
         !hasOwnDataProperty(options, key),
     )
   ) {

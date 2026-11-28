@@ -1,8 +1,13 @@
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ReportSourceBlobReader } from '@parenting-assistant/db/blob-store';
 import type { FastifyInstance } from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   loadConfig,
+  LOCAL_REAL_TEXT_ALPHA_PRINCIPALS,
   type LocalRealTextPilotSecretFiles,
   type RuntimeConfig,
 } from '@parenting-assistant/config';
@@ -175,8 +180,11 @@ const compositionMocks = vi.hoisted(() => {
     }
   }
 
-  const createDatabase = vi.fn(async (input: { fieldProtector: TestFieldProtector }) =>
-    Promise.resolve(new TestRuntimeDatabase(input.fieldProtector)),
+  const createDatabase = vi.fn(
+    async (input: {
+      fieldProtector: TestFieldProtector;
+      reportSourceBlobReader?: ReportSourceBlobReader;
+    }) => Promise.resolve(new TestRuntimeDatabase(input.fieldProtector)),
   );
   const createHost = vi.fn(() => new TestHost());
   const createLegacyConversation = vi.fn();
@@ -339,12 +347,61 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     await app.close();
   });
 
+  it('opens configured report storage for the Alpha household and rejects a missing directory', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'pa-test-report-read-')));
+    try {
+      const config = {
+        ...managedConfig(),
+        PA_REPORT_BLOB_READ_ROOT: root,
+        PA_REPORT_BLOB_BACKEND_ID: 'reports-test',
+        PA_REPORT_BLOB_NAMESPACE_ID: '11111111-1111-4111-8111-111111111111',
+      };
+      const app = await buildExactLocalPilotRealTextAlphaHttpsApp({
+        config,
+        secrets: fakeSecrets(config.DATABASE_URL),
+      });
+      const reader = compositionMocks.createDatabase.mock.calls[0]?.[0].reportSourceBlobReader;
+      expect(reader).toBeInstanceOf(ReportSourceBlobReader);
+      const missing = {
+        backendId: config.PA_REPORT_BLOB_BACKEND_ID,
+        namespaceId: config.PA_REPORT_BLOB_NAMESPACE_ID,
+        key: '22222222-2222-4222-8222-222222222222',
+        format: 'PASQ1' as const,
+        version: '33333333-3333-4333-8333-333333333333',
+        sha256: '0'.repeat(64),
+        byteLength: 64,
+      };
+      await expect(
+        reader?.read(LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId, missing),
+      ).rejects.toMatchObject({ code: 'not_found' });
+      await expect(
+        reader?.read('00000000-0000-7000-8000-000000000099', missing),
+      ).rejects.toMatchObject({ code: 'unavailable' });
+      await app.close();
+
+      const secrets = fakeSecrets(config.DATABASE_URL);
+      await expect(
+        buildExactLocalPilotRealTextAlphaHttpsApp({
+          config: { ...config, PA_REPORT_BLOB_READ_ROOT: join(root, 'missing') },
+          secrets,
+        }),
+      ).rejects.toEqual(new LocalPilotRealTextAlphaHttpsCompositionError());
+      expect(secrets.dispose).toHaveBeenCalledOnce();
+      expect(compositionMocks.createDatabase).toHaveBeenCalledOnce();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('builds the keyless managed conversation from the derived vault and transfers ownership', async () => {
     const config = managedConfig();
     const secrets = fakeSecrets(config.DATABASE_URL);
 
     const app = await buildExactLocalPilotRealTextAlphaHttpsApp({ config, secrets });
 
+    expect(compositionMocks.createDatabase.mock.calls[0]?.[0]).not.toHaveProperty(
+      'reportSourceBlobReader',
+    );
     expect(compositionMocks.createLegacyConversation).not.toHaveBeenCalled();
     expect(compositionMocks.openVault).toHaveBeenCalledTimes(1);
     expect(compositionMocks.openVault).toHaveBeenCalledWith({

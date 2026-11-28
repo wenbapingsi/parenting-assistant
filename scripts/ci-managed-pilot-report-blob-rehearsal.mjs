@@ -5,7 +5,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
+import { LocalFsBlobStore, ReportSourceBlobReader } from '@parenting-assistant/db/blob-store';
 import {
   copyReportSourceToBlob,
   prepareReportSourceCopy,
@@ -41,10 +41,13 @@ export async function verifyReportBlobRehearsal({
   fixtures,
   expectedPlaintext,
   downgradeSourceSchema,
+  verifyRegisteredCorrections,
 }) {
   const root = await mkdtemp(join(tmpdir(), 'pa-j1-report-blobs-'));
   try {
     const copies = [];
+    const binding = { backendId: 'j1-local', namespaceId: randomUUID() };
+    const store = await LocalFsBlobStore.open(await realpath(root), binding);
     await owner.query('BEGIN');
     try {
       // The runtime has no TEMP privilege. Only the fixture owner imports into its private table.
@@ -52,8 +55,6 @@ export async function verifyReportBlobRehearsal({
         report_id uuid PRIMARY KEY, source_ciphertext bytea NOT NULL
       ) ON COMMIT DROP`);
       for (const fixture of fixtures) {
-        const binding = { backendId: 'j1-local', namespaceId: randomUUID() };
-        const store = await LocalFsBlobStore.open(await realpath(root), binding);
         const { ciphertext, ...source } = await snapshot(transactionPort, primary, fixture);
         assert.ok(Buffer.isBuffer(ciphertext));
         assert.equal((await snapshot(transactionPort, caregiver, fixture)).ciphertext, null);
@@ -67,7 +68,7 @@ export async function verifyReportBlobRehearsal({
           ciphertext,
         });
         const reopened = await LocalFsBlobStore.open(await realpath(root), binding);
-        copies.push({ receipt, ciphertext, store: reopened });
+        copies.push({ receipt, ciphertext, store: reopened, fixture });
         const restored = await readReportSourceForRestore({
           store: reopened,
           fieldProtector,
@@ -102,17 +103,32 @@ export async function verifyReportBlobRehearsal({
       await owner.query('ROLLBACK');
       throw error;
     }
-    for (const copy of copies) {
-      await verifyReportSourceLocation({
-        ...copy,
-        owner,
-        transactionPort,
-        primary,
-        co,
-        caregiver,
-        downgradeSourceSchema,
-      });
+    const reader = new ReportSourceBlobReader([{ householdId: primary.householdId, store }]);
+    try {
+      for (const copy of copies) {
+        await verifyReportSourceLocation({
+          ...copy,
+          owner,
+          transactionPort,
+          primary,
+          co,
+          caregiver,
+          downgradeSourceSchema,
+          reader,
+          expectedPlaintext,
+        });
+      }
+      await verifyRegisteredCorrections(reader);
+    } finally {
+      // Restore this disposable fixture before the surrounding migration and purge checks continue.
+      await owner.query(
+        'DELETE FROM local_pilot_report_blob_sources WHERE household_id=$1 AND report_id=ANY($2::uuid[])',
+        [primary.householdId, copies.map(({ fixture }) => fixture.id)],
+      );
     }
+    process.stdout.write(
+      'J1: ASQ-3 and health-exam repository downloads and inherited corrections verified against registered objects; missing bindings and versions failed closed.\n',
+    );
     process.stdout.write(
       'J1: V28 resolved both report source versions, denied unauthorized and stale lookups, and guarded downgrade with registered objects.\n',
     );

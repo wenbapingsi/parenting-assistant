@@ -8,6 +8,10 @@ import type {
 } from './index.js';
 import { LocalPilotPrincipalTransactionPort, NodeAes256GcmKeyringFieldProtector } from './index.js';
 import {
+  inlineReportSourceRows,
+  isReportSourceLookup,
+} from './local-pilot-report-source.test-support.js';
+import {
   LOCAL_PILOT_ASQ3_MAX_RETAINED_REPORTS,
   LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES,
   LocalPilotAsq3ReportAuthorityError,
@@ -369,6 +373,7 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
         notes: '复核后修正',
       },
     } as const;
+    const firstCorrectionQuery = harness.database.queries.length;
     const correction = await harness.repository.createCorrectionDraft(correctionInput);
     expect(correction).toMatchObject({
       reportId: SECOND_REPORT_ID,
@@ -385,13 +390,11 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
     await expect(harness.repository.createCorrectionDraft(correctionInput)).resolves.toEqual(
       correction,
     );
-    expect(
-      harness.database.queries.some(
-        (sql) =>
-          sql.includes('pa_local_pilot_read_report_source(id, document_type)') &&
-          sql.includes('FOR UPDATE'),
-      ),
-    ).toBe(true);
+    const correctionQueries = harness.database.queries.slice(firstCorrectionQuery);
+    const lock = correctionQueries.findIndex((sql) => sql.includes('FOR UPDATE'));
+    expect(lock).toBeGreaterThanOrEqual(0);
+    expect(correctionQueries.findIndex(isReportSourceLookup)).toBeGreaterThan(lock);
+    expect(correctionQueries.filter(isReportSourceLookup)).toHaveLength(1);
     await expect(
       harness.repository.createCorrectionDraft({
         ...correctionInput,
@@ -823,9 +826,7 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
         source: { filename: 'replacement.jpg', mediaType: 'image/jpeg', bytes: jpegSource() },
       }),
     ).resolves.toMatchObject({ status: 'draft', sourceChanged: true });
-    expect(database.queries.some((sql) => sql.includes('pa_local_pilot_read_report_source'))).toBe(
-      false,
-    );
+    expect(database.queries.some(isReportSourceLookup)).toBe(false);
     const retained = await repository.getSource({ principal: HUSBAND, reportId: SECOND_REPORT_ID });
     expect(Buffer.from(retained.bytes)).toEqual(jpegSource());
   });
@@ -1068,6 +1069,24 @@ describe('PgLocalPilotAsq3ReportRepository', () => {
     }
   });
 
+  it('rejects a report version change between reading metadata and resolving the original', async () => {
+    const { database, repository } = repositoryHarness();
+    const created = await repository.createDraft({
+      principal: HUSBAND,
+      reportId: REPORT_ID,
+      report: REPORT,
+      source: { filename: 'report.png', mediaType: 'image/png', bytes: pngSource() },
+    });
+    const stored = database.rows[0]!;
+    database.beforeSourceLookup = () => {
+      stored.version = created.version + 1;
+    };
+
+    await expect(repository.getSource({ principal: WIFE, reportId: REPORT_ID })).rejects.toEqual(
+      new LocalPilotAsq3ReportPersistenceError(),
+    );
+  });
+
   it('fails closed when PASQ1 framing or its keyed source fingerprint is altered', async () => {
     const harness = repositoryHarness();
     await harness.repository.createDraft({
@@ -1131,6 +1150,7 @@ type MemoryRow = {
 };
 
 class MemoryAsq3Database implements Queryable {
+  beforeSourceLookup?: () => void;
   readonly rows: MemoryRow[] = [];
   readonly now = new Date('2026-09-08T03:00:00.000Z');
   readonly queries: string[] = [];
@@ -1150,6 +1170,12 @@ class MemoryAsq3Database implements Queryable {
     if (text.includes('FROM local_pilot_members')) {
       const member = memberAuthority.get(String(values?.[1]));
       return result(member ? [member] : []) as unknown as QueryResult<R>;
+    }
+    if (isReportSourceLookup(text)) {
+      this.beforeSourceLookup?.();
+      return result(
+        inlineReportSourceRows(this.rows, 'asq3_report', values),
+      ) as unknown as QueryResult<R>;
     }
     if (text.includes('count(*)::integer AS retained_count')) {
       const householdId = String(values?.[0]);
@@ -1294,11 +1320,7 @@ class MemoryAsq3Database implements Queryable {
               (row.status === 'confirmed' && row.is_current)),
         )
         .sort((left, right) => right.id.localeCompare(left.id))
-        .map((row) =>
-          text.includes('pa_local_pilot_read_report_source(id, document_type)')
-            ? { ...row }
-            : withoutSource(row),
-        );
+        .map(withoutSource);
       return result(selected) as unknown as QueryResult<R>;
     }
     throw new Error('Unexpected ASQ-3 test SQL');
