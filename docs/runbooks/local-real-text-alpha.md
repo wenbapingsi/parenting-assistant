@@ -145,11 +145,11 @@ embedding/LLM 外发“未观测”，不能声称资料不会离开设备。浏
 pipeline 不需要独立 runtime，Docling 取本次固定 probe，Qwen 云运行时保持“未观测”。
 
 同一宝宝资料区还提供“ASQ-3 评测”页签。每次评测都可以附带一份不超过 8 MiB 的 PDF、JPG 或 PNG
-原件。用户明确点击“识别、理解并预填”后，可以使用默认的 macOS Vision 在本机生成有界 OCR 文字；
+原件。用户明确点击“识别、理解并预填”后，可以使用开发机显式开启的 macOS Vision 在本机生成有界 OCR 文字；
 也可以选择本机 Docling，把原件的版面、表格、文字先规范化为 `RawDocument v1`，再进入同一套确定性
 ASQ 映射。两条本机路径都只在用户另行逐次同意识别文字外发后，才由当前所选生成模型完成语义匹配。
 也可以把一张符合页面限制的 JPG/PNG 或 PDF 原件逐次同意发送给独立
-选择的 Qwen3.5-OCR 文档解析器，直接利用表格布局抽取字段。Qwen 解析失败时只回退本机几何感知 OCR，不会
+选择的 Qwen3.5-OCR 文档解析器，直接利用表格布局抽取字段。Qwen 解析失败时仅在开发机已启用 Vision 的条件下回退本机几何感知 OCR，不会
 转发另一家云服务或自动调用聊天模型。代码只会把已验证的 ASQ-3 结果
 路由到既有草稿表单；模型不能保存、评分或确认，录入人仍须逐项对照原件。语义分析不可用、失败或结果
 无效时，页面保留确定性 OCR 规则建议与手工录入。家庭成员均可保存和修订草稿，主监护人可丢弃已保存的草稿。任一监护人均可确认或停用；已确认报告按评测日期进入阶段 × 五领域成长矩阵，同一阶段的复测保留为独立报告。原件和结构化
@@ -392,10 +392,9 @@ export 和 abort-on-error；不发送用户文件名、远程 URL、数据库坐
 MIME 和签名必须一致；preview 使用 90 秒请求期限。source 会跨 browser/Node/Docling 进程，但不离开
 这台机器。
 
-Docling 未启动、不支持该文件、超限、超时、返回无效结构或 bridge 校验失败时，同一次请求只运行一次
+Docling 未启动、不支持该文件、超限、超时、返回无效结构或 bridge 校验失败时，如果开发机已启用 Vision，同一次请求可回退一次
 基础本地 macOS Vision OCR，并在页面明确显示 `docling_local -> local_pipeline` 和固定安全原因。它不会
-把原件改发 Qwen、阿里云或聊天模型，不重试/修复 Docling；请求被取消时也不会再启动 fallback。基础
-本地 OCR 仍失败时只能手工录入。
+把原件改发 Qwen、阿里云或聊天模型，不重试/修复 Docling；请求被取消时也不会再启动 fallback。未启用 Vision 或回退仍失败时，可继续手工录入。
 
 sidecar 使用仓库固定的 Docling Serve CPU `v1.32.0` image digest
 `sha256:576fc2074ac77bcfbf3fe27633aa0dd89b452a170b2cd31689c8751e94d60f7a`，只发布
@@ -522,7 +521,7 @@ ASQ-3 或健康体检的保存、修订、确认、停用、放弃或下载本�
 可用且操作者确认识别文字披露后才调用一次；取消 Docling 的文字披露不会取消本机确定性映射。
 Qwen3.5-OCR 文档解析复用已配置批准的 Qwen 条目，但只有在独立选择
 解析器且操作者确认原件披露后才
-调用一次。默认本机 Vision 的原件和渲染页不外发；legacy 云 OCR 仍必须另行启动配置、批准和逐次
+调用一次。开发机 Vision 处理的原件和渲染页不外发；legacy 云 OCR 仍必须另行启动配置、批准和逐次
 确认。Docling 的同机进程边界、Qwen 文档解析、legacy 云 OCR 原件披露与生成模型 OCR 文字披露彼此
 独立。ASQ-3 只有在新对话中明确选择一份当前已确认报告时，阶段、日期和五领域分数/原报告区间才会
 进入对话生成请求；每轮页面会显示是否带入该上下文。健康体检不需要逐对话选择，但只在健康回答已
@@ -708,6 +707,32 @@ unset PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL
 未过期的 proof，命令会拒绝制造第二份有效 bearer；等待旧 proof 过期或先正常登录后再补发。
 管理员 DSN 和临时 issuer 凭据不会进入 Web 进程、proof 文件或 runtime secret bundle。
 
+### 用客户端 OCR 结果预览报告
+
+在设备上识别一份报告，按阅读顺序组织文字、表格与已知位置，经当前家庭会话发送同源 `POST /v1/documents/client-ocr-preview`。请求使用 `Content-Type: application/json`、会话 Cookie 和对应的 `X-CSRF-Token`。下面的数据可用于测试纯文字客户端。
+
+```json
+{
+  "document": {
+    "schemaVersion": "1",
+    "source": { "mimeType": "image/png", "byteLength": 2048 },
+    "text": "儿童健康检查记录\n记录日期 2026-09-10\n卧位身长 86.5 cm\n裸重 12.4 kg",
+    "pages": [{ "number": 1, "width": 800, "height": 1000, "unit": "pixel" }],
+    "elements": []
+  }
+}
+```
+
+响应的 `source` 为 `client_ocr`。检查 `routing.documentType` 是否为 `child_health_exam`，并在 `fields` 中核对 `measurements.heightCm`（86.5 cm）和 `measurements.weightKg`（12.4 kg）。缺失的头围保留空值。已有版面时，在 `elements` 提供文字或表格行列，坐标按左上角为原点归一化到 0–1。只有全文时，证据中的未知页码和置信度为 `null`。
+
+省略 `targetDocumentType` 会自动判断类型，也可传 `auto`、`asq3_report` 或 `child_health_exam`。自动分类无法确定时查看 `routing`，由成员核对后选择表单。服务端仅在本次请求处理识别结果，既不接收报告原件，也不调用云模型。保存仍使用各报告原有的核对与保存流程。Web 文件上传与这个开发者接口是两个入口。
+
+可在项目根目录运行合成 HTTP 验收，无需启动家庭实例或配置 OCR 密钥。
+
+```bash
+npm exec -- vitest run apps/pilot-api/src/app.test.ts -t 'client OCR'
+```
+
 ## 3. 启动 loopback HTTPS Alpha
 
 正常 Web UI 启动只需要 bootstrap 输出的 secret root。不要在 shell 或 `.env` 中注入 OpenAI、
@@ -715,10 +740,7 @@ MiniMax、Qwen、GLM 或 Kimi 的 Key；登录后由本地管理员在同源后�
 private bundle 读取 runtime DSN，并自动使用与 secret root 相邻的 owner-only provider vault。
 
 OCR 与生成模型分开配置。ASQ-3 语义分析不配置第二套模型；每次请求会固定使用点击时当前选择、已配置
-且已批准的生成 provider，不会在处理中跟随后台切换，也不会失败后调用另一家。测试期不设置任何 OCR
-变量时，`alpha:web` 默认
-`PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER=local`，使用本机 macOS Vision，不需要 Key，且不会自动改用
-云服务。也可以显式固定本地模式：
+且已批准的生成 provider，不会在处理中跟随后台切换，也不会失败后调用另一家。未设置 OCR 变量时，`alpha:web` 采用 `client`。服务端接受客户端提供的 OCR 文字和版面；Web 的文件识别需要选择可用的解析器。升级前依赖默认 Vision 的 macOS 开发机，如需继续从 Web 用 Vision 识别原件，可在启动环境中显式设置以下选项。Linux 或生产环境不能启用 Vision。
 
 ```bash
 export PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER=local
@@ -1091,9 +1113,9 @@ ASQ-3 的持久“资料解析方式”位于该表单内、紧邻 OCR 辅助卡
    图片理解或生成模型调用；
 2. 先在 ASQ-3 表单内、OCR 辅助卡片之前确认“资料解析方式”，并查看下方的 OCR 引擎与文字语义模型。
    丈夫/admin 测试新流程时选择“本地 Docling（PDF/图片，实验）”并点击“应用解析方式”；页面应显示
-   原件留在本机、运行时探活和基础 OCR 回退。确保本轮 `alpha:docling:up` 已经成功。切换后仍须另行
-   点击“识别、理解并预填”，因此此时不应出现 OCR 结果或任何原件外发确认。默认
-   本机路径会用 macOS Vision 识别图片或在本机以 200 DPI 临时渲染最多 20 页 PDF；原件和渲染页不
+   原件留在本机和运行时探活；若已显式启用 Vision，还可看到基础 OCR 回退。确保本轮 `alpha:docling:up` 已经成功。切换后仍须另行
+   点击“识别、理解并预填”，因此此时不应出现 OCR 结果或任何原件外发确认。显式启用的
+   开发机路径会用 macOS Vision 识别图片或在本机以 200 DPI 临时渲染最多 20 页 PDF；原件和渲染页不
    外发。若随后选择文字语义匹配，页面会逐次说明“有界 OCR 文字将发送给当前所选云模型”；取消只会
    保留本机规则结果。Docling 处理的原件不离开这台机器；如果当前所选生成模型可做语义近义匹配，
    页面只会逐次询问是否把有界识别文字发送给它，取消后继续本地规则结果。若独立选择 Qwen3.5-OCR
@@ -1128,14 +1150,14 @@ ASQ-3 的持久“资料解析方式”位于该表单内、紧邻 OCR 辅助卡
    两类结果都必须通过现有字段校验，不同结果保持待核对，已有手工值不会被覆盖。页面和数据库都不
    保存 OCR 原文、Qwen 证据语料、提示词或模型原始响应；
 5. Docling preview 最长等待 90 秒。sidecar 未就绪、文件不支持/超限、超时、RawDocument/bridge 无效
-   时，同一次操作只运行一次基础本地 Vision，并显示固定原因和“已自动回退基础本地 OCR”；不会重试
+   时，仅当开发机已启用 Vision，同一次操作才会回退一次基础本地 Vision，并显示固定原因和“已自动回退基础本地 OCR”；不会重试
    Docling、把原件改发 Qwen/阿里云/聊天 provider，或在 abort 后启动 fallback。Qwen 文档解析同样最长
-   等待 90 秒。失败、超时或输出 envelope/KIE 结构不合格后，同一次操作只会运行
+   等待 90 秒。失败、超时或输出 envelope/KIE 结构不合格后，只有已启用 Vision 的开发机可回退到
    本机 Vision 与几何表格行重建，并明确显示固定安全原因和“已自动回退本地 OCR”；不会把原件改发
    其他云服务，也不会自动把回退文字发给聊天模型。
    超过 8 MiB 的 PDF、超过 7 MiB 的图片和其他解析器不支持的媒体从一开始就不上传，只走本机
    OCR/手工录入。当前服务不能可靠预检 PDF 页数；这条非 `document_parsing` KIE 路径按官方说明最多
-   10 页，若上游因页数拒绝，会净化失败原因并把原 PDF 交给本机 Vision fallback。若启动
+   10 页，若上游因页数拒绝，只有显式启用的开发机可把原 PDF 交给 Vision 回退，其余环境继续手填。若启动
    时另行选择 legacy 阿里云 OCR，它仍按原有独立批准和逐次原件披露工作，不能视为 Qwen 的 fallback；
 6. 对照原件选择或复核问卷阶段。当前支持 2、4、6、8、9、10、12、14、16、18、20、22、24、27、30、
    33、36、42、48、54、60 月龄；再填写有效且不晚于今天的评测日期；

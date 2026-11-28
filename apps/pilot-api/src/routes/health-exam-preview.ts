@@ -24,6 +24,7 @@ import {
   LOCAL_PILOT_ASQ3_UPLOAD_BODY_LIMIT,
   exactAsq3RequestRecord,
   mapAsq3OcrError,
+  mapDocumentParserFailure,
   LOCAL_PILOT_ASQ3_BASE64_MAX_LENGTH,
   LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES,
   asq3SourceMimeTypeSchema,
@@ -138,7 +139,11 @@ export function registerLocalAlphaHealthExamPreviewRoutes(
               throw mapAsq3OcrError(error, source.mimeType, 'local');
             }
             if (localOcrProvider === undefined) {
-              throw new PilotApiError(503, 'ocr_local_unavailable', 'Local OCR is unavailable');
+              throw mapDocumentParserFailure(
+                rawDocumentParserFailureCode(error),
+                source.mimeType,
+                'local',
+              );
             }
             try {
               return await executeLocalHealthExamPreview({

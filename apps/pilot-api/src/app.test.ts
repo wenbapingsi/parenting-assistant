@@ -103,6 +103,7 @@ import {
   type LocalPilotTurnRepositoryPort,
 } from './app.js';
 import { rewritePilotApiUrl } from './http/api-path.js';
+import type { LocalDocumentIntakeResult } from './local-document-intake.js';
 import { createLocalPilotLocalReplyPolicy } from './local-reply-policy.js';
 import {
   DbBackedLocalPilotProofConsumer,
@@ -681,7 +682,8 @@ describe('versioned API path aliases', () => {
         url: `${prefix}/asq3-reports/ocr/status`,
         headers,
       });
-      expect(disabled.statusCode).toBe(404);
+      expect(disabled.statusCode, disabled.body).toBe(200);
+      expect(disabled.json()).toMatchObject({ provider: null, capabilities: null });
     }
     for (const url of [
       '/v10/toys',
@@ -2092,7 +2094,7 @@ describe('local Alpha generation provider administration', () => {
       expect.objectContaining({
         id: 'local_pipeline',
         selected: true,
-        available: true,
+        available: false,
         execution: 'local',
         sourceLeavesDevice: false,
       }),
@@ -4619,7 +4621,7 @@ describe('local Alpha generation provider administration', () => {
       selectedProvider: null,
       selectedDocumentParser: 'qwen_ocr',
       documentParsers: [
-        { id: 'local_pipeline', selected: false, available: true },
+        { id: 'local_pipeline', selected: false, available: false },
         { id: 'docling_local', selected: false, available: true },
         {
           id: 'qwen_ocr',
@@ -4644,7 +4646,7 @@ describe('local Alpha generation provider administration', () => {
       selectedProvider: null,
       selectedDocumentParser: 'local_pipeline',
       documentParsers: [
-        { id: 'local_pipeline', selected: true, available: true },
+        { id: 'local_pipeline', selected: true, available: false },
         { id: 'docling_local', selected: false, available: true },
         { id: 'qwen_ocr', selected: false, available: true },
       ],
@@ -4661,7 +4663,7 @@ describe('local Alpha generation provider administration', () => {
       selectedProvider: null,
       selectedDocumentParser: 'docling_local',
       documentParsers: [
-        { id: 'local_pipeline', selected: false, available: true },
+        { id: 'local_pipeline', selected: false, available: false },
         {
           id: 'docling_local',
           selected: true,
@@ -10587,6 +10589,157 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
     expect(harness.asq3Reports.createCalls).toHaveLength(0);
   });
 
+  it('previews all ASQ-3 scores from a client OCR table without a server OCR provider', async () => {
+    const reports = new MemoryAsq3Reports();
+    const harness = await createAsq3Harness(alphaPrincipal('wife'), reports);
+    try {
+      const headers = providerMutationHeaders(credentialsFrom(await login(harness.app)));
+      const url = '/v1/documents/client-ocr-preview';
+      const asq = await harness.app.inject({
+        method: 'POST',
+        url,
+        headers,
+        payload: { document: clientAsq3Table() },
+      });
+      expect(asq.statusCode, asq.body).toBe(200);
+      expect(asq.json()).toMatchObject({
+        source: 'client_ocr',
+        routing: { documentType: 'asq3_report', storageTarget: 'asq3_report_draft' },
+      });
+      const fields = asq.json<LocalDocumentIntakeResult>().fields;
+      for (const [domain, score] of Object.entries({
+        communication: 60,
+        grossMotor: 55,
+        fineMotor: 50,
+        problemSolving: 45,
+        personalSocial: 40,
+      })) {
+        const candidate = fields.find((field) => field.path === 'domains.' + domain + '.score');
+        expect(candidate).toMatchObject({ status: 'suggested', value: score, unit: 'point' });
+        expect(candidate?.evidence.map(({ page }) => page)).toContain(1);
+      }
+
+      const listed = await harness.app.inject({ method: 'GET', url: '/v1/asq3-reports', headers });
+      expect(listed.statusCode, listed.body).toBe(200);
+      expect(listed.json<{ reports: unknown[] }>().reports).toEqual([]);
+      expect(reports.createCalls).toEqual([]);
+      expect(harness.providerCalls).toEqual([]);
+    } finally {
+      await harness.app.close();
+    }
+  });
+
+  it('previews client OCR plain-text health measurements and leaves absent fields empty', async () => {
+    const exams = new MemoryHealthExams();
+    const harness = await createHealthExamHarness(alphaPrincipal('wife'), exams);
+    try {
+      const headers = providerMutationHeaders(credentialsFrom(await login(harness.app)));
+      const plain = {
+        schemaVersion: '1',
+        source: { mimeType: 'image/png', byteLength: 2048 },
+        text: '儿童健康检查记录\n记录日期 2026-09-10\n卧位身长 86.5 cm\n裸重 12.4 kg',
+        pages: [{ number: 1, width: 800, height: 1000, unit: 'pixel' }],
+        elements: [],
+      };
+      const exam = await harness.app.inject({
+        method: 'POST',
+        url: '/v1/documents/client-ocr-preview',
+        headers,
+        payload: { document: plain },
+      });
+      expect(exam.statusCode, exam.body).toBe(200);
+      const result = exam.json<LocalDocumentIntakeResult>();
+      expect(result).toMatchObject({
+        source: 'client_ocr',
+        routing: { documentType: 'child_health_exam', storageTarget: 'child_health_exam_draft' },
+      });
+      const height = result.fields.find(({ path }) => path === 'measurements.heightCm');
+      expect(height).toMatchObject({ value: 86.5, unit: 'cm' });
+      expect(height?.evidence).toContainEqual(
+        expect.objectContaining({ text: '卧位身长 86.5 cm', page: null, confidence: null }),
+      );
+      expect(result.fields.find(({ path }) => path === 'measurements.weightKg')).toMatchObject({
+        value: 12.4,
+        unit: 'kg',
+      });
+      expect(result.missingFields).toContain('measurements.headCircumferenceCm');
+      expect(
+        result.fields.find(({ path }) => path === 'measurements.headCircumferenceCm'),
+      ).toMatchObject({
+        status: 'missing',
+        value: null,
+      });
+      const listed = await harness.app.inject({ method: 'GET', url: '/v1/health-exams', headers });
+      expect(listed.statusCode, listed.body).toBe(200);
+      expect(listed.json<{ reports: unknown[] }>().reports).toEqual([]);
+      expect(exams.createCalls).toEqual([]);
+      expect(harness.providerCalls).toEqual([]);
+    } finally {
+      await harness.app.close();
+    }
+  });
+
+  it('requires an active member and rejects malformed or forged client OCR before preview', async () => {
+    const harness = await createHealthExamHarness(alphaPrincipal('wife'), new MemoryHealthExams());
+    try {
+      const url = '/v1/documents/client-ocr-preview';
+      const document = clientAsq3Table();
+      const payload = { document };
+      const credentials = credentialsFrom(await login(harness.app));
+      const headers = providerMutationHeaders(credentials);
+      const anonymous = await harness.app.inject({
+        method: 'POST',
+        url,
+        headers: transportHeaders(true),
+        payload,
+      });
+      expect(anonymous.statusCode).toBe(401);
+      const noCsrf = await harness.app.inject({
+        method: 'POST',
+        url,
+        headers: { ...transportHeaders(true), cookie: credentials.cookie },
+        payload,
+      });
+      expect(noCsrf.statusCode).toBe(403);
+      for (const invalid of [
+        { document, metadata: { provider: 'forged-provider' } },
+        { document, semanticAnalysisConsent: true },
+        { document, targetDocumentType: 'other' },
+        {
+          document: { ...document, pages: document.pages.map((page) => ({ ...page, number: 2 })) },
+        },
+      ]) {
+        const rejected = await harness.app.inject({
+          method: 'POST',
+          url,
+          headers,
+          payload: invalid,
+        });
+        expect(rejected.statusCode, rejected.body).toBe(400);
+        expect(rejected.body).not.toContain(document.text);
+      }
+      const unknown = await harness.app.inject({
+        method: 'POST',
+        url,
+        headers,
+        payload: { document: { ...document, text: '购物清单\n水彩笔两盒', elements: [] } },
+      });
+      expect(unknown.statusCode, unknown.body).toBe(200);
+      expect(unknown.json()).toMatchObject({
+        source: 'client_ocr',
+        routing: { documentType: 'unknown', storageTarget: null, targetAvailable: false },
+        candidateCount: 0,
+        fields: [],
+      });
+      vi.spyOn(harness.repository, 'getActiveMemberAuthority').mockResolvedValueOnce(undefined);
+      const inactive = await harness.app.inject({ method: 'POST', url, headers, payload });
+      expect(inactive.statusCode).toBe(401);
+      expect(harness.providerCalls).toEqual([]);
+    } finally {
+      await harness.app.close();
+    }
+  });
+
   it('extracts once, auto-routes through the unified intake API, and returns review evidence', async () => {
     const ocr = new TestOcrProvider({
       execution: 'local',
@@ -10716,16 +10869,11 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
   });
 
   it('runs the selected local Docling parser through RawDocument before ASQ prefill', async () => {
-    const ocr = new TestOcrProvider({
-      execution: 'local',
-      supportedMimeTypes: ['image/jpeg', 'image/png', 'application/pdf'],
-      lines: [{ text: 'this local OCR fallback must not run', confidence: 100, page: 1 }],
-    });
     const rawDocument = new TestRawDocumentProvider();
     const harness = await createProviderAdminHarness(
       alphaPrincipal('wife'),
       undefined,
-      ocr,
+      undefined,
       rawDocument,
     );
     await harness.providerAdmin.selectDocumentParser('docling_local');
@@ -10738,7 +10886,8 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
     });
     expect(status.statusCode, status.body).toBe(200);
     expect(status.json()).toMatchObject({
-      provider: { id: 'test-local-ocr', execution: 'local', sourceLeavesDevice: false },
+      provider: null,
+      capabilities: null,
       documentParsing: {
         selectedParser: 'docling_local',
         available: true,
@@ -10749,7 +10898,7 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
         sourceLeavesDevice: false,
         supportedMimeTypes: ['application/pdf', 'image/jpeg', 'image/png'],
         maxInputBytes: 8 * 1_024 * 1_024,
-        fallbackParser: 'local_pipeline',
+        fallbackParser: null,
       },
     });
 
@@ -10801,7 +10950,6 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
       }),
     ]);
     expect(rawDocument.calls[0]?.signal).toBeInstanceOf(AbortSignal);
-    expect(ocr.calls).toHaveLength(0);
     expect(harness.asq3Reports.createCalls).toHaveLength(0);
   });
 
@@ -10855,6 +11003,49 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
     expect(rawDocument.calls).toHaveLength(1);
     expect(ocr.calls).toHaveLength(1);
     expect(preview.body).not.toContain('synthetic private sidecar diagnostic');
+    expect(harness.asq3Reports.createCalls).toHaveLength(0);
+  });
+
+  it('preserves consent and Qwen failure codes when no local fallback exists', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    await harness.providerAdmin.configure({
+      providerId: 'qwen',
+      ...validProviderConfiguration('qwen'),
+    });
+    await harness.providerAdmin.selectDocumentParser('qwen_ocr');
+    const parser = new TestDocumentParsingProvider(qwenAsq3ParsingResult());
+    parser.failure = new ProviderOperationError(
+      'PROVIDER_AUTHENTICATION_FAILED',
+      'private diagnostic',
+      false,
+    );
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedDocumentParser').mockResolvedValue({
+      parserId: 'qwen_ocr',
+      documentParser: parser,
+    });
+    const headers = providerMutationHeaders(credentialsFrom(await login(harness.app)));
+    for (const url of ['/v1/asq3-reports/ocr-preview', '/v1/documents/intake-preview']) {
+      const common = url.includes('/documents/')
+        ? { parser: 'qwen_ocr', targetDocumentType: 'auto' }
+        : {};
+      const send = (consent: boolean) =>
+        harness.app.inject({
+          method: 'POST',
+          url,
+          headers,
+          payload: { ...previewPayload(undefined, consent), ...common },
+        });
+      const before = parser.calls.length;
+      const missingConsent = await send(false);
+      expect(missingConsent.statusCode).toBe(400);
+      expect(missingConsent.json()).toMatchObject({ code: 'ocr_disclosure_consent_required' });
+      expect(parser.calls).toHaveLength(before);
+      const failure = await send(true);
+      expect(failure.statusCode).toBe(400);
+      expect(failure.json()).toMatchObject({ code: 'ocr_authentication_failed' });
+      expect(failure.body).not.toContain('private diagnostic');
+      expect(parser.calls).toHaveLength(before + 1);
+    }
     expect(harness.asq3Reports.createCalls).toHaveLength(0);
   });
 
@@ -11109,12 +11300,7 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
   });
 
   it('sends a consented PDF through the selected Qwen native PDF parser without local OCR', async () => {
-    const ocr = new TestOcrProvider({
-      execution: 'local',
-      supportedMimeTypes: ['image/jpeg', 'image/png', 'application/pdf'],
-      lines: [{ text: 'this local fallback must not run', confidence: 100, page: 1 }],
-    });
-    const harness = await createProviderAdminHarness(alphaPrincipal('wife'), undefined, ocr);
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
     await harness.providerAdmin.configure({
       providerId: 'qwen',
       ...validProviderConfiguration('qwen'),
@@ -11162,7 +11348,6 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
       }),
     ]);
     expect(bindDocumentParser).toHaveBeenCalledOnce();
-    expect(ocr.calls).toHaveLength(0);
     expect(harness.asq3Reports.createCalls).toHaveLength(0);
   });
 
@@ -11427,8 +11612,15 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
     await harness.app.close();
   });
 
-  it('keeps OCR routes absent when the Alpha composition has no selected adapter', async () => {
-    const harness = await createAsq3Harness(alphaPrincipal('wife'), new MemoryAsq3Reports());
+  it('reports unavailable file OCR without a provider and keeps local previews transient', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    expect(harness.providerAdmin.publicState(false).documentParsers).toContainEqual(
+      expect.objectContaining({
+        id: 'local_pipeline',
+        available: false,
+        sourceLeavesDevice: false,
+      }),
+    );
     const credentials = credentialsFrom(await login(harness.app));
     const response = await harness.app.inject({
       method: 'GET',
@@ -11436,8 +11628,28 @@ describe('local Alpha ASQ-3 OCR assistance', () => {
       headers: { ...transportHeaders(false), cookie: credentials.cookie },
     });
 
-    expect(response.statusCode).toBe(404);
-    expectApiError(response.json(), { code: 'not_found', message: 'Resource not found' });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({
+      provider: null,
+      capabilities: null,
+      documentParsing: {
+        selectedParser: 'local_pipeline',
+        available: false,
+        supportedMimeTypes: [],
+        maxInputBytes: 0,
+        fallbackParser: null,
+        sourceLeavesDevice: false,
+      },
+    });
+    const preview = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/asq3-reports/ocr-preview',
+      headers: providerMutationHeaders(credentials),
+      payload: previewPayload(),
+    });
+    expect(preview.statusCode, preview.body).toBe(503);
+    expect(preview.json()).toMatchObject({ code: 'ocr_local_unavailable' });
+    expect(harness.asq3Reports.createCalls).toHaveLength(0);
     await harness.app.close();
   });
 });
@@ -12723,7 +12935,12 @@ async function createProviderAdminHarness(
     const knowledgeCatalog = await openLocalAlphaKnowledgeSourceCatalog({
       root: join(temporaryRoot, 'knowledge-catalog'),
     });
-    providerAdmin = new LocalAlphaProviderAdmin(vault, knowledgeCatalog);
+    providerAdmin = new LocalAlphaProviderAdmin(
+      vault,
+      knowledgeCatalog,
+      undefined,
+      ocrProvider?.capabilities.execution ?? null,
+    );
     const conversation = new LocalRealTextAlphaConversation({
       turns: repository,
       childProfiles: proof.runtimeDatabase.childProfiles,
@@ -12993,6 +13210,55 @@ class TestRawDocumentProvider implements RawDocumentProvider {
     if (this.failure !== undefined) throw this.failure;
     return this.#resultFactory(request);
   }
+}
+
+function clientAsq3Table() {
+  const title = '20个月ASQ-3信息汇总';
+  const rows = [
+    ['能区', '得分'],
+    ['沟通', '60'],
+    ['粗大动作', '55'],
+    ['精细动作', '50'],
+    ['解决问题', '45'],
+    ['个人-社会', '40'],
+  ];
+  return {
+    schemaVersion: '1',
+    source: { mimeType: 'application/pdf', byteLength: 4096 },
+    text: title,
+    pages: [{ number: 1, width: 595, height: 842, unit: 'point' }],
+    elements: [
+      { id: 'heading', kind: 'text', role: 'title', text: title, confidence: 0.98, locations: [] },
+      {
+        id: 'score-table',
+        kind: 'table',
+        rowCount: rows.length,
+        columnCount: 2,
+        caption: null,
+        locations: [],
+        cells: rows.flatMap((values, row) =>
+          values.map((text, column) => ({
+            id: `cell-${row}-${column}`,
+            row,
+            column,
+            rowSpan: 1,
+            columnSpan: 1,
+            text,
+            rowHeader: row > 0 && column === 0,
+            columnHeader: row === 0,
+            rowSection: false,
+            confidence: 0.98,
+            locations: [
+              {
+                page: 1,
+                bbox: [column * 0.4, (row + 1) * 0.1, column * 0.4 + 0.25, (row + 1) * 0.1 + 0.05],
+              },
+            ],
+          })),
+        ),
+      },
+    ],
+  };
 }
 
 function doclingAsq3RawDocumentResult(request: RawDocumentRequest): RawDocumentResult {

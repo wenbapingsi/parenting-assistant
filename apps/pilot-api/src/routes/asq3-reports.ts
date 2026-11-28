@@ -57,33 +57,31 @@ export function registerLocalAlphaAsq3ReportRoutes(
   localOcrFallbackProvider?: OcrProvider,
   rawDocumentProvider?: RawDocumentProvider,
 ): void {
-  if (ocrProvider !== undefined) {
-    registerLocalAlphaAsq3OcrRoutes(
-      app,
-      composition,
-      ocrProvider,
-      providerAdmin,
-      localOcrFallbackProvider ??
-        (ocrProvider.capabilities.execution === 'local' ? ocrProvider : undefined),
-      rawDocumentProvider,
-    );
-    registerLocalAlphaHealthExamPreviewRoutes(
-      app,
-      composition,
-      providerAdmin,
-      localOcrFallbackProvider ??
-        (ocrProvider.capabilities.execution === 'local' ? ocrProvider : undefined),
-      rawDocumentProvider,
-    );
-    registerLocalAlphaDocumentIntakeRoutes(
-      app,
-      composition,
-      providerAdmin,
-      localOcrFallbackProvider ??
-        (ocrProvider.capabilities.execution === 'local' ? ocrProvider : undefined),
-      rawDocumentProvider,
-    );
-  }
+  const localOcr =
+    localOcrFallbackProvider ??
+    (ocrProvider?.capabilities.execution === 'local' ? ocrProvider : undefined);
+  registerLocalAlphaAsq3OcrRoutes(
+    app,
+    composition,
+    ocrProvider,
+    providerAdmin,
+    localOcr,
+    rawDocumentProvider,
+  );
+  registerLocalAlphaHealthExamPreviewRoutes(
+    app,
+    composition,
+    providerAdmin,
+    localOcr,
+    rawDocumentProvider,
+  );
+  registerLocalAlphaDocumentIntakeRoutes(
+    app,
+    composition,
+    providerAdmin,
+    localOcr,
+    rawDocumentProvider,
+  );
   app.get(
     '/pilot/v1/asq3-reports',
     {

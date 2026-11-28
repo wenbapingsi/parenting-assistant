@@ -240,7 +240,7 @@ export const RuntimeConfigSchema = z
     OPENAI_API_KEY: optionalSecret,
     OPENAI_MODEL: z.string().min(1).optional(),
     ASR_PROVIDER: z.enum(['mock', 'aliyun']).default('mock'),
-    OCR_PROVIDER: z.enum(['mock', 'local', 'aliyun']).default('mock'),
+    OCR_PROVIDER: z.enum(['mock', 'client', 'local', 'aliyun']).default('mock'),
     ALIBABA_CLOUD_ACCESS_KEY_ID: optionalSecret,
     ALIBABA_CLOUD_ACCESS_KEY_SECRET: optionalSecret,
     ALIBABA_CLOUD_SECURITY_TOKEN: optionalSecret,
@@ -373,6 +373,9 @@ export type ReadinessReport = Readonly<{
 }>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
+  if (env['PA_LOCAL_REAL_TEXT_ALPHA'] === 'true' && env['OCR_PROVIDER'] === undefined) {
+    return RuntimeConfigSchema.parse({ ...env, OCR_PROVIDER: 'client' });
+  }
   return RuntimeConfigSchema.parse(env);
 }
 
@@ -418,6 +421,7 @@ export function evaluateStaticReadiness(config: RuntimeConfig): ReadinessReport 
   const ocrProviderReady =
     !config.OCR_ENABLED ||
     (config.OCR_PROVIDER === 'mock' && !production) ||
+    (config.OCR_PROVIDER === 'client' && config.PA_LOCAL_REAL_TEXT_ALPHA) ||
     (config.OCR_PROVIDER === 'local' && !production) ||
     (config.OCR_PROVIDER === 'aliyun' &&
       aliyunCredentialsReady &&
@@ -720,7 +724,7 @@ type LocalRealTextAlphaRuntimeConfigBase = RuntimeConfig &
     LOG_LEVEL: 'silent';
     PORT: number;
     OCR_ENABLED: true;
-    OCR_PROVIDER: 'local' | 'aliyun';
+    OCR_PROVIDER: 'client' | 'local' | 'aliyun';
   }>;
 
 export type LocalRealTextAlphaRuntimeConfig = LocalRealTextAlphaRuntimeConfigBase &
@@ -788,7 +792,7 @@ export function assertLocalRealTextAlphaConfiguration(
     config.PA_LOCAL_REAL_TEXT_ALPHA_PROVIDER_REGION === undefined;
   const localOcrReady =
     config.OCR_ENABLED &&
-    config.OCR_PROVIDER === 'local' &&
+    (config.OCR_PROVIDER === 'client' || config.OCR_PROVIDER === 'local') &&
     config.ALIBABA_CLOUD_ACCESS_KEY_ID === undefined &&
     config.ALIBABA_CLOUD_ACCESS_KEY_SECRET === undefined &&
     config.ALIBABA_CLOUD_SECURITY_TOKEN === undefined &&

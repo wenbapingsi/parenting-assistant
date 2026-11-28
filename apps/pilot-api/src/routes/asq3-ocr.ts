@@ -42,6 +42,8 @@ import {
   LOCAL_PILOT_ASQ3_UPLOAD_BODY_LIMIT,
   exactAsq3RequestRecord,
   mapAsq3OcrError,
+  mapDocumentParserFailure,
+  type DocumentParserFailureCode,
   LOCAL_PILOT_ASQ3_BASE64_MAX_LENGTH,
   LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES,
   asq3SourceMimeTypeSchema,
@@ -62,12 +64,12 @@ import {
 export function registerLocalAlphaAsq3OcrRoutes(
   app: FastifyInstance,
   composition: ValidLocalPilotAppComposition,
-  ocrProvider: OcrProvider,
+  ocrProvider: OcrProvider | undefined,
   providerAdmin?: LocalAlphaProviderAdmin,
   localOcrFallbackProvider?: OcrProvider,
   rawDocumentProvider?: RawDocumentProvider,
 ): void {
-  const publicProvider = publicLocalAsq3OcrProvider(ocrProvider);
+  const publicProvider = ocrProvider && publicLocalAsq3OcrProvider(ocrProvider);
   const publicLocalFallbackProvider =
     localOcrFallbackProvider === undefined
       ? undefined
@@ -93,14 +95,15 @@ export function registerLocalAlphaAsq3OcrRoutes(
         const providerState = providerAdmin?.publicState(false);
         const selectedDocumentParser = providerState?.selectedDocumentParser ?? 'local_pipeline';
         const visibleOcrProvider =
-          selectedDocumentParser !== 'local_pipeline' && publicLocalFallbackProvider !== undefined
+          selectedDocumentParser !== 'local_pipeline'
             ? publicLocalFallbackProvider
             : publicProvider;
         const semanticAvailable =
           providerAdmin === undefined ? false : await providerAdmin.readyForGeneration();
         const selectedProvider = providerState?.selectedProvider ?? null;
         return Object.freeze({
-          ...visibleOcrProvider,
+          provider: visibleOcrProvider?.provider ?? null,
+          capabilities: visibleOcrProvider?.capabilities ?? null,
           semanticAnalysis: Object.freeze({
             available: semanticAvailable,
             selectedProvider,
@@ -146,7 +149,7 @@ export function registerLocalAlphaAsq3OcrRoutes(
           providerAdmin?.publicState(false).selectedDocumentParser ?? 'local_pipeline';
 
         if (selectedParser === 'docling_local') {
-          let fallbackReason: string | null = null;
+          let fallbackReason: DocumentParserFailureCode | null = null;
           if (rawDocumentProvider === undefined) {
             fallbackReason = 'PROVIDER_CONFIGURATION_INVALID';
           } else if (
@@ -177,7 +180,11 @@ export function registerLocalAlphaAsq3OcrRoutes(
           }
 
           if (localOcrFallbackProvider === undefined || publicLocalFallbackProvider === undefined) {
-            throw new PilotApiError(503, 'ocr_local_unavailable', 'Local OCR is unavailable');
+            throw mapDocumentParserFailure(
+              fallbackReason ?? 'PROVIDER_FAILURE_UNKNOWN',
+              source.mimeType,
+              'local',
+            );
           }
           try {
             return await executeLocalAsq3Preview({
@@ -243,7 +250,11 @@ export function registerLocalAlphaAsq3OcrRoutes(
           }
 
           if (localOcrFallbackProvider === undefined || publicLocalFallbackProvider === undefined) {
-            throw new PilotApiError(503, 'ocr_local_unavailable', 'Local OCR is unavailable');
+            throw mapDocumentParserFailure(
+              fallbackReason ?? 'PROVIDER_FAILURE_UNKNOWN',
+              source.mimeType,
+              'cloud',
+            );
           }
           try {
             return await executeLocalAsq3Preview({
@@ -262,6 +273,9 @@ export function registerLocalAlphaAsq3OcrRoutes(
           }
         }
 
+        if (!ocrProvider || !publicProvider) {
+          throw new PilotApiError(503, 'ocr_local_unavailable', 'File OCR is not configured');
+        }
         try {
           return await executeLocalAsq3Preview({
             provider: ocrProvider,
@@ -290,7 +304,7 @@ type LocalAsq3PreviewSource = ReturnType<typeof requiredAsq3OcrPreview>['source'
 
 function qwenDocumentParserPreflightFailure(
   preview: ReturnType<typeof requiredAsq3OcrPreview>,
-): string | null {
+): DocumentParserFailureCode | null {
   const maxInputBytes =
     preview.source.mimeType === 'application/pdf'
       ? Math.min(LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES, MAX_QWEN_DOCUMENT_INLINE_PDF_BYTES)
@@ -489,7 +503,7 @@ function requiredAsq3OcrPreview(request: FastifyRequest): Readonly<{
 
 function publicDocumentParsingStatus(
   providerState: LocalAlphaProviderPublicState | undefined,
-  activeOcr: ReturnType<typeof publicLocalAsq3OcrProvider>,
+  activeOcr: ReturnType<typeof publicLocalAsq3OcrProvider> | undefined,
   rawDocumentProvider?: RawDocumentProvider,
 ): Readonly<{
   selectedParser: LocalAlphaDocumentParser;
@@ -501,8 +515,10 @@ function publicDocumentParsingStatus(
   sourceLeavesDevice: boolean;
   supportedMimeTypes: readonly (typeof LOCAL_PILOT_ASQ3_OCR_SOURCE_MIME_TYPES)[number][];
   maxInputBytes: number;
-  fallbackParser: 'local_pipeline';
+  fallbackParser: 'local_pipeline' | null;
 }> {
+  const fallbackParser =
+    activeOcr?.provider.execution === 'local' ? ('local_pipeline' as const) : null;
   if (providerState?.selectedDocumentParser === 'docling_local') {
     const parser = providerState.documentParsers.find(({ id }) => id === 'docling_local');
     const parsedProvider =
@@ -522,7 +538,7 @@ function publicDocumentParsingStatus(
         Object.freeze(['application/pdf', 'image/jpeg', 'image/png'] as const),
       maxInputBytes:
         parsedProvider?.capabilities.maxInputBytes ?? LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES,
-      fallbackParser: 'local_pipeline' as const,
+      fallbackParser,
     });
   }
   if (providerState?.selectedDocumentParser === 'qwen_ocr') {
@@ -540,20 +556,20 @@ function publicDocumentParsingStatus(
         LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES,
         MAX_QWEN_DOCUMENT_INLINE_PDF_BYTES,
       ),
-      fallbackParser: 'local_pipeline' as const,
+      fallbackParser,
     });
   }
   return Object.freeze({
     selectedParser: 'local_pipeline' as const,
-    available: true,
-    label: activeOcr.provider.label,
+    available: activeOcr !== undefined,
+    label: activeOcr?.provider.label ?? '基础 OCR 未启用',
     providerId: null,
     model: null,
-    execution: activeOcr.provider.execution,
-    sourceLeavesDevice: activeOcr.provider.sourceLeavesDevice,
-    supportedMimeTypes: activeOcr.capabilities.supportedMimeTypes,
-    maxInputBytes: activeOcr.capabilities.maxInputBytes,
-    fallbackParser: 'local_pipeline' as const,
+    execution: activeOcr?.provider.execution ?? 'local',
+    sourceLeavesDevice: activeOcr?.provider.sourceLeavesDevice ?? false,
+    supportedMimeTypes: activeOcr?.capabilities.supportedMimeTypes ?? [],
+    maxInputBytes: activeOcr?.capabilities.maxInputBytes ?? 0,
+    fallbackParser,
   });
 }
 
@@ -649,8 +665,8 @@ const localDocumentSemanticStatusResponseSchema = strictObjectSchema(
 const asq3OcrStatusResponseSchema = strictObjectSchema(
   ['provider', 'capabilities', 'semanticAnalysis', 'documentParsing'],
   {
-    provider: asq3OcrProviderResponseSchema,
-    capabilities: asq3OcrCapabilitiesResponseSchema,
+    provider: { anyOf: [{ type: 'null' }, asq3OcrProviderResponseSchema] },
+    capabilities: { anyOf: [{ type: 'null' }, asq3OcrCapabilitiesResponseSchema] },
     semanticAnalysis: localDocumentSemanticStatusResponseSchema,
     documentParsing: strictObjectSchema(
       [
@@ -682,17 +698,17 @@ const asq3OcrStatusResponseSchema = strictObjectSchema(
         sourceLeavesDevice: { type: 'boolean' },
         supportedMimeTypes: {
           type: 'array',
-          minItems: 1,
+          minItems: 0,
           maxItems: LOCAL_PILOT_ASQ3_OCR_SOURCE_MIME_TYPES.length,
           uniqueItems: true,
           items: asq3SourceMimeTypeSchema,
         },
         maxInputBytes: {
           type: 'integer',
-          minimum: 1,
+          minimum: 0,
           maximum: LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES,
         },
-        fallbackParser: { type: 'string', const: 'local_pipeline' },
+        fallbackParser: { anyOf: [{ type: 'null' }, { type: 'string', const: 'local_pipeline' }] },
       },
     ),
   },

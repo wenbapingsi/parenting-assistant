@@ -158,12 +158,12 @@ npm run reports:writer -- serve
 ```json
 {
   "GENERATION_PROVIDER": "local_admin",
-  "OCR_PROVIDER": "local",
+  "OCR_PROVIDER": "client",
   "PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT": "/private/pa-demo/candidate"
 }
 ```
 
-保留供应商设置时，由运维独立指定当前权威凭据目录与候选目录。工具按现有格式读取两处私有配置，并核对完整文件，包括模型、OCR、知识引擎及图书服务的密钥。若当前凭据已撤回或更换，旧文件无法通过。不能确认当前凭据时，可将 `credentials` 改成仅含 `mode: "empty"` 和 `candidateRoot` 的对象，指向实际为空的 0700 目录，之后由管理员重新录入。原库、候选配置和备份的信任来源由运维确认。工具不会联系云厂商验证密钥在云端的状态。
+恢复校验也接受旧开发环境的 `OCR_PROVIDER=local` 片段。保留供应商设置时，由运维独立指定当前权威凭据目录与候选目录。工具按现有格式读取两处私有配置，并核对完整文件，包括模型、OCR、知识引擎及图书服务的密钥。若当前凭据已撤回或更换，旧文件无法通过。不能确认当前凭据时，可将 `credentials` 改成仅含 `mode: "empty"` 和 `candidateRoot` 的对象，指向实际为空的 0700 目录，之后由管理员重新录入。原库、候选配置和备份的信任来源由运维确认。工具不会联系云厂商验证密钥在云端的状态。
 
 运行 `npm run reports:backup -- assess /private/pa-demo/backup-config/assess.json`。在成功回执 `quarantine.json` 中查看 `recoveryAssessment` 和 `reportOriginals`。
 

@@ -49,7 +49,6 @@ const INERT_RUNTIME_ENVIRONMENT = Object.freeze({
   GENERATION_PROVIDER_RETENTION: 'unreviewed',
   GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA: 'false',
   ASR_PROVIDER: 'mock',
-  OCR_PROVIDER: 'local',
   ALIYUN_ASR_APPROVED_FOR_FAMILY_DATA: 'false',
   ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA: 'false',
   HEALTH_ANSWERS_ENABLED: 'false',
@@ -146,10 +145,10 @@ export function buildLocalRealTextAlphaRuntimeEnvironment(
     DATABASE_URL: effectiveDatabaseUrl,
   };
   const unusedSecrets =
-    input.ocrProvider === 'local'
+    input.ocrProvider !== 'aliyun'
       ? UNUSED_SECRET_ENVIRONMENT
       : UNUSED_SECRET_ENVIRONMENT.filter((name) => !OCR_CLOUD_ENVIRONMENT.includes(name));
-  const localOcrEnvironment = input.ocrProvider === 'local' ? OCR_CLOUD_ENVIRONMENT : [];
+  const localOcrEnvironment = input.ocrProvider === 'aliyun' ? [] : OCR_CLOUD_ENVIRONMENT;
   for (const name of [...OFFLINE_ADMIN_ENVIRONMENT, ...unusedSecrets, ...localOcrEnvironment]) {
     delete runtimeEnvironment[name];
   }
@@ -419,13 +418,20 @@ function requiredOperatorInput(
     environment['PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT'] === undefined
       ? DEFAULT_ALPHA_SECRET_ROOT
       : requiredValue(environment, 'PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT');
-  const ocrProvider = environment['PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER'] ?? 'local';
+  const ocrProvider = environment['PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER'] ?? 'client';
   const healthAnswers = environment['PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED'] ?? 'true';
-  if (ocrProvider !== 'local' && ocrProvider !== 'aliyun') {
+  if (!['client', 'local', 'aliyun'].includes(ocrProvider)) {
     fail(
       'ALPHA_OCR_PROVIDER_INVALID',
-      'PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER 仅支持 local 或 aliyun。',
+      'PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER 仅支持 client、local 或 aliyun。',
     );
+  }
+  if (
+    ocrProvider === 'local' &&
+    (process.platform !== 'darwin' ||
+      (environment.NODE_ENV !== undefined && environment.NODE_ENV !== 'development'))
+  ) {
+    fail('ALPHA_OCR_PROVIDER_INVALID', 'macOS Vision 仅可在开发环境中显式启用。');
   }
   if (healthAnswers !== 'true' && healthAnswers !== 'false') {
     fail(
@@ -489,7 +495,9 @@ function writeDoctorSuccess(output, prepared) {
   output.write(
     prepared.environment.OCR_PROVIDER === 'local'
       ? '- OCR 使用本机 macOS Vision；报告内容不会因 OCR 离开电脑\n'
-      : '- OCR 使用已显式配置并批准的阿里云服务\n',
+      : prepared.environment.OCR_PROVIDER === 'aliyun'
+        ? '- OCR 使用已显式配置并批准的阿里云服务\n'
+        : '- 接受客户端 OCR 结果；报告原件可由已选的文档解析器处理\n',
   );
   output.write(
     prepared.environment.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN === 'false'

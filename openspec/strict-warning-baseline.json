@@ -3,6 +3,7 @@
   "version": 2,
   "changeIds": [
     "abstract-field-key-source",
+    "accept-client-ocr-preview",
     "add-anythingllm-local-knowledge-engine",
     "add-local-alpha-asq3-report-deletion",
     "add-local-alpha-asq3-reports",

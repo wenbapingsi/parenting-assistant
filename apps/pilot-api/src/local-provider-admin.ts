@@ -386,6 +386,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   readonly #vault: LocalAlphaProviderVault;
   readonly #knowledgeCatalog: LocalAlphaKnowledgeSourceCatalog | undefined;
   readonly #knowledgeReader: LocalKnowledgeReadPort | undefined;
+  readonly #baseOcrExecution: 'local' | 'cloud' | null;
   #snapshot: LocalAlphaProviderVaultSnapshot;
   #mutation: Promise<void> = Promise.resolve();
   #disposed = false;
@@ -394,6 +395,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     vault: LocalAlphaProviderVault,
     knowledgeCatalog?: LocalAlphaKnowledgeSourceCatalog,
     knowledgeReader?: LocalKnowledgeReadPort,
+    baseOcrExecution: 'local' | 'cloud' | null = null,
   ) {
     if (!isVault(vault)) throw new TypeError('Local provider administration is invalid');
     if (knowledgeCatalog !== undefined && !isKnowledgeCatalog(knowledgeCatalog)) {
@@ -405,6 +407,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     ) {
       throw new TypeError('Local knowledge reader is invalid');
     }
+    this.#baseOcrExecution = baseOcrExecution;
     this.#knowledgeReader = knowledgeReader;
     this.#vault = vault;
     this.#knowledgeCatalog = knowledgeCatalog;
@@ -446,13 +449,13 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           if (id === LOCAL_ALPHA_DEFAULT_DOCUMENT_PARSER) {
             return Object.freeze({
               id,
-              label: '本地 OCR + 语义理解',
+              label: this.#baseOcrExecution === 'cloud' ? '阿里云 OCR' : '本地 OCR + 语义理解',
               selected: snapshot.selectedDocumentParser === id,
-              available: true,
+              available: this.#baseOcrExecution !== null,
               providerId: null,
               model: null,
-              execution: 'local' as const,
-              sourceLeavesDevice: false,
+              execution: this.#baseOcrExecution ?? ('local' as const),
+              sourceLeavesDevice: this.#baseOcrExecution === 'cloud',
             });
           }
           if (id === 'docling_local') {

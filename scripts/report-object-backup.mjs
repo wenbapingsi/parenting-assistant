@@ -575,7 +575,7 @@ async function checkProviderEnvironment(path, candidateRoot) {
     const prefix = parsed.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT;
     requireThat(
       parsed.GENERATION_PROVIDER === 'local_admin' &&
-        parsed.OCR_PROVIDER === 'local' &&
+        ['client', 'local'].includes(parsed.OCR_PROVIDER) &&
         canonical(prefix) &&
         !prefix.includes('\0') &&
         prefix === env.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT &&

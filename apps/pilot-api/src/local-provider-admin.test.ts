@@ -233,7 +233,7 @@ describe('local Alpha provider administration', () => {
         id: 'local_pipeline',
         label: '本地 OCR + 语义理解',
         selected: true,
-        available: true,
+        available: false,
         providerId: null,
         model: null,
         execution: 'local',

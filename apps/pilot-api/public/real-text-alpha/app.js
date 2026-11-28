@@ -5218,15 +5218,25 @@ function clearDocumentIntake() {
   updateDocumentIntakeAvailability();
 }
 
+function supportsDocumentFileIntake(parser) {
+  return (
+    parser?.available === true && (parser.id !== 'local_pipeline' || parser.execution === 'local')
+  );
+}
+
 function updateDocumentIntakeAvailability() {
   const parser = selectedDocumentParser();
   const parserLabel = parser?.label ?? documentParserPresentations.local_pipeline.label;
   setText(
     elements.documentIntakeParser,
-    clientState.authenticated ? `当前：${parserLabel}` : '等待登录',
+    clientState.authenticated
+      ? supportsDocumentFileIntake(parser)
+        ? `当前：${parserLabel}`
+        : '统一导入需要可用的本机解析器或 Qwen'
+      : '等待登录',
   );
   elements.documentIntakeParser.className = `connection-state${
-    clientState.authenticated && parser?.available !== false ? ' is-ready' : ''
+    clientState.authenticated && supportsDocumentFileIntake(parser) ? ' is-ready' : ''
   }`;
   const available =
     clientState.authenticated && !clientState.documentIntakeBusy && !clientState.busy;
@@ -5234,9 +5244,10 @@ function updateDocumentIntakeAvailability() {
   elements.documentIntakeTarget.disabled = !available;
   elements.documentIntakeAnalyze.disabled =
     !available ||
+    !supportsDocumentFileIntake(parser) ||
     clientState.documentIntakeFile === undefined ||
     !validAsqSourceFile(clientState.documentIntakeFile);
-  const routed = clientState.documentIntakeResult?.routing.documentType !== 'unknown';
+  const routed = clientState.documentIntakeResult?.routing.targetAvailable === true;
   elements.documentIntakeOpenTarget.disabled = !available || !routed;
   elements.documentIntakeExportFeedback.disabled =
     !available || clientState.documentIntakeResult === undefined;
@@ -5332,8 +5343,7 @@ async function handleDocumentIntakeAnalyze() {
     file === undefined ||
     !validAsqSourceFile(file) ||
     !DOCUMENT_INTAKE_TARGETS.has(targetDocumentType) ||
-    parser === undefined ||
-    !DOCUMENT_PARSER_IDS.has(parser.id)
+    !supportsDocumentFileIntake(parser)
   ) {
     setText(elements.documentIntakeStatus, '请选择有效资料，并等待当前解析方式载入。');
     return;
@@ -5735,7 +5745,9 @@ function updateHealthExamControlAvailability() {
   elements.healthExamAnalyzeButton.disabled =
     !editable ||
     clientState.healthExamStatusState !== 'ready' ||
-    clientState.healthExamStatus === undefined ||
+    !clientState.healthExamStatus?.parsers.some(
+      (parser) => parser.available && parser.id === elements.healthExamParserSelect.value,
+    ) ||
     file === undefined ||
     !validAsqSourceFile(file);
   for (const button of elements.healthExamReportList.querySelectorAll(
@@ -5889,15 +5901,22 @@ async function loadHealthExamStatus() {
     }
     clientState.healthExamStatus = status;
     clientState.healthExamStatusState = 'ready';
-    const docling = status.parsers.find(({ id }) => id === 'docling_local');
-    if (docling?.available !== true) elements.healthExamParserSelect.value = 'local_pipeline';
-    setText(elements.healthExamAccessState, '解析与保存可用');
+    const available = status.parsers.filter((parser) => parser.available);
+    for (const option of elements.healthExamParserSelect.options) {
+      option.disabled = !available.some((parser) => parser.id === option.value);
+    }
+    if (!available.some((parser) => parser.id === elements.healthExamParserSelect.value))
+      elements.healthExamParserSelect.value = available[0]?.id ?? '';
+    setText(
+      elements.healthExamAccessState,
+      available.length ? '解析与保存可用' : '可手工录入并保存',
+    );
     elements.healthExamAccessState.className = 'connection-state is-ready';
     setText(
       elements.healthExamProcessingStatus,
-      docling?.available === true
-        ? '本地 Docling 与基础 OCR 已组合；Docling 开始解析时会进行实际探活。'
-        : '本地 Docling 未组合，当前使用基础本地 OCR。',
+      available.length
+        ? `可用解析方式：${available.map((parser) => parser.label).join('、')}。`
+        : '本次服务未配置文件解析，可对照原件手工填写。',
     );
     setText(
       elements.healthExamAnalysisEngine,
@@ -5958,7 +5977,7 @@ function updateHealthExamSelectedFile(file) {
       elements.healthExamSelectedFile,
       `已选择：${file.name} · ${(file.size / 1_024).toFixed(file.size < 1_024 * 1_024 ? 0 : 1)} KiB`,
     );
-    setText(elements.healthExamFormStatus, '可以开始识别；核对预填字段后可保存草稿。');
+    setText(elements.healthExamFormStatus, '请对照原件填写或核对字段，然后保存草稿。');
     showHealthExamPreview(file);
   }
   updateHealthExamControlAvailability();
@@ -6062,7 +6081,8 @@ async function handleHealthExamAnalyze() {
     return;
   }
   const parser = elements.healthExamParserSelect.value;
-  if (!HEALTH_EXAM_PARSER_IDS.has(parser)) return;
+  if (!clientState.healthExamStatus.parsers.some((entry) => entry.available && entry.id === parser))
+    return;
   const semanticConsent =
     clientState.healthExamStatus.semanticAvailable &&
     clientState.healthExamStatus.recognizedTextLeavesDevice
@@ -6082,7 +6102,7 @@ async function handleHealthExamAnalyze() {
   setText(
     elements.healthExamFormStatus,
     parser === 'docling_local'
-      ? '正在等待本地 Docling 提取版面、表格和文字；失败时会回退基础本地 OCR…'
+      ? '正在等待本地 Docling 提取版面、表格和文字…'
       : '正在使用基础本地 OCR 识别体检报告…',
   );
   updateHealthExamControlAvailability();
@@ -7638,7 +7658,8 @@ function legacyAsqDocumentParsingStatus(provider) {
 }
 
 function asqDocumentParsingStatusFromPayload(value, provider) {
-  if (value === undefined) return legacyAsqDocumentParsingStatus(provider);
+  if (value === undefined)
+    return provider.mode === null ? undefined : legacyAsqDocumentParsingStatus(provider);
   if (!isRecord(value)) return undefined;
   const selectedParser = stringValue(value.selectedParser);
   const label = safeProviderText(value.label, 96);
@@ -7656,13 +7677,15 @@ function asqDocumentParsingStatusFromPayload(value, provider) {
     typeof value.sourceLeavesDevice !== 'boolean' ||
     value.sourceLeavesDevice !== (value.execution === 'cloud') ||
     !Array.isArray(supportedMimeTypes) ||
-    supportedMimeTypes.length < 1 ||
+    (value.available && supportedMimeTypes.length < 1) ||
     supportedMimeTypes.some(
       (mimeType) => typeof mimeType !== 'string' || !ASQ_SOURCE_MIME_TYPES.has(mimeType),
     ) ||
     !Number.isSafeInteger(value.maxInputBytes) ||
-    value.maxInputBytes < 1 ||
-    value.fallbackParser !== 'local_pipeline'
+    value.maxInputBytes < (value.available ? 1 : 0) ||
+    (value.fallbackParser !== null && value.fallbackParser !== 'local_pipeline') ||
+    (provider.mode === null &&
+      (value.fallbackParser !== null || (selectedParser === 'local_pipeline' && value.available)))
   ) {
     return undefined;
   }
@@ -7691,13 +7714,22 @@ function asqDocumentParsingStatusFromPayload(value, provider) {
     sourceLeavesDevice: value.sourceLeavesDevice,
     supportedMimeTypes: Object.freeze([...new Set(supportedMimeTypes)]),
     maxInputBytes: value.maxInputBytes,
-    fallbackParser: 'local_pipeline',
+    fallbackParser: value.fallbackParser,
     legacy: false,
   });
 }
 
-function asqOcrStatusFromPayload(value) {
-  if (!isRecord(value)) return undefined;
+function asqBaseOcrFromPayload(value) {
+  if (value.provider === null && value.capabilities === null) {
+    return {
+      mode: null,
+      providerId: null,
+      providerLabel: '基础 OCR 未启用',
+      sourceLeavesDevice: false,
+      supportedMimeTypes: [],
+      maxInputBytes: 0,
+    };
+  }
   const capabilities = isRecord(value.capabilities) ? value.capabilities : value;
   const providerRecord = isRecord(value.provider) ? value.provider : undefined;
   const mode = stringValue(
@@ -7734,18 +7766,27 @@ function asqOcrStatusFromPayload(value) {
   ) {
     return undefined;
   }
-  const provider = Object.freeze({
+  return Object.freeze({
     mode,
     providerId,
     providerLabel,
     sourceLeavesDevice,
     supportedMimeTypes: Object.freeze([...new Set(supportedMimeTypes)]),
     maxInputBytes,
-    semanticAnalysis: asqSemanticStatusFromPayload(value.semanticAnalysis),
   });
+}
+
+function asqOcrStatusFromPayload(value) {
+  if (!isRecord(value)) return undefined;
+  const provider = asqBaseOcrFromPayload(value);
+  if (provider === undefined) return undefined;
   const documentParsing = asqDocumentParsingStatusFromPayload(value.documentParsing, provider);
   if (documentParsing === undefined) return undefined;
-  return Object.freeze({ ...provider, documentParsing });
+  return Object.freeze({
+    ...provider,
+    documentParsing,
+    semanticAnalysis: asqSemanticStatusFromPayload(value.semanticAnalysis),
+  });
 }
 
 function parseAsqOcrCandidate(value, isValid) {
@@ -8225,7 +8266,11 @@ function asqDocumentParsingPlan(provider, file) {
         plannedFallback: false,
       });
     }
-    if (asqCapabilitiesSupport(provider, mimeType, file.size)) {
+    if (
+      parser.fallbackParser === 'local_pipeline' &&
+      provider.mode === 'local' &&
+      asqCapabilitiesSupport(provider, mimeType, file.size)
+    ) {
       return Object.freeze({
         selectedParser: parser.selectedParser,
         expectedParser: 'local_pipeline',
@@ -8265,13 +8310,20 @@ function updateAsqOcrGuidance() {
   }
   const semantic = effectiveAsqSemanticStatus(provider);
   const parser = provider.documentParsing;
+  if (!parser.available && parser.fallbackParser === null) {
+    setText(
+      elements.asqOcrStatus,
+      `${parser.label}当前不可用。可以手工填写，或在资料解析设置中选择可用的解析器。`,
+    );
+    return;
+  }
   if (file === undefined || !validAsqSourceFile(file)) {
     if (parser.selectedParser === 'qwen_ocr') {
       setText(
         elements.asqOcrStatus,
         parser.available
           ? `已选 ${parser.label} · ${parser.model}。PDF、JPG、PNG 原件只在逐次确认后发送；识别文字可继续由当前所选模型按含义匹配 ASQ-3 字段。`
-          : `${parser.label} 当前不可用；请由管理员配置并批准 Qwen，现有原件仍可走本地 OCR 回退。`,
+          : `${parser.label} 当前不可用；请由管理员配置并批准 Qwen，也可手工填写。`,
       );
       return;
     }
@@ -8279,8 +8331,8 @@ function updateAsqOcrGuidance() {
       setText(
         elements.asqOcrStatus,
         parser.available
-          ? `已选 ${parser.label}。原件会交给本机 Docling 提取版面、表格与文字；开始解析时检查本地服务，失败会自动回退基础本地 OCR。先选择 PDF、JPG 或 PNG 原件。`
-          : `${parser.label} 当前未组合；仍可切换到基础本地 OCR 手工测试。`,
+          ? `已选 ${parser.label}。原件会交给本机 Docling 提取版面、表格与文字；开始解析时检查本地服务。先选择 PDF、JPG 或 PNG 原件。`
+          : `${parser.label} 当前不可用，可手工填写。`,
       );
       return;
     }
@@ -8300,7 +8352,7 @@ function updateAsqOcrGuidance() {
   if (plan === undefined) {
     setText(
       elements.asqOcrStatus,
-      '当前资料解析方式和本地回退都不支持这份原件；原件不会发送，可继续预览并手工录入。',
+      '当前可用的解析方式不支持这份原件；原件不会发送，可继续预览并手工录入。',
     );
     return;
   }
@@ -8327,8 +8379,8 @@ function updateAsqOcrGuidance() {
     setText(
       elements.asqOcrStatus,
       mimeType === 'application/pdf'
-        ? `点击后会逐次确认，再把 PDF 原件直接发送给 ${parser.label} · ${parser.model} 进行原生解析${semanticLabel}；失败时自动回退本地 OCR。`
-        : `点击后会逐次确认，再把图片原件发送给 ${parser.label} · ${parser.model} 进行 OCR${semanticLabel}；失败时自动回退本地 OCR。`,
+        ? `点击后会逐次确认，再把 PDF 原件直接发送给 ${parser.label} · ${parser.model} 进行原生解析${semanticLabel}。`
+        : `点击后会逐次确认，再把图片原件发送给 ${parser.label} · ${parser.model} 进行 OCR${semanticLabel}。`,
     );
     return;
   }
@@ -8338,8 +8390,8 @@ function updateAsqOcrGuidance() {
       semantic.available
         ? `点击后由本机 Docling 提取版面、表格与文字；原件不离开本机。随后可逐次确认，把识别文字交给 ${asqSemanticProviderLabel(
             semantic,
-          )} 做资料类型和近义字段匹配；Docling 失败时自动回退基础本地 OCR。`
-        : '点击后由本机 Docling 提取版面、表格与文字；原件不离开本机。当前模型分析未启用，将使用本地字段匹配；Docling 失败时自动回退基础本地 OCR。',
+          )} 做资料类型和近义字段匹配。`
+        : '点击后由本机 Docling 提取版面、表格与文字；原件不离开本机。当前模型分析未启用，将使用本地字段匹配。',
     );
     return;
   }
@@ -8367,11 +8419,11 @@ function renderAsqOcrEngineStatus() {
           parser.model === null ? '' : ` · ${parser.model}`
         } · ${
           semantic.available ? `${asqSemanticProviderLabel(semantic)} 近义匹配` : '直接解析'
-        } · 本地回退`
+        }${parser.fallbackParser ? ' · 本地回退' : ''}`
       : parser.selectedParser === 'docling_local'
         ? `本地实验 · ${parser.label} · 运行时探活 · ${
             semantic.available ? `${asqSemanticProviderLabel(semantic)} 理解` : '本地字段匹配'
-          } · 基础 OCR 回退`
+          }${parser.fallbackParser ? ' · 基础 OCR 回退' : ''}`
         : `${parser.execution === 'local' ? '本地' : '云端'} · ${parser.label} · ${
             semantic.available ? `${asqSemanticProviderLabel(semantic)} 理解` : 'OCR 规则匹配'
           }`,
@@ -8690,7 +8742,7 @@ function requestAsqAnalysisConsent(provider, plan) {
         )}，分析原报告的近义评估项并匹配 ASQ-3 字段。`
       : '当前所选对话模型未启用语义匹配，将只采用 Qwen 的直接解析与本地规则结果。';
     const approved = globalThis.confirm(
-      `当前会把${sourceDescription}给 ${plan.label} · qwen3.5-ocr，完成文字识别和直接字段提取。${semanticStep}失败时只回退本地 OCR；全部结果只用于预填，不会自动保存。\n\n本次确认只对这一次分析有效。是否继续？`,
+      `当前会把${sourceDescription}给 ${plan.label} · qwen3.5-ocr，完成文字识别和直接字段提取。${semanticStep}结果用于表单预填，核对后可保存。\n\n本次确认只对这一次分析有效。是否继续？`,
     );
     if (!approved) return undefined;
     return Object.freeze({
@@ -8746,9 +8798,9 @@ async function handleAsqOcr() {
   if (mimeType === undefined || plan === undefined) {
     setText(
       elements.asqOcrStatus,
-      '当前资料解析方式和本地回退都不支持这份原件；原件未发送，可继续手工录入。',
+      '当前可用的解析方式不支持这份原件；原件未发送，可继续手工录入。',
     );
-    showToast('当前资料解析方式和本地回退都不支持这份原件。', true);
+    showToast('当前可用的解析方式不支持这份原件。', true);
     return;
   }
   const semantic = effectiveAsqSemanticStatus(provider);
@@ -8781,10 +8833,10 @@ async function handleAsqOcr() {
         : mimeType === 'application/pdf'
           ? consent.semanticAnalysisConsent
             ? '正在等待 Qwen3.5-OCR 原生解析 PDF，随后由当前所选模型做近义字段匹配…'
-            : '正在等待 Qwen3.5-OCR 原生解析 PDF 并返回结构化结果；失败时会自动回退本地 OCR…'
+            : '正在等待 Qwen3.5-OCR 原生解析 PDF 并返回结构化结果…'
           : consent.semanticAnalysisConsent
             ? '正在等待 Qwen3.5-OCR 识别图片，随后由当前所选模型做近义字段匹配…'
-            : '正在等待 Qwen3.5-OCR 完成文字识别与结构化；失败时会自动回退本地 OCR…'
+            : '正在等待 Qwen3.5-OCR 完成文字识别与结构化…'
       : plan.selectedParser === 'docling_local'
         ? plan.plannedFallback
           ? consent.semanticAnalysisConsent
@@ -8792,7 +8844,7 @@ async function handleAsqOcr() {
             : '正在使用基础本地 OCR 规则回退；原件不会离开本机，PDF 可能需要几十秒…'
           : consent.semanticAnalysisConsent
             ? '正在等待本地 Docling 提取版面、表格与文字，随后由当前所选模型做资料类型与近义字段匹配…'
-            : '正在等待本地 Docling 提取版面、表格与文字并完成本地字段匹配；失败时会自动回退基础本地 OCR…'
+            : '正在等待本地 Docling 提取版面、表格与文字并完成本地字段匹配…'
         : plan.execution === 'local'
           ? consent.semanticAnalysisConsent
             ? '正在本机识别，随后由当前所选模型理解并匹配字段，PDF 可能需要一些时间…'
@@ -9669,7 +9721,8 @@ function updateAsqControlAvailability() {
     clientState.asqOcrStatusState !== 'ready' ||
     clientState.asqOcrProvider === undefined ||
     ocrFile === undefined ||
-    !validAsqSourceFile(ocrFile);
+    !validAsqSourceFile(ocrFile) ||
+    asqDocumentParsingPlan(clientState.asqOcrProvider, ocrFile) === undefined;
   setText(
     elements.asqOcrButton,
     clientState.asqOcrBusy
@@ -10517,10 +10570,11 @@ function documentParserSettingsFromPayload(payload) {
       typeof value.available !== 'boolean' ||
       providerId !== expected.providerId ||
       model !== expected.model ||
-      value.execution !== expected.execution ||
-      value.sourceLeavesDevice !== expected.sourceLeavesDevice ||
+      (value.execution !== expected.execution &&
+        !(value.id === 'local_pipeline' && value.execution === 'cloud')) ||
+      value.sourceLeavesDevice !== (value.execution === 'cloud') ||
       value.selected !== (value.id === payload.selectedDocumentParser) ||
-      (value.selected && !value.available)
+      (value.selected && !value.available && value.id !== 'local_pipeline')
     ) {
       return undefined;
     }
@@ -10683,6 +10737,7 @@ function doclingDocumentParserUnavailableReason() {
 }
 
 function documentParserUnavailableReason(parser) {
+  if (parser?.id === 'local_pipeline') return '基础 OCR 未启用';
   return parser?.id === 'docling_local'
     ? doclingDocumentParserUnavailableReason()
     : qwenDocumentParserUnavailableReason();
@@ -10694,7 +10749,7 @@ function documentParserChoiceStatus(parser) {
   const chosen = parser.id === elements.documentParserSelect.value;
   const selected = parser.id === clientState.selectedDocumentParserId;
   const prefix = chosen && !selected ? '待应用' : selected ? '当前使用' : '可选择';
-  if (parser.id === 'qwen_ocr') return `${prefix}；识别时会再次确认原件外发`;
+  if (parser.sourceLeavesDevice) return `${prefix}；识别时会再次确认原件外发`;
   if (parser.id === 'docling_local') {
     return `${prefix}；原件留在本机，开始解析时检查 Docling 服务`;
   }
@@ -10728,11 +10783,13 @@ function documentParserStatusMessage(parser, pending = false) {
     return `${prefix}${parser.label} ${documentParserUnavailableReason(parser)}。`;
   }
   if (parser.id === 'qwen_ocr') {
-    return `${prefix}${parser.label} · ${parser.model}。每次仅在你确认后发送 PDF、JPG 或 PNG 原件；识别文字可继续交给当前所选模型匹配近义评估项。失败时自动回退本地 OCR，且不会改用另一家 OCR 服务。`;
+    return `${prefix}${parser.label} · ${parser.model}。每次仅在你确认后发送 PDF、JPG 或 PNG 原件；识别文字可继续交给当前所选模型匹配近义评估项。`;
   }
   if (parser.id === 'docling_local') {
-    return `${prefix}${parser.label}。PDF、JPG、PNG 原件留在本机，由 Docling 提取版面、表格与文字；开始识别时检查服务，未就绪或解析失败会自动回退基础本地 OCR。识别文字是否交给当前对话模型分析会另行逐次确认。`;
+    return `${prefix}${parser.label}。PDF、JPG、PNG 原件留在本机，由 Docling 提取版面、表格与文字；开始识别时检查服务。识别文字是否交给当前对话模型分析会另行逐次确认。`;
   }
+  if (parser.sourceLeavesDevice)
+    return `${prefix}${parser.label}。逐次确认后将报告图片发送给云端 OCR。`;
   return `${prefix}${parser.label}。原件留在本机；识别文字是否交给当前对话模型分析会另行逐次确认。`;
 }
 
@@ -12508,12 +12565,15 @@ function qualityDiagnosticSnapshotFromPayload(payload) {
   }
   const validDocumentParserTuple =
     (documentParsing.parserId === 'local_pipeline' &&
-      documentParsing.availability === 'available' &&
-      documentParsing.runtimeReadiness === 'not_applicable' &&
       documentParsing.providerId === null &&
       documentParsing.model === null &&
-      documentParsing.execution === 'local' &&
-      documentParsing.rawSourceLeavesDevice === false) ||
+      ((documentParsing.execution === 'local' &&
+        documentParsing.runtimeReadiness === 'not_applicable' &&
+        !documentParsing.rawSourceLeavesDevice) ||
+        (documentParsing.execution === 'cloud' &&
+          documentParsing.availability === 'available' &&
+          documentParsing.runtimeReadiness === 'not_observed' &&
+          documentParsing.rawSourceLeavesDevice))) ||
     (documentParsing.parserId === 'docling_local' &&
       documentParsing.availability === 'available' &&
       ['ready', 'unavailable'].includes(documentParsing.runtimeReadiness) &&
@@ -13189,7 +13249,11 @@ function renderQualityDiagnosticSnapshot(snapshot) {
       ? '未配置当前模型'
       : `${generation.providerId === null ? '供应商未提供' : providerLabel(generation.providerId)} · ${generation.model ?? '模型未提供'} · 已配置 · ${generation.requestDataLeavesDevice ? '使用时需外发' : '使用时不需外发'}`,
   );
-  const parser = documentParserPresentations[snapshot.documentParsing.parserId];
+  const parserLabel =
+    snapshot.documentParsing.parserId === 'local_pipeline' &&
+    snapshot.documentParsing.execution === 'cloud'
+      ? '阿里云 OCR'
+      : documentParserPresentations[snapshot.documentParsing.parserId].label;
   const parserAvailability =
     snapshot.documentParsing.availability === 'available' ? '配置可用' : '配置不可用';
   const parserRuntimeReadiness =
@@ -13201,7 +13265,7 @@ function renderQualityDiagnosticSnapshot(snapshot) {
     }[snapshot.documentParsing.runtimeReadiness] ?? '运行状态未知';
   setText(
     elements.qualityReadinessDocument,
-    `${parser.label} · ${parserAvailability} · ${parserRuntimeReadiness} · ${
+    `${parserLabel} · ${parserAvailability} · ${parserRuntimeReadiness} · ${
       snapshot.documentParsing.rawSourceLeavesDevice
         ? '原件解析需单独外发同意'
         : '原件解析留在本机；语义分析另行同意'

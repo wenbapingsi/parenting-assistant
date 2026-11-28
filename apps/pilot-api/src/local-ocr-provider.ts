@@ -3,7 +3,6 @@ import {
   AliyunOcrProvider,
   AliyunOcrSdkClient,
   MacOsVisionOcrProvider,
-  selectOcrProvider,
   type OcrProvider,
 } from '@parenting-assistant/providers';
 
@@ -14,10 +13,14 @@ import {
  */
 export function createLocalRealTextAlphaOcrProvider(
   config: LocalRealTextAlphaRuntimeConfig,
-): OcrProvider {
-  const local = createLocalRealTextAlphaLocalOcrProvider();
+  platform = process.platform,
+): OcrProvider | undefined {
+  if (config.OCR_PROVIDER === 'client') return undefined;
   if (config.OCR_PROVIDER === 'local') {
-    return selectOcrProvider('local', { local });
+    if (config.NODE_ENV !== 'development' || platform !== 'darwin') {
+      throw new TypeError('macOS Vision requires an explicit local selection on a development Mac');
+    }
+    return new MacOsVisionOcrProvider();
   }
 
   const accessKeyId = config.ALIBABA_CLOUD_ACCESS_KEY_ID;
@@ -33,15 +36,9 @@ export function createLocalRealTextAlphaOcrProvider(
       : { securityToken: config.ALIBABA_CLOUD_SECURITY_TOKEN }),
     endpoint: config.ALIYUN_OCR_ENDPOINT,
   });
-  const aliyun = new AliyunOcrProvider({
+  return new AliyunOcrProvider({
     client,
     retention: config.ALIYUN_OCR_RETENTION,
     approvedForSensitiveData: config.ALIYUN_OCR_APPROVED_FOR_FAMILY_DATA,
   });
-  return selectOcrProvider('aliyun', { local, aliyun });
-}
-
-/** Dedicated on-device fallback used when an independently selected cloud parser cannot run. */
-export function createLocalRealTextAlphaLocalOcrProvider(): OcrProvider {
-  return new MacOsVisionOcrProvider();
 }

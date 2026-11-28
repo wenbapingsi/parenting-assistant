@@ -199,6 +199,39 @@ function parserCandidate<T extends string | number>(
     : candidate;
 }
 
+/** Accepts a document already validated by RawDocument v1 at the client intake boundary. */
+export function projectClientOcrDocument(document: RawDocument, correlationId: string): OcrResult {
+  const projected = projectParsedDocument(document, {
+    provider: 'client-ocr',
+    model: 'client-supplied',
+    version: document.schemaVersion,
+    region: 'client',
+    retention: 'request-only',
+    latencyMs: 0,
+    correlationId,
+  });
+  // Clients may provide full text but locate only some lines. Keep their layout evidence first;
+  // complementary text has no measured confidence or page coordinates.
+  const locatedTexts = new Set(projected.words.map(({ text }) => text));
+  const textLines = projected.text ? [projected.text] : [];
+  let observationCount = projected.words.length;
+  let characterCount = projected.text.length;
+  for (const [rawLine] of document.text.matchAll(/[^\r\n]+/gu)) {
+    const line = normalizedEvidenceText(rawLine);
+    if (!line || locatedTexts.has(line)) continue;
+    observationCount++;
+    characterCount += (textLines.length ? 1 : 0) + line.length;
+    if (
+      observationCount > MAX_LOCAL_RAW_DOCUMENT_OCR_OBSERVATIONS ||
+      characterCount > MAX_OCR_CONTENT_CHARACTERS
+    ) {
+      throw new LocalRawDocumentAnalysisError();
+    }
+    textLines.push(line);
+  }
+  return Object.freeze({ ...projected, text: textLines.join('\n') });
+}
+
 function projectParsedDocument(
   document: RawDocument,
   metadata: ProviderMetadata,
@@ -251,10 +284,17 @@ function projectParsedDocument(
 
 function evidenceLines(document: RawDocument): readonly LocalRawDocumentEvidenceLine[] {
   const lines: LocalRawDocumentEvidenceLine[] = [];
+  // Each nonempty block or visible cell contributes one separator, except the first.
+  let remaining = MAX_OCR_CONTENT_CHARACTERS + 1;
+  function reserveText(text: string, occurrences = 1): void {
+    remaining -= (text.length + 1) * occurrences;
+    if (remaining < 0) throw new LocalRawDocumentAnalysisError();
+  }
   for (const element of document.elements) {
     if (element.kind === 'text') {
       const text = normalizedEvidenceText(element.text);
       if (text.length === 0) continue;
+      reserveText(text);
       appendEvidenceLine(
         lines,
         freezeEvidenceLine({
@@ -274,6 +314,7 @@ function evidenceLines(document: RawDocument): readonly LocalRawDocumentEvidence
     if (element.caption !== null) {
       const caption = normalizedEvidenceText(element.caption);
       if (caption.length > 0) {
+        reserveText(caption);
         appendEvidenceLine(
           lines,
           freezeEvidenceLine({
@@ -289,35 +330,39 @@ function evidenceLines(document: RawDocument): readonly LocalRawDocumentEvidence
         );
       }
     }
-    for (const line of tableRowEvidence(element)) appendEvidenceLine(lines, line);
+    for (const line of tableRowEvidence(element, reserveText)) appendEvidenceLine(lines, line);
   }
   return Object.freeze(lines);
 }
 
-function tableRowEvidence(table: RawDocumentTableElement): readonly LocalRawDocumentEvidenceLine[] {
+function tableRowEvidence(
+  table: RawDocumentTableElement,
+  reserveText: (text: string, occurrences: number) => void,
+): readonly LocalRawDocumentEvidenceLine[] {
   const lines: LocalRawDocumentEvidenceLine[] = [];
-  const cellsByRow = new Map<number, RawDocumentTableCell[]>();
+  const cellsByRow = new Map<number, { cell: RawDocumentTableCell; text: string }[]>();
   let membershipCount = 0;
   for (const cell of orderedCells(table)) {
+    const text = normalizedEvidenceText(cell.text);
+    if (!text) continue;
+    reserveText(text, cell.rowSpan);
+    const entry = { cell, text };
     for (let row = cell.row; row < cell.row + cell.rowSpan; row += 1) {
       membershipCount += 1;
       if (membershipCount > MAX_LOCAL_RAW_DOCUMENT_OCR_OBSERVATIONS) {
         throw new LocalRawDocumentAnalysisError();
       }
       const cells = cellsByRow.get(row) ?? [];
-      cells.push(cell);
+      cells.push(entry);
       cellsByRow.set(row, cells);
     }
   }
 
   for (const [row, rowCells] of [...cellsByRow.entries()].sort(([left], [right]) => left - right)) {
-    const cells = rowCells.sort(
-      (left, right) => left.column - right.column || left.id.localeCompare(right.id),
+    const visibleCells = rowCells.sort(
+      ({ cell: left }, { cell: right }) =>
+        left.column - right.column || left.id.localeCompare(right.id),
     );
-    const visibleCells = cells
-      .map((cell) => Object.freeze({ cell, text: normalizedEvidenceText(cell.text) }))
-      .filter(({ text }) => text.length > 0);
-    if (visibleCells.length === 0) continue;
 
     appendEvidenceLine(
       lines,

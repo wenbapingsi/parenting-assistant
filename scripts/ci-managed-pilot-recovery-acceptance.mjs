@@ -7,9 +7,9 @@ export async function createRecoveryAssessmentFixture({ root, connection, comman
   const authority = { host, port, backupUser, passwordFile };
   const prefix = join(root, 'empty');
   const candidateRoot = prefix + '-provider-vault';
-  const providerEnv = (secretRoot) => ({
+  const providerEnv = (secretRoot, ocrProvider = 'client') => ({
     GENERATION_PROVIDER: 'local_admin',
-    OCR_PROVIDER: 'local',
+    OCR_PROVIDER: ocrProvider,
     PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: secretRoot,
   });
   const emptyEnvironment = await saveConfig('empty-env', providerEnv(prefix));
@@ -81,7 +81,10 @@ export async function createRecoveryAssessmentFixture({ root, connection, comman
       const authorityRoot = join(root, 'current-vault');
       const copiedPrefix = join(root, 'copied');
       const copiedRoot = copiedPrefix + '-provider-vault';
-      const providerEnvironmentFile = await saveConfig('copied-env', providerEnv(copiedPrefix));
+      const providerEnvironmentFile = await saveConfig(
+        'copied-env',
+        providerEnv(copiedPrefix, 'local'),
+      );
       const withVault = { ...latest, providerEnvironmentFile };
       const currentVault = { mode: 'match-current', authorityRoot, candidateRoot: copiedRoot };
       const vaultFile = 'generation-providers.json';

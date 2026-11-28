@@ -8,6 +8,7 @@ import type {
 } from '@parenting-assistant/providers';
 
 import {
+  asq3DomainCandidates,
   localAsq3OcrEvidenceLines,
   type LocalAsq3OcrCandidate,
   mapLocalAsq3OcrResult,
@@ -456,12 +457,18 @@ function intakeEvidence(
   const relatedScore = definition.path.endsWith('.result')
     ? schema.fields.find(({ path }) => path === definition.path.replace(/\.result$/u, '.score'))
     : undefined;
+  const domain = ASQ_DOMAINS.find((name) => definition.path.startsWith('domains.' + name + '.'));
   const aliases = [...definition.aliases, ...(relatedScore?.aliases ?? [])].map(normalized);
   const pages = new Set(candidatePages(candidate));
   return Object.freeze(
     indexed
       .filter((line) => pages.size === 0 || line.page === null || pages.has(line.page))
       .filter((line) => {
+        if (domain !== undefined) {
+          const { scores, results } = asq3DomainCandidates([line], domain);
+          const matches = definition.path.endsWith('.score') ? scores : results;
+          if (matches.some(({ value }) => value === candidateValue)) return true;
+        }
         const text = normalized(line.text);
         return aliases.some((alias) => text.includes(alias)) && valueAppears(candidateValue, text);
       })

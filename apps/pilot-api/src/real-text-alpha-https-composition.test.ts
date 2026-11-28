@@ -146,6 +146,7 @@ const compositionMocks = vi.hoisted(() => {
       readonly vault: TestVault,
       readonly catalog?: TestCatalog,
       readonly reader?: unknown,
+      readonly baseOcrExecution?: 'local' | 'cloud' | null,
     ) {
       this.close = vi.fn(async () => {
         if (this.#closed) return;
@@ -298,8 +299,9 @@ vi.mock('./local-knowledge-source-catalog.js', () => ({
 }));
 
 vi.mock('./local-ocr-provider.js', () => ({
-  createLocalRealTextAlphaLocalOcrProvider: vi.fn(() => compositionMocks.ocrProvider),
-  createLocalRealTextAlphaOcrProvider: vi.fn(() => compositionMocks.ocrProvider),
+  createLocalRealTextAlphaOcrProvider: vi.fn((config: RuntimeConfig) =>
+    config.OCR_PROVIDER === 'client' ? undefined : compositionMocks.ocrProvider,
+  ),
 }));
 
 vi.mock('./real-text-alpha-app.js', () => ({
@@ -531,6 +533,29 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('starts the HTTPS application without a server OCR adapter or implicit fallback in client mode', async () => {
+    const config = managedConfig({ OCR_PROVIDER: undefined });
+    expect(config.OCR_PROVIDER).toBe('client');
+    const app = await buildExactLocalPilotRealTextAlphaHttpsApp({
+      config,
+      secrets: fakeSecrets(config.DATABASE_URL),
+    });
+    const admin = compositionMocks.providerAdmins[0];
+    expect(admin?.baseOcrExecution).toBeNull();
+    expect(compositionMocks.buildApp).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      admin,
+      true,
+      undefined,
+      undefined,
+      expect.objectContaining({ provider: 'docling-serve' }),
+      true,
+    );
+    await app.close();
   });
 
   it('builds the keyless managed conversation from the derived vault and transfers ownership', async () => {

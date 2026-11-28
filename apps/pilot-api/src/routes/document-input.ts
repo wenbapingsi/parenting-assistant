@@ -19,7 +19,24 @@ export function mapAsq3OcrError(
   if (!(error instanceof ProviderOperationError)) {
     return new PilotApiError(502, 'ocr_upstream_unavailable', 'OCR is temporarily unavailable');
   }
-  switch (error.code) {
+  return mapDocumentParserFailure(error.code, mimeType, execution);
+}
+
+export type DocumentParserFailureCode =
+  ProviderOperationError['code'] | 'PROVIDER_FAILURE_UNKNOWN' | 'DOCUMENT_PARSER_NOT_CONSENTED';
+
+export function mapDocumentParserFailure(
+  code: DocumentParserFailureCode,
+  mimeType: OcrMimeType,
+  execution: 'local' | 'cloud',
+): PilotApiError {
+  switch (code) {
+    case 'DOCUMENT_PARSER_NOT_CONSENTED':
+      return new PilotApiError(
+        400,
+        'ocr_disclosure_consent_required',
+        'Cloud OCR requires explicit disclosure consent',
+      );
     case 'PROVIDER_REGION_NOT_APPROVED':
       return new PilotApiError(400, 'ocr_not_approved', 'OCR is not approved for family data');
     case 'PROVIDER_PAYLOAD_TOO_LARGE':
