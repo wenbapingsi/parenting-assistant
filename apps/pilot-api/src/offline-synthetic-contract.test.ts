@@ -75,7 +75,9 @@ const RECEIPT =
   '{"name":"0027_local_pilot_web_account_recovery.up.sql",' +
   '"sha256":"3a57583e4c162fa4fef759e73a4590322e6f7a9316b7a18f3cbd85c677888ff1"},' +
   '{"name":"0028_local_pilot_report_source_locations.up.sql",' +
-  '"sha256":"873e91cb81900a7dcb523c83d314a9de7841dbed500bbd5b75fc046d6189393a"}],' +
+  '"sha256":"873e91cb81900a7dcb523c83d314a9de7841dbed500bbd5b75fc046d6189393a"},' +
+  '{"name":"0029_local_pilot_report_object_writes.up.sql",' +
+  '"sha256":"5d271270e21dc4e0d12efb13713f7ef5ac3ac081aef832e82bb1a24c558bcada"}],' +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -98,7 +100,7 @@ describe('offline synthetic initialization contract', () => {
     expect(receipt).toBe(RECEIPT);
     expect(parseLocalPilotOfflineReceipt(receipt, IMAGE_ID, NONCE)).toEqual(JSON.parse(RECEIPT));
     expect(localPilotReceiptSha256(receipt)).toBe(
-      '583ddde5e05606b1754bb3648d516a78069c32da7074a5347043313dec389fbe',
+      '3f832c9137afe2086aaececd106ea7348e64b23627789db38ff2f9f77dcec744',
     );
   });
 
@@ -166,7 +168,9 @@ describe('offline synthetic initialization contract', () => {
         '{"name":"0027_local_pilot_web_account_recovery.up.sql",' +
         '"sha256":"3a57583e4c162fa4fef759e73a4590322e6f7a9316b7a18f3cbd85c677888ff1"},' +
         '{"name":"0028_local_pilot_report_source_locations.up.sql",' +
-        '"sha256":"873e91cb81900a7dcb523c83d314a9de7841dbed500bbd5b75fc046d6189393a"}],' +
+        '"sha256":"873e91cb81900a7dcb523c83d314a9de7841dbed500bbd5b75fc046d6189393a"},' +
+        '{"name":"0029_local_pilot_report_object_writes.up.sql",' +
+        '"sha256":"5d271270e21dc4e0d12efb13713f7ef5ac3ac081aef832e82bb1a24c558bcada"}],' +
         `"receiptSha256":"${DIGEST}",` +
         '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
         '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +

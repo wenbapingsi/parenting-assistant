@@ -70,7 +70,8 @@
     "run-synthetic-only-local-pilot-shell",
     "stabilize-local-alpha-operator-baseline",
     "store-immutable-ciphertext-blobs",
-    "verify-managed-postgres-migrations"
+    "verify-managed-postgres-migrations",
+    "write-report-originals-to-object-storage"
   ],
   "warnings": [
     {

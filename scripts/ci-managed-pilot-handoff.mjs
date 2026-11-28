@@ -14,13 +14,14 @@ import { verifyWebPasskeys } from './ci-managed-pilot-web-passkeys.mjs';
 import { verifyAccountClaims } from './ci-managed-pilot-account-claims.mjs';
 import { verifyMemberGovernance } from './ci-managed-pilot-member-governance.mjs';
 import { verifyGrowthUpgrade } from './ci-managed-pilot-growth-records.mjs';
+import { verifyReportObjectWrites } from './ci-managed-pilot-report-object-writes.mjs';
 import { verifyReportUpgrade } from './ci-managed-pilot-report-upgrade.mjs';
 
 const port = process.env.PA_J1_PG_PORT;
 assert.match(port ?? '', /^[1-9][0-9]{0,4}$/u);
 assert.ok(Number(port) <= 65535);
 const database = 'j1h_pilot';
-const latestVersion = 28;
+const latestVersion = 29;
 const schema = 'j1h_schema';
 const roles = {
   MIGRATOR: 'j1h_migrator',
@@ -201,6 +202,12 @@ try {
   runCli({ preflight: true, rejection: 'MANAGED_PILOT_CATALOG_INVALID' });
   await owner.query('REVOKE SELECT ON local_pilot_report_blob_sources FROM j1h_runtime');
   assert.deepEqual(runCli({ preflight: true }), { status: 'ok', mode: 'preflight' });
+  await owner.query('GRANT SELECT ON local_pilot_report_object_writes TO j1h_runtime');
+  runCli({ preflight: true, rejection: 'MANAGED_PILOT_CATALOG_INVALID' });
+  await owner.query('REVOKE SELECT ON local_pilot_report_object_writes FROM j1h_runtime');
+  await rewindFixtureTo(owner, first, 28);
+  migrateFrom(28);
+  assert.equal((await owner.query(ledger)).rows[28].checksum, first[28].checksum);
   await rewindFixtureTo(owner, first, 27);
   migrateFrom(27);
   assert.equal((await owner.query(ledger)).rows[27].checksum, first[27].checksum);
@@ -292,12 +299,16 @@ try {
           issuerRole: roles.ISSUER,
           maintenanceRole: roles.MAINTENANCE,
         },
-        upgrade: () => migrateFrom(19),
+        upgrade: async () => {
+          migrateFrom(19);
+          await rewindFixtureTo(owner, first, 28);
+        },
         downgradeSourceSchema: () => revertFixtureMigration(owner, first[27].name),
       });
       process.stdout.write(
         'J1: existing V19 ASQ-3 and health reports kept their sources and support cross-guardian corrections.\n',
       );
+      migrateFrom(28);
       await rewindAccountFixture(owner);
       await rewindFixtureTo(owner, fromV17, 20);
       await verifyGrowthUpgrade({
@@ -425,6 +436,52 @@ try {
     'J1: populated V18, including stopped members, migrated without changing prior state.\n',
   );
 
+  const objectDatabase = 'j1h_objects';
+  assert.deepEqual(runCli({ target: objectDatabase }), {
+    status: 'ok',
+    mode: 'migrate',
+    applied: latestVersion,
+    committed: latestVersion,
+  });
+  const journalPool = new Pool(connectionOptions(roles.MIGRATOR, objectDatabase));
+  const objectRuntime = new Pool(connectionOptions(roles.RUNTIME, objectDatabase));
+  const maintenance = new Pool(connectionOptions(roles.MAINTENANCE, objectDatabase));
+  try {
+    await verifyReportObjectWrites({
+      journalPool,
+      runtimePool: objectRuntime,
+      maintenance,
+      downgrade: async () => {
+        const conn = await journalPool.connect();
+        try {
+          await conn.query(
+            "SELECT set_config('app.local_pilot_schema',$1,false), set_config('app.local_pilot_runtime_role',$2,false), set_config('app.local_pilot_issuer_role',$3,false), set_config('app.local_pilot_maintenance_role',$4,false)",
+            [schema, roles.RUNTIME, roles.ISSUER, roles.MAINTENANCE],
+          );
+          await revertFixtureMigration(conn, first[28].name);
+        } finally {
+          await conn.query('ROLLBACK');
+          conn.release();
+        }
+      },
+      upgradeFromV28: () =>
+        assert.deepEqual(runCli({ target: objectDatabase }), {
+          status: 'ok',
+          mode: 'migrate',
+          applied: 1,
+          committed: latestVersion,
+        }),
+      coordinates: {
+        schemaName: schema,
+        runtimeRole: roles.RUNTIME,
+        issuerRole: roles.ISSUER,
+        maintenanceRole: roles.MAINTENANCE,
+      },
+    });
+  } finally {
+    await Promise.all([journalPool.end(), objectRuntime.end(), maintenance.end()]);
+  }
+
   const invalid = '0'.repeat(64);
   await owner.query('UPDATE schema_migrations SET checksum = $1 WHERE name = $2', [
     invalid,
@@ -446,7 +503,7 @@ async function rewindFixtureTo(migrator, currentLedger, targetVersion) {
 }
 
 async function revertFixtureMigration(migrator, name) {
-  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28)_[a-z_]+\.up\.sql$/u);
+  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28|29)_[a-z_]+\.up\.sql$/u);
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
     new URL('../packages/db/pilot-migrations/' + file, import.meta.url),

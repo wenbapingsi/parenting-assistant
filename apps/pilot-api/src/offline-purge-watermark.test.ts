@@ -666,15 +666,15 @@ describe('offline purge rollback-independent watermark chain', () => {
   });
 
   it('rejects non-exact migrations, receipt keys, IDs, epochs, statuses, timestamps and key sizes', async () => {
-    expect(LOCAL_PILOT_MIGRATIONS).toHaveLength(28);
+    expect(LOCAL_PILOT_MIGRATIONS).toHaveLength(29);
     const invalidInputs: unknown[] = [
       { ...DELETION_INPUT, extra: true },
       { ...DELETION_INPUT, migrations: DELETION_INPUT.migrations.slice(0, 3) },
-      { ...DELETION_INPUT, migrations: DELETION_INPUT.migrations.slice(0, 27) },
-      ...[{ name: '0028_unknown.up.sql' }, { sha256: 'f'.repeat(64) }].map((corrupt) => ({
+      { ...DELETION_INPUT, migrations: DELETION_INPUT.migrations.slice(0, 28) },
+      ...[{ name: '0029_unknown.up.sql' }, { sha256: 'f'.repeat(64) }].map((corrupt) => ({
         ...DELETION_INPUT,
         migrations: DELETION_INPUT.migrations.map((entry, index) =>
-          index === 27 ? { ...entry, ...corrupt } : entry,
+          index === 28 ? { ...entry, ...corrupt } : entry,
         ),
       })),
       {

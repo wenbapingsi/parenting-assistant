@@ -1,3 +1,4 @@
+import { PgReportObjectWriter, type ReportObjectWriteRequest } from './report-object-writes.js';
 import {
   decodeReportSource,
   reportSourceContext,
@@ -174,6 +175,7 @@ export type PgLocalPilotAsq3ReportRepositoryOptions = Readonly<{
   transactionPort: LocalPilotPrincipalTransactionPort;
   fieldProtector?: FieldProtector;
   reportSourceBlobReader?: ReportSourceBlobReader;
+  reportSourceObjectWriter?: PgReportObjectWriter;
 }>;
 
 export class LocalPilotAsq3ReportValidationError extends Error {
@@ -298,6 +300,7 @@ export class PgLocalPilotAsq3ReportRepository {
   readonly #transactions: LocalPilotPrincipalTransactionPort;
   readonly #protector: FieldProtector;
   readonly #sourceReader?: ReportSourceBlobReader;
+  readonly #objectWriter?: PgReportObjectWriter;
 
   constructor(options: PgLocalPilotAsq3ReportRepositoryOptions) {
     const candidate = strictOptions(options);
@@ -312,6 +315,14 @@ export class PgLocalPilotAsq3ReportRepository {
         throw new LocalPilotAsq3ReportPersistenceError();
       }
       this.#sourceReader = candidate.reportSourceBlobReader;
+    }
+    if (Object.hasOwn(candidate, 'reportSourceObjectWriter')) {
+      if (
+        !this.#sourceReader ||
+        !PgReportObjectWriter.isInstance(candidate.reportSourceObjectWriter)
+      )
+        throw new LocalPilotAsq3ReportPersistenceError();
+      this.#objectWriter = candidate.reportSourceObjectWriter;
     }
   }
 
@@ -422,8 +433,17 @@ export class PgLocalPilotAsq3ReportRepository {
           );
           const sourceCiphertext = await this.#protectSource(
             normalized.source.bytes,
-            normalized.principal.householdId,
-            normalized.reportId,
+            transaction,
+            {
+              ...normalized.principal,
+              reportId: normalized.reportId,
+              documentType: 'asq3_report',
+              expectedVersion: 0,
+              envelope: canonicalEnvelope,
+              sourceMediaType: normalized.source.mediaType,
+              sourceByteSize: normalized.source.bytes.byteLength,
+              sourceFingerprint: sourceFingerprint,
+            },
             signal,
           );
           signal?.throwIfAborted();
@@ -596,8 +616,19 @@ export class PgLocalPilotAsq3ReportRepository {
           );
           const sourceCiphertext = await this.#protectSource(
             effectiveSource.bytes,
-            normalized.principal.householdId,
-            normalized.reportId,
+            transaction,
+            {
+              ...normalized.principal,
+              reportId: normalized.reportId,
+              documentType: 'asq3_report',
+              expectedVersion: 0,
+              envelope: canonicalEnvelope,
+              sourceMediaType: effectiveSource.mediaType,
+              sourceByteSize: effectiveSource.bytes.byteLength,
+              sourceFingerprint: sourceFingerprint,
+              parentId: parent.id,
+              parentVersion: parent.version,
+            },
             signal,
           );
           signal?.throwIfAborted();
@@ -763,8 +794,17 @@ export class PgLocalPilotAsq3ReportRepository {
           }
           const sourceCiphertext = await this.#protectSource(
             normalized.source.bytes,
-            normalized.principal.householdId,
-            normalized.reportId,
+            transaction,
+            {
+              ...normalized.principal,
+              reportId: normalized.reportId,
+              documentType: 'asq3_report',
+              expectedVersion: normalized.expectedVersion,
+              envelope: canonicalEnvelope,
+              sourceMediaType: normalized.source.mediaType,
+              sourceByteSize: normalized.source.bytes.byteLength,
+              sourceFingerprint: sourceFingerprint ?? invalidSourceFingerprintState(),
+            },
             signal,
           );
           signal?.throwIfAborted();
@@ -1138,8 +1178,8 @@ export class PgLocalPilotAsq3ReportRepository {
 
   async #protectSource(
     bytes: Uint8Array,
-    householdId: string,
-    reportId: string,
+    transaction: Queryable,
+    input: ReportObjectWriteRequest,
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
     try {
@@ -1150,13 +1190,16 @@ export class PgLocalPilotAsq3ReportRepository {
         const encoded = Buffer.from(bytes.subarray(offset, end)).toString('base64url');
         const protectedChunk = await this.#protector.protectString(
           encoded,
-          reportSourceContext('asq3_report', householdId, reportId, index),
+          reportSourceContext('asq3_report', input.householdId, input.reportId, index),
         );
         chunks.push(validPaf2Ciphertext(protectedChunk, SOURCE_CHUNK_CIPHERTEXT_MAX_BYTES));
         offset = end;
       }
       signal?.throwIfAborted();
-      return encodePasq1(chunks, bytes.byteLength);
+      const container = encodePasq1(chunks, bytes.byteLength);
+      return this.#objectWriter
+        ? await this.#objectWriter.stage(transaction, input, container)
+        : container;
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof LocalPilotAsq3ReportPersistenceError) throw error;
@@ -2090,7 +2133,8 @@ function strictOptions(options: unknown): PgLocalPilotAsq3ReportRepositoryOption
         typeof key !== 'string' ||
         (key !== 'transactionPort' &&
           key !== 'fieldProtector' &&
-          key !== 'reportSourceBlobReader') ||
+          key !== 'reportSourceBlobReader' &&
+          key !== 'reportSourceObjectWriter') ||
         !hasOwnDataProperty(options, key),
     )
   ) {

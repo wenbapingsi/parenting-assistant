@@ -12,6 +12,10 @@
       "types": "./dist/ciphertext-blob-store.d.ts",
       "default": "./dist/ciphertext-blob-store.js"
     },
+    "./report-object-writes": {
+      "types": "./dist/report-object-writes.d.ts",
+      "default": "./dist/report-object-writes.js"
+    },
     "./report-source-transfer": {
       "types": "./dist/report-source-transfer.d.ts",
       "default": "./dist/report-source-transfer.js"
