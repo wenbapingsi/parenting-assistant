@@ -184,8 +184,10 @@ const compositionMocks = vi.hoisted(() => {
     async (input: {
       fieldProtector: TestFieldProtector;
       reportSourceBlobReader?: ReportSourceBlobReader;
+      reportSourceObjectWriter?: unknown;
     }) => Promise.resolve(new TestRuntimeDatabase(input.fieldProtector)),
   );
+  const connectWriter = vi.fn(async () => Object.freeze({ stage: vi.fn() }));
   const createHost = vi.fn(() => new TestHost());
   const createLegacyConversation = vi.fn();
   const openVault = vi.fn(async () => Promise.resolve(new TestVault()));
@@ -227,6 +229,7 @@ const compositionMocks = vi.hoisted(() => {
     catalogs,
     conversations,
     createDatabase,
+    connectWriter,
     createHost,
     createLegacyConversation,
     databases,
@@ -241,6 +244,10 @@ const compositionMocks = vi.hoisted(() => {
     vaults,
   };
 });
+
+vi.mock('@parenting-assistant/db/report-object-socket', () => ({
+  UnixReportObjectWriter: { connect: compositionMocks.connectWriter },
+}));
 
 vi.mock('@parenting-assistant/config', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -321,6 +328,7 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     compositionMocks.setConversationFailure();
     compositionMocks.buildApp.mockClear();
     compositionMocks.createDatabase.mockClear();
+    compositionMocks.connectWriter.mockClear();
     compositionMocks.createHost.mockClear();
     compositionMocks.createLegacyConversation.mockReset();
     compositionMocks.openVault.mockClear();
@@ -393,6 +401,51 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     }
   });
 
+  it('connects an explicitly configured writer to the same store and database as the Web repositories', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'pa-report-write-')));
+    try {
+      const config = {
+        ...managedConfig(),
+        PA_REPORT_BLOB_READ_ROOT: root,
+        PA_REPORT_BLOB_BACKEND_ID: 'reports-test',
+        PA_REPORT_BLOB_NAMESPACE_ID: '11111111-1111-4111-8111-111111111111',
+        PA_REPORT_BLOB_WRITE_SOCKET: '/private/tmp/test-writer/stage.sock',
+      };
+      const app = await buildExactLocalPilotRealTextAlphaHttpsApp({
+        config,
+        secrets: fakeSecrets(config.DATABASE_URL),
+      });
+      const bundle = compositionMocks.createDatabase.mock.calls[0]?.[0];
+      expect(compositionMocks.connectWriter).toHaveBeenCalledExactlyOnceWith({
+        socketPath: config.PA_REPORT_BLOB_WRITE_SOCKET,
+        root,
+        householdId: LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId,
+        backendId: config.PA_REPORT_BLOB_BACKEND_ID,
+        namespaceId: config.PA_REPORT_BLOB_NAMESPACE_ID,
+        fieldProtector: bundle?.fieldProtector,
+        databaseHost: '127.0.0.1',
+        databasePort: 5432,
+        databaseName: 'parenting_alpha_v1',
+        schemaName: 'local_real_text_alpha_v1',
+      });
+      expect(bundle?.reportSourceObjectWriter).toBe(
+        await compositionMocks.connectWriter.mock.results[0]?.value,
+      );
+      expect(bundle?.reportSourceBlobReader).toBeInstanceOf(ReportSourceBlobReader);
+      await app.close();
+      compositionMocks.connectWriter.mockRejectedValueOnce(new Error('test-only binding mismatch'));
+      await expect(
+        buildExactLocalPilotRealTextAlphaHttpsApp({
+          config,
+          secrets: fakeSecrets(config.DATABASE_URL),
+        }),
+      ).rejects.toEqual(new LocalPilotRealTextAlphaHttpsCompositionError());
+      expect(compositionMocks.createDatabase).toHaveBeenCalledOnce();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('builds the keyless managed conversation from the derived vault and transfers ownership', async () => {
     const config = managedConfig();
     const secrets = fakeSecrets(config.DATABASE_URL);
@@ -401,6 +454,10 @@ describe('exact local real-text Alpha HTTPS composition', () => {
 
     expect(compositionMocks.createDatabase.mock.calls[0]?.[0]).not.toHaveProperty(
       'reportSourceBlobReader',
+    );
+    expect(compositionMocks.connectWriter).not.toHaveBeenCalled();
+    expect(compositionMocks.createDatabase.mock.calls[0]?.[0]).not.toHaveProperty(
+      'reportSourceObjectWriter',
     );
     expect(compositionMocks.createLegacyConversation).not.toHaveBeenCalled();
     expect(compositionMocks.openVault).toHaveBeenCalledTimes(1);

@@ -17,6 +17,7 @@ export {
   LOCAL_REAL_TEXT_PILOT_SECRET_FILES_ERROR_CODE,
   isLocalRealTextPilotSecretFiles,
   loadLocalRealTextPilotSecretFiles,
+  parsePaf2Keyring,
   LocalRealTextPilotSecretFilesError,
   type LocalRealTextPilotPaf2Keyring,
   type LocalRealTextPilotPaf2KeyringEntry,
@@ -153,6 +154,7 @@ export const RuntimeConfigSchema = z
     PA_LOCAL_REAL_TEXT_ALPHA: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: booleanString,
     PA_REPORT_BLOB_READ_ROOT: z.string().optional(),
+    PA_REPORT_BLOB_WRITE_SOCKET: z.string().optional(),
     PA_REPORT_BLOB_BACKEND_ID: z.string().optional(),
     PA_REPORT_BLOB_NAMESPACE_ID: z.string().optional(),
     PA_WEB_AUTH_ORIGIN: z.string().optional(),
@@ -234,14 +236,19 @@ export const RuntimeConfigSchema = z
         context.addIssue({
           code: 'custom',
           path: ['PA_REPORT_BLOB_READ_ROOT'],
-          message: 'Local report object reads require the local real-text Alpha profile',
+          message: 'Local report object storage requires the local real-text Alpha profile',
         });
       }
     } catch {
       context.addIssue({
         code: 'custom',
-        path: ['PA_REPORT_BLOB_READ_ROOT'],
-        message: 'Supply a canonical report directory, backend ID and namespace UUID together',
+        path: [
+          config.PA_REPORT_BLOB_WRITE_SOCKET === undefined
+            ? 'PA_REPORT_BLOB_READ_ROOT'
+            : 'PA_REPORT_BLOB_WRITE_SOCKET',
+        ],
+        message:
+          'Supply a canonical report directory, backend ID and namespace UUID together, with an optional private write socket',
       });
     }
 

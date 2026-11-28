@@ -1,0 +1,84 @@
+# 体检与 ASQ-3 原件的写入、备份和隔离恢复
+
+适用于 PostgreSQL 17、迁移 0029、单家庭专用数据库与本地私有对象目录。先在隔离库使用合成报告验证。Web 默认把新原件写入 PostgreSQL。对象模式沿用原表单和成员权限，既有报告保留原来源。本流程只归档数据库和报告原件；知识资料、供应商配置及解密密钥各有自己的备份。
+
+## 接入写入服务
+
+1. 在仓库根按 Node 24.18.0 安装依赖并运行 `npm run build --workspace @parenting-assistant/pilot-api`。准备该家庭对应的对象目录、独立的 socket 目录，以及只给写服务读取的配置目录。使用真实绝对路径，目录权限 0700，配置、密钥文件权限 0600。对象目录用于一个部署命名空间。
+2. 在写服务配置目录创建如下 JSON，把示例值替换为本次隔离部署的实际值。`databaseUrl` 使用仅在回环连接的普通 schema owner，三个服务角色与 0029 安装时一致。密钥文件采用已有 PAF2 keyring 格式，与 Web 使用相同的密钥组。Web 进程只需读原件目录、访问 socket 和自身的运行账号；分开挂载写服务的配置与凭据。同一本机用户下的两个进程共享该用户的文件访问权限。
+
+```json
+{
+  "root": "/private/pa-demo/objects",
+  "socketPath": "/private/pa-demo/socket/writer.sock",
+  "backendId": "local-reports",
+  "namespaceId": "11111111-1111-4111-8111-111111111111",
+  "householdId": "00000000-0000-7000-8000-000000000041",
+  "databaseName": "demo_pilot",
+  "schemaName": "demo_schema",
+  "databaseUrl": "postgresql://demo_owner:<encoded-password>@127.0.0.1:5432/demo_pilot",
+  "keyringFile": "/private/pa-demo/worker-config/paf2-keyring.json",
+  "runtimeRole": "demo_runtime",
+  "issuerRole": "demo_issuer",
+  "maintenanceRole": "demo_maintenance"
+}
+```
+
+3. 在写服务环境运行下列命令。输出 `{"status":"ready"}` 表示 socket 已开启。保留进程，在单独的 Web 环境为同一部署配置 `PA_REPORT_BLOB_READ_ROOT`、`PA_REPORT_BLOB_BACKEND_ID`、`PA_REPORT_BLOB_NAMESPACE_ID` 和 `PA_REPORT_BLOB_WRITE_SOCKET`，读目录对应 `root`，socket 路径对应 `socketPath`，两个标识与写服务相同。按既有方式启动该隔离 Web 实例。
+
+```sh
+export PA_REPORT_OBJECT_WRITER_CONFIG=/private/pa-demo/worker-config/writer.json
+npm run reports:writer -- serve
+```
+
+4. 在体检与 ASQ-3 页面各上传一份合成报告，下载并比对原文件，再替换一次草稿原件。写服务中断时上传会失败。恢复服务后可用相同输入重试。正常发送 SIGTERM 会释放 socket。若进程异常退出且 socket 文件仍存在，先确认没有进程监听，再清理该遗留文件。关闭对象写入时，仅撤去 Web 的 socket 配置并重启 Web；已登记的原件仍需原读取配置。替换对象原件前要保留写服务，或者先停写并将原件反向还原。
+
+## 清理与反向还原
+
+在单独运维终端设置相同的 `PA_REPORT_OBJECT_WRITER_CONFIG`。执行 `npm run reports:writer -- reclaim-one` 回收一个已释放的版本或对账一笔已取消的上传。返回 `{"processed":true}` 时可继续处理，返回 false 表示此次未取得可处理项。若远端写入结果仍不明，保留意图待对账。操作员可用 `abandon-write <write-id>` 撤销已核实放弃、尚未发布的上传；停写时可用 `restore-original <report-id>` 把指定版本的原件还原到 PostgreSQL。两者通过相同的 `npm run reports:writer --` 入口执行。
+
+## 创建配套备份
+
+准备同一 PostgreSQL 17 版本的 `pg_dump`、`pg_restore`、`initdb`、`pg_ctl` 与 `postgres`。备份使用独立运维账号，该账号须能完整转储专用库和读取受 FORCE RLS 保护的行。仅在备份进程提供其凭据。备份时间内会锁住对象相关表，安排停写窗口并暂停清理。私有目标的父目录须已存在，目标本身须为新路径。
+
+```json
+{
+  "pgBin": "/usr/lib/postgresql/17/bin",
+  "host": "127.0.0.1",
+  "port": 5432,
+  "database": "demo_pilot",
+  "schema": "demo_schema",
+  "backupUser": "demo_backup",
+  "passwordFile": "/private/pa-demo/backup-config/password",
+  "roles": {
+    "migrator": "demo_owner",
+    "runtime": "demo_runtime",
+    "issuer": "demo_issuer",
+    "maintenance": "demo_maintenance"
+  },
+  "householdId": "00000000-0000-7000-8000-000000000041",
+  "backendId": "local-reports",
+  "namespaceId": "11111111-1111-4111-8111-111111111111",
+  "objectRoot": "/private/pa-demo/objects",
+  "output": "/private/pa-demo/backups/snapshot-01"
+}
+```
+
+运行 `npm run reports:backup -- create /private/pa-demo/backup-config/create.json`。将成功回执中的 `sha256` 单独保存，与备份分开保管。归档含数据库转储、清单和当时实际存在的密文对象，包括上传后尚待确认的对象。使用私有加密介质存放整套归档；数据库转储包含家庭元数据。PAF2 密钥组与删除水位另行保管。
+
+## 恢复并验证
+
+以普通系统用户运行。恢复配置示例如下，`expectedSha256` 取自先前独立保存的成功回执。
+
+```json
+{
+  "bundle": "/private/pa-demo/backups/snapshot-01",
+  "expectedSha256": "<64 lowercase hex characters>",
+  "output": "/private/pa-demo/recovery/rehearsal-01",
+  "pgBin": "/usr/lib/postgresql/17/bin"
+}
+```
+
+运行 `npm run reports:backup -- restore /private/pa-demo/backup-config/restore.json`。工具新建私有集群，经临时 Unix socket 还原并验证数据库及对象版本，随后停库。成功的目标包含 `pgdata/`、`objects/` 和 `quarantine.json`，状态为 `quarantined`。恢复目录只有在收到成功回执后才可用于后续核验。
+
+重新开放前，需核对独立保存的后续报告删除记录与家庭清除水位、重放删除，再使用独立保存的密钥组验证授权下载。当前命令止于隔离还原。缺少删除记录或密钥的副本继续保持离线。

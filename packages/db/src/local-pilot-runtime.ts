@@ -16,6 +16,7 @@ import {
   LocalPilotPrincipalTransactionPort,
 } from './local-pilot-database.js';
 import { ReportSourceBlobReader } from './report-source-reader.js';
+import { UnixReportObjectWriter } from './report-object-socket.js';
 import { PgLocalPilotAsq3ReportRepository } from './local-pilot-asq3-reports.js';
 import { PgLocalPilotMemberGovernanceRepository } from './local-pilot-member-governance.js';
 import { PgLocalPilotBookRepository } from './local-pilot-books.js';
@@ -102,6 +103,7 @@ export type CreateLocalPilotRuntimeDatabaseBundleOptions = Readonly<{
   /** Ownership transfers to the returned bundle only after startup succeeds. */
   fieldProtector: NodeAes256GcmKeyringFieldProtector;
   reportSourceBlobReader?: ReportSourceBlobReader;
+  reportSourceObjectWriter?: UnixReportObjectWriter;
   /** The application composition must first prove its exact code-owned policy brand. */
   replyPolicy: LocalPilotTurnReplyPolicy;
 }>;
@@ -373,20 +375,18 @@ export async function createLocalPilotRuntimeDatabaseBundle(
       transactionPort: transactions,
       fieldProtector: normalized.fieldProtector,
     });
-    const asq3Reports = new PgLocalPilotAsq3ReportRepository({
+    const reportOptions = {
+      transactionPort: transactions,
+      fieldProtector: normalized.fieldProtector,
       ...(normalized.reportSourceBlobReader && {
         reportSourceBlobReader: normalized.reportSourceBlobReader,
       }),
-      transactionPort: transactions,
-      fieldProtector: normalized.fieldProtector,
-    });
-    const healthExams = new PgLocalPilotHealthExamRepository({
-      ...(normalized.reportSourceBlobReader && {
-        reportSourceBlobReader: normalized.reportSourceBlobReader,
+      ...(normalized.reportSourceObjectWriter && {
+        reportSourceObjectWriter: normalized.reportSourceObjectWriter,
       }),
-      transactionPort: transactions,
-      fieldProtector: normalized.fieldProtector,
-    });
+    };
+    const asq3Reports = new PgLocalPilotAsq3ReportRepository(reportOptions);
+    const healthExams = new PgLocalPilotHealthExamRepository(reportOptions);
     const toys = new PgLocalPilotToyRepository({
       transactionPort: transactions,
       fieldProtector: normalized.fieldProtector,
@@ -679,21 +679,24 @@ type NormalizedBundleOptions = Readonly<{
   deployment: LocalPilotRuntimeDatabaseDeploymentCoordinates;
   fieldProtector: NodeAes256GcmKeyringFieldProtector;
   reportSourceBlobReader?: ReportSourceBlobReader;
+  reportSourceObjectWriter?: UnixReportObjectWriter;
   replyPolicy: LocalPilotTurnReplyPolicy;
 }>;
 
 function normalizeBundleOptions(options: unknown): NormalizedBundleOptions {
-  const hasReader =
-    typeof options === 'object' &&
-    options !== null &&
-    Object.hasOwn(options, 'reportSourceBlobReader');
-  const candidate = exactDataRecord(
-    options,
-    hasReader ? ([...BUNDLE_OPTION_KEYS, 'reportSourceBlobReader'] as const) : BUNDLE_OPTION_KEYS,
+  const objectOptions = (['reportSourceBlobReader', 'reportSourceObjectWriter'] as const).filter(
+    (key) => typeof options === 'object' && options !== null && Object.hasOwn(options, key),
   );
-  const value = hasReader ? candidate['reportSourceBlobReader'] : undefined;
-  const reader = ReportSourceBlobReader.isInstance(value) ? value : undefined;
-  if (hasReader && !reader) throw new LocalPilotRuntimeDatabaseError();
+  const candidate = exactDataRecord(options, [...BUNDLE_OPTION_KEYS, ...objectOptions]);
+  const hasReader = objectOptions.includes('reportSourceBlobReader');
+  const hasWriter = objectOptions.includes('reportSourceObjectWriter');
+  const readerValue = hasReader ? candidate['reportSourceBlobReader'] : undefined;
+  const writerValue = hasWriter ? candidate['reportSourceObjectWriter'] : undefined;
+  const reader = ReportSourceBlobReader.isInstance(readerValue) ? readerValue : undefined;
+  const writer = UnixReportObjectWriter.isInstance(writerValue) ? writerValue : undefined;
+  if ((hasReader && !reader) || (hasWriter && (!writer || !reader))) {
+    throw new LocalPilotRuntimeDatabaseError();
+  }
   const coordinates = normalizeCoordinates(candidate['coordinates']);
   const deployment = normalizeDeployment(candidate['deployment']);
   const databaseUrl = normalizeRuntimeDatabaseUrl(
@@ -726,6 +729,7 @@ function normalizeBundleOptions(options: unknown): NormalizedBundleOptions {
     deployment,
     fieldProtector,
     ...(reader && { reportSourceBlobReader: reader }),
+    ...(writer && { reportSourceObjectWriter: writer }),
     replyPolicy: replyPolicy as LocalPilotTurnReplyPolicy,
   });
 }

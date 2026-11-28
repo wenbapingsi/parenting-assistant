@@ -478,7 +478,7 @@ function hasAsciiControlCharacters(value: string): boolean {
   });
 }
 
-function parsePaf2Keyring(raw: Uint8Array): ParsedKeyring {
+export function parsePaf2Keyring(raw: Uint8Array): ParsedKeyring {
   if (raw.byteLength === 0 || raw.byteLength > KEYRING_MAX_BYTES) invalid();
   const source = decodeUtf8(raw);
   assertJsonHasNoDuplicateKeys(source);

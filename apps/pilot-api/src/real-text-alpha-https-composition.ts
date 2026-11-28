@@ -16,6 +16,7 @@ import {
   NodeAes256GcmKeyringFieldProtector,
 } from '@parenting-assistant/db';
 import { LocalFsBlobStore, ReportSourceBlobReader } from '@parenting-assistant/db/blob-store';
+import { UnixReportObjectWriter } from '@parenting-assistant/db/report-object-socket';
 import {
   createOpenAIAlphaConversationFromConfig,
   LocalRealTextAlphaConversation,
@@ -134,7 +135,22 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
           },
         ])
       : undefined;
+    const reportSourceObjectWriter = blobDeployment?.socketPath
+      ? await UnixReportObjectWriter.connect({
+          socketPath: blobDeployment.socketPath,
+          root: blobDeployment.root,
+          householdId: LOCAL_REAL_TEXT_ALPHA_PRINCIPALS.householdId,
+          backendId: blobDeployment.backendId,
+          namespaceId: blobDeployment.namespaceId,
+          fieldProtector,
+          databaseHost: PROFILE.deployment.host,
+          databasePort: PROFILE.deployment.port,
+          databaseName: PROFILE.deployment.databaseName,
+          schemaName: RUNTIME_COORDINATES.schemaName,
+        })
+      : undefined;
     runtimeDatabase = await createLocalPilotRuntimeDatabaseBundle({
+      ...(reportSourceObjectWriter && { reportSourceObjectWriter }),
       ...(reportSourceBlobReader && { reportSourceBlobReader }),
       databaseUrl,
       coordinates: RUNTIME_COORDINATES,

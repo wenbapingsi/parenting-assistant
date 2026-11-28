@@ -6,7 +6,7 @@
 
 ## 1. 范围与状态口径
 
-体检与 ASQ-3 的合成原件已完成 PostgreSQL、私有文件存储和数据库临时表之间的往返校验。0028 登记精确对象版本。现有下载与沿用原件创建修订的入口会核对报告权限和版本，分别读取数据库密文或已绑定的本地对象。服务端解密并验证报告原有指纹；0029 让两个仓储支持按家庭绑定的对象写入、替换、修订继承和精确版本回收。Web 默认写入 PostgreSQL。向真实家庭开放之前，还需接好独立写入服务及配套备份恢复。[往返演练](../openspec/changes/rehearse-report-source-transfer/specs/report-source-transfer/spec.md) · [来源登记](../openspec/changes/register-report-source-locations/specs/report-source-location/spec.md) · [应用读取](../openspec/changes/read-registered-report-originals/specs/report-original-read/spec.md) · [对象写入](../openspec/changes/write-report-originals-to-object-storage/specs/report-object-write/spec.md)
+体检与 ASQ-3 的合成原件已完成 PostgreSQL、私有文件存储和数据库临时表之间的往返校验。0028 登记精确对象版本。现有下载与沿用原件创建修订的入口会核对报告权限和版本，分别读取数据库密文或已绑定的本地对象。服务端解密并验证报告原有指纹；0029 让两个仓储支持按家庭绑定的对象写入、替换、修订继承和精确版本回收。Web 默认写入 PostgreSQL。显式配置私有 socket 时，两类上传经独立写服务登记密文，原成员事务发布版本。托管 PostgreSQL 17 验收执行配套备份、隔离还原并核验已引用与待确认的对象。[操作手册](runbooks/report-object-storage-operations.md)[往返演练](../openspec/changes/rehearse-report-source-transfer/specs/report-source-transfer/spec.md) · [来源登记](../openspec/changes/register-report-source-locations/specs/report-source-location/spec.md) · [应用读取](../openspec/changes/read-registered-report-originals/specs/report-original-read/spec.md) · [对象写入](../openspec/changes/write-report-originals-to-object-storage/specs/report-object-write/spec.md)
 
 阶段 2.4 首批提供不可变密文对象存储接口、本地私有文件适配器和可注入客户端的 S3 适配器。共同验收覆盖同键重试、不同密文冲突、密文长度与 SHA-256 校验、精确版本读取和删除。S3 使用模拟客户端。报告原件迁移和凭据迁移分别列在后续批次。[ADR-0007](adr/0007-object-storage-and-provider-credentials.md) · [验收规格](../openspec/changes/store-immutable-ciphertext-blobs/specs/ciphertext-blob-store/spec.md)
 

@@ -65,7 +65,7 @@ jobs:
           node-version: 24.18.0
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm run build --workspace @parenting-assistant/db
+      - run: npm run build --workspace @parenting-assistant/config --workspace @parenting-assistant/db
       - name: Provide the simulated managed-service login
         if: matrix.scenario == 'tenant-counterexample'
         env:
@@ -88,5 +88,12 @@ jobs:
       - name: Verify handoff, migrate, replay and exercise access boundaries
         if: matrix.scenario == 'platform-handoff'
         env:
-          PA_J1_PG_PORT: ${{ job.services.postgres.ports[5432] }}
-        run: node scripts/ci-managed-pilot-handoff.mjs
+          SERVICE_ID: ${{ job.services.postgres.id }}
+        # Use the service image's matching PG17 tools for the real isolated restore.
+        run: |
+          docker run --rm --read-only --user postgres --network "container:$SERVICE_ID" \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            -v "$PWD:/workspace:ro" -v "$(command -v node):/usr/local/bin/node:ro" -w /workspace \
+            -e PA_J1_PG_PORT=5432 -e PA_J1_PG_BIN=/usr/lib/postgresql/17/bin \
+            --entrypoint /usr/local/bin/node "$(docker inspect --format '{{.Image}}' "$SERVICE_ID")" \
+            scripts/ci-managed-pilot-handoff.mjs
