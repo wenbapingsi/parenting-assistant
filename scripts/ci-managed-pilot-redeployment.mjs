@@ -28,7 +28,7 @@ import { buildLocalRealTextAlphaRuntimeEnvironment } from './local-real-text-alp
 import { prepareSyntheticBundle } from './ci-managed-pilot-web-deployment.mjs';
 import { createFixturePasskey } from './fixtures/redeployment-passkey.mjs';
 
-const origin = 'https://members.redeployment.test';
+export const origin = 'https://members.redeployment.test';
 const entry = fileURLToPath(
   new URL('../apps/pilot-api/dist/real-text-alpha-https-index.js', import.meta.url),
 );
@@ -36,7 +36,7 @@ const providerStub = fileURLToPath(
   new URL('./fixtures/redeployment-provider.mjs', import.meta.url),
 );
 
-async function reservePort() {
+export async function reservePort() {
   const socket = net.createServer();
   socket.listen({ host: '127.0.0.1', port: 0 });
   await once(socket, 'listening');
@@ -47,7 +47,7 @@ async function reservePort() {
   return port;
 }
 
-function clientFor(port, ca) {
+export function clientFor(port, ca) {
   return (method, path, headers = {}, payload) =>
     new Promise((resolve, reject) => {
       const req = https.request(
@@ -85,7 +85,7 @@ function clientFor(port, ca) {
     });
 }
 
-async function startProcess(args, environment, expectedLine, expectedError) {
+export async function startProcess(args, environment, expectedLine, expectedError) {
   const child = spawn(process.execPath, args, {
     env: environment,
     stdio: ['ignore', 'pipe', 'pipe'],

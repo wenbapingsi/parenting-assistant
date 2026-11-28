@@ -99,3 +99,14 @@ jobs:
             -e PA_J1_PG_PORT=5432 -e PA_J1_PG_BIN=/usr/lib/postgresql/17/bin \
             --entrypoint /usr/local/bin/node "$(docker inspect --format '{{.Image}}' "$SERVICE_ID")" \
             scripts/ci-managed-pilot-handoff.mjs
+      - name: Rehearse a stopped household transfer between isolated PostgreSQL 17 clusters
+        if: matrix.scenario == 'platform-handoff'
+        env:
+          SERVICE_ID: ${{ job.services.postgres.id }}
+        run: |
+          docker run --rm --read-only --user postgres --network none \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            -v "$PWD:/workspace:ro" -v "$(command -v node):/usr/local/bin/node:ro" -w /workspace \
+            -e PA_J1_PG_BIN=/usr/lib/postgresql/17/bin \
+            --entrypoint /usr/local/bin/node "$(docker inspect --format '{{.Image}}' "$SERVICE_ID")" \
+            scripts/ci-planned-host-transfer.mjs

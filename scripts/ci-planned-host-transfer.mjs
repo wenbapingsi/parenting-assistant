@@ -1,0 +1,493 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Client, Pool } from 'pg';
+import { LOCAL_REAL_TEXT_ALPHA_PRINCIPALS as family } from '@parenting-assistant/config';
+import { provisionLocalPilotHousehold } from '@parenting-assistant/db';
+import { createFixturePasskey } from './fixtures/redeployment-passkey.mjs';
+import { createHostTransferIngress } from './fixtures/host-transfer-ingress.mjs';
+import { clientFor, origin, reservePort, startProcess } from './ci-managed-pilot-redeployment.mjs';
+import { prepareSyntheticBundle } from './ci-managed-pilot-web-deployment.mjs';
+import {
+  seedHost,
+  verifyRestoredHost,
+  writeOnRestoredHost,
+  verifyRestoredKnowledge,
+} from './ci-host-transfer-business.mjs';
+import { buildLocalRealTextAlphaRuntimeEnvironment } from './local-real-text-alpha.mjs';
+
+const pgBin = process.env.PA_J1_PG_BIN;
+assert.ok(pgBin, 'Set PA_J1_PG_BIN to PostgreSQL 17 binaries');
+function pg(tool, args, credentials = {}) {
+  const result = spawnSync(join(pgBin, tool), args, {
+    env: { LC_ALL: 'C', PATH: pgBin, ...credentials },
+    encoding: 'utf8',
+    timeout: 60000,
+  });
+  assert.equal(result.status, 0, 'PostgreSQL fixture tool failed: ' + tool);
+  return result.stdout;
+}
+for (const name of ['pg_ctl', 'initdb', 'pg_dump', 'pg_restore'])
+  assert.match(pg(name, ['--version']), /PostgreSQL\) 17\./u);
+const database = 'family_ci',
+  schema = 'family_alpha';
+const roles = Object.fromEntries(
+  ['runtime', 'issuer', 'maintenance', 'migrator'].map((key) => [key, 'ci_' + key]),
+);
+const coordinates = {
+  schemaName: schema,
+  runtimeRole: roles.runtime,
+  issuerRole: roles.issuer,
+  maintenanceRole: roles.maintenance,
+};
+const adminPassword = randomBytes(24).toString('hex');
+function url(port, role = 'postgres', db = database) {
+  const password = role === 'postgres' ? adminPassword : role + '-ci-only';
+  return `postgresql://${role}:${password}@127.0.0.1:${port}/${db}`;
+}
+const nodeTool = (file, args, env) =>
+  spawnSync(process.execPath, [file, ...args], { env, encoding: 'utf8', timeout: 90000 });
+function success(result) {
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 0, 'subprocess failed: ' + result.stderr.slice(-500));
+  return result.stdout.trim();
+}
+const writePrivate = (path, value) => writeFile(path, value, { mode: 0o600, flag: 'wx' });
+async function withDb(address, action) {
+  const db = new Client({
+    connectionString: address,
+    options: '-c search_path=' + schema,
+    ssl: false,
+  });
+  await db.connect();
+  try {
+    return await action(db);
+  } finally {
+    await db.end();
+  }
+}
+async function createDatabase(port) {
+  await withDb(url(port, 'postgres', 'postgres'), async (db) => {
+    await db.query(`CREATE DATABASE ${database} OWNER ${roles.migrator} TEMPLATE template0`);
+    await db.query(`REVOKE ALL ON DATABASE ${database} FROM PUBLIC`);
+    await db.query(
+      `GRANT CONNECT ON DATABASE ${database} TO ${roles.runtime},${roles.issuer},${roles.maintenance}`,
+    );
+  });
+}
+async function startCluster(dir, port) {
+  const data = join(dir, 'pg-data');
+  const pwfile = join(dir, 'db-init-password');
+  await writePrivate(pwfile, adminPassword);
+  try {
+    pg('initdb', [
+      '-D',
+      data,
+      '--username=postgres',
+      '--encoding=UTF8',
+      '--locale=C',
+      '--auth-local=trust',
+      '--auth-host=scram-sha-256',
+      '--pwfile=' + pwfile,
+    ]);
+  } finally {
+    await rm(pwfile, { force: true });
+  }
+  const command = (...args) => pg('pg_ctl', ['-D', data, '-w', ...args]);
+  command('-l', join(dir, 'pg.log'), '-o', `-h 127.0.0.1 -p ${port} -k ${dir}`, 'start');
+  let running = true;
+  const stop = () => {
+    if (running) {
+      command('-m', 'fast', 'stop');
+      running = false;
+    }
+  };
+  try {
+    await withDb(url(port, 'postgres', 'postgres'), async (db) => {
+      for (const role of Object.values(roles))
+        await db.query(
+          `CREATE ROLE ${role} LOGIN PASSWORD '${role}-ci-only' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION`,
+        );
+    });
+    await createDatabase(port);
+    return stop;
+  } catch (error) {
+    stop();
+    throw error;
+  }
+}
+async function initFamily(port) {
+  await withDb(url(port), async (db) => {
+    await db.query(`CREATE SCHEMA ${schema} AUTHORIZATION ${roles.migrator}`);
+    await db.query('REVOKE ALL ON SCHEMA public FROM PUBLIC');
+  });
+  const env = {
+    PA_MANAGED_PG_HOST: '127.0.0.1',
+    PA_MANAGED_PG_PORT: String(port),
+    PA_MANAGED_PG_DATABASE: database,
+    PA_MANAGED_PG_SCHEMA: schema,
+    PA_MANAGED_PG_TLS: 'loopback-test',
+  };
+  for (const [kind, role] of Object.entries(roles)) {
+    env['PA_MANAGED_PG_' + kind.toUpperCase() + '_ROLE'] = role;
+    env['PA_MANAGED_PG_' + kind.toUpperCase() + '_PASSWORD'] = role + '-ci-only';
+  }
+  success(nodeTool('scripts/managed-pilot-postgres.mjs', [], env));
+  // Provisioning expects a pg Pool with a dedicated client for its transaction.
+  const owner = new Pool({
+    connectionString: url(port, roles.migrator),
+    options: '-c search_path=' + schema,
+  });
+  try {
+    await provisionLocalPilotHousehold(owner, coordinates, family);
+  } finally {
+    await owner.end();
+  }
+  return withDb(url(port, roles.issuer), async (db) => {
+    const claims = {};
+    for (const [key, id] of [
+      ['wife', family.wifeMemberId],
+      ['husband', family.husbandMemberId],
+    ]) {
+      claims[key] = randomBytes(32).toString('base64url');
+      await db.query('SELECT pa_local_pilot_manage_account_claim($1,$2,$3,$4)', [
+        family.householdId,
+        id,
+        'issue',
+        createHash('sha256').update(claims[key]).digest(),
+      ]);
+    }
+    return claims;
+  });
+}
+
+function settings(dir, dbPort, webPort, namespaceId) {
+  const bundle = join(dir, 'keys');
+  return buildLocalRealTextAlphaRuntimeEnvironment(
+    {
+      PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: bundle,
+      PA_LISTEN_HOST: '127.0.0.1',
+      PA_LISTEN_PORT: String(webPort),
+      PA_PUBLIC_ORIGIN: origin,
+      PA_DB_HOST: '127.0.0.1',
+      PA_DB_PORT: String(dbPort),
+      PA_DB_NAME: database,
+      PA_DB_SCHEMA: schema,
+      PA_DB_RUNTIME_ROLE: roles.runtime,
+      PA_DB_ISSUER_ROLE: roles.issuer,
+      PA_DB_MAINTENANCE_ROLE: roles.maintenance,
+      PA_REPORT_BLOB_BACKEND_ID: 'host_move',
+      PA_REPORT_BLOB_NAMESPACE_ID: namespaceId,
+      PA_REPORT_BLOB_READ_ROOT: join(dir, 'originals'),
+      PA_REPORT_BLOB_WRITE_SOCKET: join(dir, 'writer.sock'),
+      PA_LOG_LEVEL: 'silent',
+    },
+    url(dbPort, roles.runtime),
+    { node: process.versions.node, npm: '11' },
+  );
+}
+async function startWriter(dir, port, namespaceId) {
+  const configFile = join(dir, 'writer.json');
+  const keyringFile = join(dir, 'writer-keyring.json');
+  await writeFile(keyringFile, await readFile(join(dir, 'keys', 'paf2-keyring.json')), {
+    mode: 0o600,
+  });
+  await writeFile(
+    configFile,
+    JSON.stringify({
+      socketPath: join(dir, 'writer.sock'),
+      root: join(dir, 'originals'),
+      backendId: 'host_move',
+      namespaceId,
+      householdId: family.householdId,
+      databaseName: database,
+      databaseUrl: url(port, roles.migrator),
+      keyringFile,
+      ...coordinates,
+    }),
+    { mode: 0o600 },
+  );
+  return startProcess(
+    ['scripts/report-object-writer.mjs', 'serve'],
+    { PA_REPORT_OBJECT_WRITER_CONFIG: configFile },
+    '{"status":"ready"}',
+  );
+}
+function startWeb(dir, env, binding, engineError = false) {
+  const options = {
+    ...env,
+    PA_CI_TRANSFER_ENGINE_ROOT: join(dir, 'engine'),
+    npm_config_user_agent: 'npm/11',
+    NODE_OPTIONS:
+      '--import=' +
+      pathToFileURL(join(process.cwd(), 'scripts/fixtures/host-transfer-providers.mjs')).href,
+    ...(engineError && { PA_CI_TRANSFER_ENGINE_UNAVAILABLE: 'true' }),
+  };
+  if (binding)
+    return startProcess(
+      ['scripts/web-redeployment.mjs', 'start-existing'],
+      { ...options, PA_REDEPLOYMENT_BINDING: binding },
+      'Web UI: ' + origin,
+    );
+  return startProcess(
+    ['apps/pilot-api/dist/real-text-alpha-https-index.js'],
+    options,
+    'Web UI: ' + origin,
+  );
+}
+async function makeConfig(dir, port, dumpFile) {
+  const path = join(dir, 'transfer.json');
+  await writePrivate(
+    path,
+    JSON.stringify({
+      databaseUrl: url(port),
+      schema,
+      secretRoot: join(dir, 'keys'),
+      reportsRoot: join(dir, 'originals'),
+      engineRoot: join(dir, 'engine'),
+      dumpFile,
+      publicOrigin: origin,
+    }),
+  );
+  return path;
+}
+function gate(command, config, token) {
+  return nodeTool(
+    'scripts/planned-host-transfer.mjs',
+    [command, config],
+    token ? { PA_HOST_TRANSFER_CUTOFF: token } : {},
+  );
+}
+async function ringChange(dir, transform) {
+  const file = join(dir, 'keys', 'paf2-keyring.json');
+  const fields = JSON.parse(await readFile(file, 'utf8'));
+  await rm(file);
+  await writePrivate(file, JSON.stringify(transform(fields)));
+}
+async function runner() {
+  const root = await mkdtemp(join(await realpath('/tmp'), 'pa-move-'));
+  const a = join(root, 'a'),
+    b = join(root, 'b'),
+    archive = join(root, 'transfer');
+  for (const d of [a, b, archive]) await mkdir(d, { mode: 0o700 });
+  const namespaceId = randomUUID();
+  let stopA, stopB, instance, writer, ingress;
+  try {
+    const pa = await reservePort();
+    stopA = await startCluster(a, pa);
+    const pb = await reservePort();
+    stopB = await startCluster(b, pb);
+    const sys = (port) =>
+      withDb(
+        url(port),
+        async (db) =>
+          (await db.query('SELECT system_identifier::text AS id FROM pg_control_system()')).rows[0]
+            .id,
+      );
+    assert.notEqual(await sys(pa), await sys(pb));
+    const claims = await initFamily(pa);
+    const ca = await prepareSyntheticBundle(join(a, 'keys'), url(pa, roles.runtime));
+    await ringChange(a, (ring) => ({
+      ...ring,
+      fingerprintKeyId: 'fingerprint',
+      keys: [
+        ...ring.keys,
+        { keyId: 'fingerprint', masterKey: randomBytes(32).toString('base64url') },
+      ],
+    }));
+    await mkdir(join(a, 'originals'), { mode: 0o700 });
+    await mkdir(join(a, 'engine'), { mode: 0o700 });
+    const portA = await reservePort();
+    writer = await startWriter(a, pa, namespaceId);
+    instance = await startWeb(a, settings(a, pa, portA, namespaceId));
+    ingress = await createHostTransferIngress();
+    ingress.admit(portA);
+    const requestA = clientFor(ingress.port, ca);
+    const authenticators = {
+      wife: createFixturePasskey(origin),
+      husband: createFixturePasskey(origin),
+    };
+    async function sessions(request, initial) {
+      const wife = await authenticators.wife(request, initial?.wife);
+      const husband = await authenticators.husband(request, initial?.husband);
+      return { request, wife, husband };
+    }
+    const expected = await seedHost(await sessions(requestA, claims));
+    ingress.withhold();
+    const withheld = () =>
+      assert.rejects(requestA('GET', '/v1/auth/login-options'), (error) =>
+        ['ECONNRESET', 'ECONNREFUSED', 'EPIPE'].includes(error.code),
+      );
+    await withheld();
+    await instance.stop();
+    instance = undefined;
+    await writer.stop();
+    writer = undefined;
+    // Existing data is now encrypted with a historical key; the active write key changes before backup.
+    await ringChange(a, (ring) => ({
+      ...ring,
+      activeKeyId: 'next',
+      keys: [...ring.keys, { keyId: 'next', masterKey: randomBytes(32).toString('base64url') }],
+    }));
+    const dump = join(archive, 'source.dump');
+    const backupConnection = (port) => ({
+      PGHOST: '127.0.0.1',
+      PGPORT: String(port),
+      PGDATABASE: database,
+      PGUSER: 'postgres',
+      PGPASSWORD: adminPassword,
+    });
+    pg('pg_dump', ['--format=custom', '--file=' + dump], backupConnection(pa));
+    await chmod(dump, 0o600);
+    const token = success(gate('capture', await makeConfig(a, pa, dump)));
+    assert.match(token, /^pa-transfer-v1\.[0-9a-f]{64}$/u);
+    for (const name of [
+      'keys',
+      'keys-provider-vault',
+      'keys-knowledge-catalog',
+      'originals',
+      'engine',
+    ]) {
+      await cp(join(a, name), join(archive, name), {
+        recursive: true,
+        errorOnExist: true,
+        force: false,
+      });
+    }
+    stopA();
+    stopA = undefined;
+    await rename(a, join(root, 'source-offline'));
+    await assert.rejects(stat(a), { code: 'ENOENT' });
+    await assert.rejects(
+      withDb(url(pa), () => {}),
+      { code: 'ECONNREFUSED' },
+    );
+    for (const name of [
+      'keys',
+      'keys-provider-vault',
+      'keys-knowledge-catalog',
+      'originals',
+      'engine',
+      'source.dump',
+    ]) {
+      await cp(join(archive, name), join(b, name), {
+        recursive: true,
+        errorOnExist: true,
+        force: false,
+      });
+    }
+    // The destination has separate data, keys, backend and PostgreSQL listener.
+    await rm(join(b, 'keys', 'database-url'));
+    await writePrivate(join(b, 'keys', 'database-url'), url(pb, roles.runtime));
+    const targetDump = join(b, 'source.dump');
+    const restore = () =>
+      pg(
+        'pg_restore',
+        ['--exit-on-error', '--single-transaction', '--dbname=' + database, targetDump],
+        backupConnection(pb),
+      );
+    // Recreate only this fixture's disposable candidate database on B, never the frozen source.
+    const resetCandidate = async () => {
+      await withDb(url(pb, 'postgres', 'postgres'), (db) => db.query(`DROP DATABASE ${database}`));
+      await createDatabase(pb);
+      restore();
+    };
+    restore();
+    const config = await makeConfig(b, pb, targetDump);
+    const reject = async (reason) => {
+      const denied = gate('verify', config, token);
+      assert.equal(denied.status, 1, 'incomplete destination accepted');
+      assert.equal(denied.stdout, '');
+      assert.equal(denied.stderr.trim(), 'PA_HOST_TRANSFER_FAILED ' + reason);
+      await withheld();
+    };
+    const missing = join(b, 'originals');
+    await rename(missing, missing + '-saved');
+    await mkdir(missing, { mode: 0o700 });
+    await reject('missing-material');
+    await rm(missing, { recursive: true });
+    await rename(missing + '-saved', missing);
+    const savedRing = await readFile(join(b, 'keys', 'paf2-keyring.json'));
+    await ringChange(b, (ring) => ({
+      ...ring,
+      keys: ring.keys.filter((k) => k.keyId !== 'fixture'),
+    }));
+    await reject('cutoff-mismatch');
+    await rm(join(b, 'keys', 'paf2-keyring.json'));
+    await writePrivate(join(b, 'keys', 'paf2-keyring.json'), savedRing);
+    const stale = await withDb(url(pb), (db) =>
+      db.query('DELETE FROM local_pilot_child_growth_journals WHERE id=$1 AND household_id=$2', [
+        expected.last.journalId,
+        family.householdId,
+      ]),
+    );
+    assert.equal(stale.rowCount, 1);
+    await reject('cutoff-mismatch');
+    await resetCandidate();
+    assert.equal(success(gate('verify', config, token)), 'verified');
+    const portB = await reservePort();
+    const envB = settings(b, pb, portB, namespaceId);
+    const caB = await readFile(join(b, 'keys', 'tls-certificate.pem'));
+    const privateB = clientFor(portB, caB);
+    const binding = success(
+      nodeTool('scripts/web-redeployment.mjs', ['capture'], {
+        ...envB,
+        npm_config_user_agent: 'npm/11',
+      }),
+    );
+    writer = await startWriter(b, pb, namespaceId);
+    instance = await startWeb(b, envB, binding, true);
+    await assert.rejects(
+      verifyRestoredKnowledge({ ...(await sessions(privateB)), expected }),
+      /restored workspace must retrieve the published version/u,
+    );
+    await withheld();
+    await instance.stop();
+    instance = undefined;
+    await writer.stop();
+    writer = undefined;
+    // Failed private checks may write authentication or diagnostic records. Discard the candidate
+    // database in this private fixture and re-restore the frozen artifact before another attempt.
+    await resetCandidate();
+    assert.equal(success(gate('verify', config, token)), 'verified');
+    const finalBinding = success(
+      nodeTool('scripts/web-redeployment.mjs', ['capture'], {
+        ...envB,
+        npm_config_user_agent: 'npm/11',
+      }),
+    );
+    writer = await startWriter(b, pb, namespaceId);
+    instance = await startWeb(b, envB, finalBinding);
+    await verifyRestoredHost({ ...(await sessions(privateB)), expected });
+    await withheld();
+    ingress.admit(portB);
+    await writeOnRestoredHost({ ...(await sessions(clientFor(ingress.port, caB))), expected });
+  } finally {
+    const services = await Promise.allSettled([ingress?.close(), instance?.stop(), writer?.stop()]);
+    const clusters = await Promise.allSettled([stopA, stopB].map(async (stop) => stop?.()));
+    assert.ok(
+      [...services, ...clusters].every((result) => result.status === 'fulfilled'),
+      'private fixture shutdown incomplete',
+    );
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+await runner();
+process.stdout.write(
+  'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. All four incomplete recoveries withheld ingress; post-cutover write reopened on B.\n',
+);
