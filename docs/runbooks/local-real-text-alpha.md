@@ -571,6 +571,12 @@ unset PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL
 
 模拟 KMS 仅供合成测试通过代码注入，日常启动使用文件来源。两种来源之间回退的前提是拥有相同的完整密钥组，这样切换期间新写入的字段也能用原文件读取。如果缺失密钥或旧资料校验失败，应暂停切换并核对配套备份，避免生成新密钥覆盖原件。[字段加密设计](../adr/0006-field-key-provider.md)
 
+### 原件存储的当前范围
+
+体检与 ASQ-3 原件仍由 PostgreSQL 保存，知识资料和供应商凭据继续使用各自的本地目录。对象存储首批仅通过私有临时目录和模拟 S3 客户端验收，日常升级沿用现有配置和备份流程；示例中的 `OBJECT_STORAGE_*` 参数不会切换这些资料的读写位置。[分批迁移与回退设计](../adr/0007-object-storage-and-provider-credentials.md)
+
+核对本批演练时，查看 CI 的 `Managed PostgreSQL 17 / platform-handoff` 作业。它使用隔离数据库、合成体检和 ASQ-3 报告及私有临时文件目录；反向导入写入数据库临时目标。本地 Alpha 沿用原有启动、下载和备份流程。[演练验收条件](../../openspec/changes/rehearse-report-source-transfer/specs/report-source-transfer/spec.md)
+
 ### 从旧版 Alpha 安全升级
 
 如果现有 Alpha 数据库的迁移账本停在 `0003` 到 `0017` 的任一受支持完整前缀，先停止正在运行的 `alpha:web`，然后在仓库

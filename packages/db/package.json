@@ -8,6 +8,14 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./blob-store": {
+      "types": "./dist/ciphertext-blob-store.d.ts",
+      "default": "./dist/ciphertext-blob-store.js"
+    },
+    "./report-source-transfer": {
+      "types": "./dist/report-source-transfer.d.ts",
+      "default": "./dist/report-source-transfer.js"
+    },
     "./local-pilot-purge": {
       "types": "./dist/local-pilot-purge.d.ts",
       "default": "./dist/local-pilot-purge.js"

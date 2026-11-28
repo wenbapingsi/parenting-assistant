@@ -1,3 +1,8 @@
+import {
+  decodeReportSource,
+  reportSourceContext,
+  reportSourceFingerprint,
+} from './report-source-codec.js';
 import { OPAQUE_ID_PATTERN } from '@parenting-assistant/contracts';
 
 import {
@@ -29,8 +34,6 @@ const SOURCE_MAGIC = Buffer.from('PASQ1', 'ascii');
 const SOURCE_HEADER_BYTES = SOURCE_MAGIC.byteLength + 1 + 4;
 const SOURCE_LENGTH_BYTES = 4;
 const PAYLOAD_PROTECTION_PURPOSE = 'local-pilot-health-exam:v1';
-const SOURCE_PROTECTION_PURPOSE = 'local-pilot-health-exam-source-chunk:v1';
-const SOURCE_FINGERPRINT_PURPOSE = 'local-pilot-health-exam-source-fingerprint:v1';
 
 export type LocalPilotHealthExamStatus = 'draft' | 'confirmed' | 'superseded';
 export type LocalPilotHealthExamRetirementReason = 'discarded_draft' | 'deactivated_confirmed';
@@ -1017,7 +1020,7 @@ export class PgLocalPilotHealthExamRepository {
           validPaf2(
             await this.#protector.protectString(
               encoded,
-              sourceProtectionContext(householdId, examId, index),
+              reportSourceContext('child_health_exam', householdId, examId, index),
             ),
             SOURCE_CHUNK_CIPHERTEXT_MAX_BYTES,
           ),
@@ -1035,10 +1038,7 @@ export class PgLocalPilotHealthExamRepository {
   async #fingerprint(bytes: Uint8Array): Promise<string> {
     try {
       return validFingerprint(
-        await this.#protector.keyedFingerprint(
-          Buffer.from(bytes).toString('base64url'),
-          SOURCE_FINGERPRINT_PURPOSE,
-        ),
+        await reportSourceFingerprint(this.#protector, 'child_health_exam', bytes),
       );
     } catch {
       throw new LocalPilotHealthExamPersistenceError();
@@ -1094,46 +1094,21 @@ export class PgLocalPilotHealthExamRepository {
   async #revealSource(row: ValidHealthExamRow, signal?: AbortSignal) {
     try {
       if (row.source_ciphertext === undefined) throw new LocalPilotHealthExamPersistenceError();
-      const chunks = parseSource(row.source_ciphertext, row.source_byte_size);
-      const output = Buffer.alloc(row.source_byte_size);
-      let outputOffset = 0;
-      for (const [index, protectedChunk] of chunks.entries()) {
-        signal?.throwIfAborted();
-        const encoded = await this.#protector.revealString(
-          protectedChunk,
-          sourceProtectionContext(row.household_id, row.id, index),
-        );
-        if (!/^[A-Za-z0-9_-]+$/u.test(encoded)) throw new LocalPilotHealthExamPersistenceError();
-        const decoded = Buffer.from(encoded, 'base64url');
-        const expected = Math.min(SOURCE_CHUNK_BYTES, row.source_byte_size - outputOffset);
-        if (decoded.byteLength !== expected || decoded.toString('base64url') !== encoded) {
-          decoded.fill(0);
-          output.fill(0);
-          throw new LocalPilotHealthExamPersistenceError();
-        }
-        decoded.copy(output, outputOffset);
-        outputOffset += decoded.byteLength;
-        decoded.fill(0);
-      }
-      if (
-        outputOffset !== row.source_byte_size ||
-        (await this.#fingerprint(output)) !== row.source_fingerprint
-      ) {
-        output.fill(0);
-        throw new LocalPilotHealthExamPersistenceError();
-      }
-      const revealed = new Uint8Array(output);
-      output.fill(0);
-      return revealed;
-    } catch (error) {
+      return await decodeReportSource(
+        this.#protector,
+        {
+          documentType: 'child_health_exam',
+          householdId: row.household_id,
+          reportId: row.id,
+          sourceByteSize: row.source_byte_size,
+          sourceFingerprint: row.source_fingerprint,
+        },
+        row.source_ciphertext,
+        signal,
+      );
+    } catch {
       signal?.throwIfAborted();
-      if (
-        error instanceof FieldProtectionIntegrityError ||
-        !(error instanceof LocalPilotHealthExamPersistenceError)
-      ) {
-        throw new LocalPilotHealthExamPersistenceError();
-      }
-      throw error;
+      throw new LocalPilotHealthExamPersistenceError();
     }
   }
 }
@@ -1677,45 +1652,6 @@ function encodeSource(chunks: readonly Uint8Array[], sourceByteSize: number) {
   return new Uint8Array(container);
 }
 
-function parseSource(container: Uint8Array, sourceByteSize: number) {
-  const value = Buffer.from(container);
-  if (
-    value.byteLength < SOURCE_HEADER_BYTES + SOURCE_LENGTH_BYTES + PAF2_MINIMUM_BYTES ||
-    value.byteLength > SOURCE_CONTAINER_MAX_BYTES ||
-    !value.subarray(0, SOURCE_MAGIC.byteLength).equals(SOURCE_MAGIC) ||
-    value.readUInt32BE(SOURCE_MAGIC.byteLength + 1) !== sourceByteSize
-  ) {
-    throw new LocalPilotHealthExamPersistenceError();
-  }
-  const count = value[SOURCE_MAGIC.byteLength];
-  if (
-    count === undefined ||
-    count < 1 ||
-    count > 16 ||
-    count !== Math.ceil(sourceByteSize / SOURCE_CHUNK_BYTES)
-  ) {
-    throw new LocalPilotHealthExamPersistenceError();
-  }
-  const chunks: Uint8Array[] = [];
-  let offset = SOURCE_HEADER_BYTES;
-  for (let index = 0; index < count; index += 1) {
-    if (offset + SOURCE_LENGTH_BYTES > value.byteLength) {
-      throw new LocalPilotHealthExamPersistenceError();
-    }
-    const length = value.readUInt32BE(offset);
-    offset += SOURCE_LENGTH_BYTES;
-    if (length < PAF2_MINIMUM_BYTES || offset + length > value.byteLength) {
-      throw new LocalPilotHealthExamPersistenceError();
-    }
-    chunks.push(
-      validPaf2(value.subarray(offset, offset + length), SOURCE_CHUNK_CIPHERTEXT_MAX_BYTES),
-    );
-    offset += length;
-  }
-  if (offset !== value.byteLength) throw new LocalPilotHealthExamPersistenceError();
-  return Object.freeze(chunks);
-}
-
 function validSourceContainer(value: unknown) {
   if (!(value instanceof Uint8Array)) throw new LocalPilotHealthExamPersistenceError();
   const container = Buffer.from(value);
@@ -1758,19 +1694,6 @@ function payloadProtectionContext(householdId: string, examId: string): FieldPro
     householdId,
     recordId: examId,
     fieldName: 'exam',
-  });
-}
-
-function sourceProtectionContext(
-  householdId: string,
-  examId: string,
-  chunkIndex: number,
-): FieldProtectionContext {
-  return Object.freeze({
-    purpose: SOURCE_PROTECTION_PURPOSE,
-    householdId,
-    recordId: examId,
-    fieldName: `source:${String(chunkIndex)}`,
   });
 }
 
