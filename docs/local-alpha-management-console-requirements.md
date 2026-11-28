@@ -237,6 +237,8 @@ OCR/RawDocument、provider 输出或 AnythingLLM/RAGFlow 坐标。基础资料�
 批量清理或工作台内联业务 mutation。E1.5 correction draft 仍由 ASQ-3/体检来源域产生相应复核任务，
 不会把 diff 或原件变化复制进收件箱。
 
+知识资料迁移后，管理员能打开原有版本和仍保留的原件。儿童生长标准等资料沿用原工作区及版本的引用资格，已撤回、已替代和待发布的版本保持各自的状态。记录过的外部发布和清理尝试须能继续人工核对。迁移不触发重新上传或索引。[迁移验收](runbooks/knowledge-catalog-transfer.md)
+
 E1.6/C3.1B 把知识资料目录从 v1 原子升级为 v2，并把“是否进入产品治理”与当前 published 数量分开；已有
 published/superseded engine mapping 的 v1 目录直接以治理开启状态升级。首次发布先完成本地 revision 与
 Workspace 只读预检，再在任何远端写入前持久化 `publish_pending` fence 并永久开启
