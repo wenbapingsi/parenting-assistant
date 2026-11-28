@@ -962,6 +962,12 @@ function parseReplacement(input: unknown): OwnedVaultState {
   }
 }
 
+/** Verify an offline copy using the same wire contract without opening or modifying a vault. */
+export function validateLocalAlphaProviderVaultBytes(raw: Buffer): void {
+  if (raw.byteLength < 1 || raw.byteLength > MAX_FILE_BYTES) invalid();
+  clearState(parsePersisted(raw));
+}
+
 function parsePersisted(raw: Buffer): OwnedVaultState {
   let parsed: unknown;
   try {

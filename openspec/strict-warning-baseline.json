@@ -30,6 +30,7 @@
     "apply-family-authority-to-child-profiles",
     "apply-family-authority-to-growth-records",
     "apply-family-authority-to-reports",
+    "assess-offline-report-recovery",
     "bind-existing-family-accounts",
     "build-family-parenting-agent-mvp",
     "build-local-alpha-real-data-loop",

@@ -127,3 +127,51 @@ npm run reports:writer -- serve
 再次运行 `npm run reports:backup -- restore /private/pa-demo/backup-config/restore.json`。成功回执中的 `deletionReplay` 给出截止时间、删除报告数量、放弃的未发布上传数以及家庭状态。家庭仍在用时，工具保留原备份中截止点仍存在的报告记录，放弃旧备份里所有未发布的上传，并回收已释放的文件。家庭已清除时会重放正式清除水位并核对数据库回执。此操作处理删除，保留报告的字段与原件仍是备份时的版本。
 
 提供密钥组且有保留原件时，核对 `reportOriginals.status=verified` 与原件数量。零原件时状态为 `no-remaining-originals`，该结果不构成密钥正确的证明。没有匹配的检查点、截止点之后仍可能有写入，或存在其他资料和凭据的撤销待核对时，副本继续隔离。命令完成后始终停库。既有 v1 归档仍能按原方式隔离还原；它没有可与原库比对的来源身份，使用新检查点前需先在权威原库创建 v2 备份。
+
+## 恢复后的离线验收
+
+在计划切换或演练时使用 `assess`。保持原库和两处凭据库停写。本命令从头还原到一个新目录，逐份验证原件并在权威主库重新读取当前报告和家庭状态。核对比较两个时点的最终状态；两个时点之间新增后又删除的报告不会形成逐操作历史。普通 `restore` 的既有回执可用于追踪此前的演练。
+
+复制上文带有 `checkpoint`、`expectedCheckpointSha256` 和 `keyringFile` 的恢复配置，将 `output` 设为新目录，并增加以下字段。数据库和 schema 取自已验证的备份。
+
+```json
+{
+  "authority": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "backupUser": "demo_backup",
+    "passwordFile": "/private/pa-demo/backup-config/password"
+  },
+  "providerEnvironmentFile": "/private/pa-demo/cutover/provider-env.json",
+  "credentials": {
+    "mode": "match-current",
+    "authorityRoot": "/private/pa-demo/authority-provider-vault",
+    "candidateRoot": "/private/pa-demo/candidate-provider-vault"
+  }
+}
+```
+
+`provider-env.json` 是拟用于启动的供应商配置片段，权限为 0600，只含下面三个字段。工具按现有 Web 组合规则，用根路径加 `-provider-vault` 核对实际候选凭据目录。它只核对路径文本。切换时须使用同一片段，并从干净的环境启动，避免从 shell 或其他配置重新带入旧密钥。
+
+```json
+{
+  "GENERATION_PROVIDER": "local_admin",
+  "OCR_PROVIDER": "local",
+  "PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT": "/private/pa-demo/candidate"
+}
+```
+
+保留供应商设置时，由运维独立指定当前权威凭据目录与候选目录。工具按现有格式读取两处私有配置，并核对完整文件，包括模型、OCR、知识引擎及图书服务的密钥。若当前凭据已撤回或更换，旧文件无法通过。不能确认当前凭据时，可将 `credentials` 改成仅含 `mode: "empty"` 和 `candidateRoot` 的对象，指向实际为空的 0700 目录，之后由管理员重新录入。原库、候选配置和备份的信任来源由运维确认。工具不会联系云厂商验证密钥在云端的状态。
+
+运行 `npm run reports:backup -- assess /private/pa-demo/backup-config/assess.json`。在成功回执 `quarantine.json` 中查看 `recoveryAssessment` 和 `reportOriginals`。
+
+| 结果                                                              | 含义及处理                                                                                                                          |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `report-checks-passed`                                            | 截至 `observedAt`，报告记录与权威主库一致，保留的原件已通过读取校验，候选凭据和启动配置片段已检查。原件数量为零时没有可验证的原件。 |
+| `household-purged`                                                | 正式清除回执一致，报告和对象均为空。保持该家庭停用。                                                                                |
+| `recovery-cutoff-changed`                                         | 报告集合或整户状态在截止点之后有变化。停写后采集新检查点，在新目录重跑。                                                            |
+| `recovery-report-drift`                                           | 还原后的报告有遗漏，或内容、版本等与原库不同。需创建包含当前内容的新备份及其检查点。                                                |
+| `recovery-credentials-mismatch` 或 `recovery-credentials-invalid` | 核对独立来源、文件权限、撤回与轮换状态；若当前配置不可用，使用空候选库。                                                            |
+| `recovery-provider-environment`                                   | 核对三个启动字段、候选路径和文件内容，移除直连密钥或其他覆盖项。                                                                    |
+
+回执记录不含密钥的配置片段摘要，便于切换时核对。报告检查通过后副本仍保持停机。运维需维持停写至切换，核对成员权限、会话、外发同意、其他家庭资料及部署时实际使用的环境；任何一项发生变化都应重新验证。

@@ -325,8 +325,9 @@ export async function verifyReportObjectWrites({
     await inlineHealth.createDraft({ ...originalExam, source: newSource });
     assert.equal(await writer.reclaimOne(), true);
     const keyringFile = join(await realpath(root), 'ops', 'keyring.json');
-    await replayAt({
+    const recheck = await replayAt({
       phase: 'active',
+      currentReportCount: 4,
       keptObjects: [v28.blob],
       expectedIds: [v28.examId, keptInline.examId],
       keyringFile,
@@ -394,6 +395,7 @@ export async function verifyReportObjectWrites({
     const winner = results.findIndex((r) => r.status === 'fulfilled');
     const updated = results[winner].value;
     assert.equal(updated.version, created.version + 1);
+    await recheck.afterEdit();
     await checkDownload(asq.getSource({ principal: co, reportId }), variants[winner]);
     await checkCleanup(original, false);
     const current = await location(reportId, 'asq3_report', updated.version);
@@ -426,6 +428,7 @@ export async function verifyReportObjectWrites({
       exam,
       source: healthSource,
     });
+    await recheck.afterAddition();
     const examObject = reference(await location(examId, 'child_health_exam', healthDraft.version));
     await checkDownload(health.getSource({ principal: primary, examId }), healthSource);
     await service.close();
@@ -584,6 +587,9 @@ export async function verifyReportObjectWrites({
     );
     process.stdout.write(
       'J1: a later report deletion, UUID reuse and a household purge replayed against the same archived database. Surviving originals were authenticated; deleted rows, unfinished uploads and orphan files stayed out of both restored targets.\n',
+    );
+    process.stdout.write(
+      'J1: recovery assessment accepted the current reports and vault in a stopped target, rejected a later report edit, an addition, and the old provider key, and distinguished the purged household.\n',
     );
     await downgrade();
     upgradeFromV28();
