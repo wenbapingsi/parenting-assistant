@@ -308,16 +308,23 @@ test('runtime environment admits only an explicitly selected and approved cloud 
 
 test('runtime forwards the configured private report namespace and rejects an incomplete binding', () => {
   const binding = {
+    PA_REPORT_BLOB_WRITE_SOCKET: '/private/tmp/synthetic-sockets/write.sock',
     PA_REPORT_BLOB_READ_ROOT: '/private/tmp/synthetic-ciphertexts',
     PA_REPORT_BLOB_BACKEND_ID: 'reports-test',
     PA_REPORT_BLOB_NAMESPACE_ID: '11111111-1111-4111-8111-111111111111',
   };
   const environment = buildLocalRealTextAlphaRuntimeEnvironment(
-    operatorEnvironment(binding),
+    operatorEnvironment({
+      ...binding,
+      PA_REPORT_OBJECT_WRITER_CONFIG: '/private/tmp/test-writer-config.json',
+      PA_MANAGED_PG_MIGRATOR_PASSWORD: 'test-only',
+    }),
     DATABASE_URL,
     VERSIONS,
   );
   for (const [key, value] of Object.entries(binding)) assert.equal(environment[key], value);
+  assert.equal(environment.PA_REPORT_OBJECT_WRITER_CONFIG, undefined);
+  assert.equal(environment.PA_MANAGED_PG_MIGRATOR_PASSWORD, undefined);
   assert.throws(
     () =>
       buildLocalRealTextAlphaRuntimeEnvironment(

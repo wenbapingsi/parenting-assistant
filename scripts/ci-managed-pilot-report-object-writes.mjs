@@ -26,6 +26,11 @@ import {
   copyReportSourceToBlob,
 } from '@parenting-assistant/db/report-source-transfer';
 
+import {
+  openFixtureStorageService,
+  verifyPairedReportBackup,
+} from './ci-managed-pilot-report-storage-ops.mjs';
+
 const fixtureId = (suffix) => '00000000-0000-7000-8000-' + String(suffix).padStart(12, '0');
 const householdId = fixtureId(41);
 const co = { householdId, memberId: fixtureId(42) };
@@ -166,6 +171,7 @@ export async function verifyReportObjectWrites({
     keys: [{ keyId: 'j1', masterKey: Buffer.alloc(32, 53) }],
   });
   const root = await mkdtemp(join(tmpdir(), 'pa-j1-report-writes-'));
+  let service;
   try {
     const live = join(await realpath(root), 'live');
     await mkdir(live, { mode: 0o700 });
@@ -270,7 +276,26 @@ export async function verifyReportObjectWrites({
       asq.createDraft({ ...create, report: { ...report, notes: 'different business input' } }),
     );
     assert.deepEqual(await history(reportId), pending);
-    const created = await asq.createDraft(create);
+    await verifyPairedReportBackup({
+      root: await realpath(root),
+      live,
+      store,
+      householdId,
+      coordinates,
+      refs: [v28.blob, await plannedObject(reportId)],
+    });
+    service = await openFixtureStorageService({
+      root: await realpath(root),
+      live,
+      store,
+      householdId,
+      coordinates,
+      fieldProtector,
+    });
+    const remoteOptions = { ...options, reportSourceObjectWriter: service.client };
+    const remoteAsq = new PgLocalPilotAsq3ReportRepository(remoteOptions);
+    const remoteHealth = new PgLocalPilotHealthExamRepository(remoteOptions);
+    const created = await remoteAsq.createDraft(create);
     assert.deepEqual(await asq.createDraft(create), created);
     const committed = await history(reportId);
     assert.equal(committed.length, 1);
@@ -347,14 +372,14 @@ export async function verifyReportObjectWrites({
       delete store.remove;
     }
     await checkCleanup(original, false);
-    assert.equal(await writer.reclaimOne(), true);
+    assert.equal(await service.reclaimOne(), true);
     await checkCleanup(original, true);
     await assert.rejects(store.read(original), { code: 'not_found' });
     assert.ok((await store.read(latest)).length);
 
     const examId = fixtureId(202);
     const healthSource = pdf('health');
-    const healthDraft = await health.createDraft({
+    const healthDraft = await remoteHealth.createDraft({
       principal: co,
       examId,
       exam,
@@ -362,6 +387,13 @@ export async function verifyReportObjectWrites({
     });
     const examObject = reference(await location(examId, 'child_health_exam', healthDraft.version));
     await checkDownload(health.getSource({ principal: primary, examId }), healthSource);
+    await service.close();
+    await assert.rejects(remoteAsq.createDraft({ ...create, reportId: fixtureId(205) }));
+    assert.deepEqual(await history(fixtureId(205)), []);
+    assert.equal(await location(fixtureId(205), 'asq3_report', 1), undefined);
+    process.stdout.write(
+      'J1: private Unix writer served both report types, resumed a lost upload, reclaimed its exact version and failed closed when stopped. Paired backup restored registered and pending objects with the database into a stopped private cluster.\n',
+    );
     await loseWriteResponse(store, () =>
       health.updateDraft({
         principal: co,
@@ -504,6 +536,7 @@ export async function verifyReportObjectWrites({
       'J1: V29 verified object-only writes, interrupted retries, concurrent replacement, inherited correction, separate backup restore, deletion and household purge with exact-version reclamation.\n',
     );
   } finally {
+    await service?.close();
     await rm(root, { recursive: true, force: true });
   }
 }

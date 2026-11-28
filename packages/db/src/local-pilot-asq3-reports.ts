@@ -1,3 +1,4 @@
+import { UnixReportObjectWriter } from './report-object-socket.js';
 import { PgReportObjectWriter, type ReportObjectWriteRequest } from './report-object-writes.js';
 import {
   decodeReportSource,
@@ -175,7 +176,7 @@ export type PgLocalPilotAsq3ReportRepositoryOptions = Readonly<{
   transactionPort: LocalPilotPrincipalTransactionPort;
   fieldProtector?: FieldProtector;
   reportSourceBlobReader?: ReportSourceBlobReader;
-  reportSourceObjectWriter?: PgReportObjectWriter;
+  reportSourceObjectWriter?: PgReportObjectWriter | UnixReportObjectWriter;
 }>;
 
 export class LocalPilotAsq3ReportValidationError extends Error {
@@ -300,7 +301,7 @@ export class PgLocalPilotAsq3ReportRepository {
   readonly #transactions: LocalPilotPrincipalTransactionPort;
   readonly #protector: FieldProtector;
   readonly #sourceReader?: ReportSourceBlobReader;
-  readonly #objectWriter?: PgReportObjectWriter;
+  readonly #objectWriter?: PgReportObjectWriter | UnixReportObjectWriter;
 
   constructor(options: PgLocalPilotAsq3ReportRepositoryOptions) {
     const candidate = strictOptions(options);
@@ -319,7 +320,8 @@ export class PgLocalPilotAsq3ReportRepository {
     if (Object.hasOwn(candidate, 'reportSourceObjectWriter')) {
       if (
         !this.#sourceReader ||
-        !PgReportObjectWriter.isInstance(candidate.reportSourceObjectWriter)
+        (!PgReportObjectWriter.isInstance(candidate.reportSourceObjectWriter) &&
+          !UnixReportObjectWriter.isInstance(candidate.reportSourceObjectWriter))
       )
         throw new LocalPilotAsq3ReportPersistenceError();
       this.#objectWriter = candidate.reportSourceObjectWriter;

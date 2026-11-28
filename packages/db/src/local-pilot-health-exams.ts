@@ -1,3 +1,4 @@
+import { UnixReportObjectWriter } from './report-object-socket.js';
 import { PgReportObjectWriter, type ReportObjectWriteRequest } from './report-object-writes.js';
 import {
   decodeReportSource,
@@ -160,7 +161,7 @@ export type PgLocalPilotHealthExamRepositoryOptions = Readonly<{
   transactionPort: LocalPilotPrincipalTransactionPort;
   fieldProtector?: FieldProtector;
   reportSourceBlobReader?: ReportSourceBlobReader;
-  reportSourceObjectWriter?: PgReportObjectWriter;
+  reportSourceObjectWriter?: PgReportObjectWriter | UnixReportObjectWriter;
 }>;
 
 export class LocalPilotHealthExamValidationError extends Error {
@@ -281,7 +282,7 @@ export class PgLocalPilotHealthExamRepository {
   readonly #transactions: LocalPilotPrincipalTransactionPort;
   readonly #protector: FieldProtector;
   readonly #sourceReader?: ReportSourceBlobReader;
-  readonly #objectWriter?: PgReportObjectWriter;
+  readonly #objectWriter?: PgReportObjectWriter | UnixReportObjectWriter;
 
   constructor(options: PgLocalPilotHealthExamRepositoryOptions) {
     const candidate = strictOptions(options);
@@ -300,7 +301,8 @@ export class PgLocalPilotHealthExamRepository {
     if (Object.hasOwn(candidate, 'reportSourceObjectWriter')) {
       if (
         !this.#sourceReader ||
-        !PgReportObjectWriter.isInstance(candidate.reportSourceObjectWriter)
+        (!PgReportObjectWriter.isInstance(candidate.reportSourceObjectWriter) &&
+          !UnixReportObjectWriter.isInstance(candidate.reportSourceObjectWriter))
       )
         throw new LocalPilotHealthExamPersistenceError();
       this.#objectWriter = candidate.reportSourceObjectWriter;

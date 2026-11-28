@@ -48,6 +48,36 @@ describe('runtime config', () => {
     }
   });
 
+  it('requires a complete read binding and a separate canonical Unix socket for report writes', () => {
+    const binding = {
+      PA_REPORT_BLOB_READ_ROOT: '/private/tmp/synthetic-objects',
+      PA_REPORT_BLOB_BACKEND_ID: 'reports-test',
+      PA_REPORT_BLOB_NAMESPACE_ID: '11111111-1111-4111-8111-111111111111',
+      PA_REPORT_BLOB_WRITE_SOCKET: '/private/tmp/synthetic-service/write.sock',
+    };
+    expect(localRealTextAlphaConfig(binding)).toMatchObject(binding);
+    expect(() =>
+      localRealTextAlphaConfig({
+        PA_REPORT_BLOB_WRITE_SOCKET: binding.PA_REPORT_BLOB_WRITE_SOCKET,
+      }),
+    ).toThrow();
+    expect(() => loadConfig(binding)).toThrow();
+    for (const socket of [
+      '',
+      'relative.sock',
+      '/socket/../write.sock',
+      '/',
+      'https://unexpected.invalid/write',
+      '/tmp/control\n.sock',
+      '/' + 'x'.repeat(103),
+      binding.PA_REPORT_BLOB_READ_ROOT + '/write.sock',
+    ]) {
+      expect(() =>
+        localRealTextAlphaConfig({ ...binding, PA_REPORT_BLOB_WRITE_SOCKET: socket }),
+      ).toThrow();
+    }
+  });
+
   it('accepts the configured HTTPS origin only with its own DNS hostname', () => {
     for (const origin of ['https://family.example.test', 'https://family.example.test:8443']) {
       const config = localRealTextAlphaConfig({

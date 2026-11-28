@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from 'node:path';
 
 type ReportBlobReadEnvironment = Readonly<{
+  PA_REPORT_BLOB_WRITE_SOCKET?: string | undefined;
   PA_REPORT_BLOB_READ_ROOT?: string | undefined;
   PA_REPORT_BLOB_BACKEND_ID?: string | undefined;
   PA_REPORT_BLOB_NAMESPACE_ID?: string | undefined;
@@ -8,11 +9,18 @@ type ReportBlobReadEnvironment = Readonly<{
 
 export function parseReportBlobReadDeployment(environment: ReportBlobReadEnvironment) {
   const {
+    PA_REPORT_BLOB_WRITE_SOCKET: socketPath,
     PA_REPORT_BLOB_READ_ROOT: root,
     PA_REPORT_BLOB_BACKEND_ID: backendId,
     PA_REPORT_BLOB_NAMESPACE_ID: namespaceId,
   } = environment;
-  if (root === undefined && backendId === undefined && namespaceId === undefined) return undefined;
+  if (
+    root === undefined &&
+    backendId === undefined &&
+    namespaceId === undefined &&
+    socketPath === undefined
+  )
+    return undefined;
   if (
     typeof root !== 'string' ||
     !isAbsolute(root) ||
@@ -26,5 +34,17 @@ export function parseReportBlobReadDeployment(environment: ReportBlobReadEnviron
   ) {
     throw new TypeError('Invalid local report object read configuration');
   }
-  return Object.freeze({ root, backendId, namespaceId });
+  if (
+    socketPath !== undefined &&
+    (!isAbsolute(socketPath) ||
+      resolve(socketPath) !== socketPath ||
+      socketPath === '/' ||
+      /\p{Cc}/u.test(socketPath) ||
+      Buffer.byteLength(socketPath) > 103 ||
+      socketPath === root ||
+      socketPath.startsWith(root + '/'))
+  ) {
+    throw new TypeError('Invalid local report object write socket');
+  }
+  return Object.freeze({ root, backendId, namespaceId, ...(socketPath && { socketPath }) });
 }

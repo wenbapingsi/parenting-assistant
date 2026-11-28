@@ -492,6 +492,12 @@ describe('exact local-pilot runtime database bundle', () => {
         reportSourceBlobReader: { read: vi.fn() } as never,
       }),
     ).rejects.toEqual(new LocalPilotRuntimeDatabaseError());
+    await expect(
+      createLocalPilotRuntimeDatabaseBundle({
+        ...options(exact),
+        reportSourceObjectWriter: { stage: vi.fn() } as never,
+      }),
+    ).rejects.toEqual(new LocalPilotRuntimeDatabaseError());
     expect(pgHarness.configs).toHaveLength(0);
     exact.dispose();
   });

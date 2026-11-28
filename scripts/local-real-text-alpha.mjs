@@ -151,6 +151,10 @@ export function buildLocalRealTextAlphaRuntimeEnvironment(
   for (const name of [...OFFLINE_ADMIN_ENVIRONMENT, ...unusedSecrets, ...localOcrEnvironment]) {
     delete runtimeEnvironment[name];
   }
+  for (const name of Object.keys(runtimeEnvironment)) {
+    if (name.startsWith('PA_MANAGED_PG_') || name.startsWith('PA_REPORT_OBJECT_WRITER_'))
+      delete runtimeEnvironment[name];
+  }
   delete runtimeEnvironment.PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER;
   return runtimeEnvironment;
 }
@@ -373,7 +377,7 @@ function requiredOperatorInput(
     } catch {
       fail(
         'ALPHA_REPORT_BLOB_CONFIGURATION_INVALID',
-        '请同时配置报告对象目录的规范绝对路径、后端标识和命名空间 UUID。',
+        '请核对报告对象目录、后端标识和命名空间 UUID。启用写入服务时还需提供独立私有套接字的规范绝对路径。',
       );
     }
   }

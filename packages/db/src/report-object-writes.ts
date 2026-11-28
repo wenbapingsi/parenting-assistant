@@ -38,7 +38,10 @@ function reference(row: StoredCoordinates): BlobReference {
 // This ID identifies the member's attempt at one business revision, independent of encryption randomness.
 async function writeId(
   protector: FieldProtector,
-  input: ReportObjectWriteRequest,
+  input: Pick<
+    ReportObjectWriteRequest,
+    'householdId' | 'memberId' | 'documentType' | 'reportId' | 'expectedVersion'
+  >,
 ): Promise<string> {
   const scopedId = await protector.keyedFingerprint(
     JSON.stringify([
@@ -58,6 +61,51 @@ async function writeId(
     digest.slice(16, 20),
     digest.slice(20, 32),
   ].join('-');
+}
+
+export { assertLocalPilotMaintenanceCatalogContract as assertReportWriterCatalog } from './local-pilot-database.js';
+
+export type ReportObjectIntent = Omit<
+  ReportObjectWriteRequest,
+  'envelope' | 'parentId' | 'parentVersion'
+> & {
+  id: string;
+  digest: string;
+};
+
+/** Only the authenticated member process handles the application envelope. */
+export async function prepareReportObjectIntent(
+  protector: FieldProtector,
+  input: ReportObjectWriteRequest,
+): Promise<ReportObjectIntent> {
+  const { envelope, parentId, parentVersion, ...source } = input;
+  const payload = [
+    envelope,
+    input.sourceMediaType,
+    input.sourceFingerprint,
+    input.sourceByteSize,
+    parentId ?? null,
+    parentVersion ?? null,
+  ];
+  const fingerprint = await protector.keyedFingerprint(
+    JSON.stringify(payload),
+    'report-object-write-input:v1',
+  );
+  return {
+    ...source,
+    id: await writeId(protector, input),
+    digest: createHash('sha256').update(fingerprint).digest('hex'),
+  };
+}
+
+export async function bindReportObjectIntent(
+  transaction: Queryable,
+  { id, digest }: ReportObjectIntent,
+) {
+  await transaction.query(
+    "SELECT set_config('app.report_object_write_id',$1,true), set_config('app.report_object_input_sha256',$2,true)",
+    [id, digest],
+  );
 }
 
 /** Trusted, household-bound adapter. Its separate, fixed-schema pool must never be used for member requests. */
@@ -110,22 +158,25 @@ export class PgReportObjectWriter {
     input: ReportObjectWriteRequest,
     encrypted: Uint8Array,
   ): Promise<Uint8Array> {
-    if (input.householdId !== this.#household) throw new BlobStoreError('invalid');
-    const id = await writeId(this.#protector, input);
-    const payload = [
-      input.envelope,
-      input.sourceMediaType,
-      input.sourceFingerprint,
-      input.sourceByteSize,
-      input.parentId ?? null,
-      input.parentVersion ?? null,
-    ];
-    const fingerprint = await this.#protector.keyedFingerprint(
-      JSON.stringify(payload),
-      'report-object-write-input:v1',
-    );
-    const digest = createHash('sha256').update(fingerprint).digest('hex');
-    const draft = this.#store.prepare('PASQ1', encrypted);
+    const intent = await prepareReportObjectIntent(this.#protector, input);
+    const container = await this.reserve(intent, encrypted);
+    await bindReportObjectIntent(transaction, intent);
+    return container;
+  }
+
+  /** Reserve and verify storage only. The requesting member publishes in their own database transaction. */
+  async reserve(input: ReportObjectIntent, encrypted: Uint8Array): Promise<Uint8Array> {
+    if (
+      input.householdId !== this.#household ||
+      input.id !== (await writeId(this.#protector, input)) ||
+      !/^[a-f0-9]{64}$/u.test(input.digest)
+    )
+      throw new BlobStoreError('invalid');
+    const { id, digest } = input;
+    const submitted = Buffer.from(encrypted);
+    const draft = this.#store.prepare('PASQ1', submitted);
+    // A mismatched keyring must fail before durable bytes are reserved for this attempt.
+    (await decodeReportSource(this.#protector, input, submitted)).fill(0);
     // Commit the initial ciphertext and key before a PUT can have external effects.
     await this.#transaction(async (client) => {
       await client.query(
@@ -147,7 +198,7 @@ export class PgReportObjectWriter {
           input.sourceMediaType,
           input.sourceFingerprint,
           input.sourceByteSize,
-          Buffer.from(encrypted),
+          submitted,
           draft.byteLength,
           draft.sha256,
           draft.backendId,
@@ -156,7 +207,7 @@ export class PgReportObjectWriter {
         ],
       );
     });
-    const container = await this.#transaction(async (client) => {
+    return this.#transaction(async (client) => {
       const { rows } = await client.query<
         StoredCoordinates & { state: string; source_ciphertext: Buffer }
       >(
@@ -169,7 +220,9 @@ export class PgReportObjectWriter {
         throw new BlobStoreError('conflict');
       const ref = reference(row);
       // Use only the reserved container even if a retry produced fresh encrypted bytes.
-      (await decodeReportSource(this.#protector, input, row.source_ciphertext)).fill(0);
+      if (!row.source_ciphertext.equals(submitted)) {
+        (await decodeReportSource(this.#protector, input, row.source_ciphertext)).fill(0);
+      }
       if (row.state === 'planned') {
         const receipt =
           (await this.#store.reconcile(ref)) ?? (await this.#store.put(ref, row.source_ciphertext));
@@ -182,11 +235,6 @@ export class PgReportObjectWriter {
       }
       return row.source_ciphertext;
     });
-    await transaction.query(
-      "SELECT set_config('app.report_object_write_id',$1,true), set_config('app.report_object_input_sha256',$2,true)",
-      [id, digest],
-    );
-    return container;
   }
 
   /** Stop an unpublished intent whose outcome has been reviewed by the trusted operator. */
