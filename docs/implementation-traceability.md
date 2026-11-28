@@ -2,22 +2,22 @@
 
 B1/B3 为同一后端提供可配置的 HTTPS 监听、浏览器域名、数据库与代理信任。匿名限流按最近的非受信任对端识别客户端，已登录业务沿用成员权限。使用独立合成 PostgreSQL 和 HTTPS 入口核验，既有本地配置继续可用。[验收规格](../openspec/changes/configure-pilot-server-deployment/specs/server-deployment/spec.md) · [配置步骤](runbooks/local-real-text-alpha.md#配置第二套后端)
 
-按 2026-11-26 Execution Brief 与 11 月 28 日复盘，后续沿以下顺序推进。以用户可验证的操作判断每一项是否完成。
+按 2026-11-26 Execution Brief、11 月 28 日复盘及 11 月 29 日用户明确的云部署目标，后续沿以下顺序推进。以用户可验证的操作判断每一项是否完成。
 
 每个 PR 记录原计划编号、本次验收终点、验证结果和剩余缺口。准备为同一编号连续开第三个 PR 时，先列出尚未满足的原始验收和它阻塞的下一项。可以独立交付的改进另列待办；改变主线顺序或范围时先与用户确认。
 
-| 顺序 | 原计划项              | 交付结果                                                                                               |
-| ---- | --------------------- | ------------------------------------------------------------------------------------------------------ |
-| 1    | D3 知识资料写入       | Web 可将资料与原件保存为 PostgreSQL 草稿、重新打开并下载；可发布、更换版本与撤回，会话引用随之更新。   |
-| 2    | D4 凭据与 D2 迁移入口 | 旧供应商配置可加密迁入，轮换失败仍可使用上一版。旧报告原件可通过运维命令迁移，并在合成库核对往返结果。 |
-| 3    | F1 接口契约           | 提交覆盖现有 `/v1` 路由的 OpenAPI 和生成类型，CI 检查契约与实现一致。                                  |
-| 4    | G1 客户端 OCR         | 后端接收客户端的 OCR 文本和版面，复用 RawDocument v1 预填流程。                                        |
+| 顺序 | 原计划项           | 交付结果                                                                                    |
+| ---- | ------------------ | ------------------------------------------------------------------------------------------- |
+| 1    | D3 知识资料写入    | 已完成草稿保存、重开、下载、首次发布与会话引用。换版与撤回留在 D3 全面切换前验收。          |
+| 2    | D2–D4 云端数据保留 | 首次上云手工配置并上传。用合成资料验收同机重部署，再验收停写后搬到 B、关闭 A 仍可继续使用。 |
+| 3    | F1 接口契约        | 提交覆盖现有 `/v1` 路由的 OpenAPI 和生成类型，CI 检查契约与实现一致。                       |
+| 4    | G1 客户端 OCR      | 后端接收客户端的 OCR 文本和版面，复用 RawDocument v1 预填流程。                             |
 
 ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任务队列与真实云部署分别沿用原计划的阶段边界。
 
 **D3 当前验收。** 第一笔已合并，可从 Web 保存草稿、重开并下载原件。第二笔交付到首次发布与会话引用：管理员确认发布到指定 AnythingLLM 工作区，成员提问时可以引用命中的已发布资料及其版本。发布结果不明时保留待核对记录。[草稿验收](../openspec/changes/save-test-web-knowledge-drafts/specs/knowledge-web-drafts/spec.md) · [发布验收](../openspec/changes/publish-test-web-knowledge-drafts/specs/knowledge-web-publication/spec.md)
 
-**下一笔前对账。** 迁移到 PostgreSQL 后仍须支持换版与撤回，才能把日常知识资料维护完整切换到新目录。这两项不阻塞 D4 的供应商凭据迁移。继续增加 D3 的第三笔工作前，先按这两项实际交付依赖复核优先级。
+**下一笔验收。** 从空环境通过 Web 建立合成资料和供应商设置，替换应用实例后用原账号读写。随后把同一组数据恢复到独立 B 环境，断开 A，验证最后一次写入、原件下载、权限及会话引用。两项均待实施。原件和凭据的本地历史导入已移出首次上云范围。知识资料换版与撤回继续列为全面切换知识目录的条件。完成换机演练后回到 F1 接口契约。[云端数据保留设计](adr/0007-object-storage-and-provider-credentials.md#云端重新部署和计划换机)
 
 更新日期：2026-11-29
 
@@ -37,7 +37,7 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 PG17 合成演练通过 `reports:backup -- assess` 核对当前权威报告和拟用于启动的凭据。覆盖同一报告版本变化、报告集合变化、完整的有效配置、旧 API key、空凭据库以及整户清除。普通还原继续使用 `restore`。[恢复验收规格](../openspec/changes/assess-offline-report-recovery/specs/report-recovery-assessment/spec.md) · [恢复操作手册](runbooks/report-object-storage-operations.md)
 
-阶段 2.4 首批提供不可变密文对象存储接口、本地私有文件适配器和可注入客户端的 S3 适配器。共同验收覆盖同键重试、不同密文冲突、密文长度与 SHA-256 校验、精确版本读取和删除。S3 使用模拟客户端。报告原件迁移和凭据迁移分别列在后续批次。[ADR-0007](adr/0007-object-storage-and-provider-credentials.md) · [验收规格](../openspec/changes/store-immutable-ciphertext-blobs/specs/ciphertext-blob-store/spec.md)
+阶段 2.4 首批提供不可变密文对象存储接口、本地私有文件适配器和可注入客户端的 S3 适配器。共同验收覆盖同键重试、不同密文冲突、密文长度与 SHA-256 校验、精确版本读取和删除。S3 使用模拟客户端。报告原件的格式转换已有分项演练。首次云部署采用重新上传和录入凭据，后续验收以云端数据在重部署与换机后可用为准。[ADR-0007](adr/0007-object-storage-and-provider-credentials.md) · [验收规格](../openspec/changes/store-immutable-ciphertext-blobs/specs/ciphertext-blob-store/spec.md)
 
 阶段 2.3（E1）在配置加载时选取字段密钥来源。本地服务沿用原七文件目录，合成测试可注入受用途约束的模拟 KMS 信封。验收覆盖固定历史 PAF2 密文、指纹一致性、跨来源互读、密钥加载失败及临时字节清理。真实云 KMS 接入与密钥轮换另行安排。[ADR-0006](adr/0006-field-key-provider.md) · [验收规格](../openspec/changes/abstract-field-key-source/specs/field-key-source/spec.md)
 
