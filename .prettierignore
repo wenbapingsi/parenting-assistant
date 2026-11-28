@@ -7,3 +7,5 @@ docs/product-architecture-roadmap.html
 package-lock.json
 data
 openspec
+openapi/openapi.json
+openapi/client.d.ts

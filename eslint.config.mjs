@@ -9,6 +9,7 @@ export default tseslint.config(
       '**/node_modules/**',
       'docs/product-architecture-roadmap.html',
       'legacy/**',
+      'openapi/client.d.ts',
     ],
   },
   eslint.configs.recommended,

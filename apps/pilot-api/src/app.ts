@@ -28,35 +28,18 @@ import { requireExactTransportBoundary } from './http/transport.js';
 import { webRateLimitKey } from './http/session.js';
 import { exactPlainDataRecord } from './http/request.js';
 
-import { registerLocalAlphaProviderAdminRoutes } from './routes/admin/index.js';
 import type {
   BuildLocalPilotAppOptions,
   LocalPilotTurnRepositoryPort,
   ValidLocalPilotAppComposition,
 } from './routes/composition.js';
-import { registerLocalAlphaAsq3ReportRoutes } from './routes/asq3-reports.js';
-import { registerLocalAlphaBookRoutes } from './routes/books.js';
-import { registerLocalAlphaChildGrowthJournalRoutes } from './routes/child-growth-journals.js';
-import { registerLocalAlphaChildProfileRoutes } from './routes/child-profile.js';
 import {
   publicLocalAsq3OcrProvider,
   publicLocalRawDocumentProvider,
 } from './routes/document-providers.js';
-import { registerLocalAlphaHealthExamRoutes } from './routes/health-exams.js';
 import { registerLocalPilotHealthRoutes } from './routes/health.js';
-import { registerAdminPrivateReview } from './routes/admin/private-review.js';
-import { registerMemberGovernanceRoutes } from './routes/member-governance.js';
-import { registerLocalAlphaReviewInboxRoutes } from './routes/review-inbox.js';
-import { registerLocalAlphaToyRoutes } from './routes/toys.js';
-import { isPasskeyHost, registerWebPasskeys, resolveWebSession } from './routes/web-passkeys.js';
-import { registerLocalAlphaSessionRoutes, registerLocalPilotLoginRoute } from './routes/auth.js';
-import {
-  registerLocalAlphaConversationWorkspaceRoutes,
-  registerLocalPilotPrivateTurnReadRoute,
-  registerLocalPilotPrivateTurnWriteRoute,
-} from './routes/conversations.js';
-import { registerLocalPilotHouseholdRoutes } from './routes/household.js';
-import { registerLocalPilotSyntheticReadinessRoute } from './routes/synthetic-readiness.js';
+import { registerPilotV1Routes } from './routes/register-v1.js';
+import { isPasskeyHost, resolveWebSession } from './routes/web-passkeys.js';
 
 export type { BuildLocalPilotAppOptions, LocalPilotTurnRepositoryPort };
 
@@ -308,54 +291,17 @@ async function registerLocalPilotApp(
     return reply.status(mapped.statusCode).send({ ...mapped.payload, requestId: request.id });
   });
 
-  if (syntheticHttps) {
-    registerLocalPilotSyntheticReadinessRoute(app);
-  }
-
-  if (!deployment) registerLocalPilotLoginRoute(app, composition, syntheticHttps);
-
-  if (realTextAlpha) {
-    registerWebPasskeys(app, composition.runtimeDatabase, passkeyOrigin, deployment?.rpId);
-    registerLocalAlphaSessionRoutes(
-      app,
-      composition,
-      !deployment && quickLoginEnabled,
-      healthAnswersEnabled,
-      passkeyOrigin,
-    );
-
-    if (providerAdmin !== undefined) {
-      registerLocalAlphaProviderAdminRoutes(app, composition, providerAdmin, rawDocumentProvider);
-      registerLocalAlphaConversationWorkspaceRoutes(app, composition, providerAdmin);
-    }
-    registerMemberGovernanceRoutes(app, composition);
-    registerAdminPrivateReview(app, composition);
-    registerLocalAlphaReviewInboxRoutes(app, composition, providerAdmin);
-    registerLocalAlphaChildProfileRoutes(app, composition);
-    registerLocalAlphaChildGrowthJournalRoutes(app, composition);
-    registerLocalAlphaAsq3ReportRoutes(
-      app,
-      composition,
-      ocrProvider,
-      providerAdmin,
-      localOcrFallbackProvider,
-      rawDocumentProvider,
-    );
-    registerLocalAlphaHealthExamRoutes(app, composition);
-    registerLocalAlphaToyAndBookRoutes(app, composition);
-  }
-
-  registerLocalPilotPrivateTurnWriteRoute(
-    app,
-    composition,
+  registerPilotV1Routes(app, composition, {
     syntheticHttps,
     realTextAlpha,
+    passkeyOrigin,
+    quickLoginEnabled,
+    healthAnswersEnabled,
     providerAdmin,
-  );
-
-  registerLocalPilotHouseholdRoutes(app, composition, syntheticHttps);
-
-  registerLocalPilotPrivateTurnReadRoute(app, composition, syntheticHttps);
+    ocrProvider,
+    localOcrFallbackProvider,
+    rawDocumentProvider,
+  });
   registerLocalPilotHealthRoutes(app, composition.runtimeDatabase);
 
   app.setNotFoundHandler(async (request, reply) => {
@@ -366,16 +312,6 @@ async function registerLocalPilotApp(
     });
   });
   return app;
-}
-
-function registerLocalAlphaToyAndBookRoutes(
-  app: FastifyInstance,
-  composition: ValidLocalPilotAppComposition,
-): void {
-  const toys = composition.runtimeDatabase.toys;
-  const books = composition.runtimeDatabase.books;
-  registerLocalAlphaToyRoutes(app, composition, toys);
-  registerLocalAlphaBookRoutes(app, composition, books);
 }
 
 function validComposition(

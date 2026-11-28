@@ -21,7 +21,9 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **D2–D4 计划换机。** 使用两套独立的 PostgreSQL 17、HTTPS 进程和持久目录。停写并关闭 A 后，B 从配套转储、文件目录和历史密钥恢复。两名原成员重新登录，核对权限、私聊、截止点日志、已删除记录、体检和 ASQ-3 原件、玩具图书活动及指定知识版本。开放 B 后又保存并读回一条新日志。缺少原件、密钥、截止点记录或无法检索版本时，公众测试入口均保持关闭。供应商和知识引擎使用本地模拟。此次覆盖默认文件知识目录。已启用的 0030 PostgreSQL 知识目录、外置向量服务和真实云环境需单独验证。[搬迁操作](runbooks/planned-cloud-host-transfer.md) · [换机验收](../openspec/changes/verify-planned-cloud-host-transfer/specs/planned-host-transfer/spec.md)
 
-**下一笔验收。** 回到 Execution Brief 的 F1 接口契约，核对现有 `/v1` 路由的 OpenAPI 与生成类型。首次上云继续采用重新上传和录入凭据，知识资料换版与撤回留到知识目录全面切换前。[云端数据保留设计](adr/0007-object-storage-and-provider-credentials.md#云端重新部署和计划换机)
+**F1 接口契约。** 从现有 Fastify 路由离线生成 `/v1` 的 OpenAPI 文档，再由该文档生成 TypeScript 类型。本次 F1 首笔提交生成器、两份文件的 SHA-256 摘要与 CI 校验。CI 提供完整文档与声明供下载。按配置启用的路由也纳入覆盖核对。[开发命令](../README.md#开发客户端时查阅-api) · [验收规格](../openspec/changes/generate-versioned-api-contract/specs/versioned-api-contract/spec.md)
+
+**下一笔验收。** F1 还需确认将完整的机器生成文件直接提交到仓库的方式，随后按 Execution Brief 进入 G1，服务端接收客户端提供的 OCR 文本及版面，接入现有 RawDocument v1 预填流程。
 
 更新日期：2026-11-29
 

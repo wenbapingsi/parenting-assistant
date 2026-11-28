@@ -12,6 +12,8 @@ import {
   buildLocalPilotRealTextAlphaKernel,
   buildLocalPilotSyntheticHttpsApp,
 } from './app.js';
+import { collectOpenApiRoutes } from './openapi-routes.js';
+import * as v1 from './routes/register-v1.js';
 import { LocalAlphaProviderAdmin } from './local-provider-admin.js';
 import type { LocalAlphaProviderVaultSnapshot } from './local-provider-vault.js';
 import { DbBackedLocalPilotProofConsumer, HmacLocalPilotLoginProofCodec } from './login-proof.js';
@@ -45,7 +47,11 @@ function memoryProviderAdmin(): LocalAlphaProviderAdmin {
   });
 }
 
-async function routesFor(mode: Mode, enabled: readonly Feature[] = []): Promise<string[]> {
+async function routesFor(
+  mode: Mode,
+  enabled: readonly Feature[] = [],
+  configuredWeb = false,
+): Promise<string[]> {
   const turns = {
     store: unavailable,
     findExact: unavailable,
@@ -71,6 +77,9 @@ async function routesFor(mode: Mode, enabled: readonly Feature[] = []): Promise<
   const options = {
     runtimeDatabase: database,
     audience,
+    ...(configuredWeb && {
+      webAuthDeployment: { origin: 'https://family.example', rpId: 'family.example' },
+    }),
     proofConsumer: new DbBackedLocalPilotProofConsumer({
       codec: new HmacLocalPilotLoginProofCodec({ signingKey: new Uint8Array(32).fill(1) }),
       runtimeDatabase: database,
@@ -179,3 +188,73 @@ it('preserves the ordered kernel routes and their registration conditions', asyn
     }
   }
 }, 30_000);
+
+it('covers the versioned kernel snapshots and their feature gates in the offline contract', async () => {
+  const snapshot = JSON.parse(
+    await readFile(new URL('./fixtures/pilot-kernel-routes.json', import.meta.url), 'utf8'),
+  ) as RouteSnapshot;
+  const routes = await collectOpenApiRoutes();
+  const registration = (route: (typeof routes)[number]) => route.method + ' /pilot' + route.url;
+  expect(
+    routes
+      .filter((route) => route.profiles.includes('alpha'))
+      .map((route) => [registration(route), ...route.requires]),
+  ).toEqual(snapshot.alpha);
+  expect(
+    routes
+      .filter((route) => route.profiles.includes('synthetic'))
+      .map(registration)
+      .sort(),
+  ).toEqual([...snapshot.syntheticHttps].sort());
+  const deployed = await routesFor('alpha-https', ['admin', 'ocr', 'quick-login'], true);
+  expect(routes.filter((route) => route.configuredWeb).map(registration)).toEqual(
+    deployed.filter((entry) => entry.includes('/pilot/v1/')),
+  );
+  expect(
+    routes
+      .filter((route) => !route.configuredWeb)
+      .map(registration)
+      .sort(),
+  ).toEqual([
+    'GET /pilot/v1/synthetic-readiness',
+    'POST /pilot/v1/auth/local-identity-sessions',
+    'POST /pilot/v1/auth/sessions',
+  ]);
+
+  const privateTurn = routes.find(
+    (route) => route.method === 'POST' && route.url === '/v1/private-turns',
+  );
+  for (const status of ['200', '201']) {
+    expect(privateTurn?.schema.response).toMatchObject({
+      [status]: {
+        anyOf: [
+          { required: ['requestId', 'reply', 'replySource', 'createdAt', 'replayed'] },
+          { required: ['requestId', 'createdAt', 'replayed'] },
+        ],
+      },
+    });
+  }
+});
+
+it('rejects a newly configured-Web-only operation until its availability is represented', async () => {
+  const register = v1.registerPilotV1Routes;
+  const spy = vi
+    .spyOn(v1, 'registerPilotV1Routes')
+    .mockImplementation((app, composition, options) => {
+      register(app, composition, options);
+      if (composition.webAuthDeployment) {
+        app.get(
+          '/pilot/v1/contract-test-only',
+          { schema: { response: { 200: { type: 'string' } } } },
+          unavailable,
+        );
+      }
+    });
+  try {
+    await expect(collectOpenApiRoutes()).rejects.toThrow(
+      'Unrepresented configured Web route or schema: GET /v1/contract-test-only',
+    );
+  } finally {
+    spy.mockRestore();
+  }
+});
