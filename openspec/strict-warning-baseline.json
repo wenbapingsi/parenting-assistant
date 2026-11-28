@@ -63,6 +63,7 @@
     "persist-local-alpha-review-inbox",
     "prepare-local-real-text-pilot",
     "recover-web-account-with-offline-code",
+    "register-report-source-locations",
     "rehearse-report-source-transfer",
     "reorganize-local-alpha-management-console",
     "run-synthetic-only-local-pilot-shell",

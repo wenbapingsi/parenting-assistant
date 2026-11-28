@@ -14,7 +14,14 @@ import {
 import { verifyReportBlobRehearsal } from './ci-managed-pilot-report-blob-rehearsal.mjs';
 
 // Write V19 fixtures, then verify their behavior on the current disposable J1 schema.
-export async function verifyReportUpgrade({ owner, reportPool, active, coordinates, upgrade }) {
+export async function verifyReportUpgrade({
+  owner,
+  reportPool,
+  active,
+  coordinates,
+  upgrade,
+  downgradeSourceSchema,
+}) {
   const primary = { householdId: active.household, memberId: active.wife };
   const co = { householdId: active.household, memberId: active.husband };
   const caregiver = {
@@ -118,6 +125,7 @@ export async function verifyReportUpgrade({ owner, reportPool, active, coordinat
       },
     ],
     expectedPlaintext: source.bytes,
+    downgradeSourceSchema,
   });
   const asqRoot = await asq.confirmDraft({
     principal: co,

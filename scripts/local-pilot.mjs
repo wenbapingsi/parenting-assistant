@@ -103,9 +103,9 @@ const POSTGRESQL_HOST_INPUTS = Object.freeze([
   }),
   Object.freeze({
     path: 'infra/local-pilot/start-postgresql.sh',
-    bytes: 6_755,
+    bytes: 6_894,
     mode: 0o644,
-    sha256: '3bdedc6ddabd1c593a4fb0c9f51f5a4e5f9ef74f7328f33320689aa3f929dd12',
+    sha256: '5f277c9a9af695956b1481160ab24becf0d303d5c93c4eb2a56b81d1d1a03a79',
   }),
 ]);
 const RUNTIME_IMAGE_CONFIG = Object.freeze({

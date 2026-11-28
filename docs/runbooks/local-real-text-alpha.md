@@ -577,9 +577,11 @@ unset PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL
 
 核对本批演练时，查看 CI 的 `Managed PostgreSQL 17 / platform-handoff` 作业。它使用隔离数据库、合成体检和 ASQ-3 报告及私有临时文件目录；反向导入写入数据库临时目标。本地 Alpha 沿用原有启动、下载和备份流程。[演练验收条件](../../openspec/changes/rehearse-report-source-transfer/specs/report-source-transfer/spec.md)
 
+0028 为原件增加来源登记。正常升级后，私有登记表为空，已有报告的来源为 PostgreSQL、代次为 0。应用继续读写数据库密文。当前只有隔离 PostgreSQL 作业使用合成登记验证对象版本和访问权限；有登记时旧下载路径拒绝返回备用密文，降级也会停止。遇到该情况请保留当前数据库及配套备份，核对登记来源。[数据库验收条件](../../openspec/changes/register-report-source-locations/specs/report-source-location/spec.md)
+
 ### 从旧版 Alpha 安全升级
 
-如果现有 Alpha 数据库的迁移账本停在 `0003` 到 `0017` 的任一受支持完整前缀，先停止正在运行的 `alpha:web`，然后在仓库
+如果现有 Alpha 数据库的迁移账本停在 `0003` 到 `0027` 的任一受支持完整前缀，先停止正在运行的 `alpha:web`，然后在仓库
 根目录的 Node.js 24 终端中执行：
 
 ```bash
@@ -590,7 +592,7 @@ unset PA_LOCAL_REAL_TEXT_ALPHA_ADMIN_DATABASE_URL
 ```
 
 升级命令只接受固定的 `parenting_alpha_v1` 数据库、Alpha roles/schema 和账本状态。它从现有前缀按
-固定顺序补齐到 `0027`。已经停在 `0027` 时，命令校验完整运行时契约后返回无需升级。其他前缀、
+固定顺序补齐到 `0028`。已经停在 `0028` 时，命令校验完整运行时契约后返回无需升级。其他前缀、
 checksum 漂移或 catalog 漂移都会停止。
 `0005` 会为每条既有独立 turn 建立一个来源未知的 legacy singleton，并增加持久对话及其绑定、来源和
 反馈字段；它不会伪造旧 turn 的 provider/source 历史。`0006` 会增加宝宝资料生命周期元数据和逐轮
@@ -1682,7 +1684,7 @@ physical purge、存储介质/WAL/备份擦除证明、readiness record 和受�
 - `alpha:bootstrap` 失败：先检查 PostgreSQL 是否只在 `127.0.0.1:5432` 可达、管理员是否为本地
   superuser、目标 database/roles 是否已存在，以及两个路径是否为全新的绝对 sibling 路径。
 - `alpha:upgrade` 失败：确认已经停止 `alpha:web`，管理员 DSN 与 secret root 指向同一次 Alpha，且
-  migration ledger 恰好停在 `0003` 到 `0017` 的受支持完整前缀。不要手改账本、跳过 checksum/catalog 检查或
+  migration ledger 位于 `0003` 到 `0028` 的受支持完整前缀。不要手改账本、跳过 checksum/catalog 检查或
   重跑 fresh-only bootstrap。
 - `alpha:doctor` 失败：按输出的固定错误码检查 Node/npm、secret root、PostgreSQL、私有目录权限或
   `3444` 端口；命令不会显示出错的 secret 值，也不要求 provider Key。
@@ -1816,7 +1818,7 @@ physical purge、存储介质/WAL/备份擦除证明、readiness record 和受�
 
 ## 配置家庭网页域名
 
-此模式将浏览器访问的域名与应用的回环监听分开。浏览器访问家庭 HTTPS 域名，同机反向代理再通过 TLS 连接应用的 `127.0.0.1:3444`。每个进程只使用一套网页域名配置；本地固定端口和数据库迁移版本 0027 即可沿用。
+此模式将浏览器访问的域名与应用的回环监听分开。浏览器访问家庭 HTTPS 域名，同机反向代理再通过 TLS 连接应用的 `127.0.0.1:3444`。每个进程只使用一套网页域名配置；本地固定端口保持原值，数据库按本手册的升级流程核验至 0028。
 
 **切换前。** 已领取账号的成员先确认自己保管着当前恢复码。丢失恢复码时，先在原 localhost 入口使用现有通行密钥登录，在自己的账号处补领并离线保存。尚未领取账号的成员使用原有的离线领取工具。请在隔离测试环境先用两个合成成员核对下述流程。
 

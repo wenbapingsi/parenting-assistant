@@ -73,7 +73,9 @@ const RECEIPT =
   '{"name":"0026_local_pilot_admin_conversation_review.up.sql",' +
   '"sha256":"631b176a133fc3840b26e81acef410df3022b21562f488ff308b56b93ae32653"},' +
   '{"name":"0027_local_pilot_web_account_recovery.up.sql",' +
-  '"sha256":"3a57583e4c162fa4fef759e73a4590322e6f7a9316b7a18f3cbd85c677888ff1"}],' +
+  '"sha256":"3a57583e4c162fa4fef759e73a4590322e6f7a9316b7a18f3cbd85c677888ff1"},' +
+  '{"name":"0028_local_pilot_report_source_locations.up.sql",' +
+  '"sha256":"873e91cb81900a7dcb523c83d314a9de7841dbed500bbd5b75fc046d6189393a"}],' +
   '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
   '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
   '"wifeMemberId":"00000000-0000-7000-8000-000000000043"},' +
@@ -96,7 +98,7 @@ describe('offline synthetic initialization contract', () => {
     expect(receipt).toBe(RECEIPT);
     expect(parseLocalPilotOfflineReceipt(receipt, IMAGE_ID, NONCE)).toEqual(JSON.parse(RECEIPT));
     expect(localPilotReceiptSha256(receipt)).toBe(
-      '6c983e3ace5f81d43c79dec8853bcb6201ecccf60e3291697f9562637689096a',
+      '583ddde5e05606b1754bb3648d516a78069c32da7074a5347043313dec389fbe',
     );
   });
 
@@ -162,7 +164,9 @@ describe('offline synthetic initialization contract', () => {
         '{"name":"0026_local_pilot_admin_conversation_review.up.sql",' +
         '"sha256":"631b176a133fc3840b26e81acef410df3022b21562f488ff308b56b93ae32653"},' +
         '{"name":"0027_local_pilot_web_account_recovery.up.sql",' +
-        '"sha256":"3a57583e4c162fa4fef759e73a4590322e6f7a9316b7a18f3cbd85c677888ff1"}],' +
+        '"sha256":"3a57583e4c162fa4fef759e73a4590322e6f7a9316b7a18f3cbd85c677888ff1"},' +
+        '{"name":"0028_local_pilot_report_source_locations.up.sql",' +
+        '"sha256":"873e91cb81900a7dcb523c83d314a9de7841dbed500bbd5b75fc046d6189393a"}],' +
         `"receiptSha256":"${DIGEST}",` +
         '"principals":{"householdId":"00000000-0000-7000-8000-000000000041",' +
         '"husbandMemberId":"00000000-0000-7000-8000-000000000042",' +
