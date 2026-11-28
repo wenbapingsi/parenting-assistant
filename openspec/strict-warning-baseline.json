@@ -68,6 +68,7 @@
     "register-report-source-locations",
     "rehearse-report-source-transfer",
     "reorganize-local-alpha-management-console",
+    "replay-report-deletions-at-recovery",
     "run-synthetic-only-local-pilot-shell",
     "stabilize-local-alpha-operator-baseline",
     "store-immutable-ciphertext-blobs",

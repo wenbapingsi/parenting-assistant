@@ -276,13 +276,26 @@ export async function verifyReportObjectWrites({
       asq.createDraft({ ...create, report: { ...report, notes: 'different business input' } }),
     );
     assert.deepEqual(await history(reportId), pending);
-    await verifyPairedReportBackup({
+    const retiredAsq = await asq.createDraft({ ...create, reportId: fixtureId(212) });
+    const retiredObject = reference(
+      await location(retiredAsq.reportId, 'asq3_report', retiredAsq.version),
+    );
+    const inlineHealth = new PgLocalPilotHealthExamRepository({ transactionPort, fieldProtector });
+    const originalExam = {
+      principal: primary,
+      exam,
+      source: pdf('old inline incarnation'),
+      examId: fixtureId(213),
+    };
+    const oldInline = await inlineHealth.createDraft(originalExam);
+    const keptInline = await inlineHealth.createDraft({ ...originalExam, examId: fixtureId(215) });
+    const replayAt = await verifyPairedReportBackup({
       root: await realpath(root),
       live,
       store,
       householdId,
       coordinates,
-      refs: [v28.blob, await plannedObject(reportId)],
+      refs: [v28.blob, await plannedObject(reportId), retiredObject],
     });
     service = await openFixtureStorageService({
       root: await realpath(root),
@@ -297,6 +310,34 @@ export async function verifyReportObjectWrites({
     const remoteHealth = new PgLocalPilotHealthExamRepository(remoteOptions);
     const created = await remoteAsq.createDraft(create);
     assert.deepEqual(await asq.createDraft(create), created);
+    // A later delete and re-create must not restore the older inline report sharing that UUID.
+    await asq.deleteReport({
+      principal: primary,
+      reportId: retiredAsq.reportId,
+      expectedVersion: retiredAsq.version,
+    });
+    await inlineHealth.deleteExam({
+      principal: primary,
+      examId: oldInline.examId,
+      expectedVersion: oldInline.version,
+    });
+    const newSource = pdf('new inline incarnation');
+    await inlineHealth.createDraft({ ...originalExam, source: newSource });
+    assert.equal(await writer.reclaimOne(), true);
+    const keyringFile = join(await realpath(root), 'ops', 'keyring.json');
+    await replayAt({
+      phase: 'active',
+      keptObjects: [v28.blob],
+      expectedIds: [v28.examId, keptInline.examId],
+      keyringFile,
+    });
+    await checkDownload(
+      inlineHealth.getSource({ principal: primary, examId: oldInline.examId }),
+      newSource,
+    );
+    await checkDownload(asq.getSource({ principal: primary, reportId }), source);
+    assert.equal(await location(retiredAsq.reportId, 'asq3_report', retiredAsq.version), undefined);
+
     const committed = await history(reportId);
     assert.equal(committed.length, 1);
     assert.equal(await writer.abandonWrite(committed[0].write_id), false);
@@ -530,6 +571,20 @@ export async function verifyReportObjectWrites({
     await assert.rejects(store.read(v28.blob), { code: 'not_found' });
     await assert.rejects(store.read(examObject), { code: 'not_found' });
     assert.equal(await writer.reclaimOne(), false);
+    await replayAt({
+      phase: 'purged',
+      keptObjects: [],
+      expectedIds: [],
+      purgeRequestId,
+      keyringFile,
+    });
+    assert.deepEqual(
+      await applyLocalPilotPurgeWatermark(maintenance, coordinates, watermark),
+      receipt,
+    );
+    process.stdout.write(
+      'J1: a later report deletion, UUID reuse and a household purge replayed against the same archived database. Surviving originals were authenticated; deleted rows, unfinished uploads and orphan files stayed out of both restored targets.\n',
+    );
     await downgrade();
     upgradeFromV28();
     process.stdout.write(

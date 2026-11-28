@@ -108,6 +108,73 @@ export async function bindReportObjectIntent(
   );
 }
 
+async function withJournalTransaction<T>(
+  pool: Pool,
+  operation: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  let discard = false;
+  try {
+    await client.query('BEGIN');
+    const result = await operation(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      discard = true;
+    }
+    throw error instanceof BlobStoreError ? error : new BlobStoreError('unavailable');
+  } finally {
+    client.release(discard);
+  }
+}
+
+/** Drain one abandoned upload or exact-version deletion. Tombstones protect a restored backup too. */
+export async function reclaimRetiredReportObject(pool: Pool, store: BlobStore): Promise<boolean> {
+  const binding = [store.binding.backendId, store.binding.namespaceId];
+  return withJournalTransaction(pool, async (client) => {
+    const { rows } = await client.query<StoredCoordinates>(
+      `SELECT * FROM local_pilot_report_object_cleanup WHERE backend_id=$1 AND namespace_id=$2
+         AND completed_at IS NULL ORDER BY object_key LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      binding,
+    );
+    const entry = rows[0];
+    if (entry) {
+      const live = await client.query(
+        'SELECT 1 FROM local_pilot_report_blob_sources WHERE backend_id=$1 AND namespace_id=$2 AND object_key=$3',
+        [...binding, entry.object_key],
+      );
+      if (live.rowCount !== 0) throw new BlobStoreError('conflict');
+      await store.remove(reference(entry));
+      await client.query(
+        `UPDATE local_pilot_report_object_cleanup SET completed_at=statement_timestamp()
+       WHERE backend_id=$1 AND namespace_id=$2 AND object_key=$3 AND object_version=$4`,
+        [...binding, entry.object_key, entry.object_version],
+      );
+      return true;
+    }
+    const abandoned = await client.query<StoredCoordinates & { write_id: string }>(
+      `SELECT * FROM local_pilot_report_object_writes WHERE backend_id=$1 AND namespace_id=$2
+         AND state='abandoned' ORDER BY write_id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      binding,
+    );
+    const intent = abandoned.rows[0];
+    if (intent) {
+      const version = intent.object_version ?? (await store.reconcile(reference(intent)))?.version;
+      // A pending remote PUT can arrive after an empty read. Keep the tombstone for reconciliation.
+      if (!version) throw new BlobStoreError('unavailable');
+      await client.query(
+        "UPDATE local_pilot_report_object_writes SET state='reconciled',object_version=$2 WHERE write_id=$1",
+        [intent.write_id, version],
+      );
+      return true;
+    }
+    return false;
+  });
+}
+
 /** Trusted, household-bound adapter. Its separate, fixed-schema pool must never be used for member requests. */
 export class PgReportObjectWriter {
   readonly #pool: Pool;
@@ -131,26 +198,6 @@ export class PgReportObjectWriter {
 
   static isInstance(value: unknown): value is PgReportObjectWriter {
     return typeof value === 'object' && value !== null && #store in value;
-  }
-
-  async #transaction<T>(operation: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.#pool.connect();
-    let discard = false;
-    try {
-      await client.query('BEGIN');
-      const result = await operation(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      try {
-        await client.query('ROLLBACK');
-      } catch {
-        discard = true;
-      }
-      throw error instanceof BlobStoreError ? error : new BlobStoreError('unavailable');
-    } finally {
-      client.release(discard);
-    }
   }
 
   async stage(
@@ -178,7 +225,7 @@ export class PgReportObjectWriter {
     // A mismatched keyring must fail before durable bytes are reserved for this attempt.
     (await decodeReportSource(this.#protector, input, submitted)).fill(0);
     // Commit the initial ciphertext and key before a PUT can have external effects.
-    await this.#transaction(async (client) => {
+    await withJournalTransaction(this.#pool, async (client) => {
       await client.query(
         `INSERT INTO local_pilot_report_object_writes
          (write_id, household_id, member_id, report_id, document_type, expected_version,
@@ -207,7 +254,7 @@ export class PgReportObjectWriter {
         ],
       );
     });
-    return this.#transaction(async (client) => {
+    return withJournalTransaction(this.#pool, async (client) => {
       const { rows } = await client.query<
         StoredCoordinates & { state: string; source_ciphertext: Buffer }
       >(
@@ -239,7 +286,7 @@ export class PgReportObjectWriter {
 
   /** Stop an unpublished intent whose outcome has been reviewed by the trusted operator. */
   async abandonWrite(id: string): Promise<boolean> {
-    return this.#transaction(async (client) => {
+    return withJournalTransaction(this.#pool, async (client) => {
       const result = await client.query(
         `UPDATE local_pilot_report_object_writes SET state='abandoned'
            WHERE write_id=$1 AND household_id=$2 AND backend_id=$3 AND namespace_id=$4
@@ -250,55 +297,14 @@ export class PgReportObjectWriter {
     });
   }
 
-  /** Drain one abandoned upload or exact-version deletion. Tombstones protect a restored backup too. */
   async reclaimOne(): Promise<boolean> {
-    const binding = [this.#store.binding.backendId, this.#store.binding.namespaceId];
-    return this.#transaction(async (client) => {
-      const { rows } = await client.query<StoredCoordinates>(
-        `SELECT * FROM local_pilot_report_object_cleanup WHERE backend_id=$1 AND namespace_id=$2
-           AND completed_at IS NULL ORDER BY object_key LIMIT 1 FOR UPDATE SKIP LOCKED`,
-        binding,
-      );
-      const entry = rows[0];
-      if (entry) {
-        const live = await client.query(
-          'SELECT 1 FROM local_pilot_report_blob_sources WHERE backend_id=$1 AND namespace_id=$2 AND object_key=$3',
-          [...binding, entry.object_key],
-        );
-        if (live.rowCount !== 0) throw new BlobStoreError('conflict');
-        await this.#store.remove(reference(entry));
-        await client.query(
-          `UPDATE local_pilot_report_object_cleanup SET completed_at=statement_timestamp()
-         WHERE backend_id=$1 AND namespace_id=$2 AND object_key=$3 AND object_version=$4`,
-          [...binding, entry.object_key, entry.object_version],
-        );
-        return true;
-      }
-      const abandoned = await client.query<StoredCoordinates & { write_id: string }>(
-        `SELECT * FROM local_pilot_report_object_writes WHERE backend_id=$1 AND namespace_id=$2
-           AND state='abandoned' ORDER BY write_id LIMIT 1 FOR UPDATE SKIP LOCKED`,
-        binding,
-      );
-      const intent = abandoned.rows[0];
-      if (intent) {
-        const version =
-          intent.object_version ?? (await this.#store.reconcile(reference(intent)))?.version;
-        // A pending remote PUT can arrive after an empty read. Keep the tombstone for reconciliation.
-        if (!version) throw new BlobStoreError('unavailable');
-        await client.query(
-          "UPDATE local_pilot_report_object_writes SET state='reconciled',object_version=$2 WHERE write_id=$1",
-          [intent.write_id, version],
-        );
-        return true;
-      }
-      return false;
-    });
+    return reclaimRetiredReportObject(this.#pool, this.#store);
   }
 
   /** For a paused deployment, restore the authenticated original without altering business versions. */
   async restoreOriginal(reportId: string): Promise<boolean> {
     if (!OPAQUE_ID_PATTERN.test(reportId)) throw new BlobStoreError('invalid');
-    return this.#transaction(async (client) => {
+    return withJournalTransaction(this.#pool, async (client) => {
       await client.query("SELECT set_config('app.report_object_restore_id',$1,true)", [reportId]);
       const report = (
         await client.query<{
