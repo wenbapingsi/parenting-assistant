@@ -241,8 +241,8 @@ const catalogSchema = z
 
 type LegacyCatalog = z.infer<typeof legacyCatalogSchema>;
 type StoredEngineBinding = z.infer<typeof engineBindingSchema>;
-type StoredSourceVersion = z.infer<typeof sourceVersionSchema>;
-type StoredCatalog = z.infer<typeof catalogSchema>;
+export type StoredSourceVersion = z.infer<typeof sourceVersionSchema>;
+export type StoredCatalog = z.infer<typeof catalogSchema>;
 
 export type LocalAlphaKnowledgeSourceType = (typeof LOCAL_ALPHA_KNOWLEDGE_SOURCE_TYPES)[number];
 export type LocalAlphaKnowledgeSourceStatus =
@@ -463,11 +463,7 @@ class FileLocalAlphaKnowledgeSourceCatalog implements LocalAlphaKnowledgeSourceC
 
   list(): readonly LocalAlphaKnowledgeSourcePublicVersion[] {
     this.#assertActive();
-    return Object.freeze(
-      [...this.#state.sources]
-        .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
-        .map(publicVersion),
-    );
+    return listKnowledgeVersions(this.#state);
   }
 
   catalogRevision(): number {
@@ -561,16 +557,11 @@ class FileLocalAlphaKnowledgeSourceCatalog implements LocalAlphaKnowledgeSourceC
   }
 
   async sourceMaterial(versionIdInput: string): Promise<LocalAlphaKnowledgeSourceMaterial> {
-    return await this.#serialize(async () => {
-      const source = findVersion(this.#state, validVersionId(versionIdInput));
-      if (!source.sourceAvailable || source.objectName === null) invalid('not_allowed');
-      return Object.freeze({
-        version: publicVersion(source),
-        fileName: source.fileName,
-        mimeType: source.mimeType,
-        bytes: await readVerifiedObject(this.#objectsRoot, source),
-      });
-    });
+    return this.#serialize(() =>
+      readKnowledgeSourceMaterial(this.#state, versionIdInput, (source) =>
+        readVerifiedObject(this.#objectsRoot, source),
+      ),
+    );
   }
 
   async publicationPreflight(
@@ -875,33 +866,7 @@ class FileLocalAlphaKnowledgeSourceCatalog implements LocalAlphaKnowledgeSourceC
     workspaceSlugInput: string,
   ): LocalAlphaKnowledgeSourcePublicVersion | undefined {
     this.#assertActive();
-    if (
-      typeof documentNameInput !== 'string' ||
-      documentNameInput.length > 2_048 ||
-      typeof workspaceSlugInput !== 'string' ||
-      !WORKSPACE_SLUG_PATTERN.test(workspaceSlugInput)
-    ) {
-      return undefined;
-    }
-    for (const source of this.#state.sources) {
-      if (
-        source.status !== 'published' ||
-        source.syncState !== 'indexed' ||
-        !source.sourceAvailable ||
-        source.engine === null ||
-        source.engine.workspaceSlug !== workspaceSlugInput
-      ) {
-        continue;
-      }
-      const aliases = new Set([
-        source.engine.managedTitle,
-        source.engine.documentName,
-        basename(source.engine.documentLocation),
-        `pakb-${source.versionId}.${extensionFor(source.mimeType)}`,
-      ]);
-      if (aliases.has(documentNameInput)) return publicVersion(source);
-    }
-    return undefined;
+    return resolveKnowledgeDocument(this.#state, documentNameInput, workspaceSlugInput);
   }
 
   hasPublishedSources(): boolean {
@@ -1324,6 +1289,76 @@ export function extensionFor(mimeType: LocalAlphaKnowledgeMimeType): 'pdf' | 'md
   if (mimeType === 'application/pdf') return 'pdf';
   if (mimeType === 'text/markdown') return 'md';
   return 'txt';
+}
+
+// Shared by the live Web catalog and the offline read-parity command.
+export function listKnowledgeVersions(
+  catalog: StoredCatalog,
+): readonly LocalAlphaKnowledgeSourcePublicVersion[] {
+  return Object.freeze(
+    [...catalog.sources]
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+      .map(publicVersion),
+  );
+}
+
+export async function readKnowledgeSourceMaterial(
+  catalog: StoredCatalog,
+  versionId: string,
+  readOriginal: (source: StoredSourceVersion) => Promise<Uint8Array>,
+): Promise<LocalAlphaKnowledgeSourceMaterial> {
+  const source = findVersion(catalog, validVersionId(versionId));
+  if (!source.sourceAvailable || source.objectName === null) invalid('not_allowed');
+  return Object.freeze({
+    version: publicVersion(source),
+    fileName: source.fileName,
+    mimeType: source.mimeType,
+    bytes: await readOriginal(source),
+  });
+}
+
+export function knowledgeDocumentAliases(source: StoredSourceVersion): Record<string, string> {
+  const aliases: Record<string, string> = {
+    managedFileName: `pakb-${source.versionId}.${extensionFor(source.mimeType)}`,
+  };
+  if (source.engine !== null) {
+    aliases['managedTitle'] = source.engine.managedTitle;
+    aliases['documentName'] = source.engine.documentName;
+    aliases['documentLocation'] = basename(source.engine.documentLocation);
+  } else if (source.publishAttempt !== null) {
+    aliases['managedTitle'] = source.publishAttempt.managedTitle;
+  }
+  return aliases;
+}
+
+export function resolveKnowledgeDocument(
+  catalog: StoredCatalog,
+  documentNameInput: string,
+  workspaceSlugInput: string,
+): LocalAlphaKnowledgeSourcePublicVersion | undefined {
+  if (
+    typeof documentNameInput !== 'string' ||
+    documentNameInput.length > 2_048 ||
+    typeof workspaceSlugInput !== 'string' ||
+    !WORKSPACE_SLUG_PATTERN.test(workspaceSlugInput)
+  ) {
+    return undefined;
+  }
+  for (const source of catalog.sources) {
+    if (
+      source.status !== 'published' ||
+      source.syncState !== 'indexed' ||
+      !source.sourceAvailable ||
+      source.engine === null ||
+      source.engine.workspaceSlug !== workspaceSlugInput
+    ) {
+      continue;
+    }
+    if (Object.values(knowledgeDocumentAliases(source)).includes(documentNameInput)) {
+      return publicVersion(source);
+    }
+  }
+  return undefined;
 }
 
 function publicVersion(source: StoredSourceVersion): LocalAlphaKnowledgeSourcePublicVersion {

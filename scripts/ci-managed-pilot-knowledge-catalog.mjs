@@ -11,6 +11,8 @@ import { fileURLToPath, URL } from 'node:url';
 import { promisify } from 'node:util';
 import { openLocalAlphaKnowledgeSourceCatalog } from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
 
+import { verifyKnowledgeReadParity } from './ci-managed-pilot-knowledge-read-parity.mjs';
+
 const run = promisify(execFile);
 const transfer = fileURLToPath(new URL('./knowledge-transfer.mjs', import.meta.url));
 const postgres = fileURLToPath(new URL('./knowledge-postgres.mjs', import.meta.url));
@@ -344,6 +346,16 @@ export async function verifyKnowledgeCatalog({ owner, peer, schema, roles, port,
       await restore({ output: join(root, 'current'), expectedRevision: expectedRevision + 2 }),
       version('restored', expectedRevision + 2, 2, 1),
     );
+    await verifyKnowledgeReadParity({
+      root,
+      owner,
+      keyringFile,
+      connection,
+      file,
+      command,
+      transfer,
+      postgres,
+    });
     process.stdout.write(
       'J1: knowledge bundle imported, retried and independently restored with the original publication and citation state; stale snapshots, populated downgrade and application access refused; concurrent last-reference retirement and exact-part cleanup committed or rolled back together.\n',
     );

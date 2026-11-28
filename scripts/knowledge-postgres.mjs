@@ -4,9 +4,11 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { Client } from 'pg';
-import { LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
+import { BlobStoreError, LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
 import { assertReportWriterCatalog } from '@parenting-assistant/db/report-object-writes';
 import { readPrivateTransferFile } from '../apps/pilot-api/dist/knowledge-catalog-transfer-source.js';
+import { assertSourceBytes } from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
+import { readKnowledgeBytes } from './knowledge-transfer-blobs.mjs';
 import { checkDisjoint, pathBoundary } from './private-path-boundary.mjs';
 import {
   binding,
@@ -34,14 +36,15 @@ const jsonFile = async (file) =>
 
 async function checkConfig(action, c, configPath) {
   const importing = action === 'import';
-  check(importing || action === 'restore', 'invalid-command');
+  const comparing = action === 'compare';
+  check(importing || action === 'restore' || comparing, 'invalid-command');
   exact(c, [
     'connection',
     'catalogId',
     'objectRoot',
     'keyringFile',
     'expectedRevision',
-    ...(importing ? ['bundle', 'expectedSha256'] : ['output']),
+    ...(importing ? ['bundle', 'expectedSha256'] : comparing ? ['sourceRoot'] : ['output']),
   ]);
   check(
     typeof c.catalogId === 'string' &&
@@ -79,11 +82,14 @@ async function checkConfig(action, c, configPath) {
     conn.passwordFile,
     c.keyringFile,
     c.objectRoot,
-    importing ? c.bundle : c.output,
+    importing ? c.bundle : comparing ? c.sourceRoot : c.output,
   ];
   const previous = [];
   for (const path of paths) {
-    const boundary = await pathBoundary(path, path === (importing ? c.objectRoot : c.output));
+    const boundary = await pathBoundary(
+      path,
+      !comparing && path === (importing ? c.objectRoot : c.output),
+    );
     for (const other of previous) checkDisjoint(boundary, other);
     previous.push(boundary);
   }
@@ -317,7 +323,126 @@ async function importCatalog(db, c, protector, origin, head) {
   return receipt(head ? 'already-imported' : 'imported', snapshot);
 }
 
+// The parity CLI uses the same offline credentials and physical path checks as import and restore.
+export async function readKnowledgeParityConfig(path) {
+  const c = await jsonFile(path);
+  await checkConfig('compare', c, path);
+  return c;
+}
+
+async function loadKnowledgeReadSnapshot(db, c, previous) {
+  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  try {
+    const origin = await verifyDatabase(db, c.connection);
+    const {
+      rows: [head],
+    } = await db.query('SELECT * FROM local_pilot_knowledge_catalogs WHERE catalog_id=$1', [
+      c.catalogId,
+    ]);
+    check(head, previous ? 'catalog-revision-conflict' : 'catalog-missing');
+    check(Number(head.catalog_revision) === c.expectedRevision, 'catalog-revision-conflict');
+    const marker = markerFor(origin, c.catalogId, head.manifest_sha256);
+    if (previous) check(isDeepStrictEqual(previous.marker, marker), 'storage-binding');
+    const data = await readSnapshot(db, c.catalogId, head);
+    if (previous) check(isDeepStrictEqual(previous.data, data), 'catalog-revision-conflict');
+    await db.query('COMMIT');
+    return { marker, data };
+  } catch (error) {
+    await db.query('ROLLBACK').catch(() => {});
+    throw error;
+  }
+}
+
+// BlobStore checks the exact generation, length and SHA-256 for each read. Observe each unique
+// block again after the comparison, including missing or damaged blocks, without retaining bytes.
+function observedObjectReads(store) {
+  const observed = new Map();
+  let changed = false;
+  async function observe(ref) {
+    try {
+      return { outcome: 'ok', bytes: await store.read(ref) };
+    } catch (error) {
+      if (!(error instanceof BlobStoreError)) throw error;
+      return { outcome: error.code, error };
+    }
+  }
+  async function read(ref) {
+    const current = await observe(ref);
+    const prior = observed.get(ref.key);
+    if (prior && prior.outcome !== current.outcome) changed = true;
+    observed.set(ref.key, { ref, outcome: current.outcome });
+    if (current.error) throw current.error;
+    return current.bytes;
+  }
+  async function confirm() {
+    for (const { ref, outcome } of observed.values()) {
+      const current = await observe(ref);
+      current.bytes?.fill(0);
+      check(!changed && current.outcome === outcome, 'catalog-revision-conflict');
+    }
+  }
+  return { binding: store.binding, read, confirm };
+}
+
+// c is returned by readKnowledgeParityConfig. Both catalog observations use independent
+// read-only snapshots; filesystem verification never creates a transfer or plaintext directory.
+export async function withKnowledgeReadSnapshot(c, compare) {
+  const protector = await keyProtector(c.keyringFile);
+  let db;
+  try {
+    db = await connect(c.connection);
+    const start = await loadKnowledgeReadSnapshot(db, c);
+    const { catalog, originals } = start.data;
+    const store = observedObjectReads(await openStore(c.objectRoot, start.marker));
+    const byVersion = new Map(catalog.sources.map((row) => [row.versionId, row]));
+    const byDigest = new Map(originals.map((entry) => [entry.digest, entry]));
+    async function readOriginal(version) {
+      const row = byVersion.get(version.versionId);
+      const entry = row?.sourceAvailable && byDigest.get(row.contentSha256);
+      check(entry, 'original-missing');
+      let bytes;
+      try {
+        bytes = await readKnowledgeBytes(
+          store,
+          protector,
+          {
+            catalogId: c.catalogId,
+            originalId: entry.id,
+            kind: 'original',
+          },
+          entry.blob,
+        );
+        check(
+          bytes.length === row.sizeBytes &&
+            createHash('sha256').update(bytes).digest('hex') === row.contentSha256,
+          'original-invalid',
+        );
+        assertSourceBytes(bytes, row.mimeType, row.fileName);
+        return bytes;
+      } catch (error) {
+        bytes?.fill(0);
+        check(
+          false,
+          error instanceof BlobStoreError && error.code === 'not_found'
+            ? 'original-missing'
+            : 'original-invalid',
+        );
+      }
+    }
+
+    const result = await compare({ catalog, readOriginal });
+    await openStore(c.objectRoot, start.marker);
+    await store.confirm();
+    await loadKnowledgeReadSnapshot(db, c, start);
+    return result;
+  } finally {
+    protector.dispose();
+    if (db) await db.end();
+  }
+}
+
 async function run(action, path) {
+  check(action === 'import' || action === 'restore', 'invalid-command');
   const c = await jsonFile(path);
   await checkConfig(action, c, path);
   const protector = await keyProtector(c.keyringFile);

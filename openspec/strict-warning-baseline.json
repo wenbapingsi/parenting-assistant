@@ -37,6 +37,7 @@
     "build-local-pilot-auth-kernel",
     "build-local-real-text-alpha",
     "close-local-alpha-real-test-operations",
+    "compare-knowledge-catalog-reads",
     "complete-local-alpha-health-exam-deletion",
     "complete-local-alpha-trusted-record-maintenance",
     "compose-exact-unlistened-local-pilot",

@@ -4278,6 +4278,24 @@ describe('local Alpha generation provider administration', () => {
     for (const identity of ['wife', 'husband'] as const) {
       const harness = await createProviderAdminHarness(alphaPrincipal(identity));
       const headers = providerMutationHeaders(credentialsFrom(await login(harness.app)));
+      const bytes = Buffer.from('Synthetic reference edition');
+      const draft = await harness.knowledgeCatalog.createDraft({
+        sourceKey: 'member-download',
+        sourceType: 'other',
+        versionLabel: '1',
+        title: 'Reading fixture',
+        publisher: 'Synthetic',
+        fileName: 'fixture.txt',
+        mimeType: 'text/plain',
+        bytes,
+        approvedForKnowledge: true,
+      });
+      const download = () =>
+        harness.app.inject({
+          method: 'GET',
+          url: '/v1/admin/knowledge-sources/' + draft.versionId + '/source',
+          headers,
+        });
       const authority = vi.spyOn(harness.repository, 'getActiveMemberAuthority');
       const role = identity === 'wife' ? 'primary_guardian' : 'co_guardian';
       for (const systemAdmin of [true, false]) {
@@ -4296,6 +4314,9 @@ describe('local Alpha generation provider administration', () => {
           expect(state.statusCode).toBe(200);
           expect(state.json()).toMatchObject({ canManage: systemAdmin });
         }
+        const original = await download();
+        expect(original.statusCode).toBe(200);
+        expect(original.rawPayload).toEqual(bytes);
         const write = await harness.app.inject({
           method: 'PUT',
           url: '/v1/admin/generation-providers/minimax',
@@ -4304,6 +4325,8 @@ describe('local Alpha generation provider administration', () => {
         });
         expect(write.statusCode).toBe(systemAdmin ? 200 : 403);
       }
+      vi.spyOn(harness.repository, 'hasActiveAuthority').mockResolvedValue(false);
+      expect((await download()).statusCode).toBe(401);
     }
   });
 

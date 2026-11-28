@@ -87,3 +87,24 @@ npm run knowledge:postgres -- restore /private/pa-demo/config/db-restore.json
 成功回执为 `restored`。打开还原目录核对原件、版本与引用资格，按原流程核查未完成的发布或清理。日常 Web 继续使用原目录。最后一个版本释放原件时，数据库登记每个密文块的精确待清理版本；物理清理执行器另行接入。
 
 停写期间配套保管数据库、绑定文件与完整密文目录，密钥组单独保管。绑定校验识别 PostgreSQL 实例、数据库和 schema。迁入另一套独立数据库时，从受信任且反映当前状态的迁移包重新导入。已有知识目录时，报告备份工具会返回 `knowledge-storage-not-in-report-backup`。0030 的降级仅允许空目录表；已导入资料时，保留现库，先隔离还原并核对，再安排前向修复。
+
+## 校验 Web 读取结果
+
+在隔离环境中完成上文的 PostgreSQL 导入后，可用同一份合成资料检查两种存储在 Web 下的读取结果。校验期间暂停两个目录的写入者和对象清理。旧文件目录自身没有目录 UUID，请按转存登记核对源路径与 `catalogId` 的对应关系。
+
+复制 `db-import.json` 为权限 0600 的 `compare.json`，保留 `connection`、`catalogId`、`expectedRevision`、`objectRoot` 和 `keyringFile`。删除 `bundle`、`expectedSha256`，增加 `"sourceRoot": "/private/pa-demo/legacy-catalog"`。使用转存时的旧目录或对应的冻结副本。命令直接读取数据库行和绑定的密文目录，迁移包可以离线。
+
+```sh
+npm run --silent knowledge:compare -- /private/pa-demo/config/compare.json
+```
+
+| 退出码 | 结果        | 操作                                                                                                                                              |
+| ------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0      | `matched`   | 两端在本次修订的可见版本、顺序、原件和引用查询上相符。                                                                                            |
+| 2      | `different` | 查看 `differences` 中的 `versionId`、`field` 和 `kind`。如 `download.bytes`、`postgres-unreadable` 表示该版本在数据库侧保留的原件未能读回或校验。 |
+| 3      | `stale`     | 核对来源、当前修订和停写状态后重跑。本次观察不提供字段差异。                                                                                      |
+| 1      | `failed`    | 根据标准错误里的错误码检查配置、文件权限、数据库与对象目录绑定。                                                                                  |
+
+`list.*` 表示 Web 列表里的公开字段或顺序。`download.*` 表示能否下载、文件名、媒体类型或文件内容。`citation.*` 表示引擎返回的文档名在指定工作区能否解析到同一版本。校验使用两端的文档名、发布别名和未知名称，不调用模型或 AnythingLLM。目录启用治理后，只有已发布、已索引、仍有原件且工作区匹配的版本能被引用。多个版本共享一个损坏的原件时，每个受影响版本都列出。如果所有原件都出现 `postgres-unreadable`，先核对密钥组与密文目录是否配套；`file-unreadable` 则优先检查源文件是否存在、权限是否为 0600、内容是否与登记相符。
+
+回执只包含诊断字段、计数、修订号和版本 ID。CLI 使用部署操作员的私有配置并以只读事务访问数据库。日常网页继续使用文件目录，其成员登录和维护权限照常生效。
