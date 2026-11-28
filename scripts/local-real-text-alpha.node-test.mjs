@@ -306,6 +306,31 @@ test('runtime environment admits only an explicitly selected and approved cloud 
   assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER, undefined);
 });
 
+test('test Web gets the selected knowledge socket binding and rejects incomplete settings', () => {
+  const binding = {
+    PA_KNOWLEDGE_READ_MODE: 'postgres-test',
+    PA_KNOWLEDGE_READ_SOCKET: '/private/tmp/reader/service.sock',
+    PA_KNOWLEDGE_READ_CATALOG_ID: '69ec9b85-d094-43a8-8c14-f578e978bd05',
+    PA_KNOWLEDGE_READ_REVISION: '7',
+  };
+  const env = buildLocalRealTextAlphaRuntimeEnvironment(
+    operatorEnvironment({ ...binding, PA_MANAGED_PG_MIGRATOR_PASSWORD: 'test-only' }),
+    DATABASE_URL,
+    VERSIONS,
+  );
+  for (const [key, value] of Object.entries(binding)) assert.equal(env[key], value);
+  assert.equal(env.PA_MANAGED_PG_MIGRATOR_PASSWORD, undefined);
+  assert.throws(
+    () =>
+      buildLocalRealTextAlphaRuntimeEnvironment(
+        operatorEnvironment({ PA_KNOWLEDGE_READ_MODE: 'postgres-test' }),
+        DATABASE_URL,
+        VERSIONS,
+      ),
+    { code: 'ALPHA_KNOWLEDGE_READ_CONFIGURATION_INVALID' },
+  );
+});
+
 test('runtime forwards the configured private report namespace and rejects an incomplete binding', () => {
   const binding = {
     PA_REPORT_BLOB_WRITE_SOCKET: '/private/tmp/synthetic-sockets/write.sock',

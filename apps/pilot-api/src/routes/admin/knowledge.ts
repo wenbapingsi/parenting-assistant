@@ -8,6 +8,7 @@ import {
 import { localRawDocumentResultEvidenceLines } from '../../local-raw-document-analysis.js';
 import {
   type LocalAlphaProviderAdmin,
+  LocalKnowledgeReadUnavailableError,
   LOCAL_ALPHA_KNOWLEDGE_LIFECYCLE_TIMEOUT_MS,
   LocalAlphaKnowledgeSourceExternalIncompleteError,
   LocalAlphaKnowledgeSourceRemoteAmbiguousError,
@@ -133,7 +134,7 @@ export function registerLocalAlphaKnowledgeRoutes(
           approvedForLocalKnowledge: requiredBodyTrue(request, 'approvedForLocalKnowledge'),
         });
         try {
-          await providerAdmin.configureKnowledgeEngine(configuration);
+          await providerAdmin.configureKnowledgeEngine(configuration, operation.signal);
         } catch (error) {
           throw mapProviderConfigurationError(error);
         }
@@ -169,7 +170,7 @@ export function registerLocalAlphaKnowledgeRoutes(
           approvedForLocalKnowledge: requiredBodyTrue(request, 'approvedForLocalKnowledge'),
         });
         try {
-          await providerAdmin.retargetKnowledgeEngine(target);
+          await providerAdmin.retargetKnowledgeEngine(target, operation.signal);
         } catch (error) {
           throw mapProviderConfigurationError(error);
         }
@@ -232,6 +233,8 @@ export function registerLocalAlphaKnowledgeRoutes(
             operation.signal,
           );
         } catch (error) {
+          if (error instanceof LocalKnowledgeReadUnavailableError)
+            throw mapKnowledgeSourceError(error);
           throw mapProviderTestError(error);
         }
         return {
@@ -264,7 +267,7 @@ export function registerLocalAlphaKnowledgeRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         const member = await requireFamilyMemberAuthority(composition, session, operation.signal);
-        return knowledgeSourceCollection(providerAdmin, member.systemAdmin);
+        return await knowledgeSourceCollection(providerAdmin, member.systemAdmin, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -296,6 +299,9 @@ export function registerLocalAlphaKnowledgeRoutes(
           'reference_knowledge:manage',
           operation.signal,
         );
+        if (providerAdmin.knowledgeSourcesReadOnly) {
+          throw mapKnowledgeSourceError(new LocalAlphaKnowledgeSourceCatalogError('not_allowed'));
+        }
         const preview = requiredKnowledgeSourceMetadataPreview(request);
         source = preview.source;
         let evidenceLines: readonly Readonly<{ text: string; page: number | null }>[];
@@ -410,7 +416,7 @@ export function registerLocalAlphaKnowledgeRoutes(
         } catch (error) {
           throw mapKnowledgeSourceError(error);
         }
-        return knowledgeSourceCollection(providerAdmin, true);
+        return await knowledgeSourceCollection(providerAdmin, true, operation.signal);
       } finally {
         bytes?.fill(0);
         operation.dispose();
@@ -464,7 +470,7 @@ export function registerLocalAlphaKnowledgeRoutes(
           }
           throw mapProviderTestError(error);
         }
-        return knowledgeSourceCollection(providerAdmin, true);
+        return await knowledgeSourceCollection(providerAdmin, true, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -536,7 +542,7 @@ export function registerLocalAlphaKnowledgeRoutes(
         } catch (error) {
           throw mapKnowledgeSourceLifecycleError(error);
         }
-        return knowledgeSourceCollection(providerAdmin, true);
+        return await knowledgeSourceCollection(providerAdmin, true, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -577,7 +583,7 @@ export function registerLocalAlphaKnowledgeRoutes(
         } catch (error) {
           throw mapKnowledgeSourceLifecycleError(error);
         }
-        return knowledgeSourceCollection(providerAdmin, true);
+        return await knowledgeSourceCollection(providerAdmin, true, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -618,7 +624,7 @@ export function registerLocalAlphaKnowledgeRoutes(
         } catch (error) {
           throw mapKnowledgeSourceLifecycleError(error);
         }
-        return knowledgeSourceCollection(providerAdmin, true);
+        return await knowledgeSourceCollection(providerAdmin, true, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -658,7 +664,7 @@ export function registerLocalAlphaKnowledgeRoutes(
         } catch (error) {
           throw mapKnowledgeSourceSyncLifecycleError(error);
         }
-        return knowledgeSourceCollection(providerAdmin, true);
+        return await knowledgeSourceCollection(providerAdmin, true, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -699,7 +705,7 @@ export function registerLocalAlphaKnowledgeRoutes(
         } catch (error) {
           throw mapKnowledgeSourceSyncLifecycleError(error);
         }
-        return knowledgeSourceCollection(providerAdmin, true);
+        return await knowledgeSourceCollection(providerAdmin, true, operation.signal);
       } finally {
         operation.dispose();
       }
@@ -873,19 +879,26 @@ function requiredNestedString(
   return value;
 }
 
-function knowledgeSourceCollection(
+async function knowledgeSourceCollection(
   providerAdmin: LocalAlphaProviderAdmin,
   canManage: boolean,
-): Readonly<Record<string, unknown>> {
+  signal: AbortSignal,
+): Promise<Readonly<Record<string, unknown>>> {
   const engine = providerAdmin.publicKnowledgeState(canManage);
-  const sources = providerAdmin.publicKnowledgeSources();
-  return Object.freeze({
-    canManage,
-    engineConfigured: engine.configured,
-    publishSupported: engine.configured && engine.engineId === 'anythingllm',
-    managedRetrievalEnforced: providerAdmin.managedKnowledgeRetrievalEnforced(),
-    sources,
-  });
+  const readOnly = providerAdmin.knowledgeSourcesReadOnly;
+  try {
+    const collection = await providerAdmin.readKnowledgeCollection(signal);
+    return Object.freeze({
+      canManage: canManage && !readOnly,
+      engineConfigured: engine.configured,
+      publishSupported: !readOnly && engine.configured && engine.engineId === 'anythingllm',
+      ...(readOnly ? { readOnly: true } : {}),
+      ...collection,
+    });
+  } catch (error) {
+    if (error instanceof LocalKnowledgeReadUnavailableError) throw mapKnowledgeSourceError(error);
+    throw error;
+  }
 }
 
 function mapKnowledgeSourceError(error: unknown): PilotApiError {

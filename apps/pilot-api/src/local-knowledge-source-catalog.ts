@@ -876,34 +876,7 @@ class FileLocalAlphaKnowledgeSourceCatalog implements LocalAlphaKnowledgeSourceC
 
   allowsKnowledgeEngineTarget(engineId: string, targetId: string): boolean {
     this.#assertActive();
-    const protectedWorkspaces = this.#state.sources.flatMap((source) => {
-      if (
-        (source.status === 'published' || source.status === 'superseded') &&
-        source.engine !== null
-      ) {
-        return [source.engine.workspaceSlug];
-      }
-      if (
-        source.status === 'withdrawn' &&
-        (source.syncState === 'cleanup_pending' || source.syncState === 'cleanup_failed') &&
-        source.engine !== null
-      ) {
-        return [source.engine.workspaceSlug];
-      }
-      if (
-        source.status === 'draft' &&
-        source.syncState === 'publish_pending' &&
-        source.publishAttempt !== null
-      ) {
-        return [source.publishAttempt.workspaceSlug];
-      }
-      return [];
-    });
-    return (
-      protectedWorkspaces.length === 0 ||
-      (engineId === 'anythingllm' &&
-        protectedWorkspaces.every((workspaceSlug) => workspaceSlug === targetId))
-    );
+    return allowsKnowledgeEngineTarget(this.#state, engineId, targetId);
   }
 
   dispose(): void {
@@ -1329,6 +1302,41 @@ export function knowledgeDocumentAliases(source: StoredSourceVersion): Record<st
     aliases['managedTitle'] = source.publishAttempt.managedTitle;
   }
   return aliases;
+}
+
+export function allowsKnowledgeEngineTarget(
+  catalog: StoredCatalog,
+  engineId: string,
+  targetId: string,
+): boolean {
+  const protectedWorkspaces = catalog.sources.flatMap((source) => {
+    if (
+      (source.status === 'published' || source.status === 'superseded') &&
+      source.engine !== null
+    ) {
+      return [source.engine.workspaceSlug];
+    }
+    if (
+      source.status === 'withdrawn' &&
+      (source.syncState === 'cleanup_pending' || source.syncState === 'cleanup_failed') &&
+      source.engine !== null
+    ) {
+      return [source.engine.workspaceSlug];
+    }
+    if (
+      source.status === 'draft' &&
+      source.syncState === 'publish_pending' &&
+      source.publishAttempt !== null
+    ) {
+      return [source.publishAttempt.workspaceSlug];
+    }
+    return [];
+  });
+  return (
+    protectedWorkspaces.length === 0 ||
+    (engineId === 'anythingllm' &&
+      protectedWorkspaces.every((workspaceSlug) => workspaceSlug === targetId))
+  );
 }
 
 export function resolveKnowledgeDocument(

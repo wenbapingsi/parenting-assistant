@@ -107,4 +107,29 @@ npm run --silent knowledge:compare -- /private/pa-demo/config/compare.json
 
 `list.*` 表示 Web 列表里的公开字段或顺序。`download.*` 表示能否下载、文件名、媒体类型或文件内容。`citation.*` 表示引擎返回的文档名在指定工作区能否解析到同一版本。校验使用两端的文档名、发布别名和未知名称，不调用模型或 AnythingLLM。目录启用治理后，只有已发布、已索引、仍有原件且工作区匹配的版本能被引用。多个版本共享一个损坏的原件时，每个受影响版本都列出。如果所有原件都出现 `postgres-unreadable`，先核对密钥组与密文目录是否配套；`file-unreadable` 则优先检查源文件是否存在、权限是否为 0600、内容是否与登记相符。
 
-回执只包含诊断字段、计数、修订号和版本 ID。CLI 使用部署操作员的私有配置并以只读事务访问数据库。日常网页继续使用文件目录，其成员登录和维护权限照常生效。
+回执只包含诊断字段、计数、修订号和版本 ID。CLI 使用部署操作员的私有配置并以只读事务访问数据库。默认配置的网页继续使用文件目录，其成员登录和维护权限照常生效。
+
+## 在测试 Web 切换读取来源
+
+准备一套隔离的本地 Web 测试环境，先用上文的 `knowledge:compare` 核对合成资料。Web 的登录账号和知识引擎配置仍来自这套测试环境。新开关只影响公共知识目录；宝宝档案、体检及 ASQ-3 继续使用各自的仓储。
+
+1. 为读取服务创建专属的 0700 目录，例如 `/private/pa-demo/socket`。复制数据库导入配置为权限 0600 的 `reader.json`，保留 `connection`、`catalogId`、`expectedRevision`、`objectRoot`、`keyringFile`。删除 `bundle` 和 `expectedSha256`，新增 `"socketPath": "/private/pa-demo/socket/knowledge.sock"`。socket 使用新路径。数据库口令、密钥组和密文目录只配置给读取服务。
+2. 在隔离环境仓库根目录运行以下命令。读服务验证数据库及对象目录后输出 `{"status":"ready"}`。保持此终端运行。
+
+   ```sh
+   npm run --silent knowledge:web-reader -- /private/pa-demo/config/reader.json
+   ```
+
+3. 在另一个终端给该环境现有的 Web 进程设置以下变量，按其原启动方式重新启动。UUID、修订号与上一步完全一致，两个进程使用同一个本机用户。此模式使用本地 Web 的 `development` 配置与 `local_admin` 供应商管理方式。
+
+   ```sh
+   export PA_KNOWLEDGE_READ_MODE=postgres-test
+   export PA_KNOWLEDGE_READ_SOCKET=/private/pa-demo/socket/knowledge.sock
+   export PA_KNOWLEDGE_READ_CATALOG_ID=69ec9b85-d094-43a8-8c14-f578e978bd05
+   export PA_KNOWLEDGE_READ_REVISION=7
+   ```
+
+4. 登录后打开「知识资料」，核对列表上方显示「PostgreSQL 测试目录 · 只读」。打开一个有多个版本的资料，下载保留的原件。知识待办可查看；导入、发布和撤回在此模式关闭。可通过知识检索预览或会话测试引用；沿用原有引擎、工作区和模型配置，只有被当前治理规则接纳的检索结果能作为引用。系统管理员配置引擎时继续受目录已有的工作区绑定约束。
+5. 切回时设置 `PA_KNOWLEDGE_READ_MODE=file` 并重启测试 Web。文件模式读取本环境原来的文件目录，随后可用 Ctrl-C 停止独立读服务。两种存储各自保存自己的资料，切换不会复制变更。
+
+若页面提示「目录读取失败」，先检查读服务是否运行、两个进程的 socket 路径、目录标识和修订号是否一致。数据库目录修订前移后，重新核对目录；要测试新修订时，同步更新两个进程的预期值并重新启动。若仅某一版原件不可读，核对其密文分块和密钥。目录切回文件模式即可继续原来的资料维护。

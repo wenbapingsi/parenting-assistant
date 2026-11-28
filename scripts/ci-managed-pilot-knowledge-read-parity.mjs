@@ -9,6 +9,8 @@ import { URL, fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { openLocalAlphaKnowledgeSourceCatalog } from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
 
+import { verifyKnowledgeWebRead } from './ci-managed-pilot-knowledge-web-read.mjs';
+
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('./knowledge-read-parity.mjs', import.meta.url));
 const cas = (version) => ({
@@ -89,7 +91,7 @@ export async function verifyKnowledgeReadParity({
       documentLocation: 'private/' + name + '.json',
     });
   }
-  let current, earlier, other, withdrawn;
+  let current, earlier, other, withdrawn, unpublished;
   try {
     earlier = await publish(await draft(sourceKey, '1'), workspace, 'synthetic-old-alias');
     current = await publish(await draft(sourceKey, '2'), workspace, alias);
@@ -106,7 +108,7 @@ export async function verifyKnowledgeReadParity({
     withdrawn = await catalog.completeWithdrawal(
       cas((await catalog.beginWithdrawal(cas(retired))).version),
     );
-    await draft('synthetic-draft', '1', Buffer.from('unpublished synthetic source'));
+    unpublished = await draft('synthetic-draft', '1', Buffer.from('unpublished synthetic source'));
   } finally {
     catalog.dispose();
   }
@@ -338,6 +340,22 @@ export async function verifyKnowledgeReadParity({
       [catalogId],
     ),
   );
+  await verifyKnowledgeWebRead({
+    root,
+    owner,
+    file,
+    readerConfig: { ...cfg, connection, expectedRevision: expectedRevision + 1, objectRoot },
+    expected: {
+      current: current.versionId,
+      earlier: earlier.versionId,
+      other: other.versionId,
+      draft: unpublished.versionId,
+      withdrawn: withdrawn.versionId,
+    },
+    bytes,
+    workspace,
+    alias,
+  });
   process.stdout.write(
     'J1: file and PostgreSQL Web read projections matched on a synthetic lifecycle; the real read-only CLI reported public-field, citation and original-byte discrepancies, detected file and database changes during a read and preserved both stores.\n',
   );

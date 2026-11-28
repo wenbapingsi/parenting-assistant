@@ -1,4 +1,5 @@
 import {
+  allowsKnowledgeEngineTarget,
   knowledgeDocumentAliases,
   listKnowledgeVersions,
   readKnowledgeSourceMaterial,
@@ -10,7 +11,12 @@ import {
 
 type ReadView = Pick<
   LocalAlphaKnowledgeSourceCatalog,
-  'list' | 'catalogRevision' | 'governanceEnabled' | 'sourceMaterial' | 'resolvePublishedDocument'
+  | 'list'
+  | 'catalogRevision'
+  | 'governanceEnabled'
+  | 'sourceMaterial'
+  | 'resolvePublishedDocument'
+  | 'allowsKnowledgeEngineTarget'
 >;
 
 // Callers supply a validated snapshot and the original reader bound to its storage.
@@ -22,6 +28,8 @@ export function createKnowledgeReadView(
     list: () => listKnowledgeVersions(catalog),
     catalogRevision: () => catalog.catalogRevision,
     governanceEnabled: () => catalog.governanceEnabled,
+    allowsKnowledgeEngineTarget: (engine, target) =>
+      allowsKnowledgeEngineTarget(catalog, engine, target),
     sourceMaterial: (id) => readKnowledgeSourceMaterial(catalog, id, readOriginal),
     resolvePublishedDocument: (name, workspace) =>
       resolveKnowledgeDocument(catalog, name, workspace),

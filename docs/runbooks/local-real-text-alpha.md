@@ -215,6 +215,8 @@ npm run alpha:anythingllm:logs
 `down` 不删除 `.local/anythingllm` 中的配置和资料。若要清除它们，必须由操作者另行做明确的备份与
 删除决定；仓库命令不会自动清理。
 
+默认使用可维护的文件目录。已经把参考资料导入 PostgreSQL 的测试环境，可以通过同一页面核对版本、原件和会话引用。[切换知识目录的测试步骤](knowledge-catalog-transfer.md#在测试-web-切换读取来源)
+
 建议使用以下测试流程：
 
 1. 打开 `http://127.0.0.1:3001`，完成 AnythingLLM 首次初始化并创建一个专用 Workspace，例如

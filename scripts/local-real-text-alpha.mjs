@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, URL } from 'node:url';
+import { parseKnowledgeWebReadDeployment } from '../packages/config/src/knowledge-web-read-deployment.ts';
 import { parseReportBlobReadDeployment } from '../packages/config/src/report-blob-read-deployment.ts';
 import { parseWebAuthDeployment } from '../packages/config/src/web-auth-deployment.ts';
 
@@ -281,7 +282,7 @@ export async function runLocalRealTextAlphaManagedCommand(
 
   const input = requiredOperatorInput(sourceEnvironment, {
     validateWebAuth: command !== 'stop' && command !== 'logs',
-    validateReportStore: command === 'up' || command === 'restart',
+    validateReadStores: command === 'up' || command === 'restart',
   });
   if (command === 'status') {
     writeManagedStatus(
@@ -366,12 +367,20 @@ export function resolveOperatorWebAuthDeployment(environment) {
 
 function requiredOperatorInput(
   environment,
-  { validateWebAuth = true, validateReportStore = true } = {},
+  { validateWebAuth = true, validateReadStores = true } = {},
 ) {
   if (typeof environment !== 'object' || environment === null) {
     fail('ALPHA_ENVIRONMENT_INVALID', '运行环境无效。');
   }
-  if (validateReportStore) {
+  if (validateReadStores) {
+    try {
+      parseKnowledgeWebReadDeployment(environment);
+    } catch {
+      fail(
+        'ALPHA_KNOWLEDGE_READ_CONFIGURATION_INVALID',
+        '请核对知识目录读取模式、私有套接字、目录 UUID 和修订号。',
+      );
+    }
     try {
       parseReportBlobReadDeployment(environment);
     } catch {

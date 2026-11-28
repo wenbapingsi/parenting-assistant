@@ -1294,6 +1294,7 @@ const clientState = {
   knowledgeSourceBusy: false,
   knowledgeSourceAbortController: undefined,
   knowledgeSourceCanManage: false,
+  knowledgeSourceReadOnly: false,
   knowledgeSourceLoadState: 'idle',
   knowledgeSourcePublishSupported: false,
   knowledgeSourceRequestGeneration: 0,
@@ -4255,7 +4256,7 @@ function reviewInboxActionDetail(action, requiredRole, canAct) {
   else if (action === 'repair_knowledge_index') detail = '检查远端状态并修复知识索引';
   if (canAct) return `${detail}；当前账号可以处理`;
   if (requiredRole === 'family_steward') return `${detail}；需要监护人处理`;
-  return `${detail}；需要系统管理员处理`;
+  return `${detail}；当前仅可查看。系统管理员可在可写目录中处理。`;
 }
 
 function reviewInboxRoute(item) {
@@ -13951,6 +13952,7 @@ function clearKnowledgeSources() {
   clientState.knowledgeSourceRequestGeneration += 1;
   clientState.knowledgeSourceBusy = false;
   clientState.knowledgeSourceCanManage = false;
+  clientState.knowledgeSourceReadOnly = false;
   clientState.knowledgeSourceLoadState = 'idle';
   clientState.knowledgeSourcePublishSupported = false;
   clientState.knowledgeSources = Object.freeze([]);
@@ -14063,6 +14065,8 @@ function knowledgeSourceCollectionFromPayload(payload) {
     typeof payload.canManage !== 'boolean' ||
     typeof payload.engineConfigured !== 'boolean' ||
     typeof payload.publishSupported !== 'boolean' ||
+    (payload.readOnly !== undefined && payload.readOnly !== true) ||
+    (payload.readOnly === true && (payload.canManage || payload.publishSupported)) ||
     typeof payload.managedRetrievalEnforced !== 'boolean' ||
     !Array.isArray(payload.sources) ||
     payload.sources.length > 256
@@ -14078,6 +14082,7 @@ function knowledgeSourceCollectionFromPayload(payload) {
     canManage: payload.canManage,
     engineConfigured: payload.engineConfigured,
     publishSupported: payload.publishSupported,
+    readOnly: payload.readOnly === true,
     managedRetrievalEnforced: payload.managedRetrievalEnforced,
     sources: Object.freeze(sources),
   });
@@ -14112,7 +14117,13 @@ const KNOWLEDGE_SOURCE_TYPE_LABELS = Object.freeze({
 function renderKnowledgeSources() {
   if (clientState.knowledgeSources.length === 0) {
     elements.knowledgeSourceList.replaceChildren(
-      createElement('p', undefined, '还没有产品管理的知识资料。可先上传原件并保存为待审核草稿。'),
+      createElement(
+        'p',
+        undefined,
+        clientState.knowledgeSourceReadOnly
+          ? '当前 PostgreSQL 测试目录中还没有资料。'
+          : '还没有产品管理的知识资料。可先上传原件并保存为待审核草稿。',
+      ),
     );
     return;
   }
@@ -14236,31 +14247,36 @@ function renderKnowledgeSources() {
 
 function applyKnowledgeSourceCollection(collection) {
   clientState.knowledgeSourceCanManage = collection.canManage;
+  clientState.knowledgeSourceReadOnly = collection.readOnly;
   clientState.knowledgeSourcePublishSupported = collection.publishSupported;
   clientState.knowledgeSourceLoadState = 'ready';
   clientState.knowledgeSources = collection.sources;
   setText(
     elements.knowledgeSourcesState,
-    collection.managedRetrievalEnforced
-      ? collection.sources.some((source) => source.status === 'published')
-        ? '受管发布目录已启用'
-        : '受管目录已启用 · 当前无可用资料'
-      : collection.sources.length > 0
-        ? '仅有待审核资料'
-        : '目录为空',
+    collection.readOnly
+      ? 'PostgreSQL 测试目录 · 只读'
+      : collection.managedRetrievalEnforced
+        ? collection.sources.some((source) => source.status === 'published')
+          ? '受管发布目录已启用'
+          : '受管目录已启用 · 当前无可用资料'
+        : collection.sources.length > 0
+          ? '仅有待审核资料'
+          : '目录为空',
   );
   elements.knowledgeSourcesState.className = `connection-state${
     collection.managedRetrievalEnforced ? ' is-ready' : ''
   }`;
   setText(
     elements.knowledgeSourceResult,
-    collection.canManage
-      ? collection.publishSupported
-        ? '可下载原件、删除草稿、检查或重建索引；撤回会先停止回答引用，再清理 AnythingLLM。'
-        : collection.engineConfigured
-          ? '资料草稿可保存；发布目前只支持 AnythingLLM，请先切换知识引擎。'
-          : '资料草稿可保存；发布前需要先配置 AnythingLLM。'
-      : '当前账号可以查看目录和下载仍保留的原件；只有本地管理员可以发布、撤回或修复同步。',
+    collection.readOnly
+      ? '可查看资料版本、下载保留的原件，并在会话中验证引用。'
+      : collection.canManage
+        ? collection.publishSupported
+          ? '可下载原件、删除草稿、检查或重建索引；撤回会先停止回答引用，再清理 AnythingLLM。'
+          : collection.engineConfigured
+            ? '资料草稿可保存；发布目前只支持 AnythingLLM，请先切换知识引擎。'
+            : '资料草稿可保存；发布前需要先配置 AnythingLLM。'
+        : '当前账号可以查看目录和下载仍保留的原件；只有本地管理员可以发布、撤回或修复同步。',
   );
   elements.knowledgeSourceResult.className = 'provider-test-result';
   renderKnowledgeSources();
@@ -14306,6 +14322,10 @@ async function loadKnowledgeSources(announce = false) {
     ) {
       const normalized = normalizeError(error);
       clientState.knowledgeSourceLoadState = 'error';
+      if (clientState.knowledgeSourceReadOnly) {
+        clientState.knowledgeSources = [];
+        elements.knowledgeSourceList.replaceChildren();
+      }
       setText(elements.knowledgeSourcesState, '目录读取失败');
       elements.knowledgeSourcesState.className = 'connection-state is-error';
       setText(elements.knowledgeSourceResult, normalized.publicMessage);

@@ -1,6 +1,7 @@
 import { TextDecoder, TextEncoder } from 'node:util';
 
 import { z } from 'zod';
+import type { createKnowledgeReadView } from './knowledge-catalog-read-view.js';
 
 import {
   AnythingLlmKnowledgeDocumentManager,
@@ -345,6 +346,17 @@ export class LocalAlphaKnowledgeTargetInUseError extends Error {
   }
 }
 
+type KnowledgeReadView = ReturnType<typeof createKnowledgeReadView>;
+export interface LocalKnowledgeReadPort {
+  snapshot(signal?: AbortSignal): Promise<KnowledgeReadView>;
+}
+
+export class LocalKnowledgeReadUnavailableError extends Error {
+  constructor() {
+    super('Knowledge catalog read unavailable');
+  }
+}
+
 /**
  * Runtime-selectable provider and mutation service for the loopback Alpha.
  * The router snapshots one credential before each outbound call; it never
@@ -363,15 +375,27 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   });
   readonly #vault: LocalAlphaProviderVault;
   readonly #knowledgeCatalog: LocalAlphaKnowledgeSourceCatalog | undefined;
+  readonly #knowledgeReader: LocalKnowledgeReadPort | undefined;
   #snapshot: LocalAlphaProviderVaultSnapshot;
   #mutation: Promise<void> = Promise.resolve();
   #disposed = false;
 
-  constructor(vault: LocalAlphaProviderVault, knowledgeCatalog?: LocalAlphaKnowledgeSourceCatalog) {
+  constructor(
+    vault: LocalAlphaProviderVault,
+    knowledgeCatalog?: LocalAlphaKnowledgeSourceCatalog,
+    knowledgeReader?: LocalKnowledgeReadPort,
+  ) {
     if (!isVault(vault)) throw new TypeError('Local provider administration is invalid');
     if (knowledgeCatalog !== undefined && !isKnowledgeCatalog(knowledgeCatalog)) {
       throw new TypeError('Local knowledge source catalog is invalid');
     }
+    if (
+      knowledgeReader !== undefined &&
+      (knowledgeCatalog !== undefined || typeof knowledgeReader?.snapshot !== 'function')
+    ) {
+      throw new TypeError('Local knowledge reader is invalid');
+    }
+    this.#knowledgeReader = knowledgeReader;
     this.#vault = vault;
     this.#knowledgeCatalog = knowledgeCatalog;
     this.#snapshot = vault.snapshot();
@@ -553,6 +577,16 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     });
   }
 
+  get knowledgeSourcesReadOnly(): boolean {
+    return this.#knowledgeReader !== undefined;
+  }
+
+  async readKnowledgeCollection(signal?: AbortSignal) {
+    const view = await this.#readKnowledgeView(signal);
+    if (view === undefined) return invalidConfiguration();
+    return { sources: view.list(), managedRetrievalEnforced: view.governanceEnabled() };
+  }
+
   publicKnowledgeSources(): readonly LocalAlphaKnowledgeSourcePublicVersion[] {
     this.#assertActive();
     if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
@@ -561,6 +595,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
 
   managedKnowledgeRetrievalEnforced(): boolean {
     this.#assertActive();
+    if (this.knowledgeSourcesReadOnly) throw new LocalKnowledgeReadUnavailableError();
     if (this.#knowledgeCatalog === undefined) return false;
     return this.#knowledgeCatalog.governanceEnabled();
   }
@@ -569,8 +604,8 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     input: CreateLocalAlphaKnowledgeSourceDraftInput,
   ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
     this.#assertActive();
-    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
-    return await this.#knowledgeCatalog.createDraft(input);
+    const catalog = this.#knowledgeWriter();
+    return await catalog.createDraft(input);
   }
 
   async publishKnowledgeSource(
@@ -578,9 +613,9 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     expectedRevision: number,
     signal?: AbortSignal,
   ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
-    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    const catalog = this.#knowledgeWriter();
     return await this.#serializeMutation(async () => {
-      const preflight = await this.#knowledgeCatalog!.publicationPreflight({
+      const preflight = await catalog.publicationPreflight({
         versionId,
         expectedRevision,
       });
@@ -606,7 +641,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           timeoutMs: LOCAL_ALPHA_KNOWLEDGE_PUBLISH_TIMEOUT_MS,
           ...(signal === undefined ? {} : { signal }),
         });
-        material = await this.#knowledgeCatalog!.beginPublication({
+        material = await catalog.beginPublication({
           versionId,
           expectedRevision,
           workspaceSlug,
@@ -630,7 +665,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           }
           throw error;
         }
-        return await this.#knowledgeCatalog!.completePublication({
+        return await catalog.completePublication({
           versionId: material.version.versionId,
           expectedRevision: material.version.recordRevision,
           workspaceSlug: material.workspaceSlug,
@@ -647,9 +682,9 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   }
 
   async deleteKnowledgeSourceDraft(versionId: string, expectedRevision: number): Promise<void> {
-    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    const catalog = this.#knowledgeWriter();
     await this.#serializeMutation(async () => {
-      await this.#knowledgeCatalog!.deleteDraft({ versionId, expectedRevision });
+      await catalog.deleteDraft({ versionId, expectedRevision });
     });
   }
 
@@ -658,9 +693,17 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     signal?: AbortSignal,
   ): Promise<LocalAlphaKnowledgeSourceMaterial> {
     await waitForMutationBarrier(this.#mutation, signal);
-    this.#assertActive();
-    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
-    return await this.#knowledgeCatalog.sourceMaterial(versionId);
+    const view = await this.#readKnowledgeView(signal);
+    if (view === undefined) return invalidConfiguration();
+    const source = await view.sourceMaterial(versionId);
+    try {
+      this.#assertActive();
+      signal?.throwIfAborted();
+      return source;
+    } catch (error) {
+      source.bytes.fill(0);
+      throw error;
+    }
   }
 
   async withdrawKnowledgeSource(
@@ -668,9 +711,9 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     expectedRevision: number,
     signal?: AbortSignal,
   ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
-    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    const catalog = this.#knowledgeWriter();
     return await this.#serializeMutation(async () => {
-      const material = await this.#knowledgeCatalog!.beginWithdrawal({
+      const material = await catalog.beginWithdrawal({
         versionId,
         expectedRevision,
       });
@@ -683,9 +726,9 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     expectedRevision: number,
     signal?: AbortSignal,
   ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
-    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    const catalog = this.#knowledgeWriter();
     return await this.#serializeMutation(async () => {
-      const material = await this.#knowledgeCatalog!.withdrawalMaterial({
+      const material = await catalog.withdrawalMaterial({
         versionId,
         expectedRevision,
       });
@@ -704,9 +747,9 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     expectedRevision: number,
     signal?: AbortSignal,
   ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
-    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    const catalog = this.#knowledgeWriter();
     return await this.#serializeMutation(async () => {
-      const material = await this.#knowledgeCatalog!.syncCheckMaterial({
+      const material = await catalog.syncCheckMaterial({
         versionId,
         expectedRevision,
       });
@@ -729,7 +772,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           : inspection.status === 'missing' || inspection.status === 'recoverable'
             ? ('remote_missing' as const)
             : ('ambiguous' as const);
-      return await this.#knowledgeCatalog!.recordSyncCheck({
+      return await catalog.recordSyncCheck({
         versionId,
         expectedRevision,
         syncState,
@@ -742,9 +785,9 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     expectedRevision: number,
     signal?: AbortSignal,
   ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
-    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    const catalog = this.#knowledgeWriter();
     return await this.#serializeMutation(async () => {
-      const material = await this.#knowledgeCatalog!.rebuildMaterial({
+      const material = await catalog.rebuildMaterial({
         versionId,
         expectedRevision,
       });
@@ -754,7 +797,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           inspection = await this.#inspectKnowledgeSource(material, signal);
         } catch (error) {
           if (error instanceof AnythingLlmManagedDocumentAmbiguousError) {
-            await this.#knowledgeCatalog!.recordSyncCheck({
+            await catalog.recordSyncCheck({
               versionId,
               expectedRevision,
               syncState: 'ambiguous',
@@ -769,7 +812,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           throw new LocalAlphaKnowledgeSourceExternalIncompleteError();
         }
         if (inspection.status === 'ambiguous' || inspection.status === 'mismatch') {
-          await this.#knowledgeCatalog!.recordSyncCheck({
+          await catalog.recordSyncCheck({
             versionId,
             expectedRevision,
             syncState: 'ambiguous',
@@ -795,7 +838,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           );
         } catch (error) {
           if (error instanceof AnythingLlmManagedDocumentAmbiguousError) {
-            await this.#knowledgeCatalog!.recordSyncCheck({
+            await catalog.recordSyncCheck({
               versionId,
               expectedRevision,
               syncState: 'ambiguous',
@@ -810,7 +853,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           throw new LocalAlphaKnowledgeSourceExternalIncompleteError();
         }
         try {
-          return await this.#knowledgeCatalog!.completeRebuild({
+          return await catalog.completeRebuild({
             versionId,
             expectedRevision,
             workspaceSlug: material.engine.workspaceSlug,
@@ -1009,10 +1052,13 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     }
   }
 
-  async configureKnowledgeEngine(input: ConfigureLocalAlphaKnowledgeEngineInput): Promise<void> {
+  async configureKnowledgeEngine(
+    input: ConfigureLocalAlphaKnowledgeEngineInput,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const normalized = normalizeKnowledgeConfiguration(input);
     await this.#serializeMutation(async () => {
-      this.#assertKnowledgeTargetCompatible(normalized.engineId, normalized.targetId);
+      await this.#assertKnowledgeTargetCompatible(normalized.engineId, normalized.targetId, signal);
       await this.#replaceState({
         selectedProvider: this.#snapshot.selectedProvider,
         selectedDocumentParser: this.#snapshot.selectedDocumentParser,
@@ -1021,10 +1067,13 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     });
   }
 
-  async retargetKnowledgeEngine(input: RetargetLocalAlphaKnowledgeEngineInput): Promise<void> {
+  async retargetKnowledgeEngine(
+    input: RetargetLocalAlphaKnowledgeEngineInput,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const normalized = normalizeKnowledgeRetarget(input);
     await this.#serializeMutation(async () => {
-      this.#assertKnowledgeTargetCompatible(normalized.engineId, normalized.targetId);
+      await this.#assertKnowledgeTargetCompatible(normalized.engineId, normalized.targetId, signal);
       await this.#replaceState({
         selectedProvider: this.#snapshot.selectedProvider,
         selectedDocumentParser: this.#snapshot.selectedDocumentParser,
@@ -1054,30 +1103,31 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     ) {
       invalidConfiguration();
     }
-    const provider = await this.#knowledgeProvider(signal);
-    const requestedLimit = 6;
-    const result = await provider.retrieve({
+    return await this.retrieve({
       query,
-      limit: this.#knowledgeCatalog?.governanceEnabled() === true ? 12 : requestedLimit,
+      limit: 6,
       classification: 'family_sensitive',
       correlationId: `local-alpha-knowledge-preview-${Date.now()}`,
       timeoutMs: LOCAL_ALPHA_KNOWLEDGE_REQUEST_TIMEOUT_MS,
       ...(signal === undefined ? {} : { signal }),
     });
-    return this.#governKnowledgeResult(result, requestedLimit);
   }
 
-  /** Conversation retrieval uses the exact same independently selected local knowledge engine. */
+  /** Preview and conversation use the same current governance rules and engine. */
   async retrieve(request: KnowledgeRetrievalRequest): Promise<KnowledgeRetrievalResult> {
+    const before = await this.#readKnowledgeView(request.signal);
+    const revision = this.knowledgeSourcesReadOnly ? before?.catalogRevision() : undefined;
     const provider = await this.#knowledgeProvider(request.signal);
     const result = await provider.retrieve({
       ...request,
-      limit:
-        this.#knowledgeCatalog?.governanceEnabled() === true
-          ? Math.max(request.limit, 12)
-          : request.limit,
+      limit: before?.governanceEnabled() ? Math.max(request.limit, 12) : request.limit,
     });
-    return this.#governKnowledgeResult(result, request.limit);
+    // A withdrawal during an engine call must take effect before its chunks reach the caller.
+    const after = await this.#readKnowledgeView(request.signal);
+    if (revision !== undefined && after?.catalogRevision() !== revision) {
+      throw new LocalKnowledgeReadUnavailableError();
+    }
+    return this.#governKnowledgeResult(after, result, request.limit);
   }
 
   async select(providerIdInput: LocalAlphaGenerationProvider): Promise<void> {
@@ -1287,17 +1337,44 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     }
   }
 
-  #assertKnowledgeTargetCompatible(engineId: string, targetId: string): void {
-    if (this.#knowledgeCatalog?.allowsKnowledgeEngineTarget(engineId, targetId) === false) {
+  async #readKnowledgeView(signal?: AbortSignal): Promise<KnowledgeReadView | undefined> {
+    this.#assertActive();
+    signal?.throwIfAborted();
+    if (!this.#knowledgeReader) return this.#knowledgeCatalog;
+    try {
+      const view = await this.#knowledgeReader.snapshot(signal);
+      if (!view) throw new LocalKnowledgeReadUnavailableError();
+      this.#assertActive();
+      signal?.throwIfAborted();
+      return view;
+    } catch {
+      throw new LocalKnowledgeReadUnavailableError();
+    }
+  }
+
+  #knowledgeWriter(): LocalAlphaKnowledgeSourceCatalog {
+    if (this.knowledgeSourcesReadOnly)
+      throw new LocalAlphaKnowledgeSourceCatalogError('not_allowed');
+    if (this.#knowledgeCatalog === undefined) return invalidConfiguration();
+    return this.#knowledgeCatalog;
+  }
+
+  async #assertKnowledgeTargetCompatible(
+    engineId: string,
+    targetId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const catalog = await this.#readKnowledgeView(signal);
+    if (catalog?.allowsKnowledgeEngineTarget(engineId, targetId) === false) {
       throw new LocalAlphaKnowledgeTargetInUseError();
     }
   }
 
   #governKnowledgeResult(
+    catalog: KnowledgeReadView | undefined,
     result: KnowledgeRetrievalResult,
     limit: number,
   ): KnowledgeRetrievalResult {
-    const catalog = this.#knowledgeCatalog;
     if (catalog === undefined || !catalog.governanceEnabled()) return result;
     const chunks = result.chunks
       .flatMap((chunk) => {
