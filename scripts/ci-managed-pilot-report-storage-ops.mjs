@@ -13,6 +13,8 @@ import { Client } from 'pg';
 import { LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
 import { UnixReportObjectWriter } from '@parenting-assistant/db/report-object-socket';
 
+import { createRecoveryAssessmentFixture } from './ci-managed-pilot-recovery-acceptance.mjs';
+
 const run = promisify(execFile);
 const worker = fileURLToPath(new URL('./report-object-writer.mjs', import.meta.url));
 const archive = fileURLToPath(new URL('./report-object-backup.mjs', import.meta.url));
@@ -290,7 +292,21 @@ export async function verifyPairedReportBackup({
   );
   await assert.rejects(readFile(join(rejected, 'quarantine.json')), { code: 'ENOENT' });
 
-  return async ({ phase, keptObjects, expectedIds, purgeRequestId, keyringFile }) => {
+  const assessment = await createRecoveryAssessmentFixture({
+    root,
+    connection,
+    command,
+    saveConfig,
+  });
+  return async ({
+    phase,
+    keptObjects,
+    expectedIds,
+    purgeRequestId,
+    keyringFile,
+    currentReportCount,
+  }) => {
+    let recheck;
     const checkpoint = join(root, 'point-' + phase),
       target = join(root, 'replay-' + phase);
     const capture = { ...connection, ...baseline, output: checkpoint };
@@ -355,6 +371,15 @@ export async function verifyPairedReportBackup({
         command('restore', await saveConfig('reject-key', { ...request, keyringFile: wrongKey })),
       );
       await assert.rejects(readFile(join(target, 'quarantine.json')), { code: 'ENOENT' });
+      recheck = await assessment.active({
+        request,
+        current: { bundle: currentBundle, expectedSha256: currentReceipt.sha256 },
+        wrongKey,
+        originals: currentReportCount,
+      });
+    } else {
+      assert.equal(phase, 'purged');
+      await assessment.purged(request);
     }
     const replay = await command('restore', await saveConfig('apply-' + phase, request));
     assert.equal(replay.status, 'quarantined');
@@ -385,5 +410,6 @@ export async function verifyPairedReportBackup({
       expectedIds,
       purgeRequestId,
     });
+    return recheck;
   };
 }

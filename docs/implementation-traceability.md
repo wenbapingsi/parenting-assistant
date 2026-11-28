@@ -10,6 +10,8 @@
 
 恢复演练现可把原库截止点的逐报告删除、上传放弃和整户清除应用到同一旧备份，按独立密钥组核验仍保留的原件。PG17 平台交接覆盖内联与对象原件、报告 ID 重建、旧上传、正式整户回执和 v1 归档兼容性。[删除回放规格](../openspec/changes/replay-report-deletions-at-recovery/specs/report-recovery-deletion/spec.md)
 
+PG17 合成演练通过 `reports:backup -- assess` 核对当前权威报告和拟用于启动的凭据。覆盖同一报告版本变化、报告集合变化、完整的有效配置、旧 API key、空凭据库以及整户清除。普通还原继续使用 `restore`。[恢复验收规格](../openspec/changes/assess-offline-report-recovery/specs/report-recovery-assessment/spec.md) · [恢复操作手册](runbooks/report-object-storage-operations.md)
+
 阶段 2.4 首批提供不可变密文对象存储接口、本地私有文件适配器和可注入客户端的 S3 适配器。共同验收覆盖同键重试、不同密文冲突、密文长度与 SHA-256 校验、精确版本读取和删除。S3 使用模拟客户端。报告原件迁移和凭据迁移分别列在后续批次。[ADR-0007](adr/0007-object-storage-and-provider-credentials.md) · [验收规格](../openspec/changes/store-immutable-ciphertext-blobs/specs/ciphertext-blob-store/spec.md)
 
 阶段 2.3（E1）在配置加载时选取字段密钥来源。本地服务沿用原七文件目录，合成测试可注入受用途约束的模拟 KMS 信封。验收覆盖固定历史 PAF2 密文、指纹一致性、跨来源互读、密钥加载失败及临时字节清理。真实云 KMS 接入与密钥轮换另行安排。[ADR-0006](adr/0006-field-key-provider.md) · [验收规格](../openspec/changes/abstract-field-key-source/specs/field-key-source/spec.md)

@@ -18,6 +18,7 @@ import { URL, fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Client } from 'pg';
+import { loadConfig } from '@parenting-assistant/config';
 import { LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
 import { assertReportWriterCatalog } from '@parenting-assistant/db/report-object-writes';
 import { assertLocalPilotRuntimeContract } from '@parenting-assistant/db';
@@ -30,6 +31,11 @@ import {
 } from './report-deletion-checkpoint.mjs';
 import { replayReportDeletions } from './report-deletion-replay.mjs';
 import { verifyRestoredReportOriginals } from './report-recovery-key-check.mjs';
+import {
+  compareRecoveryCutoff,
+  readRecoveryReportState,
+  requireMatchingReportState,
+} from './report-recovery-parity.mjs';
 
 const run = promisify(execFile);
 const hex = /^[a-f0-9]{64}$/u;
@@ -370,6 +376,7 @@ function validateConnection(c) {
       Number.isInteger(c.port) &&
       c.port > 0 &&
       c.port <= 65535 &&
+      typeof c.backupUser === 'string' &&
       identifier.test(c.backupUser),
     'invalid-config',
   );
@@ -474,32 +481,44 @@ async function checkpoint(c) {
   requireThat(m.format === format, 'backup-lacks-origin');
   requireThat(sameBinding(m.binding, c), 'database-binding');
   requireThat(canonical(c.output) && !overlaps(c.output, c.bundle), 'invalid-output');
-  const password = await loginPassword(c);
   return destination(c.output, async () => {
-    const db = await dbClient(c, c.backupUser, c.database, password);
-    try {
-      await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-      await db.query("SET LOCAL lock_timeout='5s'");
-      await db.query('SET LOCAL row_security=off');
-      await db.query(
-        'LOCK TABLE local_pilot_households,local_pilot_asq3_reports,local_pilot_deletion_requests,local_pilot_purge_receipts IN SHARE MODE',
-      );
-      await inventory(db, c);
-      const evidence = await captureDeletionCheckpoint(db, m, c.expectedSha256);
-      const data = Buffer.from(JSON.stringify(evidence) + '\n');
-      requireThat(data.length <= 32 * 1024 * 1024, 'oversize');
-      await db.query('COMMIT');
-      await publishRecord(c.output, checkpointName, data);
-      return {
-        status: 'checkpointed',
-        sha256: hash(data),
-        backupSha256: c.expectedSha256,
-        cutoff: evidence.cutoff.capturedAt,
-      };
-    } finally {
-      await db.end();
-    }
+    const evidence = await withReportSnapshot(c, (db) =>
+      captureDeletionCheckpoint(db, m, c.expectedSha256),
+    );
+    const data = Buffer.from(JSON.stringify(evidence) + '\n');
+    requireThat(data.length <= 32 * 1024 * 1024, 'oversize');
+    await publishRecord(c.output, checkpointName, data);
+    return {
+      status: 'checkpointed',
+      sha256: hash(data),
+      backupSha256: c.expectedSha256,
+      cutoff: evidence.cutoff.capturedAt,
+    };
   });
+}
+
+// Take relation locks before the first snapshot-taking SELECT. No source data is modified.
+async function withReportSnapshot(connection, inspect) {
+  const db = await dbClient(
+    connection,
+    connection.backupUser,
+    connection.database,
+    await loginPassword(connection),
+  );
+  try {
+    await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    await db.query("SET LOCAL lock_timeout='5s'");
+    await db.query('SET LOCAL row_security=off');
+    await db.query(
+      'LOCK TABLE local_pilot_households,local_pilot_asq3_reports,local_pilot_deletion_requests,local_pilot_purge_receipts IN SHARE MODE',
+    );
+    await inventory(db, connection);
+    const result = await inspect(db);
+    await db.query('COMMIT');
+    return result;
+  } finally {
+    await db.end();
+  }
 }
 async function loadCheckpoint(c, m) {
   requireThat(m.format === format, 'backup-lacks-origin');
@@ -517,12 +536,92 @@ async function loadCheckpoint(c, m) {
   validateDeletionCheckpoint(record, m, c.expectedSha256);
   return record;
 }
-async function restore(c) {
+// Inspect only the planned provider environment, never the invoking shell or the secret root.
+async function checkProviderEnvironment(path, candidateRoot) {
+  const bytes = await privateBytes(path, 16384);
+  try {
+    const env = JSON.parse(bytes.toString('utf8'));
+    const fields = ['GENERATION_PROVIDER', 'OCR_PROVIDER', 'PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT'];
+    requireThat(
+      env &&
+        typeof env === 'object' &&
+        Object.keys(env).length === fields.length &&
+        fields.every((field) => Object.hasOwn(env, field)),
+      'recovery-provider-environment',
+    );
+    const parsed = loadConfig(env);
+    const prefix = parsed.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT;
+    requireThat(
+      parsed.GENERATION_PROVIDER === 'local_admin' &&
+        parsed.OCR_PROVIDER === 'local' &&
+        canonical(prefix) &&
+        !prefix.includes('\0') &&
+        prefix === env.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT &&
+        prefix + '-provider-vault' === candidateRoot,
+      'recovery-provider-environment',
+    );
+    return hash(bytes);
+  } catch {
+    fail('recovery-provider-environment');
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+async function assessReports(c, m, evidence, restored, originals) {
+  const fields = ['host', 'port', 'backupUser'];
+  if (c.authority && Object.hasOwn(c.authority, 'passwordFile')) fields.push('passwordFile');
+  exact(c.authority, fields);
+  const connection = { ...m.binding, ...c.authority };
+  validateConnection(connection);
+  const exclusions = [c.bundle, c.output, c.checkpoint, c.keyringFile];
+  if (fields.includes('passwordFile')) {
+    requireThat(
+      canonical(connection.passwordFile) &&
+        exclusions.every((path) => !overlaps(path, connection.passwordFile)),
+      'invalid-config',
+    );
+    exclusions.push(connection.passwordFile);
+  }
+  requireThat(
+    canonical(c.providerEnvironmentFile) &&
+      exclusions.every((path) => !overlaps(path, c.providerEnvironmentFile)),
+    'recovery-provider-environment',
+  );
+  const restoredState = await readRecoveryReportState(restored);
+  requireThat(originals?.count === restoredState.count, 'recovery-report-drift');
+  return withReportSnapshot(connection, async (authority) => {
+    const latest = await captureDeletionCheckpoint(authority, m, c.expectedSha256);
+    compareRecoveryCutoff(evidence, latest);
+    requireMatchingReportState(await readRecoveryReportState(authority), restoredState);
+    const providerEnvironmentSha256 = await checkProviderEnvironment(
+      c.providerEnvironmentFile,
+      c.credentials?.candidateRoot,
+    );
+    const { verifyRecoveryCredentials } = await import('./report-recovery-credentials.mjs');
+    const credentials = await verifyRecoveryCredentials(c.credentials, [
+      ...exclusions,
+      c.providerEnvironmentFile,
+    ]);
+    return {
+      status: latest.purgeWatermark ? 'household-purged' : 'report-checks-passed',
+      observedAt: latest.cutoff.capturedAt,
+      credentials,
+      providerEnvironmentSha256,
+    };
+  });
+}
+
+async function restore(c, assess = false) {
   const keys = ['bundle', 'output', 'expectedSha256', 'pgBin'];
   const withCheckpoint =
     Object.hasOwn(c, 'checkpoint') || Object.hasOwn(c, 'expectedCheckpointSha256');
   if (withCheckpoint) keys.push('checkpoint', 'expectedCheckpointSha256');
   if (Object.hasOwn(c, 'keyringFile')) keys.push('keyringFile');
+  if (assess) {
+    requireThat(withCheckpoint && Object.hasOwn(c, 'keyringFile'), 'assessment-evidence-required');
+    keys.push('authority', 'credentials', 'providerEnvironmentFile');
+  }
   exact(c, keys);
   requireThat(
     canonical(c.bundle) && canonical(c.output) && !overlaps(c.bundle, c.output),
@@ -625,7 +724,7 @@ async function restore(c) {
         '--dbname=postgres',
         dump,
       ]);
-      let deletionReplay, reportOriginals;
+      let deletionReplay, reportOriginals, recoveryAssessment;
       let remainingObjects = copied.length;
       const restored = await dbClient(dbOptions, 'postgres', m.binding.database);
       try {
@@ -668,6 +767,8 @@ async function restore(c) {
             raw.fill(0);
           }
         }
+        if (assess)
+          recoveryAssessment = await assessReports(c, m, evidence, restored, reportOriginals);
       } finally {
         await restored.end();
       }
@@ -686,12 +787,22 @@ async function restore(c) {
         objects: remainingObjects,
         ...(deletionReplay && { deletionReplay }),
         ...(reportOriginals && { reportOriginals }),
-        requires: [
-          ...(deletionReplay
-            ? ['confirm-authoritative-cutoff']
-            : ['post-backup-report-deletions', 'household-purge-watermark']),
-          'separate-key-verification',
-        ],
+        ...(recoveryAssessment && { recoveryAssessment }),
+        requires: recoveryAssessment
+          ? [
+              ...(recoveryAssessment.status === 'household-purged'
+                ? ['keep-purged-household-offline']
+                : []),
+              'maintain-source-and-vault-write-freeze',
+              'verify-deployment-environment-and-other-application-state',
+              'separate-key-verification',
+            ]
+          : [
+              ...(deletionReplay
+                ? ['confirm-authoritative-cutoff']
+                : ['post-backup-report-deletions', 'household-purge-watermark']),
+              'separate-key-verification',
+            ],
       };
       await publishRecord(c.output, 'quarantine.json', JSON.stringify(receipt) + '\n');
       return receipt;
@@ -713,10 +824,10 @@ async function exists(path) {
   }
 }
 export async function runReportObjectBackup(action, configPath) {
-  if (!['create', 'restore', 'checkpoint'].includes(action)) fail('invalid-command');
+  if (!['create', 'restore', 'checkpoint', 'assess'].includes(action)) fail('invalid-command');
   const config = JSON.parse((await privateBytes(configPath, 16384)).toString('utf8'));
   if (action === 'checkpoint') return checkpoint(config);
-  return action === 'create' ? create(config) : restore(config);
+  return action === 'create' ? create(config) : restore(config, action === 'assess');
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.umask(0o077);
@@ -728,6 +839,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } catch (error) {
     const replayErrors = [
       'invalid-deletion-checkpoint',
+      'recovery-cutoff-changed',
+      'recovery-report-drift',
+      'recovery-credentials-invalid',
+      'recovery-credentials-mismatch',
       'replay-target',
       'household-state-conflict',
       'purge-readback',

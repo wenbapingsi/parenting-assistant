@@ -67,7 +67,7 @@ export async function readBackupOrigin(db) {
   return validateBackupOrigin({ ...rows[0], timeline: Number.parseInt(rows[0].timeline, 16) });
 }
 
-function follows(earlier, later) {
+export function follows(earlier, later) {
   validateBackupOrigin(earlier);
   validateBackupOrigin(later);
   requireEvidence(
