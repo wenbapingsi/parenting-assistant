@@ -18,6 +18,7 @@ import { URL, fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Client } from 'pg';
+import { loadConfig } from '@parenting-assistant/config';
 import { LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
 import { assertReportWriterCatalog } from '@parenting-assistant/db/report-object-writes';
 import { assertLocalPilotRuntimeContract } from '@parenting-assistant/db';
@@ -545,11 +546,18 @@ async function checkProviderEnvironment(path, candidateRoot) {
       env &&
         typeof env === 'object' &&
         Object.keys(env).length === fields.length &&
-        fields.every((field) => Object.hasOwn(env, field)) &&
-        env.GENERATION_PROVIDER === 'local_admin' &&
-        env.OCR_PROVIDER === 'local' &&
-        canonical(env.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT) &&
-        env.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT + '-provider-vault' === candidateRoot,
+        fields.every((field) => Object.hasOwn(env, field)),
+      'recovery-provider-environment',
+    );
+    const parsed = loadConfig(env);
+    const prefix = parsed.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT;
+    requireThat(
+      parsed.GENERATION_PROVIDER === 'local_admin' &&
+        parsed.OCR_PROVIDER === 'local' &&
+        canonical(prefix) &&
+        !prefix.includes('\0') &&
+        prefix === env.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT &&
+        prefix + '-provider-vault' === candidateRoot,
       'recovery-provider-environment',
     );
     return hash(bytes);

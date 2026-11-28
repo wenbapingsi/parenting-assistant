@@ -123,6 +123,19 @@ export async function createRecoveryAssessmentFixture({ root, connection, comman
         { ...latest, providerEnvironmentFile: bypassEnvironment },
         'recovery-provider-environment',
       );
+      // The Web config loader trims the prefix. A different, empty directory cannot stand in for the one Web will use.
+      const spacedPrefix = copiedPrefix + ' ';
+      const spacedRoot = spacedPrefix + '-provider-vault';
+      await mkdir(spacedRoot, { mode: 0o700 });
+      await reject(
+        'normalized-vault-path',
+        {
+          ...latest,
+          providerEnvironmentFile: await saveConfig('spaced-env', providerEnv(spacedPrefix)),
+        },
+        'recovery-provider-environment',
+        { mode: 'empty', candidateRoot: spacedRoot },
+      );
       return {
         afterEdit: () => reject('changed-content', latest, 'recovery-report-drift'),
         afterAddition: () => reject('changed-cutoff', latest, 'recovery-cutoff-changed'),
