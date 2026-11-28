@@ -548,12 +548,18 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     );
     expect(compositionMocks.createLegacyConversation).not.toHaveBeenCalled();
     expect(compositionMocks.openVault).toHaveBeenCalledTimes(1);
-    expect(compositionMocks.openVault).toHaveBeenCalledWith({
-      root: '/private/tmp/parenting-alpha-secrets-provider-vault',
-    });
-    expect(compositionMocks.openCatalog).toHaveBeenCalledWith({
-      root: '/private/tmp/parenting-alpha-secrets-knowledge-catalog',
-    });
+    expect(compositionMocks.openVault).toHaveBeenCalledWith(
+      {
+        root: '/private/tmp/parenting-alpha-secrets-provider-vault',
+      },
+      false,
+    );
+    expect(compositionMocks.openCatalog).toHaveBeenCalledWith(
+      {
+        root: '/private/tmp/parenting-alpha-secrets-knowledge-catalog',
+      },
+      false,
+    );
     expect(compositionMocks.providerAdmins).toHaveLength(1);
     expect(compositionMocks.conversations).toHaveLength(1);
 

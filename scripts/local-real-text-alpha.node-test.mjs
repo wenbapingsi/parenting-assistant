@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -221,6 +222,31 @@ test('uses the configured listener, public origin and database in the normal pre
   const result = await prepareLocalRealTextAlphaRuntime(environment, deps);
   assert.equal(result.audience, environment.PA_PUBLIC_ORIGIN);
   assert.deepEqual(checked, ['db', 'port']);
+  checked.length = 0;
+  await prepareLocalRealTextAlphaRuntime(environment, deps, { requireFreePort: false });
+  assert.deepEqual(checked, ['db']);
+});
+
+test('existing deployment commands refuse missing or replaced expectations before reading data', () => {
+  const explicit = { PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: '/synthetic-unused-bundle' };
+  for (const [command, env, code] of [
+    ['capture', {}, 'PA_REDEPLOYMENT_SECRET_ROOT_REQUIRED'],
+    ['start-existing', explicit, 'PA_REDEPLOYMENT_BINDING_REQUIRED'],
+    [
+      'capture',
+      { ...explicit, PA_REDEPLOYMENT_BINDING: 'existing' },
+      'PA_REDEPLOYMENT_BINDING_ALREADY_SET',
+    ],
+  ]) {
+    const result = spawnSync(process.execPath, ['scripts/web-redeployment.mjs', command], {
+      env,
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr.split('\n')[0], code);
+    assert.equal(result.stdout, '');
+  }
 });
 
 test('configured Web origin disables quick login before composing and identifies the browser URL', async () => {

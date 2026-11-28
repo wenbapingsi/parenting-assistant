@@ -161,10 +161,11 @@ export function buildLocalRealTextAlphaRuntimeEnvironment(
   return runtimeEnvironment;
 }
 
-/** Read-only runtime preflight shared by `doctor` and `web`. */
+/** Capture may inspect the known installation while its Web port is in use. */
 export async function prepareLocalRealTextAlphaRuntime(
   sourceEnvironment = process.env,
   dependencies = defaultDependencies(),
+  { requireFreePort = true } = {},
 ) {
   const versions = await dependencies.versions(sourceEnvironment);
   // Validate the explicit operator inputs before opening any private material.
@@ -215,10 +216,15 @@ export async function prepareLocalRealTextAlphaRuntime(
         '无法使用运行账号连接数据库，请检查部署的数据库地址、TLS 与账号权限。',
       );
     }
-    try {
-      await dependencies.checkPort(input.server.listen.host, input.server.listen.port);
-    } catch {
-      fail('ALPHA_PORT_UNAVAILABLE', '配置的 HTTPS 地址已被占用或无法绑定，请核对监听地址和端口。');
+    if (requireFreePort) {
+      try {
+        await dependencies.checkPort(input.server.listen.host, input.server.listen.port);
+      } catch {
+        fail(
+          'ALPHA_PORT_UNAVAILABLE',
+          '配置的 HTTPS 地址已被占用或无法绑定，请核对监听地址和端口。',
+        );
+      }
     }
     return Object.freeze({
       audience: input.server.publicOrigin,
@@ -249,6 +255,10 @@ export async function runLocalRealTextAlphaCommand(
   }
 
   const prepared = await prepareLocalRealTextAlphaRuntime(sourceEnvironment, dependencies);
+  if (command === 'web' && prepared.environment.PA_REDEPLOYMENT_BINDING !== undefined) {
+    // Only the listening child can confirm the protected installation is ready.
+    return await dependencies.start(prepared.environment);
+  }
   writeDoctorSuccess(output, prepared);
   if (command === 'doctor') return 0;
 

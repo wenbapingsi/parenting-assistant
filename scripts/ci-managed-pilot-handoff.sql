@@ -42,3 +42,19 @@ GRANT CONNECT ON DATABASE j1h_knowledge TO j1h_runtime, j1h_issuer, j1h_maintena
 \connect j1h_knowledge
 CREATE SCHEMA j1h_schema AUTHORIZATION j1h_migrator;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
+
+-- Dedicated empty household for replacing successive HTTPS application processes.
+CREATE DATABASE j1h_redeploy OWNER j1h_migrator TEMPLATE template0;
+REVOKE ALL ON DATABASE j1h_redeploy FROM PUBLIC;
+GRANT CONNECT ON DATABASE j1h_redeploy TO j1h_runtime, j1h_issuer, j1h_maintenance;
+\connect j1h_redeploy
+CREATE SCHEMA j1h_schema AUTHORIZATION j1h_migrator;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+
+-- Matching provisioned but empty database for a misplaced Web connection.
+CREATE DATABASE j1h_redeploy_empty OWNER j1h_migrator TEMPLATE template0;
+REVOKE ALL ON DATABASE j1h_redeploy_empty FROM PUBLIC;
+GRANT CONNECT ON DATABASE j1h_redeploy_empty TO j1h_runtime, j1h_issuer, j1h_maintenance;
+\connect j1h_redeploy_empty
+CREATE SCHEMA j1h_schema AUTHORIZATION j1h_migrator;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;

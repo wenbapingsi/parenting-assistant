@@ -11,6 +11,7 @@ import {
 import { verifyPrivateReview } from './ci-managed-pilot-private-review.mjs';
 import { verifyWebAccountRecovery } from './ci-managed-pilot-web-recovery.mjs';
 import { verifyWebDeployment } from './ci-managed-pilot-web-deployment.mjs';
+import { verifySameHostRedeployment } from './ci-managed-pilot-redeployment.mjs';
 import { verifyWebPasskeys } from './ci-managed-pilot-web-passkeys.mjs';
 import { verifyAccountClaims } from './ci-managed-pilot-account-claims.mjs';
 import { verifyMemberGovernance } from './ci-managed-pilot-member-governance.mjs';
@@ -508,6 +509,24 @@ try {
     roles,
     port: Number(port),
     database: knowledgeDb,
+  });
+
+  const replacementDb = 'j1h_redeploy',
+    emptyDatabase = 'j1h_redeploy_empty';
+  for (const target of [replacementDb, emptyDatabase]) {
+    assert.deepEqual(runCli({ target }), {
+      status: 'ok',
+      mode: 'migrate',
+      applied: latestVersion,
+      committed: latestVersion,
+    });
+  }
+  await verifySameHostRedeployment({
+    schema,
+    roles,
+    port: Number(port),
+    database: replacementDb,
+    emptyDatabase,
   });
 
   const invalid = '0'.repeat(64);

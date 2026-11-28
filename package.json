@@ -33,6 +33,8 @@
     "knowledge:transfer": "node scripts/knowledge-transfer.mjs",
     "check:knowledge-transfer": "node --test scripts/knowledge-transfer-*.node-test.mjs",
     "reports:writer": "node scripts/report-object-writer.mjs",
+    "preweb:redeployment": "npm run --silent build --workspace @parenting-assistant/pilot-api",
+    "web:redeployment": "node scripts/web-redeployment.mjs",
     "reports:backup": "node scripts/report-object-backup.mjs",
     "check:report-storage": "node --test scripts/report-object-*.node-test.mjs",
     "db:managed:migrate": "npm run build --workspace @parenting-assistant/db && node scripts/managed-pilot-postgres.mjs",

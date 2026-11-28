@@ -22,7 +22,7 @@ const browserHeaders = {
 };
 const loginOptions = '/v1/auth/login-options';
 
-async function prepareSyntheticBundle(dir, databaseUrl) {
+export async function prepareSyntheticBundle(dir, databaseUrl) {
   await mkdir(dir, { mode: 0o700 });
   const key = () => randomBytes(32).toString('base64url');
   const keyring = {

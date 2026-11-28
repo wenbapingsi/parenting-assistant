@@ -82,6 +82,7 @@
     "store-immutable-ciphertext-blobs",
     "transfer-knowledge-catalog-to-encrypted-objects",
     "verify-managed-postgres-migrations",
+    "verify-same-host-web-redeployment",
     "write-report-originals-to-object-storage"
   ],
   "warnings": [
