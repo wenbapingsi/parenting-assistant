@@ -3167,6 +3167,81 @@ describe('local real-text Alpha browser assets', () => {
     expect(parse({ ...catalog, readOnly: true })?.readOnly).toBe(true);
     expect(parse({ ...catalog, readOnly: true, canManage: true })).toBeUndefined();
     expect(parse({ ...catalog, readOnly: true, publishSupported: true })).toBeUndefined();
+    const drafts = { ...catalog, draftOnly: true, canCreateDraft: true };
+    expect(parse(drafts)).toMatchObject({
+      draftOnly: true,
+      canCreateDraft: true,
+      canManage: false,
+    });
+    expect(parse({ ...drafts, canCreateDraft: false })).toMatchObject({ canCreateDraft: false });
+    for (const invalid of [
+      { ...drafts, readOnly: true },
+      { ...drafts, canManage: true },
+      { ...drafts, publishSupported: true },
+      { ...catalog, draftOnly: true },
+      { ...catalog, canCreateDraft: true },
+    ])
+      expect(parse(invalid)).toBeUndefined();
+  });
+
+  it('reopens a PostgreSQL draft with its entered metadata and only offers the original download', async () => {
+    const script = await asset('app.js');
+    const displayed: string[] = [];
+    const actions: string[] = [];
+    const node = () => ({ dataset: {}, append() {}, replaceChildren() {}, addEventListener() {} });
+    new Script(
+      sourceSection(
+        script,
+        'const KNOWLEDGE_SOURCE_STATUS_LABELS',
+        'function applyKnowledgeSourceCollection(',
+      ) + 'renderKnowledgeSources()',
+    ).runInNewContext({
+      createElement: (tag: string, _cls?: string, text?: string) => {
+        if (text) displayed.push(text);
+        if (tag === 'button' && text) actions.push(text);
+        return node();
+      },
+      elements: { knowledgeSourceList: node() },
+      setText: (_element: unknown, text: string) => displayed.push(text),
+      clientState: {
+        knowledgeSourceDraftOnly: true,
+        knowledgeSources: [
+          {
+            title: '合成参考资料',
+            versionLabel: '2026',
+            sourceKey: 'fixture-reference',
+            sourceType: 'other',
+            publisher: '合成发布机构',
+            documentNumber: 'DOC-2026',
+            publishedOn: '2026-01-01',
+            effectiveOn: '2026-03-01',
+            sourceUrl: 'https://example.test/reference',
+            fileName: '参考资料.pdf',
+            sourceAvailable: true,
+            contentSha256: '1'.repeat(64),
+            sizeBytes: 100,
+            syncState: null,
+            status: 'draft',
+          },
+        ],
+      },
+    });
+    const text = displayed.join(' ');
+    for (const value of [
+      '合成参考资料',
+      '2026',
+      'fixture-reference',
+      '其他参考资料',
+      '合成发布机构',
+      'DOC-2026',
+      '2026-01-01',
+      '2026-03-01',
+      'https://example.test/reference',
+      '参考资料.pdf',
+    ]) {
+      expect(text).toContain(value);
+    }
+    expect(actions).toEqual(['下载原件']);
   });
 
   it('detaches and fences a knowledge lifecycle request when its routed module is left', async () => {

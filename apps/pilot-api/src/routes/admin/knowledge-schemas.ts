@@ -357,6 +357,8 @@ export const knowledgeSourceCollectionResponseSchema = strictObjectSchema(
     publishSupported: { type: 'boolean' },
     managedRetrievalEnforced: { type: 'boolean' },
     readOnly: { type: 'boolean' },
+    draftOnly: { type: 'boolean' },
+    canCreateDraft: { type: 'boolean' },
     sources: {
       type: 'array',
       maxItems: 256,

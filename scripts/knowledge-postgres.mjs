@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -7,7 +7,12 @@ import { Client } from 'pg';
 import { BlobStoreError, LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
 import { assertReportWriterCatalog } from '@parenting-assistant/db/report-object-writes';
 import { readPrivateTransferFile } from '../apps/pilot-api/dist/knowledge-catalog-transfer-source.js';
-import { assertSourceBytes } from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
+import {
+  assertSourceBytes,
+  LocalAlphaKnowledgeSourceCatalogError,
+  prepareKnowledgeDraft,
+} from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
+import { openKnowledgeDraftStage } from './knowledge-draft-stage.mjs';
 import { readKnowledgeBytes } from './knowledge-transfer-blobs.mjs';
 import { checkDisjoint, pathBoundary } from './private-path-boundary.mjs';
 import {
@@ -53,6 +58,7 @@ async function checkConfig(action, c, configPath) {
     'expectedRevision',
     otherPath,
     ...(importing ? ['expectedSha256'] : []),
+    ...(serving && c.access === 'drafts' ? ['access'] : []),
   ]);
   check(
     typeof c.catalogId === 'string' &&
@@ -206,41 +212,45 @@ async function insertSnapshot(db, id, { catalog, originals }, sha) {
     'INSERT INTO local_pilot_knowledge_catalogs(catalog_id,catalog_revision,governance_enabled,manifest_sha256) VALUES ($1,$2,$3,$4)',
     [id, catalog.catalogRevision, catalog.governanceEnabled, sha],
   );
-  for (const entry of originals) {
+  for (const entry of originals) await insertOriginal(db, id, entry);
+  for (const [i, row] of catalog.sources.entries()) await insertVersion(db, id, i, row);
+}
+
+async function insertOriginal(db, id, entry) {
+  await db.query(
+    'INSERT INTO local_pilot_knowledge_originals(catalog_id,content_sha256,original_id,byte_length) VALUES ($1,$2,$3,$4)',
+    [id, entry.digest, entry.id, entry.blob.byteLength],
+  );
+  for (const [index, part] of entry.blob.parts.entries()) {
     await db.query(
-      'INSERT INTO local_pilot_knowledge_originals(catalog_id,content_sha256,original_id,byte_length) VALUES ($1,$2,$3,$4)',
-      [id, entry.digest, entry.id, entry.blob.byteLength],
-    );
-    for (const [index, part] of entry.blob.parts.entries()) {
-      await db.query(
-        `INSERT INTO local_pilot_knowledge_parts(catalog_id,content_sha256,part_index,backend_id,namespace_id,object_key,object_version,ciphertext_byte_length,ciphertext_sha256)
+      `INSERT INTO local_pilot_knowledge_parts(catalog_id,content_sha256,part_index,backend_id,namespace_id,object_key,object_version,ciphertext_byte_length,ciphertext_sha256)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [
-          id,
-          entry.digest,
-          index,
-          part.backendId,
-          part.namespaceId,
-          part.key,
-          part.version,
-          part.byteLength,
-          part.sha256,
-        ],
-      );
-    }
-  }
-  for (const [i, row] of catalog.sources.entries()) {
-    // Legacy JSON files may contain code units that PostgreSQL cannot represent as text.
-    const metadata = JSON.stringify(row, (_key, value) => {
-      if (typeof value === 'string')
-        check(value.isWellFormed() && !value.includes('\0'), 'unsupported-catalog-text');
-      return value;
-    });
-    await db.query(
-      'INSERT INTO local_pilot_knowledge_versions(catalog_id,ordinal,metadata) VALUES ($1,$2,$3::jsonb)',
-      [id, i, metadata],
+      [
+        id,
+        entry.digest,
+        index,
+        part.backendId,
+        part.namespaceId,
+        part.key,
+        part.version,
+        part.byteLength,
+        part.sha256,
+      ],
     );
   }
+}
+
+async function insertVersion(db, id, i, row) {
+  // Legacy JSON files may contain code units that PostgreSQL cannot represent as text.
+  const metadata = JSON.stringify(row, (_key, value) => {
+    if (typeof value === 'string')
+      check(value.isWellFormed() && !value.includes('\0'), 'unsupported-catalog-text');
+    return value;
+  });
+  await db.query(
+    'INSERT INTO local_pilot_knowledge_versions(catalog_id,ordinal,metadata) VALUES ($1,$2,$3::jsonb)',
+    [id, i, metadata],
+  );
 }
 
 async function copyOriginals(target, source) {
@@ -261,7 +271,18 @@ async function copyOriginals(target, source) {
 
 async function openStore(root, marker) {
   await privateDir(root);
-  await checkEntries(root, new Set(['binding.json', 'objects']), 'storage-binding');
+  const entries = new Set(await readdir(root));
+  if (entries.delete('.draft-work')) {
+    try {
+      await privateDir(join(root, '.draft-work'));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error; // A parallel writer may have finished cleaning up.
+    }
+  }
+  check(
+    entries.size === 2 && entries.has('binding.json') && entries.has('objects'),
+    'storage-binding',
+  );
   check(isDeepStrictEqual(await jsonFile(join(root, 'binding.json')), marker), 'storage-binding');
   return LocalFsBlobStore.open(join(root, 'objects'), binding(marker.catalogId));
 }
@@ -349,7 +370,7 @@ export async function readKnowledgeWebServiceConfig(path) {
   return c;
 }
 
-async function loadKnowledgeReadSnapshot(db, c, previous) {
+async function loadKnowledgeReadSnapshot(db, c, previous, current) {
   await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   try {
     const origin = await verifyDatabase(db, c.connection);
@@ -359,7 +380,11 @@ async function loadKnowledgeReadSnapshot(db, c, previous) {
       c.catalogId,
     ]);
     check(head, previous ? 'catalog-revision-conflict' : 'catalog-missing');
-    check(Number(head.catalog_revision) === c.expectedRevision, 'catalog-revision-conflict');
+    const revision = Number(head.catalog_revision);
+    check(
+      current ? revision >= c.expectedRevision : revision === c.expectedRevision,
+      'catalog-revision-conflict',
+    );
     const marker = markerFor(origin, c.catalogId, head.manifest_sha256);
     if (previous) check(isDeepStrictEqual(previous.marker, marker), 'storage-binding');
     const data = await readSnapshot(db, c.catalogId, head);
@@ -405,12 +430,13 @@ function observedObjectReads(store) {
 
 // The parity CLI and private reader both verify the catalog with two independent
 // read-only snapshots and never create a transfer or plaintext directory.
-export async function withKnowledgeReadSnapshot(c, compare) {
+export async function withKnowledgeReadSnapshot(c, compare, { current = false } = {}) {
+  check(!current || c.access === 'drafts', 'invalid-config');
   const protector = await keyProtector(c.keyringFile);
   let db;
   try {
     db = await connect(c.connection, c.socketPath !== undefined);
-    const start = await loadKnowledgeReadSnapshot(db, c);
+    const start = await loadKnowledgeReadSnapshot(db, c, undefined, current);
     const { catalog, originals } = start.data;
     const store = observedObjectReads(await openStore(c.objectRoot, start.marker));
     const byVersion = new Map(catalog.sources.map((row) => [row.versionId, row]));
@@ -452,8 +478,114 @@ export async function withKnowledgeReadSnapshot(c, compare) {
     const result = await compare({ catalog, readOriginal });
     await openStore(c.objectRoot, start.marker);
     await store.confirm();
-    await loadKnowledgeReadSnapshot(db, c, start);
+    await loadKnowledgeReadSnapshot(db, c, start, current);
     return result;
+  } finally {
+    protector.dispose();
+    if (db) await db.end();
+  }
+}
+
+// The Web process never receives this connection or its storage keys. Each write
+// uses the revision observed by the caller; the first imported catalog remains a prerequisite.
+export async function createKnowledgeWebDraft(c, expectedRevision, input) {
+  check(
+    c.access === 'drafts' &&
+      Number.isSafeInteger(expectedRevision) &&
+      expectedRevision >= c.expectedRevision,
+    'invalid-config',
+  );
+  const protector = await keyProtector(c.keyringFile);
+  let db;
+  let stage;
+  try {
+    db = await connect(c.connection, true);
+    // This lock lasts through COMMIT acknowledgement and object cleanup. The row
+    // lock inside the transaction also serializes with offline catalog operations.
+    await db.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
+      'knowledge-web-draft:' + c.catalogId,
+    ]);
+    await db.query('BEGIN READ WRITE');
+    try {
+      const origin = await verifyDatabase(db, c.connection);
+      const {
+        rows: [head],
+      } = await db.query(
+        'SELECT * FROM local_pilot_knowledge_catalogs WHERE catalog_id=$1 FOR UPDATE',
+        [c.catalogId],
+      );
+      check(head, 'catalog-missing');
+      const store = await openStore(
+        c.objectRoot,
+        markerFor(origin, c.catalogId, head.manifest_sha256),
+      );
+      stage = await openKnowledgeDraftStage(c.objectRoot, store);
+      await stage.recover(db);
+      if (Number(head.catalog_revision) !== expectedRevision)
+        throw new LocalAlphaKnowledgeSourceCatalogError('stale_revision');
+      const snapshot = await readSnapshot(db, c.catalogId, head);
+      const { catalog, version } = prepareKnowledgeDraft(snapshot.catalog, input);
+      if (
+        Object.values(version).some((value) => typeof value === 'string' && !value.isWellFormed())
+      )
+        throw new LocalAlphaKnowledgeSourceCatalogError('invalid');
+      catalogForTransfer(catalog); // Prove that the new revision can be opened by the existing Web reader.
+      const existing = snapshot.originals.find((item) => item.digest === version.contentSha256);
+      if (existing) {
+        const bytes = await readKnowledgeBytes(
+          store,
+          protector,
+          {
+            catalogId: c.catalogId,
+            originalId: existing.id,
+            kind: 'original',
+          },
+          existing.blob,
+        );
+        try {
+          check(bytes.equals(input.bytes), 'original-invalid');
+        } finally {
+          bytes.fill(0);
+        }
+      } else {
+        const id = randomUUID();
+        const blob = await stage.storeOriginal(
+          protector,
+          { catalogId: c.catalogId, originalId: id, kind: 'original' },
+          input.bytes,
+        );
+        await insertOriginal(db, c.catalogId, { digest: version.contentSha256, id, blob });
+      }
+      // Imports preserve ordinal order. Retired versions can leave gaps; append
+      // after the last ordinal when possible and reuse a free slot at capacity.
+      const {
+        rows: [slot],
+      } = await db.query(
+        `SELECT n FROM generate_series(0,255) n
+         WHERE NOT EXISTS(SELECT 1 FROM local_pilot_knowledge_versions WHERE catalog_id=$1 AND ordinal=n)
+         ORDER BY n <= (SELECT max(ordinal) FROM local_pilot_knowledge_versions WHERE catalog_id=$1), n
+         LIMIT 1`,
+        [c.catalogId],
+      );
+      check(slot, 'invalid-catalog');
+      await insertVersion(db, c.catalogId, slot.n, version);
+      // Migration 0030 increments revisions on UPDATE/DELETE of a version.
+      // Inserts retain imported revisions, so advance the catalog exactly once here.
+      await db.query(
+        'UPDATE local_pilot_knowledge_catalogs SET catalog_revision=$2 WHERE catalog_id=$1',
+        [c.catalogId, catalog.catalogRevision],
+      );
+      await db.query('COMMIT');
+      // A failed cleanup can safely resume on the next write, even after a service restart.
+      await stage.clear().catch(() => {});
+      return { versionId: version.versionId, catalogRevision: catalog.catalogRevision };
+    } catch (error) {
+      // If COMMIT's reply was lost, keep the on-disk intent until a verified
+      // connection can distinguish referenced generations from an aborted upload.
+      await db.query('ROLLBACK');
+      if (stage) await stage.recover(db);
+      throw error;
+    }
   } finally {
     protector.dispose();
     if (db) await db.end();

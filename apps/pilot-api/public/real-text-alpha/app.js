@@ -1294,6 +1294,8 @@ const clientState = {
   knowledgeSourceBusy: false,
   knowledgeSourceAbortController: undefined,
   knowledgeSourceCanManage: false,
+  knowledgeSourceCanCreate: false,
+  knowledgeSourceDraftOnly: false,
   knowledgeSourceReadOnly: false,
   knowledgeSourceLoadState: 'idle',
   knowledgeSourcePublishSupported: false,
@@ -11452,7 +11454,7 @@ function syncMemberAdminAccess(canManage) {
   if (
     previous === undefined &&
     !clientState.providerCanManage &&
-    !clientState.knowledgeSourceCanManage &&
+    !clientState.knowledgeSourceCanCreate &&
     !clientState.catalogLookupCanManage
   )
     return;
@@ -13908,7 +13910,7 @@ function updateKnowledgeSourceAvailability() {
     clientState.knowledgeBusy ||
     clientState.knowledgeSourceBusy ||
     clientState.knowledgeSourceLoadState !== 'ready' ||
-    !clientState.knowledgeSourceCanManage;
+    !clientState.knowledgeSourceCanCreate;
   for (const control of [
     elements.knowledgeSourceFile,
     elements.knowledgeSourceModelConsent,
@@ -13952,6 +13954,8 @@ function clearKnowledgeSources() {
   clientState.knowledgeSourceRequestGeneration += 1;
   clientState.knowledgeSourceBusy = false;
   clientState.knowledgeSourceCanManage = false;
+  clientState.knowledgeSourceCanCreate = false;
+  clientState.knowledgeSourceDraftOnly = false;
   clientState.knowledgeSourceReadOnly = false;
   clientState.knowledgeSourceLoadState = 'idle';
   clientState.knowledgeSourcePublishSupported = false;
@@ -14066,7 +14070,13 @@ function knowledgeSourceCollectionFromPayload(payload) {
     typeof payload.engineConfigured !== 'boolean' ||
     typeof payload.publishSupported !== 'boolean' ||
     (payload.readOnly !== undefined && payload.readOnly !== true) ||
-    (payload.readOnly === true && (payload.canManage || payload.publishSupported)) ||
+    (payload.draftOnly !== undefined && payload.draftOnly !== true) ||
+    (payload.draftOnly === true
+      ? typeof payload.canCreateDraft !== 'boolean'
+      : payload.canCreateDraft !== undefined) ||
+    (payload.readOnly === true && payload.draftOnly === true) ||
+    ((payload.readOnly === true || payload.draftOnly === true) &&
+      (payload.canManage || payload.publishSupported)) ||
     typeof payload.managedRetrievalEnforced !== 'boolean' ||
     !Array.isArray(payload.sources) ||
     payload.sources.length > 256
@@ -14083,6 +14093,8 @@ function knowledgeSourceCollectionFromPayload(payload) {
     engineConfigured: payload.engineConfigured,
     publishSupported: payload.publishSupported,
     readOnly: payload.readOnly === true,
+    draftOnly: payload.draftOnly === true,
+    canCreateDraft: payload.canManage || payload.canCreateDraft === true,
     managedRetrievalEnforced: payload.managedRetrievalEnforced,
     sources: Object.freeze(sources),
   });
@@ -14120,9 +14132,9 @@ function renderKnowledgeSources() {
       createElement(
         'p',
         undefined,
-        clientState.knowledgeSourceReadOnly
-          ? '当前 PostgreSQL 测试目录中还没有资料。'
-          : '还没有产品管理的知识资料。可先上传原件并保存为待审核草稿。',
+        clientState.knowledgeSourceCanCreate
+          ? '目录中还没有资料。可上传原件并保存为待审核草稿。'
+          : '当前知识目录中还没有资料。',
       ),
     );
     return;
@@ -14157,6 +14169,19 @@ function renderKnowledgeSources() {
     ].filter((value) => value !== null);
     setText(facts, factParts.join(' · '));
     card.append(heading, facts);
+    if (clientState.knowledgeSourceDraftOnly) {
+      const details = createElement('details');
+      details.append(createElement('summary', undefined, '查看资料信息'));
+      for (const [label, value] of [
+        ['资料标识', source.sourceKey],
+        ['发布日期', source.publishedOn],
+        ['来源网址', source.sourceUrl],
+        ['原件名称', source.fileName],
+      ]) {
+        if (value) details.append(createElement('p', undefined, label + '：' + value));
+      }
+      card.append(details);
+    }
     if (source.syncState !== null) {
       const sync = createElement('small', 'knowledge-source-card__sync');
       setText(
@@ -14181,6 +14206,10 @@ function renderKnowledgeSources() {
     };
     if (source.sourceAvailable) {
       addAction('download', '下载原件', 'text-button', () => void downloadKnowledgeSource(source));
+    }
+    if (clientState.knowledgeSourceDraftOnly) {
+      if (actionCount > 0) card.append(actions);
+      return card;
     }
     if (source.status === 'draft') {
       addAction(
@@ -14247,36 +14276,48 @@ function renderKnowledgeSources() {
 
 function applyKnowledgeSourceCollection(collection) {
   clientState.knowledgeSourceCanManage = collection.canManage;
+  clientState.knowledgeSourceCanCreate = collection.canCreateDraft;
+  clientState.knowledgeSourceDraftOnly = collection.draftOnly;
   clientState.knowledgeSourceReadOnly = collection.readOnly;
   clientState.knowledgeSourcePublishSupported = collection.publishSupported;
   clientState.knowledgeSourceLoadState = 'ready';
   clientState.knowledgeSources = collection.sources;
+  elements.knowledgeSources.querySelector('.knowledge-sources__heading small').hidden =
+    collection.draftOnly || collection.readOnly;
   setText(
     elements.knowledgeSourcesState,
-    collection.readOnly
-      ? 'PostgreSQL 测试目录 · 只读'
-      : collection.managedRetrievalEnforced
-        ? collection.sources.some((source) => source.status === 'published')
-          ? '受管发布目录已启用'
-          : '受管目录已启用 · 当前无可用资料'
-        : collection.sources.length > 0
-          ? '仅有待审核资料'
-          : '目录为空',
+    collection.draftOnly
+      ? collection.canCreateDraft
+        ? 'PostgreSQL 测试目录 · 可保存草稿'
+        : 'PostgreSQL 测试目录 · 可查看'
+      : collection.readOnly
+        ? 'PostgreSQL 测试目录 · 只读'
+        : collection.managedRetrievalEnforced
+          ? collection.sources.some((source) => source.status === 'published')
+            ? '受管发布目录已启用'
+            : '受管目录已启用 · 当前无可用资料'
+          : collection.sources.length > 0
+            ? '仅有待审核资料'
+            : '目录为空',
   );
   elements.knowledgeSourcesState.className = `connection-state${
     collection.managedRetrievalEnforced ? ' is-ready' : ''
   }`;
   setText(
     elements.knowledgeSourceResult,
-    collection.readOnly
-      ? '可查看资料版本、下载保留的原件，并在会话中验证引用。'
-      : collection.canManage
-        ? collection.publishSupported
-          ? '可下载原件、删除草稿、检查或重建索引；撤回会先停止回答引用，再清理 AnythingLLM。'
-          : collection.engineConfigured
-            ? '资料草稿可保存；发布目前只支持 AnythingLLM，请先切换知识引擎。'
-            : '资料草稿可保存；发布前需要先配置 AnythingLLM。'
-        : '当前账号可以查看目录和下载仍保留的原件；只有本地管理员可以发布、撤回或修复同步。',
+    collection.draftOnly
+      ? collection.canCreateDraft
+        ? '上传原件并保存草稿后，可在「查询知识资料」查看资料信息、下载原件。'
+        : '可查看资料信息并下载原件。'
+      : collection.readOnly
+        ? '可查看资料版本、下载保留的原件，并在会话中验证引用。'
+        : collection.canManage
+          ? collection.publishSupported
+            ? '可下载原件、删除草稿、检查或重建索引；撤回会先停止回答引用，再清理 AnythingLLM。'
+            : collection.engineConfigured
+              ? '资料草稿可保存；发布目前只支持 AnythingLLM，请先切换知识引擎。'
+              : '资料草稿可保存；发布前需要先配置 AnythingLLM。'
+          : '当前账号可以查看目录和下载仍保留的原件；只有本地管理员可以发布、撤回或修复同步。',
   );
   elements.knowledgeSourceResult.className = 'provider-test-result';
   renderKnowledgeSources();
@@ -14284,16 +14325,36 @@ function applyKnowledgeSourceCollection(collection) {
   renderAdminPendingSummary();
 }
 
-async function loadKnowledgeSources(announce = false) {
-  if (!clientState.authenticated || clientState.knowledgeSourceBusy) return;
+function beginKnowledgeSourceOperation() {
   const sessionGeneration = clientState.sessionGeneration;
   const generation = ++clientState.knowledgeSourceRequestGeneration;
   const controller = new globalThis.AbortController();
   clientState.knowledgeSourceAbortController = controller;
   clientState.knowledgeSourceBusy = true;
+  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  return { sessionGeneration, generation, controller };
+}
+
+function finishKnowledgeSourceOperation(sessionGeneration, generation, controller) {
+  if (
+    sessionGeneration !== clientState.sessionGeneration ||
+    generation !== clientState.knowledgeSourceRequestGeneration ||
+    clientState.knowledgeSourceAbortController !== controller
+  )
+    return;
+  clientState.knowledgeSourceAbortController = undefined;
+  clientState.knowledgeSourceBusy = false;
+  elements.knowledgeSources.setAttribute('aria-busy', 'false');
+  setText(elements.knowledgeSourceRecognizeButton, '识别并预填资料信息');
+  setText(elements.knowledgeSourceCreateButton, '保存为待审核草稿');
+  updateKnowledgeSourceAvailability();
+}
+
+async function loadKnowledgeSources(announce = false) {
+  if (!clientState.authenticated || clientState.knowledgeSourceBusy) return;
+  const { sessionGeneration, generation, controller } = beginKnowledgeSourceOperation();
   clientState.knowledgeSourceLoadState = 'loading';
   renderAdminPendingSummary();
-  elements.knowledgeSources.setAttribute('aria-busy', 'true');
   setText(elements.knowledgeSourcesState, '正在读取目录');
   updateKnowledgeSourceAvailability();
   try {
@@ -14322,7 +14383,7 @@ async function loadKnowledgeSources(announce = false) {
     ) {
       const normalized = normalizeError(error);
       clientState.knowledgeSourceLoadState = 'error';
-      if (clientState.knowledgeSourceReadOnly) {
+      if (clientState.knowledgeSourceReadOnly || clientState.knowledgeSourceDraftOnly) {
         clientState.knowledgeSources = [];
         elements.knowledgeSourceList.replaceChildren();
       }
@@ -14334,16 +14395,7 @@ async function loadKnowledgeSources(announce = false) {
       if (announce) showToast(normalized.publicMessage, true);
     }
   } finally {
-    if (
-      sessionGeneration === clientState.sessionGeneration &&
-      generation === clientState.knowledgeSourceRequestGeneration &&
-      clientState.knowledgeSourceAbortController === controller
-    ) {
-      clientState.knowledgeSourceAbortController = undefined;
-      clientState.knowledgeSourceBusy = false;
-      elements.knowledgeSources.setAttribute('aria-busy', 'false');
-      updateKnowledgeSourceAvailability();
-    }
+    finishKnowledgeSourceOperation(sessionGeneration, generation, controller);
   }
 }
 
@@ -14441,7 +14493,7 @@ function prefillEmptyKnowledgeSourceFields(suggestions) {
 async function handleKnowledgeSourceMetadataPreview() {
   if (
     !clientState.authenticated ||
-    !clientState.knowledgeSourceCanManage ||
+    !clientState.knowledgeSourceCanCreate ||
     clientState.knowledgeSourceBusy ||
     clientState.knowledgeSourceLoadState !== 'ready'
   ) {
@@ -14462,12 +14514,7 @@ async function handleKnowledgeSourceMetadataPreview() {
     showToast('自动识别前请先确认资料公开或已获授权，且不包含家庭私有数据。', true);
     return;
   }
-  const sessionGeneration = clientState.sessionGeneration;
-  const generation = ++clientState.knowledgeSourceRequestGeneration;
-  const controller = new globalThis.AbortController();
-  clientState.knowledgeSourceAbortController = controller;
-  clientState.knowledgeSourceBusy = true;
-  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  const { sessionGeneration, generation, controller } = beginKnowledgeSourceOperation();
   setText(elements.knowledgeSourceRecognizeButton, '正在识别…');
   setText(
     elements.knowledgeSourceResult,
@@ -14531,17 +14578,7 @@ async function handleKnowledgeSourceMetadataPreview() {
     }
   } finally {
     dataBase64 = '';
-    if (
-      sessionGeneration === clientState.sessionGeneration &&
-      generation === clientState.knowledgeSourceRequestGeneration &&
-      clientState.knowledgeSourceAbortController === controller
-    ) {
-      clientState.knowledgeSourceAbortController = undefined;
-      clientState.knowledgeSourceBusy = false;
-      elements.knowledgeSources.setAttribute('aria-busy', 'false');
-      setText(elements.knowledgeSourceRecognizeButton, '识别并预填资料信息');
-      updateKnowledgeSourceAvailability();
-    }
+    finishKnowledgeSourceOperation(sessionGeneration, generation, controller);
   }
 }
 
@@ -14549,7 +14586,7 @@ async function handleKnowledgeSourceCreate(event) {
   event.preventDefault();
   if (
     !clientState.authenticated ||
-    !clientState.knowledgeSourceCanManage ||
+    !clientState.knowledgeSourceCanCreate ||
     clientState.knowledgeSourceBusy ||
     clientState.knowledgeSourceLoadState !== 'ready'
   ) {
@@ -14628,12 +14665,7 @@ async function handleKnowledgeSourceCreate(event) {
     elements.knowledgeSourceVersion.focus();
     return;
   }
-  const sessionGeneration = clientState.sessionGeneration;
-  const generation = ++clientState.knowledgeSourceRequestGeneration;
-  const controller = new globalThis.AbortController();
-  clientState.knowledgeSourceAbortController = controller;
-  clientState.knowledgeSourceBusy = true;
-  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  const { sessionGeneration, generation, controller } = beginKnowledgeSourceOperation();
   setText(elements.knowledgeSourceCreateButton, '正在保存草稿…');
   updateKnowledgeSourceAvailability();
   let dataBase64 = '';
@@ -14675,22 +14707,20 @@ async function handleKnowledgeSourceCreate(event) {
   } catch (error) {
     if (clientState.authenticated && generation === clientState.knowledgeSourceRequestGeneration) {
       const normalized = normalizeError(error);
-      setText(elements.knowledgeSourceResult, normalized.publicMessage);
+      const message =
+        clientState.knowledgeSourceDraftOnly &&
+        (normalized.status === 0 ||
+          normalized.status >= 500 ||
+          normalized.code === 'invalid_response')
+          ? '保存结果尚待确认。表单已保留，请重新打开目录核对资料标识和版本后再决定是否重试。'
+          : normalized.publicMessage;
+      setText(elements.knowledgeSourceResult, message);
       elements.knowledgeSourceResult.className = 'provider-test-result is-error';
-      showToast(normalized.publicMessage, true);
+      showToast(message, true);
     }
   } finally {
     dataBase64 = '';
-    if (
-      generation === clientState.knowledgeSourceRequestGeneration &&
-      clientState.knowledgeSourceAbortController === controller
-    ) {
-      clientState.knowledgeSourceAbortController = undefined;
-      clientState.knowledgeSourceBusy = false;
-      elements.knowledgeSources.setAttribute('aria-busy', 'false');
-      setText(elements.knowledgeSourceCreateButton, '保存为待审核草稿');
-      updateKnowledgeSourceAvailability();
-    }
+    finishKnowledgeSourceOperation(sessionGeneration, generation, controller);
   }
 }
 
@@ -14714,12 +14744,7 @@ async function publishKnowledgeSource(source) {
   ) {
     return;
   }
-  const sessionGeneration = clientState.sessionGeneration;
-  const generation = ++clientState.knowledgeSourceRequestGeneration;
-  const controller = new globalThis.AbortController();
-  clientState.knowledgeSourceAbortController = controller;
-  clientState.knowledgeSourceBusy = true;
-  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  const { sessionGeneration, generation, controller } = beginKnowledgeSourceOperation();
   setText(
     elements.knowledgeSourceResult,
     retrying
@@ -14777,15 +14802,7 @@ async function publishKnowledgeSource(source) {
       showToast(normalized.publicMessage, true);
     }
   } finally {
-    if (
-      generation === clientState.knowledgeSourceRequestGeneration &&
-      clientState.knowledgeSourceAbortController === controller
-    ) {
-      clientState.knowledgeSourceAbortController = undefined;
-      clientState.knowledgeSourceBusy = false;
-      elements.knowledgeSources.setAttribute('aria-busy', 'false');
-      updateKnowledgeSourceAvailability();
-    }
+    finishKnowledgeSourceOperation(sessionGeneration, generation, controller);
   }
   if (
     refreshAfterFailure &&
@@ -14934,12 +14951,7 @@ async function maintainKnowledgeSource(source, action) {
   }
   const request = knowledgeSourceMaintenanceRequest(source, action);
   if (request === undefined) return;
-  const sessionGeneration = clientState.sessionGeneration;
-  const generation = ++clientState.knowledgeSourceRequestGeneration;
-  const controller = new globalThis.AbortController();
-  clientState.knowledgeSourceAbortController = controller;
-  clientState.knowledgeSourceBusy = true;
-  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  const { sessionGeneration, generation, controller } = beginKnowledgeSourceOperation();
   setText(elements.knowledgeSourceResult, request.progress);
   elements.knowledgeSourceResult.className = 'provider-test-result';
   updateKnowledgeSourceAvailability();
@@ -14986,16 +14998,7 @@ async function maintainKnowledgeSource(source, action) {
     elements.knowledgeSourceResult.className = 'provider-test-result is-error';
     showToast(normalized.publicMessage, true);
   } finally {
-    if (
-      sessionGeneration === clientState.sessionGeneration &&
-      generation === clientState.knowledgeSourceRequestGeneration &&
-      clientState.knowledgeSourceAbortController === controller
-    ) {
-      clientState.knowledgeSourceAbortController = undefined;
-      clientState.knowledgeSourceBusy = false;
-      elements.knowledgeSources.setAttribute('aria-busy', 'false');
-      updateKnowledgeSourceAvailability();
-    }
+    finishKnowledgeSourceOperation(sessionGeneration, generation, controller);
   }
   if (
     refreshAfterFailure &&
@@ -15015,12 +15018,7 @@ async function downloadKnowledgeSource(source) {
   ) {
     return;
   }
-  const sessionGeneration = clientState.sessionGeneration;
-  const generation = ++clientState.knowledgeSourceRequestGeneration;
-  const controller = new globalThis.AbortController();
-  clientState.knowledgeSourceAbortController = controller;
-  clientState.knowledgeSourceBusy = true;
-  elements.knowledgeSources.setAttribute('aria-busy', 'true');
+  const { sessionGeneration, generation, controller } = beginKnowledgeSourceOperation();
   setText(elements.knowledgeSourceResult, '正在校验并读取知识资料原件…');
   updateKnowledgeSourceAvailability();
   let objectUrl;
@@ -15099,16 +15097,7 @@ async function downloadKnowledgeSource(source) {
   } finally {
     globalThis.clearTimeout(timeout);
     if (objectUrl !== undefined) globalThis.URL.revokeObjectURL(objectUrl);
-    if (
-      sessionGeneration === clientState.sessionGeneration &&
-      generation === clientState.knowledgeSourceRequestGeneration &&
-      clientState.knowledgeSourceAbortController === controller
-    ) {
-      clientState.knowledgeSourceAbortController = undefined;
-      clientState.knowledgeSourceBusy = false;
-      elements.knowledgeSources.setAttribute('aria-busy', 'false');
-      updateKnowledgeSourceAvailability();
-    }
+    finishKnowledgeSourceOperation(sessionGeneration, generation, controller);
   }
 }
 

@@ -165,7 +165,7 @@ export function registerLocalAlphaReviewInboxRoutes(
                 canAct: canActOnReviewInboxItem(
                   item.subjectKind,
                   member,
-                  providerAdmin?.knowledgeSourcesReadOnly === true,
+                  providerAdmin !== undefined && providerAdmin.knowledgeCatalogAccess !== 'full',
                 ),
                 createdAt: item.createdAt,
                 updatedAt: item.updatedAt,

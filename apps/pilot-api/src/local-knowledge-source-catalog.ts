@@ -480,51 +480,21 @@ class FileLocalAlphaKnowledgeSourceCatalog implements LocalAlphaKnowledgeSourceC
     input: CreateLocalAlphaKnowledgeSourceDraftInput,
   ): Promise<LocalAlphaKnowledgeSourcePublicVersion> {
     return await this.#serialize(async () => {
-      const normalized = normalizeDraftInput(input);
-      if (this.#state.sources.length >= MAX_SOURCE_VERSIONS) invalid();
-      if (
-        this.#state.sources.some(
-          (entry) =>
-            entry.sourceKey === normalized.sourceKey &&
-            entry.versionLabel === normalized.versionLabel,
-        )
-      ) {
-        invalid('duplicate_version');
-      }
-      const contentSha256 = createHash('sha256').update(normalized.bytes).digest('hex');
-      const objectName = `${contentSha256}.${extensionFor(normalized.mimeType)}`;
-      await persistObject(this.#objectsRoot, objectName, normalized.bytes, contentSha256);
-      const versionId = this.#randomUuid();
-      if (!VERSION_ID_PATTERN.test(versionId)) invalid();
-      const candidate = sourceVersionSchema.parse({
-        versionId,
-        sourceKey: normalized.sourceKey,
-        sourceType: normalized.sourceType,
-        title: normalized.title,
-        versionLabel: normalized.versionLabel,
-        publisher: normalized.publisher,
-        documentNumber: normalized.documentNumber ?? null,
-        publishedOn: normalized.publishedOn ?? null,
-        effectiveOn: normalized.effectiveOn ?? null,
-        sourceUrl: normalized.sourceUrl ?? null,
-        status: 'draft',
-        recordRevision: 1,
-        sourceAvailable: true,
-        syncState: null,
-        lastSyncAt: null,
-        contentSha256,
-        objectName,
-        fileName: normalized.fileName,
-        mimeType: normalized.mimeType,
-        sizeBytes: normalized.bytes.byteLength,
-        createdAt: validNow(this.#now()),
-        engine: null,
-        publishAttempt: null,
-      });
-      const next = nextCatalog(this.#state, [...this.#state.sources, candidate]);
-      await persistCatalog(this.#root, next);
-      this.#state = next;
-      return publicVersion(candidate);
+      const { catalog, version } = prepareKnowledgeDraft(
+        this.#state,
+        input,
+        this.#randomUuid(),
+        this.#now(),
+      );
+      await persistObject(
+        this.#objectsRoot,
+        version.objectName!,
+        input.bytes,
+        version.contentSha256,
+      );
+      await persistCatalog(this.#root, catalog);
+      this.#state = catalog;
+      return publicVersion(version);
     });
   }
 
@@ -998,6 +968,55 @@ function migrateLegacyCatalog(legacy: LegacyCatalog): StoredCatalog {
       publishAttempt: null,
     })),
   });
+}
+
+export function prepareKnowledgeDraft(
+  current: StoredCatalog,
+  input: CreateLocalAlphaKnowledgeSourceDraftInput,
+  versionId: string = randomUUID(),
+  now = new Date(),
+) {
+  const normalized = normalizeDraftInput(input);
+  if (current.sources.length >= MAX_SOURCE_VERSIONS) invalid();
+  if (
+    current.sources.some(
+      (entry) =>
+        entry.sourceKey === normalized.sourceKey && entry.versionLabel === normalized.versionLabel,
+    )
+  ) {
+    invalid('duplicate_version');
+  }
+  const contentSha256 = createHash('sha256').update(normalized.bytes).digest('hex');
+  const objectName = `${contentSha256}.${extensionFor(normalized.mimeType)}`;
+  if (!VERSION_ID_PATTERN.test(versionId)) invalid();
+  const version = sourceVersionSchema.parse({
+    versionId,
+    sourceKey: normalized.sourceKey,
+    sourceType: normalized.sourceType,
+    title: normalized.title,
+    versionLabel: normalized.versionLabel,
+    publisher: normalized.publisher,
+    documentNumber: normalized.documentNumber ?? null,
+    publishedOn: normalized.publishedOn ?? null,
+    effectiveOn: normalized.effectiveOn ?? null,
+    sourceUrl: normalized.sourceUrl ?? null,
+    status: 'draft',
+    recordRevision: 1,
+    sourceAvailable: true,
+    syncState: null,
+    lastSyncAt: null,
+    contentSha256,
+    objectName,
+    fileName: normalized.fileName,
+    mimeType: normalized.mimeType,
+    sizeBytes: normalized.bytes.byteLength,
+    createdAt: validNow(now),
+    engine: null,
+    publishAttempt: null,
+  });
+  const catalog = nextCatalog(current, [...current.sources, version]);
+  if (Buffer.byteLength(JSON.stringify(catalog)) > MAX_CATALOG_BYTES) invalid();
+  return { catalog, version };
 }
 
 function normalizeDraftInput(

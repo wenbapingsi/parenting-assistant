@@ -26,6 +26,7 @@ import {
   OPENAI_SYNTHETIC_SMOKE_PROJECT_CONTROL_ATTESTATION_ID,
   OPENAI_SYNTHETIC_SMOKE_PROFILE,
   publicFeatureFlags,
+  parseKnowledgeWebReadDeployment,
 } from './index.js';
 
 describe('runtime config', () => {
@@ -38,6 +39,14 @@ describe('runtime config', () => {
       PA_KNOWLEDGE_READ_REVISION: '0',
     };
     expect(localRealTextAlphaConfig(env)).toMatchObject(env);
+    const draftEnv = { ...env, PA_KNOWLEDGE_READ_MODE: 'postgres-draft-test' };
+    expect(parseKnowledgeWebReadDeployment(localRealTextAlphaConfig(draftEnv))).toEqual({
+      access: 'drafts',
+      socketPath: env.PA_KNOWLEDGE_READ_SOCKET,
+      catalogId: env.PA_KNOWLEDGE_READ_CATALOG_ID,
+      expectedRevision: 0,
+    });
+    expect(() => localRealTextAlphaConfig({ ...draftEnv, NODE_ENV: 'production' })).toThrow();
     expect(() => loadConfig(env)).toThrow();
     for (const override of [
       { PA_KNOWLEDGE_READ_MODE: undefined },

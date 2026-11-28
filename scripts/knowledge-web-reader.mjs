@@ -3,54 +3,163 @@ import { chmod, link, lstat, mkdtemp, rmdir, unlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TextDecoder } from 'node:util';
 import { assertKnowledgeWebBinding } from '@parenting-assistant/config';
-import { MAX_CATALOG_BYTES } from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
-import { readKnowledgeWebServiceConfig, withKnowledgeReadSnapshot } from './knowledge-postgres.mjs';
-import { catalogForTransfer, privateDir } from './knowledge-transfer.mjs';
+import { MAX_ANYTHINGLLM_KNOWLEDGE_DOCUMENT_BYTES } from '@parenting-assistant/providers';
+import {
+  LocalAlphaKnowledgeSourceCatalogError,
+  MAX_CATALOG_BYTES,
+} from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
+import {
+  createKnowledgeWebDraft,
+  readKnowledgeWebServiceConfig,
+  withKnowledgeReadSnapshot,
+} from './knowledge-postgres.mjs';
+import { catalogForTransfer, diagnostic, privateDir } from './knowledge-transfer.mjs';
 
 const originalPath =
   /^\/v1\/original\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/u;
 const unavailable = () => new Error('KNOWLEDGE_WEB_READER_UNAVAILABLE');
+const invalidDraft = () => new LocalAlphaKnowledgeSourceCatalogError('invalid');
+const maxEncoded = 4 * Math.ceil(MAX_ANYTHINGLLM_KNOWLEDGE_DOCUMENT_BYTES / 3);
+
+async function readDraftInput(req) {
+  const length = req.headers['content-length'];
+  if (
+    req.headers['content-type'] !== 'application/json' ||
+    !/^[1-9][0-9]{0,7}$/u.test(length ?? '') ||
+    Number(length) > maxEncoded + 64 * 1024
+  )
+    throw invalidDraft();
+  const buffer = Buffer.alloc(Number(length));
+  try {
+    let offset = 0;
+    for await (const chunk of req) {
+      if (offset + chunk.length > buffer.length) throw invalidDraft();
+      chunk.copy(buffer, offset);
+      offset += chunk.length;
+    }
+    if (!req.complete || offset !== buffer.length) throw invalidDraft();
+    let input;
+    try {
+      input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
+    } catch {
+      throw invalidDraft();
+    }
+    if (
+      !input ||
+      typeof input.bytesBase64 !== 'string' ||
+      input.bytesBase64.length > maxEncoded ||
+      Object.hasOwn(input, 'bytes')
+    )
+      throw invalidDraft();
+    const { bytesBase64, ...metadata } = input;
+    const bytes = Buffer.from(bytesBase64, 'base64');
+    if (!bytes.length || bytes.toString('base64') !== bytesBase64) {
+      bytes.fill(0);
+      throw invalidDraft();
+    }
+    return { ...metadata, bytes };
+  } finally {
+    buffer.fill(0);
+  }
+}
 
 async function startReader(config) {
-  const { catalogId, expectedRevision, socketPath } = config;
-  assertKnowledgeWebBinding({ catalogId, expectedRevision, socketPath });
+  const { catalogId, expectedRevision, socketPath, access } = config;
+  assertKnowledgeWebBinding(config);
+  const draftMode = access === 'drafts';
+  const accessHeaders = draftMode
+    ? { 'x-knowledge-access': access, 'x-knowledge-base-revision': String(expectedRevision) }
+    : {};
   const parent = dirname(socketPath);
   await privateDir(parent);
-  await withKnowledgeReadSnapshot(config, () => undefined);
+  await withKnowledgeReadSnapshot(config, () => undefined, { current: draftMode });
   const pending = new Set();
 
   async function handle(req, res) {
     const id = originalPath.exec(req.url ?? '')?.[1];
+    const create = draftMode && req.method === 'POST' && req.url === '/v1/drafts';
+    const list = req.method === 'GET' && req.url === '/v1/catalog';
+    const requested = req.headers['x-knowledge-revision'];
+    const current = draftMode && list && requested === 'current';
     if (
-      req.method !== 'GET' ||
-      (!id && req.url !== '/v1/catalog') ||
+      (!create && !list && !(req.method === 'GET' && id)) ||
       req.headers['x-knowledge-catalog'] !== catalogId ||
-      req.headers['x-knowledge-revision'] !== String(expectedRevision) ||
+      req.headers['x-knowledge-access'] !== accessHeaders['x-knowledge-access'] ||
+      req.headers['x-knowledge-base-revision'] !== accessHeaders['x-knowledge-base-revision'] ||
       req.headers['transfer-encoding'] !== undefined ||
-      ![undefined, '0'].includes(req.headers['content-length'])
+      (!create && ![undefined, '0'].includes(req.headers['content-length']))
     )
       throw unavailable();
+    if (
+      !current &&
+      (typeof requested !== 'string' ||
+        !/^(0|[1-9][0-9]*)$/u.test(requested) ||
+        !Number.isSafeInteger(Number(requested)) ||
+        (draftMode ? Number(requested) < expectedRevision : Number(requested) !== expectedRevision))
+    )
+      throw unavailable();
+
     let body;
+    let revision = Number(requested);
+    let status = 200;
     try {
-      await withKnowledgeReadSnapshot(config, async ({ catalog, readOriginal }) => {
-        if (res.destroyed) throw unavailable();
-        if (!id) {
-          body = Buffer.from(JSON.stringify(catalogForTransfer(catalog)), 'utf8');
-          if (body.length > MAX_CATALOG_BYTES) throw unavailable();
-        } else {
-          const row = catalog.sources.find((version) => version.versionId === id);
-          if (!row?.sourceAvailable || row.objectName === null) throw unavailable();
-          body = await readOriginal(row);
+      if (create) {
+        let input;
+        try {
+          input = await readDraftInput(req);
+          const result = await createKnowledgeWebDraft(config, revision, input);
+          revision = result.catalogRevision;
+          body = Buffer.from(JSON.stringify(result));
+          status = 201;
+        } catch (error) {
+          if (
+            !(error instanceof LocalAlphaKnowledgeSourceCatalogError) ||
+            !['invalid', 'stale_revision', 'duplicate_version'].includes(error.reason)
+          )
+            throw error;
+          status = error.reason === 'invalid' ? 400 : 409;
+          body = Buffer.from(JSON.stringify({ code: error.reason }));
+        } finally {
+          input?.bytes.fill(0);
         }
-      });
+      } else {
+        const read = () =>
+          withKnowledgeReadSnapshot(
+            current ? config : { ...config, expectedRevision: revision },
+            async ({ catalog, readOriginal }) => {
+              if (res.destroyed) throw unavailable();
+              revision = catalog.catalogRevision;
+              if (!id) {
+                body = Buffer.from(JSON.stringify(catalogForTransfer(catalog)), 'utf8');
+                if (body.length > MAX_CATALOG_BYTES) throw unavailable();
+              } else {
+                const row = catalog.sources.find((version) => version.versionId === id);
+                if (!row?.sourceAvailable || row.objectName === null) throw unavailable();
+                body = await readOriginal(row);
+              }
+            },
+            { current },
+          );
+        try {
+          await read();
+        } catch (error) {
+          // Another writer can advance the head between the two read-only snapshots.
+          if (!current || diagnostic(error) !== 'catalog-revision-conflict') throw error;
+          body?.fill(0);
+          body = undefined;
+          await read();
+        }
+      }
       if (!body || res.destroyed) throw unavailable();
-      res.writeHead(200, {
+      res.writeHead(status, {
         'content-type': id ? 'application/octet-stream' : 'application/json',
         'content-length': body.length,
         'cache-control': 'no-store',
         'x-knowledge-catalog': catalogId,
-        'x-knowledge-revision': String(expectedRevision),
+        ...accessHeaders,
+        'x-knowledge-revision': String(revision),
         connection: 'close',
       });
       await new Promise((done) => {

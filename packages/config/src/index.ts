@@ -171,7 +171,7 @@ export const RuntimeConfigSchema = z
     PA_LOCAL_REAL_TEXT_PILOT: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA: booleanString,
     PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN: booleanString,
-    PA_KNOWLEDGE_READ_MODE: z.enum(['file', 'postgres-test']).optional(),
+    PA_KNOWLEDGE_READ_MODE: z.enum(['file', 'postgres-test', 'postgres-draft-test']).optional(),
     PA_KNOWLEDGE_READ_SOCKET: z.string().optional(),
     PA_KNOWLEDGE_READ_CATALOG_ID: z.string().optional(),
     PA_KNOWLEDGE_READ_REVISION: z.string().optional(),
@@ -270,7 +270,7 @@ export const RuntimeConfigSchema = z
       context.addIssue({
         code: 'custom',
         path: ['PA_KNOWLEDGE_READ_MODE'],
-        message: 'Supply postgres-test with a private socket, catalog UUID and expected revision',
+        message: 'Supply a test catalog mode with a private socket, catalog UUID and revision',
       });
     }
     try {

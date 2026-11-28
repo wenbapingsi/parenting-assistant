@@ -299,7 +299,7 @@ export function registerLocalAlphaKnowledgeRoutes(
           'reference_knowledge:manage',
           operation.signal,
         );
-        if (providerAdmin.knowledgeSourcesReadOnly) {
+        if (providerAdmin.knowledgeCatalogAccess === 'read') {
           throw mapKnowledgeSourceError(new LocalAlphaKnowledgeSourceCatalogError('not_allowed'));
         }
         const preview = requiredKnowledgeSourceMetadataPreview(request);
@@ -411,12 +411,13 @@ export function registerLocalAlphaKnowledgeRoutes(
         );
         const draft = requiredKnowledgeSourceDraft(request);
         bytes = draft.bytes;
+        let versionId: string;
         try {
-          await providerAdmin.createKnowledgeSourceDraft(draft);
+          versionId = await providerAdmin.createKnowledgeSourceDraft(draft, operation.signal);
         } catch (error) {
           throw mapKnowledgeSourceError(error);
         }
-        return await knowledgeSourceCollection(providerAdmin, true, operation.signal);
+        return await knowledgeSourceCollection(providerAdmin, true, operation.signal, versionId);
       } finally {
         bytes?.fill(0);
         operation.dispose();
@@ -883,16 +884,20 @@ async function knowledgeSourceCollection(
   providerAdmin: LocalAlphaProviderAdmin,
   canManage: boolean,
   signal: AbortSignal,
+  createdVersionId?: string,
 ): Promise<Readonly<Record<string, unknown>>> {
   const engine = providerAdmin.publicKnowledgeState(canManage);
-  const readOnly = providerAdmin.knowledgeSourcesReadOnly;
+  const access = providerAdmin.knowledgeCatalogAccess;
   try {
     const collection = await providerAdmin.readKnowledgeCollection(signal);
+    if (createdVersionId && !collection.sources.some((row) => row.versionId === createdVersionId))
+      throw new LocalKnowledgeReadUnavailableError();
     return Object.freeze({
-      canManage: canManage && !readOnly,
+      canManage: canManage && access === 'full',
       engineConfigured: engine.configured,
-      publishSupported: !readOnly && engine.configured && engine.engineId === 'anythingllm',
-      ...(readOnly ? { readOnly: true } : {}),
+      publishSupported: access === 'full' && engine.configured && engine.engineId === 'anythingllm',
+      ...(access === 'read' ? { readOnly: true } : {}),
+      ...(access === 'drafts' ? { draftOnly: true, canCreateDraft: canManage } : {}),
       ...collection,
     });
   } catch (error) {

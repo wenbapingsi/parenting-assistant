@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { NodeAes256GcmKeyringFieldProtector } from '@parenting-assistant/db';
 import { LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
 
+import { openKnowledgeDraftStage } from './knowledge-draft-stage.mjs';
 import { readKnowledgeBytes, writeKnowledgeBytes } from './knowledge-transfer-blobs.mjs';
 
 function keyring(keyByte) {
@@ -30,6 +31,7 @@ async function fixture(t) {
   const protector = keyring(24);
   t.after(() => protector.dispose());
   return {
+    root,
     store,
     protector,
     identity: { catalogId: randomUUID(), originalId: randomUUID(), kind: 'original' },
@@ -130,4 +132,49 @@ test('forward transfer authenticates the exact-version readback before issuing a
     writeKnowledgeBytes(wrongReadback, protector, identity, Buffer.from('TWO')),
     /knowledge-transfer-invalid/u,
   );
+});
+
+test('after a lost draft commit reply the next writer retains registered parts and removes only unregistered parts', async (t) => {
+  const { root, store, protector } = await fixture(t);
+  const identity = {
+    catalogId: store.binding.namespaceId,
+    originalId: randomUUID(),
+    kind: 'original',
+  };
+  const content = Buffer.alloc(512 * 1024 + 1, 67);
+  const committed = await (
+    await openKnowledgeDraftStage(root, store)
+  ).storeOriginal(protector, identity, content);
+  const live = new Set(committed.parts.map((ref) => ref.key));
+  const database = {
+    async query(_sql, [catalog, backend, key]) {
+      assert.equal(catalog, store.binding.namespaceId);
+      assert.equal(backend, store.binding.backendId);
+      return { rowCount: Number(live.has(key)) };
+    },
+  };
+  const interrupted = await openKnowledgeDraftStage(root, store);
+  await assert.rejects(
+    interrupted.recover({
+      query: async () => {
+        throw new Error('fixture-db-offline');
+      },
+    }),
+  );
+  assert.equal((await readdir(join(root, '.draft-work'))).includes('parts.json'), true);
+  await interrupted.recover(database);
+  assert.deepEqual(await readKnowledgeBytes(store, protector, identity, committed), content);
+
+  const aborted = await interrupted.storeOriginal(
+    protector,
+    { ...identity, originalId: randomUUID() },
+    content,
+  );
+  const restarted = await openKnowledgeDraftStage(root, store);
+  await restarted.recover(database);
+  await restarted.recover(database);
+  assert.deepEqual(await readdir(root), ['objects']);
+  assert.deepEqual(await readKnowledgeBytes(store, protector, identity, committed), content);
+  for (const part of aborted.parts) await assert.rejects(store.read(part), { code: 'not_found' });
+  assert.equal((await readdir(join(root, 'objects'))).length, committed.parts.length);
 });
