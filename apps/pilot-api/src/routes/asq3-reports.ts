@@ -890,7 +890,7 @@ function hasForbiddenAsq3NotesControl(value: string): boolean {
   return [...value].some((character) => character !== '\n' && /\p{Cc}/u.test(character));
 }
 
-const asq3DomainResultSchema = strictObjectSchema(['score', 'result'], {
+export const asq3DomainResultSchema = strictObjectSchema(['score', 'result'], {
   score: { type: 'number', minimum: 0, maximum: 60 },
   result: { type: 'string', enum: ['on_schedule', 'above_cutoff', 'monitoring', 'below_cutoff'] },
 });
@@ -906,7 +906,7 @@ const asq3DomainsSchema = strictObjectSchema(
   },
 );
 
-const asq3ReportDataSchema = strictObjectSchema(
+export const asq3ReportDataSchema = strictObjectSchema(
   ['questionnaireIntervalMonths', 'assessmentDate', 'domains', 'notes'],
   {
     questionnaireIntervalMonths: {
@@ -1038,7 +1038,7 @@ const asq3ReportResponseSchema = strictObjectSchema(
   },
 );
 
-const asq3ReportCollectionResponseSchema = reportCollectionResponseSchema({
+export const asq3ReportCollectionResponseSchema = reportCollectionResponseSchema({
   type: 'array',
   items: asq3ReportResponseSchema,
 });

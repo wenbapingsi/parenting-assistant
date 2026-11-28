@@ -284,7 +284,7 @@ function requiredUpdateChildGrowthJournal(
   });
 }
 
-const childGrowthJournalDataSchema = strictObjectSchema(
+export const childGrowthJournalDataSchema = strictObjectSchema(
   ['observedAt', 'interests', 'routineNotes'],
   {
     observedAt: {
@@ -303,7 +303,7 @@ const childGrowthJournalDataSchema = strictObjectSchema(
   },
 );
 
-const childGrowthJournalRecordResponseSchema = strictObjectSchema(
+export const childGrowthJournalRecordResponseSchema = strictObjectSchema(
   ['journalId', 'version', 'status', 'journal', 'createdAt', 'updatedAt'],
   {
     journalId: childResourceIdSchema,
@@ -350,7 +350,7 @@ const deleteChildGrowthJournalBodySchema = strictObjectSchema(
   },
 );
 
-const childGrowthJournalMutationResponseSchema = strictObjectSchema(['journal'], {
+export const childGrowthJournalMutationResponseSchema = strictObjectSchema(['journal'], {
   journal: childGrowthJournalRecordResponseSchema,
 });
 

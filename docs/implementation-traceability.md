@@ -23,6 +23,8 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **F1 接口契约。** 从现有 Fastify 路由离线生成 `/v1` 的 OpenAPI 文档，再由该文档生成 TypeScript 类型。本次 F1 首笔提交生成器、两份文件的 SHA-256 摘要与 CI 校验。CI 提供完整文档与声明供下载。按配置启用的路由也纳入覆盖核对。[开发命令](../README.md#开发客户端时查阅-api) · [验收规格](../openspec/changes/generate-versioned-api-contract/specs/versioned-api-contract/spec.md)
 
+**F1 共享业务结构。** ASQ-3、体检和宝宝档案的多个操作通过 OpenAPI 引用共享响应定义。验收时逐项展开每个操作的引用，与生成器直接从注册路由取得的契约对照，并编译客户端类型示例。[共享结构规格](../openspec/changes/reuse-versioned-api-schemas/specs/versioned-api-contract/spec.md)
+
 **下一笔验收。** F1 还需确认将完整的机器生成文件直接提交到仓库的方式，随后按 Execution Brief 进入 G1，服务端接收客户端提供的 OCR 文本及版面，接入现有 RawDocument v1 预填流程。
 
 更新日期：2026-11-29

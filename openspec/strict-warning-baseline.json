@@ -77,6 +77,7 @@
     "rehearse-report-source-transfer",
     "reorganize-local-alpha-management-console",
     "replay-report-deletions-at-recovery",
+    "reuse-versioned-api-schemas",
     "run-synthetic-only-local-pilot-shell",
     "save-test-web-knowledge-drafts",
     "stabilize-local-alpha-operator-baseline",

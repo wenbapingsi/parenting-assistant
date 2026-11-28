@@ -691,7 +691,7 @@ function requiredUpdateToy(
   });
 }
 
-const toyDataSchema = strictObjectSchema(
+export const toyDataSchema = strictObjectSchema(
   [
     'name',
     'brand',
@@ -737,7 +737,7 @@ const toyDataSchema = strictObjectSchema(
   },
 );
 
-const toyRecordResponseSchema = strictObjectSchema(
+export const toyRecordResponseSchema = strictObjectSchema(
   ['toyId', 'version', 'status', 'toy', 'createdAt', 'updatedAt'],
   {
     toyId: childResourceIdSchema,
@@ -782,7 +782,7 @@ const toyAbilityDataSchema = strictObjectSchema(
   },
 );
 
-const toyAbilityResponseSchema = strictObjectSchema(
+export const toyAbilityResponseSchema = strictObjectSchema(
   ['abilityLinkId', 'toyId', 'version', 'link', 'createdAt', 'updatedAt'],
   {
     abilityLinkId: childResourceIdSchema,
@@ -800,7 +800,7 @@ const toyChallengeDataSchema = strictObjectSchema(['title', 'successCriteria', '
   sortOrder: { type: 'integer', minimum: 0, maximum: 10_000 },
 });
 
-const toyChallengeResponseSchema = strictObjectSchema(
+export const toyChallengeResponseSchema = strictObjectSchema(
   ['challengeId', 'toyId', 'version', 'status', 'challenge', 'createdAt', 'updatedAt'],
   {
     challengeId: childResourceIdSchema,
@@ -825,7 +825,7 @@ const toyPlayEventDataSchema = strictObjectSchema(
   },
 );
 
-const toyPlayEventResponseSchema = strictObjectSchema(
+export const toyPlayEventResponseSchema = strictObjectSchema(
   ['eventId', 'toyId', 'version', 'event', 'createdAt', 'updatedAt'],
   {
     eventId: childResourceIdSchema,
@@ -894,7 +894,9 @@ const updateToyPlayEventBodySchema = strictObjectSchema(['expectedVersion', 'eve
   event: toyPlayEventDataSchema,
 });
 
-const toyMutationResponseSchema = strictObjectSchema(['toy'], { toy: toyRecordResponseSchema });
+export const toyMutationResponseSchema = strictObjectSchema(['toy'], {
+  toy: toyRecordResponseSchema,
+});
 
 const toyPageResponseSchema = strictObjectSchema(['items', 'nextCursor', 'permissions'], {
   permissions: resourcePermissionsSchema(toyPermissionActions),

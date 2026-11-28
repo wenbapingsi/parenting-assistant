@@ -738,7 +738,7 @@ function publicHealthExamSource(
   });
 }
 
-const healthExamDataSchema = strictObjectSchema(
+export const healthExamDataSchema = strictObjectSchema(
   ['examDate', 'ageMonths', 'measurements', 'assessment', 'followUpDate'],
   {
     examDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
@@ -869,7 +869,7 @@ const healthExamResponseSchema = strictObjectSchema(
   },
 );
 
-const healthExamCollectionResponseSchema = reportCollectionResponseSchema({
+export const healthExamCollectionResponseSchema = reportCollectionResponseSchema({
   type: 'array',
   maxItems: 256,
   items: healthExamResponseSchema,
