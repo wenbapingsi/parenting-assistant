@@ -386,6 +386,28 @@ sidecar 运行后再启动 `alpha:web`，由丈夫/admin
 可重复合成转换，`down` 停止 sidecar。上述 canary 只证明该固定版本和最小合成输入的 live 互操作；
 真实 ASQ 报告尚未走查，即使后续成功，也不代表体检报告支持、生产 OCR 批准或代表性准确率。
 
+## 开发客户端时查阅 API
+
+客户端可按方法和路径查找请求与返回字段。运行下方生成命令即可得到 `openapi/openapi.json` 和 `openapi/client.d.ts`。也可以在对应提交的 GitHub Actions 运行页下载 `versioned-api-contract`。
+
+下面的类型对应 `GET /v1/auth/session` 成功返回的 JSON 对象。
+
+```ts
+import type { paths } from './openapi/client.js';
+
+type CurrentSession =
+  paths['/v1/auth/session']['get']['responses'][200]['content']['application/json'];
+```
+
+修改路由或请求、响应结构后，在仓库根目录用 Node 24.18.0 运行以下命令。
+
+```bash
+npm run openapi:generate
+npm run check:openapi
+```
+
+将两份文件的 SHA-256 摘要 [openapi/manifest.json](openapi/manifest.json) 与路由改动一起提交。检查命令会重新生成并核对两份内容与已提交摘要，也会核对本机已经生成的文件。生成过程无需启动服务、连接数据库或配置模型密钥。每项操作的 `x-runtime-profiles` 标明运行模式，`x-configured-web` 标明配置域名的 Web 部署是否注册该路由。`x-required-features` 是所需组件，其中 `admin` 指供应商管理组件；用户是否有权访问由服务端单独判断。
+
 ## 验证命令
 
 提交前运行完整检查：

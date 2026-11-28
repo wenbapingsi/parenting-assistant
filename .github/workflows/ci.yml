@@ -37,6 +37,17 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm audit --audit-level=high
+      - name: Generate the reviewed client contract
+        run: |
+          npm run openapi:generate
+          git diff --exit-code -- openapi/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: versioned-api-contract
+          path: |
+            openapi/openapi.json
+            openapi/client.d.ts
+          if-no-files-found: error
 
   managed-postgres:
     name: Managed PostgreSQL 17 / ${{ matrix.scenario }}
