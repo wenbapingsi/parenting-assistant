@@ -19,7 +19,9 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **D2–D4 同机重新部署。** 隔离 PostgreSQL 17 演练在新部署上通过 HTTPS 登记合成通行密钥，录入并选择 Qwen，上传 ASQ-3 报告。替换 Web 进程后，原账号再次登录，读取结构化分数、下载字节一致的原件并新增另一份报告；模拟供应商收到了相同配置的模型及凭据。接错数据库、密钥或存储时，替代实例在监听前报错。[同机验收规格](../openspec/changes/verify-same-host-web-redeployment/specs/web-redeployment/spec.md) · [操作手册](runbooks/local-real-text-alpha.md#在同一台服务器上重新部署-web)
 
-**下一笔验收。** 停止 A 写入，把同一组数据恢复到独立 B 环境，断开 A 后验证最后一次写入、原件下载、权限及会话引用。跨主机验收待实施。首次上云仍由管理员上传原件并录入供应商配置。知识资料换版与撤回留到知识目录全面切换前，完成换机演练后回到 F1 接口契约。[云端数据保留设计](adr/0007-object-storage-and-provider-credentials.md#云端重新部署和计划换机)
+**D2–D4 计划换机。** 使用两套独立的 PostgreSQL 17、HTTPS 进程和持久目录。停写并关闭 A 后，B 从配套转储、文件目录和历史密钥恢复。两名原成员重新登录，核对权限、私聊、截止点日志、已删除记录、体检和 ASQ-3 原件、玩具图书活动及指定知识版本。开放 B 后又保存并读回一条新日志。缺少原件、密钥、截止点记录或无法检索版本时，公众测试入口均保持关闭。供应商和知识引擎使用本地模拟。此次覆盖默认文件知识目录。已启用的 0030 PostgreSQL 知识目录、外置向量服务和真实云环境需单独验证。[搬迁操作](runbooks/planned-cloud-host-transfer.md) · [换机验收](../openspec/changes/verify-planned-cloud-host-transfer/specs/planned-host-transfer/spec.md)
+
+**下一笔验收。** 回到 Execution Brief 的 F1 接口契约，核对现有 `/v1` 路由的 OpenAPI 与生成类型。首次上云继续采用重新上传和录入凭据，知识资料换版与撤回留到知识目录全面切换前。[云端数据保留设计](adr/0007-object-storage-and-provider-credentials.md#云端重新部署和计划换机)
 
 更新日期：2026-11-29
 

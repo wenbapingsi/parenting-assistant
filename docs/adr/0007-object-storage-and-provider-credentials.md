@@ -27,7 +27,9 @@
 
 整体验收使用合成数据、独立应用实例及存储副本，覆盖宝宝档案、成长日志、玩具与图书活动、体检和 ASQ-3 原件、成员私聊、知识引用和供应商设置。现有分项恢复证据可复用，整站演练及真实云部署分别记录结果。本次规划针对允许短暂停写的计划换机。[验收规格](../../openspec/changes/preserve-cloud-family-data-across-hosts/specs/cloud-data-continuity/spec.md)
 
-**同机替换 Web。** 运维在已使用的安装上只读登记原数据库与家庭、登录域名与方式、部署密钥、报告原件存储、供应商凭据目录和知识目录。替代进程在开放 HTTPS 前核对登记值。首次登记与后续启动使用不同命令，已有部署的启动命令要求运维提供原登记值。确认向另一台主机完整恢复数据仍需独立验收。[操作步骤](../runbooks/local-real-text-alpha.md#在同一台服务器上重新部署-web) · [同机验收规格](../../openspec/changes/verify-same-host-web-redeployment/specs/web-redeployment/spec.md)
+**同机替换 Web。** 运维在已使用的安装上只读登记原数据库与家庭、登录域名与方式、部署密钥、报告原件存储、供应商凭据目录和知识目录。替代进程在开放 HTTPS 前核对登记值。首次登记与后续启动使用不同命令，已有部署的启动命令要求运维提供原登记值。同机登记值包含物理卷与数据库标识，仅用于该部署。[操作步骤](../runbooks/local-real-text-alpha.md#在同一台服务器上重新部署-web) · [同机验收规格](../../openspec/changes/verify-same-host-web-redeployment/specs/web-redeployment/spec.md)
+
+**计划换机。** A 关闭写入后登记数据库逻辑行、序列、原件、文件知识目录、引擎持久状态、凭据、历史密钥及配套转储的核对值。B 用自己的数据库和卷还原后对照 A 独立保存的值，再以原公网域名在私有入口验证权限、原件与知识检索。两步均通过后切换公网流量。隔离演练使用独立集群和本地模拟供应商，知识目录采用默认文件模式。0030 知识对象仍绑定原集群，包含这类目录的部署会收到范围错误。[搬迁操作](../runbooks/planned-cloud-host-transfer.md) · [验收规格](../../openspec/changes/verify-planned-cloud-host-transfer/specs/planned-host-transfer/spec.md)
 
 ## 对象、引用与权限
 
