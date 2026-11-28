@@ -241,25 +241,31 @@ async function publishRecord(root, name, data) {
   await syncDir(dirname(root));
 }
 async function inventory(db, c, requireKnowledgeEmpty = true) {
-  const names = (await readdir(migrations)).filter((n) => n.endsWith('.up.sql')).sort();
-  const ledger = (await db.query('SELECT name,checksum FROM schema_migrations ORDER BY name')).rows;
-  requireThat(names.length === 30 && [29, 30].includes(ledger.length), 'schema-version');
-  const expected = await Promise.all(
-    names.slice(0, ledger.length).map(async (name) => ({
-      name,
-      checksum: hash(await readFile(new URL(name, migrations))),
-    })),
+  // Determine the catalog generation using only pg_catalog before reading any application relation.
+  const {
+    rows: [{ legacy }],
+  } = await db.query(
+    "SELECT pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_knowledge_catalogs',$1::text)) IS NULL AS legacy",
+    [c.schema],
   );
-  requireThat(JSON.stringify(ledger) === JSON.stringify(expected), 'schema-version');
-  const legacy = ledger.length === 29;
   await assertReportWriterCatalog(
     db,
     coordinates(c),
     legacy ? 'report-object-writes' : 'knowledge-catalog',
   );
+  const names = (await readdir(migrations)).filter((n) => n.endsWith('.up.sql')).sort();
+  requireThat(names.length === 30, 'schema-version');
+  const expected = await Promise.all(
+    names.slice(0, legacy ? 29 : 30).map(async (name) => ({
+      name,
+      checksum: hash(await readFile(new URL(name, migrations))),
+    })),
+  );
+  const ledger = (await db.query('SELECT name,checksum FROM schema_migrations ORDER BY name')).rows;
+  requireThat(JSON.stringify(ledger) === JSON.stringify(expected), 'schema-version');
   if (!legacy && requireKnowledgeEmpty) {
     // pg_dump includes this database, but a report archive carries only the report object namespace.
-    // All versions, originals and parts reference a catalog; cleanup is the other independent root.
+    // A catalog covers every registered version and original. Check the cleanup journal explicitly.
     const { rows } = await db.query(`SELECT NOT EXISTS(SELECT FROM local_pilot_knowledge_catalogs)
       AND NOT EXISTS(SELECT FROM local_pilot_knowledge_cleanup) AS empty`);
     requireThat(rows[0]?.empty === true, 'knowledge-storage-not-in-report-backup');
