@@ -77,3 +77,13 @@ See [local-pilot-runtime.ts](src/local-pilot-runtime.ts) and
 The live tests run when `PA_DB_MIGRATION_TEST_URL` points to a disposable PostgreSQL 17 test
 database whose administrator can create isolated databases, roles and schemas. CI supplies this
 service. Use synthetic data and a dedicated test administrator for this suite.
+
+## Ciphertext object storage
+
+`@parenting-assistant/db/blob-store` exposes the storage contract used by ADR-0007. Bind each store to a stable backend ID and a server-allocated, opaque namespace UUID for one family or deployment and one purpose. The filesystem adapter takes a canonical, application-owned directory with mode `0700`. The S3 adapter takes a client bound to a private, versioned bucket. The Alpha application still uses its existing persistence paths.
+
+1. Encrypt the data in the owning service. Call `store.prepare('PAF2', ciphertext)` or supply an existing `PASQ1` report container. Preparation checks framing and hashes the ciphertext. Record the draft identity before calling `put`.
+2. `put(draft, ciphertext)` conditionally creates the object and verifies the stored bytes. Persist the returned versioned reference with the authorized business record. After an uncertain outcome, call `reconcile(draft)`. A missing result describes that read only. Retry the original ciphertext with the same draft to avoid overwriting a concurrent publication.
+3. `read(reference)` verifies the exact version, byte length, format and SHA-256. The owner must also authenticate the encryption context on decryption. After releasing the last business reference, `remove(reference)` deletes that exact version and permits repeated cleanup.
+
+An interrupted filesystem write can leave a private `.pending-*` directory outside the readable object namespace. Inspect such directories only while all writers are stopped. See the [storage design](../../docs/adr/0007-object-storage-and-provider-credentials.md) for business authorization and migration requirements.
