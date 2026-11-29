@@ -11547,13 +11547,9 @@ function syncMemberAdminAccess(canManage) {
   if (clientState.governanceAdmin === canManage) return;
   const previous = clientState.governanceAdmin;
   clientState.governanceAdmin = canManage;
-  if (
-    previous === undefined &&
-    !clientState.providerCanManage &&
-    !clientState.knowledgeSourceCanCreate &&
-    !clientState.catalogLookupCanManage
-  )
-    return;
+  // An initial grant confirms the settings endpoints' own authorization checks.
+  // Resetting here would discard an already authorized, in-flight provider test.
+  if (previous === undefined && canManage) return;
   clearProviderSettings();
   clearKnowledgeSettings();
   clientState.catalogLookupStatusGeneration += 1;

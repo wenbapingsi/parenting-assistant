@@ -192,6 +192,85 @@ describe('local real-text Alpha browser assets', () => {
     expect(choices({ ...admin, pending: { targetMemberId: 'admin' } }, self)).toEqual([]);
   });
 
+  it.each([true, false])(
+    'finishes a pending authorized preview probe only if the first roster confirms admin=%s',
+    async (canManage) => {
+      const script = await asset('app.js');
+      const state = { authenticated: true, providerCanManage: false, providerRequestGeneration: 0 };
+      const clearSettings = vi.fn(() => {
+        state.providerCanManage = false;
+        state.providerRequestGeneration++;
+      });
+      const reloadSettings = vi.fn();
+      const result = vi.fn();
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const send = vi.fn(() => pending);
+      const harness = new Script(
+        [
+          sourceSection(
+            script,
+            'function applyProviderSettings(',
+            'function updateProviderSelectionDisplay(',
+          ),
+          sourceSection(
+            script,
+            'function syncMemberAdminAccess(',
+            'function renderMemberGovernance(',
+          ),
+          sourceSection(
+            script,
+            'async function handleProviderTest(',
+            'const runtimeDependencyPresentations =',
+          ),
+          '({ apply: applyProviderSettings, sync: syncMemberAdminAccess, probe: () => handleProviderTest("qwen", {}, true) })',
+        ].join('\n'),
+      ).runInNewContext({
+        clientState: state,
+        elements: { providerAccessState: {}, googleBooksApiKey: { value: '' } },
+        renderProviderSettings: vi.fn(),
+        setText: vi.fn(),
+        updateProviderSelectionDisplay: vi.fn(),
+        renderAsqOcrEngineStatus: vi.fn(),
+        updateAsqOcrGuidance: vi.fn(),
+        clearProviderSettings: clearSettings,
+        clearKnowledgeSettings: vi.fn(),
+        updateResourceLibraryAvailability: vi.fn(),
+        loadProviderSettings: reloadSettings,
+        loadKnowledgeSettings: vi.fn(),
+        loadKnowledgeSources: vi.fn(),
+        loadCatalogLookupStatus: vi.fn(),
+        conversationStreamEnabled: () => true,
+        providerPresentation: () => ({ label: '千问' }),
+        setProviderControlsBusy: vi.fn(),
+        setProviderResult: result,
+        beginQualityDiagnosticRun: vi.fn(),
+        finishQualityDiagnosticRun: vi.fn(),
+        postHeaders: vi.fn(),
+        requestJson: send,
+        showToast: vi.fn(),
+      }) as { apply(settings: object): void; sync(value: boolean): void; probe(): Promise<void> };
+      harness.apply({ canManage: true, providers: [{ id: 'qwen', configured: true }] });
+      const probe = harness.probe();
+      expect(send).toHaveBeenCalledOnce();
+      harness.sync(canManage);
+      finish();
+      await probe;
+      expect(result.mock.calls.some(([, , status]) => status === 'success')).toBe(canManage);
+      const initialResets = canManage ? 0 : 1;
+      expect(clearSettings).toHaveBeenCalledTimes(initialResets);
+      expect(reloadSettings).toHaveBeenCalledTimes(initialResets);
+      expect(state.providerCanManage).toBe(canManage);
+      harness.sync(canManage);
+      expect(clearSettings).toHaveBeenCalledTimes(initialResets);
+      harness.sync(!canManage);
+      expect(clearSettings).toHaveBeenCalledTimes(initialResets + 1);
+      expect(reloadSettings).toHaveBeenCalledTimes(initialResets + 1);
+    },
+  );
+
   it('discards a late administrator roster after the account changes', async () => {
     const script = await asset('app.js');
     let finish!: (value: object) => void;

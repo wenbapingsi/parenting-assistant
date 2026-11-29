@@ -8,6 +8,7 @@ export async function chatBrowserProxy({ ca, key, streamPort }) {
   let backend = streamPort;
   let nextFault;
   let activeResponse;
+  const holds = new Map();
   const submissions = [],
     receipts = [],
     probes = [];
@@ -38,6 +39,11 @@ export async function chatBrowserProxy({ ca, key, streamPort }) {
       },
       async (res) => {
         record.status = res.statusCode;
+        const hold = holds.get(path);
+        if (hold) {
+          holds.delete(path);
+          await hold.promise;
+        }
         client.writeHead(res.statusCode, res.headers);
         if (!generation || !res.headers['content-type']?.startsWith('text/event-stream')) {
           res.pipe(client);
@@ -87,6 +93,11 @@ export async function chatBrowserProxy({ ca, key, streamPort }) {
     submissions,
     receipts,
     probes,
+    holdNextResponse(path) {
+      const hold = Promise.withResolvers();
+      holds.set(path, hold);
+      return () => hold.resolve();
+    },
     disconnect() {
       activeResponse.destroy();
     },

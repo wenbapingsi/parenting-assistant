@@ -113,7 +113,7 @@ export async function withFixtureBrowser({ binary, dir, port, ca }, test) {
         await delay(100);
       } while (Date.now() < deadline);
       const status = await evaluate(
-        `[...document.querySelectorAll('#connection-state,#conversation-list-state,[data-stream-status],#chat-feed .is-error .message__bubble,#asq-access-state,#health-exam-access-state,#asq-background-status,#health-exam-background-status,#asq-form-status,#health-exam-form-status')].map(e=>e.id+'='+e.textContent).join(' / ')`,
+        `[...document.querySelectorAll('#connection-state,#provider-access-state,#member-governance-status,[data-provider-result="qwen"],#conversation-list-state,[data-stream-status],#chat-feed .is-error .message__bubble,#asq-access-state,#health-exam-access-state,#asq-background-status,#health-exam-background-status,#asq-form-status,#health-exam-form-status')].map(e=>e.id+'='+e.textContent).join(' / ')`,
       );
       assert.fail(
         'Browser timed out waiting for ' +
@@ -127,12 +127,12 @@ export async function withFixtureBrowser({ binary, dir, port, ca }, test) {
     const node = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
     const enabled = (selector) =>
       `((e)=>e && e.offsetWidth && !e.matches(':disabled'))(${node(selector)})`;
-    const click = async (selector, twice = false) => {
-      await wait(enabled(selector), selector);
-      await evaluate(
-        node(selector) + '.click()' + (twice ? ';' + node(selector) + '.click()' : ''),
+    const click = (selector, twice = false) =>
+      wait(
+        `((e)=>{if(!e || !e.offsetWidth || e.matches(':disabled')) return false;
+          e.click(); ${twice ? 'e.click();' : ''} return true; })(${node(selector)})`,
+        selector,
       );
-    };
     const change = async (selector, value) => {
       await wait(enabled(selector), selector);
       await evaluate(

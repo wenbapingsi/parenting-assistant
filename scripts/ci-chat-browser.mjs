@@ -84,21 +84,41 @@ export async function verifyChatBrowser(context) {
         assert.equal(hits[0].status, 200);
       };
 
-      await login(family.husband, '/settings');
-      await wait(
-        node('[data-provider-action="preview-test"]'),
-        'configured Qwen preview test button',
-      );
-      assert.equal(
-        proxy.probes.length,
-        0,
-        'loading settings never contacts the provider automatically',
-      );
-      await click('[data-provider-action="preview-test"]');
-      await wait(
-        node('#provider-grid') + '.textContent.includes("验证成功")',
-        'preview verification result',
-      );
+      const previewTest = '[data-provider-action="preview-test"]';
+      const probeResult = '[data-provider-result="qwen"]';
+      const releaseGovernance = proxy.holdNextResponse('/v1/member-governance');
+      const releaseProbe = proxy.holdNextResponse('/v1/admin/generation-providers/qwen/test');
+      try {
+        await login(family.husband, '/settings');
+        await wait(node(previewTest), 'configured Qwen preview test button');
+        assert.equal(
+          proxy.probes.length,
+          0,
+          'loading settings never contacts the provider automatically',
+        );
+        await click(previewTest);
+        await wait(
+          node(probeResult) + '.textContent.includes("正在发送")',
+          'preview probe in progress',
+        );
+        // Permissions finish loading while the synthetic probe is in flight.
+        releaseGovernance();
+        await wait(node('#member-governance-body h3'), 'initial administrator permissions');
+        releaseProbe();
+        await wait(
+          node(probeResult) + '?.classList.contains("is-success")',
+          'Qwen preview verification result',
+        );
+        assert.match(await evaluate(node(probeResult) + '.textContent'), /验证成功/u);
+      } catch (error) {
+        const statuses = proxy.probes.map((p) => p.status ?? 'pending');
+        throw new Error('Preview verification HTTP statuses: ' + JSON.stringify(statuses), {
+          cause: error,
+        });
+      } finally {
+        releaseGovernance();
+        releaseProbe();
+      }
       await click(assistant);
       const ordinary = await beginPreview('slow');
       assert.equal(proxy.probes.length, 1, 'one explicit probe');

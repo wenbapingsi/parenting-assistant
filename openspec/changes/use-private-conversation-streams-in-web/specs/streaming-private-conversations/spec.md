@@ -34,3 +34,9 @@ The provider settings SHALL allow an administrator to explicitly request one pot
 
 - **WHEN** the administrator clicks the preview test on the Qwen settings card
 - **THEN** the page reports the result from the compatibility endpoint for the current session
+
+#### Scenario: Administrator confirmation arrives after the provider card
+
+- **WHEN** an administrator starts verification on an authorized card and the initial membership response confirms the same access
+- **THEN** the card displays that verification result without sending another probe
+- **AND** an account or permission change invalidates the earlier result
