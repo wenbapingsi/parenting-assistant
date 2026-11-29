@@ -230,43 +230,38 @@ export class LocalPilotRuntimeDatabaseBundle {
 
   async checkReadiness(): Promise<void> {
     const state = activeBundleState(this);
-    const deadline = AbortSignal.timeout(2_000);
-    let client: OneShotRuntimeClient | undefined;
-    try {
-      client = await connectRuntimeClient(state.provider, deadline);
-      await raceRuntimeOperation(client.query('SELECT 1'), deadline, () => {
-        client?.destroy(ABORTED_RUNTIME_CONNECTION);
-      });
-      if (!state.core.active) throw new LocalPilotRuntimeDatabaseError();
-    } catch {
+    await runRuntimeQuery(state, 2_000, (client) => client.query('SELECT 1'));
+  }
+
+  async consumeWebRateLimit(
+    digest: string,
+    windowMs: number,
+  ): Promise<{ current: number; ttl: number }> {
+    const state = activeBundleState(this);
+    if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/u.test(digest) || windowMs !== 60_000)
       throw new LocalPilotRuntimeDatabaseError();
-    } finally {
-      client?.destroy(ONE_SHOT_RUNTIME_CONNECTION);
-    }
+    const schema = stateCoordinates(state).schemaName;
+    const result = await runRuntimeQuery(state, 2_000, (client) =>
+      client.query<{ current_count: number; ttl_ms: number }>(
+        `SELECT current_count, ttl_ms FROM "${schema}".pa_web_rate_limit_consume($1::text,$2::integer)`,
+        [digest, windowMs],
+      ),
+    );
+    const usage = result.rows[0];
+    if (result.rows.length !== 1 || !usage) throw new LocalPilotRuntimeDatabaseError();
+    return { current: usage.current_count, ttl: usage.ttl_ms };
   }
 
   async webPasskey(action: string, args: Readonly<Record<string, unknown>>): Promise<unknown> {
     const state = activeBundleState(this);
-    const deadline = AbortSignal.timeout(5_000);
     const schema = stateCoordinates(state).schemaName;
-    let client: OneShotRuntimeClient | undefined;
-    try {
-      client = await connectRuntimeClient(state.provider, deadline);
-      const result = await raceRuntimeOperation(
-        client.query<{ result: unknown }>(webPasskeyCommand(schema, action), [
-          action,
-          JSON.stringify(args),
-        ]),
-        deadline,
-        () => client?.destroy(ABORTED_RUNTIME_CONNECTION),
-      );
-      if (!state.core.active) throw new LocalPilotRuntimeDatabaseError();
-      return result.rows[0]?.result;
-    } catch {
-      throw new LocalPilotRuntimeDatabaseError();
-    } finally {
-      client?.destroy(ONE_SHOT_RUNTIME_CONNECTION);
-    }
+    const result = await runRuntimeQuery(state, 5_000, (client) =>
+      client.query<{ result: unknown }>(webPasskeyCommand(schema, action), [
+        action,
+        JSON.stringify(args),
+      ]),
+    );
+    return result.rows[0]?.result;
   }
 
   async requestHouseholdDeletion(
@@ -565,6 +560,27 @@ class OneShotRuntimeClient implements MigrationClient {
     } catch {
       // The client has been marked unusable and the public boundary is fixed.
     }
+  }
+}
+
+async function runRuntimeQuery<R extends QueryResultRow>(
+  state: RuntimeBundleState,
+  timeoutMs: number,
+  operation: (client: OneShotRuntimeClient) => Promise<QueryResult<R>>,
+): Promise<QueryResult<R>> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  let client: OneShotRuntimeClient | undefined;
+  try {
+    client = await connectRuntimeClient(state.provider, deadline);
+    const result = await raceRuntimeOperation(operation(client), deadline, () => {
+      client?.destroy(ABORTED_RUNTIME_CONNECTION);
+    });
+    if (!state.core.active) throw new LocalPilotRuntimeDatabaseError();
+    return result;
+  } catch {
+    throw new LocalPilotRuntimeDatabaseError();
+  } finally {
+    client?.destroy(ONE_SHOT_RUNTIME_CONNECTION);
   }
 }
 

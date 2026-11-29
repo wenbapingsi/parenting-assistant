@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
 
+const rateLimit = '0036_local_pilot_web_rate_limit';
 const dispatch = '0035_local_pilot_push_dispatch';
 const subscriptions = '0034_local_pilot_push_subscriptions';
 
@@ -32,18 +33,18 @@ async function rewind(owner, migrations, keepTransactionOpen) {
 }
 
 export async function rewindPushSubscriptions(owner, { keepTransactionOpen = false } = {}) {
-  await rewind(owner, [dispatch, subscriptions], keepTransactionOpen);
+  await rewind(owner, [rateLimit, dispatch, subscriptions], keepTransactionOpen);
 }
 
 export async function rewindForDispatch(owner, schema) {
   await owner.query("SELECT set_config('app.local_pilot_schema',$1,false)", [schema]);
-  await rewind(owner, [dispatch], false);
+  await rewind(owner, [rateLimit, dispatch], false);
 }
 
 export async function assertDispatchDowngradeRefused(owner, schema) {
   await owner.query("SELECT set_config('app.local_pilot_schema',$1,false)", [schema]);
   const sql = await downBody(dispatch);
-  await owner.query('BEGIN');
+  await rewind(owner, [rateLimit], true);
   try {
     await assert.rejects(owner.query(sql), { code: '55000' });
   } finally {

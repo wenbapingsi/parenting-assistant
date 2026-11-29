@@ -36,6 +36,7 @@ export const LOCAL_PILOT_MIGRATION_NAMES = Object.freeze([
   '0033_local_pilot_report_review.up.sql',
   '0034_local_pilot_push_subscriptions.up.sql',
   '0035_local_pilot_push_dispatch.up.sql',
+  '0036_local_pilot_web_rate_limit.up.sql',
 ] as const);
 
 type MigrationTuple<Names extends readonly string[], Entry> = {

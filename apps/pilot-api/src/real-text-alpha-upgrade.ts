@@ -103,8 +103,8 @@ const DEFAULT_DEPENDENCIES = Object.freeze({
 }) satisfies LocalRealTextAlphaUpgradeDependencies;
 
 /**
- * Advances an existing fixed local Alpha installation from migration 0003 through 0034 to 0035.
- * Re-running against the exact 0035 contract is an attested no-op. The result contains no database
+ * Advances an existing fixed local Alpha installation from migration 0003 through 0035 to 0036.
+ * Re-running against the exact 0036 contract is an attested no-op. The result contains no database
  * URL, credential, secret-root path, or family profile data.
  */
 export async function upgradeLocalRealTextAlpha(

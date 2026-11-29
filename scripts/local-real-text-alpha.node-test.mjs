@@ -277,6 +277,24 @@ test('configured Web origin disables quick login before composing and identifies
   assert.ok(!calls.includes('load-secrets'));
 });
 
+test('forwards the selected quota store and rejects an unknown mode before loading secrets', async () => {
+  const source = operatorEnvironment({ PA_WEB_RATE_LIMIT_STORE: 'postgres' });
+  assert.equal(
+    buildLocalRealTextAlphaRuntimeEnvironment(source, DATABASE_URL, VERSIONS)
+      .PA_WEB_RATE_LIMIT_STORE,
+    'postgres',
+  );
+  const calls = [];
+  await assert.rejects(
+    prepareLocalRealTextAlphaRuntime(
+      { ...source, PA_WEB_RATE_LIMIT_STORE: 'invalid' },
+      fakeDependencies({ calls }),
+    ),
+    { code: 'ALPHA_SERVER_CONFIGURATION_INVALID' },
+  );
+  assert.ok(!calls.includes('load-secrets'));
+});
+
 test('runtime environment enables browser provider setup and removes injected credentials', () => {
   const environment = buildLocalRealTextAlphaRuntimeEnvironment(
     operatorEnvironment({

@@ -91,6 +91,7 @@
     "run-synthetic-only-local-pilot-shell",
     "save-test-web-knowledge-drafts",
     "serve-private-conversation-streams",
+    "share-web-rate-limit",
     "stabilize-local-alpha-operator-baseline",
     "store-immutable-ciphertext-blobs",
     "transfer-knowledge-catalog-to-encrypted-objects",

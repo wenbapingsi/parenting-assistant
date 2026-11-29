@@ -31,6 +31,7 @@ export const serverEnvironmentFields = {
   PA_DB_ISSUER_ROLE: optional,
   PA_DB_MAINTENANCE_ROLE: optional,
   PA_TRUSTED_PROXIES: optional,
+  PA_WEB_RATE_LIMIT_STORE: z.enum(['memory', 'postgres']).optional(),
   PA_CONVERSATION_STREAM_ENABLED: z.enum(['true', 'false']).optional(),
   PA_LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional(),
   PA_WEB_AUTH_ORIGIN: optional,
@@ -167,6 +168,7 @@ function resolveServer(env: z.output<typeof serverEnvironment>) {
     coordinates,
     trustedProxies,
     conversationStreamingEnabled: env.PA_CONVERSATION_STREAM_ENABLED === 'true',
+    webRateLimitStore: env.PA_WEB_RATE_LIMIT_STORE ?? 'memory',
     logLevel: env.PA_LOG_LEVEL ?? 'info',
   });
 }

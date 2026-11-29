@@ -32,6 +32,8 @@ import {
   WEB_POLICIES,
 } from './local-pilot-account-catalog.js';
 import {
+  WEB_RATE_LIMIT_CATALOG_CTES,
+  WEB_RATE_LIMIT_CATALOG_SHA256,
   JOB_CATALOG_CTES,
   JOB_CATALOG_SHA256,
   REPORT_UPLOAD_CATALOG_SHA256,
@@ -102,6 +104,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0033_local_pilot_report_review.up.sql',
   '0034_local_pilot_push_subscriptions.up.sql',
   '0035_local_pilot_push_dispatch.up.sql',
+  '0036_local_pilot_web_rate_limit.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -3215,7 +3218,8 @@ export async function assertLocalPilotMaintenanceCatalogContract(
     | 'report-uploads'
     | 'report-review'
     | 'push-subscriptions'
-    | 'push-dispatch' = 'push-dispatch',
+    | 'push-dispatch'
+    | 'web-rate-limit' = 'web-rate-limit',
 ): Promise<void> {
   try {
     const normalized = normalizeCoordinates(coordinates);
@@ -3724,6 +3728,7 @@ async function bindMigrationSession(
 
   // Keep each historical catalog paired with its exact migration ledger.
   const predecessors = [
+    [35, 'push-dispatch'],
     [34, 'push-subscriptions'],
     [33, 'report-review'],
     [32, 'report-uploads'],
@@ -4425,9 +4430,11 @@ function runtimeAttestationValues(
     | 'report-uploads'
     | 'report-review'
     | 'push-subscriptions'
-    | 'push-dispatch' = 'push-dispatch',
+    | 'push-dispatch'
+    | 'web-rate-limit' = 'web-rate-limit',
 ): readonly unknown[] {
-  const hasDispatch = contractVersion === 'push-dispatch';
+  const hasRateLimit = contractVersion === 'web-rate-limit';
+  const hasDispatch = hasRateLimit || contractVersion === 'push-dispatch';
   const hasPush = hasDispatch || contractVersion === 'push-subscriptions';
   const hasReview = hasPush || contractVersion === 'report-review';
   const hasUploads = hasReview || contractVersion === 'report-uploads';
@@ -4702,6 +4709,7 @@ function runtimeAttestationValues(
       hasReview,
       hasPush,
       hasDispatch,
+      hasRateLimit,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -4839,6 +4847,8 @@ END;
           : hasUploads
             ? REPORT_UPLOAD_CATALOG_SHA256
             : JOB_CATALOG_SHA256,
+    hasRateLimit,
+    WEB_RATE_LIMIT_CATALOG_SHA256,
   ];
 }
 
@@ -5067,7 +5077,9 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasReview = false,
   hasPush = false,
   hasDispatch = false,
+  hasRateLimit = false,
 ): string {
+  if (hasRateLimit) return '94c8b907930d8012083a0980575c483d7e0d5c2147d7d449b8f4657c86f0bb43';
   if (hasDispatch) return 'bb49ab7b1775754755ab84d84b5870cb0db0935c13110931acc9e28616006cd2';
   if (hasPush) return '3f4f235bbcf58234bb619ae71fcf6c5770496d36c300cb41cc3cccd1d811ef67';
   if (hasReview) return 'cd97ba2e751ea7454213005e8a5c20f76604c4fa7d04f9ca2cec19ab0b0a954f';
@@ -6114,6 +6126,7 @@ function runtimeAttestationSql(): string {
           ),
           ${WORKER_ROLE_CTES},
           ${JOB_CATALOG_CTES},
+          ${WEB_RATE_LIMIT_CATALOG_CTES},
           ${REPORT_OBJECT_CATALOG_CTES},
           ${KNOWLEDGE_CATALOG_CTES},
           child_resource_relations(name) AS (
@@ -6195,6 +6208,7 @@ function runtimeAttestationSql(): string {
             (NOT $82::boolean OR (SELECT sha256 FROM report_object_catalog) = $83::text)
             AND (NOT $84::boolean OR (SELECT sha256 FROM knowledge_catalog) = $85::text)
             AND (NOT $86::boolean OR (SELECT sha256 FROM job_catalog) = $87::text)
+            AND (NOT $88::boolean OR (SELECT sha256 FROM rate_limit_catalog) = $89::text)
             AND (SELECT ok FROM worker_boundary)
             AND role.rolcanlogin
             AND issuer.rolcanlogin
@@ -6441,6 +6455,7 @@ function runtimeAttestationSql(): string {
                 AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_relations))
                 AND (NOT $84::boolean OR relation.oid NOT IN (SELECT oid FROM knowledge_relations))
                 AND (NOT $86::boolean OR relation.oid NOT IN (SELECT oid FROM job_relations))
+                AND (NOT $88::boolean OR relation.oid NOT IN (SELECT oid FROM rate_limit_relations))
             )
             AND (
               SELECT count(*) = CASE WHEN $81::boolean THEN 50 WHEN $79::boolean THEN 48 WHEN $74::boolean THEN 46 WHEN $73::boolean THEN 44 WHEN $65::boolean THEN 42 WHEN $59::boolean THEN 36 WHEN $54::boolean THEN 34 WHEN $40::boolean THEN 20 WHEN $32::boolean THEN 18 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 14 WHEN $17::boolean THEN 12 ELSE 10 END
@@ -6499,6 +6514,7 @@ function runtimeAttestationSql(): string {
               WHERE type_row.typnamespace = schema.oid
                 AND (NOT $84::boolean OR type_row.oid NOT IN (SELECT oid FROM knowledge_types))
                 AND (NOT $86::boolean OR type_row.oid NOT IN (SELECT oid FROM job_types))
+                AND (NOT $88::boolean OR type_row.oid NOT IN (SELECT oid FROM rate_limit_types))
                 AND (NOT $82::boolean OR type_row.typname NOT IN
                   ('local_pilot_report_object_writes','_local_pilot_report_object_writes',
                    'local_pilot_report_object_cleanup','_local_pilot_report_object_cleanup',
@@ -6710,6 +6726,7 @@ function runtimeAttestationSql(): string {
                 AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_tables))
                 AND (NOT $84::boolean OR relation.oid NOT IN (SELECT oid FROM knowledge_tables))
                 AND (NOT $86::boolean OR relation.oid NOT IN (SELECT oid FROM job_tables))
+                AND (NOT $88::boolean OR relation.oid NOT IN (SELECT oid FROM rate_limit_tables))
                 AND attribute.attnum > 0
                 AND NOT attribute.attisdropped
             )
@@ -6735,6 +6752,7 @@ function runtimeAttestationSql(): string {
                 AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_tables))
                 AND (NOT $84::boolean OR relation.oid NOT IN (SELECT oid FROM knowledge_tables))
                 AND (NOT $86::boolean OR relation.oid NOT IN (SELECT oid FROM job_tables))
+                AND (NOT $88::boolean OR relation.oid NOT IN (SELECT oid FROM rate_limit_tables))
             )
             AND (
               SELECT COALESCE(
@@ -6772,6 +6790,7 @@ function runtimeAttestationSql(): string {
                 AND (NOT $82::boolean OR table_relation.oid NOT IN (SELECT oid FROM report_object_tables))
                 AND (NOT $84::boolean OR table_relation.oid NOT IN (SELECT oid FROM knowledge_tables))
                 AND (NOT $86::boolean OR table_relation.oid NOT IN (SELECT oid FROM job_tables))
+                AND (NOT $88::boolean OR table_relation.oid NOT IN (SELECT oid FROM rate_limit_tables))
             )
             AND (
               SELECT count(*) = CASE WHEN $81::boolean THEN 24 WHEN $79::boolean THEN 23 WHEN $74::boolean THEN 22 WHEN $73::boolean THEN 21 WHEN $65::boolean THEN 20 WHEN $59::boolean THEN 17 WHEN $54::boolean THEN 16 WHEN $40::boolean THEN 9 WHEN $32::boolean THEN 8 WHEN $25::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
@@ -7269,6 +7288,7 @@ function runtimeAttestationSql(): string {
                 AND (NOT $82::boolean OR routine.oid NOT IN (SELECT oid FROM report_object_new_routines))
                 AND (NOT $84::boolean OR routine.oid NOT IN (SELECT oid FROM knowledge_routines))
                 AND (NOT $86::boolean OR routine.oid NOT IN (SELECT oid FROM job_routines))
+                AND (NOT $88::boolean OR routine.oid NOT IN (SELECT oid FROM rate_limit_routines))
             )
             AND (
               (
@@ -7430,6 +7450,7 @@ function runtimeAttestationSql(): string {
                     AND (NOT $82::boolean OR trigger.oid NOT IN (SELECT oid FROM report_object_triggers))
                     AND (NOT $84::boolean OR trigger.oid NOT IN (SELECT oid FROM knowledge_triggers))
                 AND (NOT $86::boolean OR trigger.oid NOT IN (SELECT oid FROM job_triggers))
+                AND (NOT $88::boolean OR trigger.oid NOT IN (SELECT oid FROM rate_limit_triggers))
                 )
               )
             )
@@ -7477,6 +7498,7 @@ function runtimeAttestationSql(): string {
                        FROM pg_catalog.pg_policy AS p JOIN pg_catalog.pg_class AS r ON r.oid = p.polrelid
                        WHERE r.relnamespace = schema.oid
                          AND (NOT $86::boolean OR p.oid NOT IN (SELECT oid FROM job_policies))
+                         AND (NOT $88::boolean OR p.oid NOT IN (SELECT oid FROM rate_limit_policies))
                          AND (r.relname = 'local_pilot_accounts'
                          OR (r.relname = 'local_pilot_households' AND p.polname IN
                            ('account_provision_household_read','account_provision_household_lock')))
@@ -8614,6 +8636,7 @@ function runtimeAttestationSql(): string {
                 AND (NOT $82::boolean OR policy.oid NOT IN (SELECT oid FROM report_object_policies))
                 AND (NOT $84::boolean OR policy.oid NOT IN (SELECT oid FROM knowledge_policies))
                 AND (NOT $86::boolean OR policy.oid NOT IN (SELECT oid FROM job_policies))
+                AND (NOT $88::boolean OR policy.oid NOT IN (SELECT oid FROM rate_limit_policies))
             )
             AND (
               SELECT count(*) = CASE WHEN $69::boolean THEN 26 WHEN $65::boolean THEN 27 WHEN $59::boolean THEN 24 WHEN $54::boolean THEN 22 WHEN $52::boolean THEN 8 WHEN $40::boolean THEN 7 WHEN $32::boolean THEN 6 WHEN $25::boolean THEN 4 ELSE 3 END
@@ -8933,6 +8956,7 @@ function runtimeAttestationSql(): string {
               WHERE routine.pronamespace = schema.oid
                 AND privilege.grantee <> routine.proowner
                 AND (NOT $86::boolean OR routine.oid NOT IN (SELECT oid FROM job_routines))
+                AND (NOT $88::boolean OR routine.oid NOT IN (SELECT oid FROM rate_limit_routines))
             )
             AND (
               SELECT count(*) = CASE WHEN $22::boolean THEN 3 ELSE 2 END

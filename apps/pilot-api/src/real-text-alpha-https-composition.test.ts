@@ -2,6 +2,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ReportSourceBlobReader } from '@parenting-assistant/db/blob-store';
+import type { WebRateLimitCounter } from './http/shared-rate-limit.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -30,6 +31,7 @@ const compositionMocks = vi.hoisted(() => {
   let conversationFailure: Error | undefined;
 
   class TestFieldProtector {
+    readonly keyedFingerprint = vi.fn(async () => 'c'.repeat(64));
     readonly dispose = vi.fn();
 
     static isRuntimeInstance(value: unknown): boolean {
@@ -38,6 +40,7 @@ const compositionMocks = vi.hoisted(() => {
   }
 
   class TestRuntimeDatabase {
+    readonly consumeWebRateLimit = vi.fn(async () => ({ current: 2, ttl: 56_000 }));
     readonly dispose: ReturnType<typeof vi.fn<() => Promise<void>>>;
     readonly turns = Object.freeze({
       findExact: vi.fn(),
@@ -198,7 +201,7 @@ const compositionMocks = vi.hoisted(() => {
   const buildApp = vi.fn(
     async (
       host: TestHost,
-      input: { runtimeDatabase: TestRuntimeDatabase },
+      input: { runtimeDatabase: TestRuntimeDatabase; webRateLimitCounter?: WebRateLimitCounter },
       _conversation: TestConversation,
       providerAdmin?: TestProviderAdmin,
       _quickLoginEnabled?: boolean,
@@ -391,6 +394,7 @@ describe('exact local real-text Alpha HTTPS composition', () => {
       audience: 'https://127.0.0.1:3444',
       webAuthDeployment: { origin: config.PA_WEB_AUTH_ORIGIN, rpId: config.PA_WEB_AUTH_RP_ID },
     });
+    expect(call?.[1].webRateLimitCounter).toBeUndefined();
     expect(call?.[4]).toBe(false);
     await app.close();
   });
@@ -410,6 +414,7 @@ describe('exact local real-text Alpha HTTPS composition', () => {
       PA_DB_ISSUER_ROLE: 'pa_test_issuer',
       PA_DB_MAINTENANCE_ROLE: 'pa_test_maintenance',
       PA_TRUSTED_PROXIES: '127.0.0.1',
+      PA_WEB_RATE_LIMIT_STORE: 'postgres',
       PA_LOG_LEVEL: 'warn',
     });
     const secrets = fakeSecrets(managedConfig().DATABASE_URL);
@@ -439,6 +444,19 @@ describe('exact local real-text Alpha HTTPS composition', () => {
         audience: 'https://127.0.0.1:7344',
         webAuthDeployment: { origin: 'https://members.example.test', rpId: 'members.example.test' },
       });
+      const input = compositionMocks.buildApp.mock.calls[0]?.[1];
+      expect(await input?.webRateLimitCounter?.consume('ip:192.0.2.1', 60_000)).toEqual({
+        current: 2,
+        ttl: 56_000,
+      });
+      expect(input?.runtimeDatabase.protector.keyedFingerprint).toHaveBeenCalledWith(
+        JSON.stringify(['https://members.example.test', 'ip:192.0.2.1']),
+        'web-rate-limit:v1',
+      );
+      expect(input?.runtimeDatabase.consumeWebRateLimit).toHaveBeenCalledWith(
+        'c'.repeat(64),
+        60_000,
+      );
     } finally {
       await app.close();
     }

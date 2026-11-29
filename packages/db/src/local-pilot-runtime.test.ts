@@ -33,6 +33,8 @@ vi.mock('pg', async () => {
       this.queries.push({ text, ...(values === undefined ? {} : { values }) });
       if (text.includes('AS contract_ok')) return result([{ contract_ok: true }]);
       if (text.includes('AS settings_ok')) return result([{ settings_ok: true }]);
+      if (text.includes('.pa_web_rate_limit_consume('))
+        return result([{ current_count: 3, ttl_ms: 58_000 }]);
       if (text === 'SELECT 1') {
         await pgHarness.readinessQuery();
         return result([{ '?column?': 1 }]);
@@ -259,6 +261,32 @@ describe('exact local-pilot runtime database bundle', () => {
     }
     await expect(bundle.checkReadiness()).rejects.toEqual(new LocalPilotRuntimeDatabaseError());
     expect(pgHarness.clients).toHaveLength(3);
+  });
+
+  it('consumes a digest on the attested schema with a single restricted checkout', async () => {
+    const bundle = await createLocalPilotRuntimeDatabaseBundle(options(keyringProtector()));
+    try {
+      const digest = 'a'.repeat(64);
+      await expect(bundle.consumeWebRateLimit('ip:192.0.2.1', 60_000)).rejects.toEqual(
+        new LocalPilotRuntimeDatabaseError(),
+      );
+      await expect(bundle.consumeWebRateLimit(digest, 60_000)).resolves.toEqual({
+        current: 3,
+        ttl: 58_000,
+      });
+      expect(pgHarness.pools).toHaveLength(1);
+      expect(pgHarness.clients).toHaveLength(2);
+      const client = pgHarness.clients[1] as FakeClientView;
+      expect(client.queries).toEqual([
+        {
+          text: `SELECT current_count, ttl_ms FROM "${COORDINATES.schemaName}".pa_web_rate_limit_consume($1::text,$2::integer)`,
+          values: [digest, 60_000],
+        },
+      ]);
+      expect(client.releases).toEqual([expect.any(Error)]);
+    } finally {
+      await bundle.dispose();
+    }
   });
 
   it('returns at the deadline and destroys a checkout that arrives after the probe expired', async () => {

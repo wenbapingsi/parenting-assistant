@@ -54,6 +54,15 @@ export async function rollbackMemberGovernance(client: Client): Promise<void> {
 export async function restorePreAccountTestFixture(client: Client): Promise<void> {
   await client.query(
     await readFile(
+      new URL('../pilot-migrations/0036_local_pilot_web_rate_limit.down.sql', import.meta.url),
+      'utf8',
+    ),
+  );
+  await client.query(
+    "DELETE FROM schema_migrations WHERE name = '0036_local_pilot_web_rate_limit.up.sql'",
+  );
+  await client.query(
+    await readFile(
       new URL('../pilot-migrations/0035_local_pilot_push_dispatch.down.sql', import.meta.url),
       'utf8',
     ),

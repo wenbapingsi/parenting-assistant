@@ -362,6 +362,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0033_local_pilot_report_review.up.sql',
             '0034_local_pilot_push_subscriptions.up.sql',
             '0035_local_pilot_push_dispatch.up.sql',
+            '0036_local_pilot_web_rate_limit.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -417,7 +418,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: 'bb49ab7b1775754755ab84d84b5870cb0db0935c13110931acc9e28616006cd2',
+            normalized_sha256: '94c8b907930d8012083a0980575c483d7e0d5c2147d7d449b8f4657c86f0bb43',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -1590,6 +1591,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0033_local_pilot_report_review.up.sql',
             '0034_local_pilot_push_subscriptions.up.sql',
             '0035_local_pilot_push_dispatch.up.sql',
+            '0036_local_pilot_web_rate_limit.up.sql',
           ]);
           await expect(
             applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
@@ -1657,6 +1659,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0033_local_pilot_report_review.up.sql',
             '0034_local_pilot_push_subscriptions.up.sql',
             '0035_local_pilot_push_dispatch.up.sql',
+            '0036_local_pilot_web_rate_limit.up.sql',
           ]);
         } finally {
           await upgradeFrom17Pool.end();
@@ -1831,6 +1834,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0033_local_pilot_report_review.up.sql',
             '0034_local_pilot_push_subscriptions.up.sql',
             '0035_local_pilot_push_dispatch.up.sql',
+            '0036_local_pilot_web_rate_limit.up.sql',
           ]);
         } finally {
           await restoreCurrentPool.end();
