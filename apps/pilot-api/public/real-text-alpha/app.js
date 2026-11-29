@@ -5030,6 +5030,7 @@ function selectRecordWorkspaceView(kind, viewName, focusTab = false) {
   for (const view of workspace.libraryViews) view.hidden = selected !== 'library';
   for (const view of workspace.importViews) view.hidden = selected !== 'import';
   updateDocumentIntakeVisibility();
+  clientState.backgroundReports?.view(kind, selected);
   if (focusTab) (selected === 'import' ? workspace.importTab : workspace.libraryTab).focus();
 }
 
@@ -5435,6 +5436,10 @@ function openDocumentIntakeTarget() {
   if (result === undefined || file === undefined || result.routing.documentType === 'unknown')
     return;
   const documentType = result.routing.documentType;
+  if (clientState.backgroundReports?.has(documentType === 'asq3_report' ? 'asq' : 'health')) {
+    showToast('请先结束当前收件核对，再导入另一份原件。');
+    return;
+  }
   if (documentType === 'asq3_report' ? clientState.asqBusy : clientState.healthExamBusy) {
     showToast('请等待当前报告操作完成，再将原件带入表单。');
     return;
@@ -5726,6 +5731,7 @@ function updateHealthExamControlAvailability() {
     clientState.authenticated &&
     clientState.healthExamLoadState === 'ready' &&
     !clientState.healthExamBusy &&
+    !clientState.backgroundReports?.busy('health') &&
     !clientState.busy;
   const editable = ready && clientState.healthExamCanEdit;
   elements.healthExamSourceFile.disabled = !editable;
@@ -5756,7 +5762,8 @@ function updateHealthExamControlAvailability() {
     const action = button.dataset.healthExamAction;
     const formActive =
       clientState.healthExamEditingReport !== null ||
-      clientState.healthExamCorrectingReport !== null;
+      clientState.healthExamCorrectingReport !== null ||
+      clientState.backgroundReports?.has('health');
     button.disabled =
       !ready ||
       (formActive &&
@@ -5775,6 +5782,7 @@ function updateHealthExamControlAvailability() {
       (action === 'delete' &&
         (!clientState.healthExamCanDelete || button.dataset.canPermanentlyDelete !== 'true'));
   }
+  clientState.backgroundReports?.update('health');
 }
 
 function clearHealthExamSuggestions(preserveManualValues = false) {
@@ -6171,6 +6179,7 @@ async function handleHealthExamAnalyze() {
 }
 
 function resetHealthExamForm(statusText) {
+  clientState.backgroundReports?.leave('health');
   clearReportCorrectionReview('health');
   revokeHealthExamPreview();
   clientState.healthExamSourceFile = undefined;
@@ -6646,6 +6655,7 @@ function renderHealthExamReports() {
   const fragment = documentRef.createDocumentFragment();
   for (const report of clientState.healthExamReports) {
     const details = createElement('details', 'asq-report-entry');
+    details.dataset.reportId = report.id;
     const summary = createElement('summary');
     const identity = createElement('span', 'asq-report-entry__identity');
     identity.append(
@@ -6894,6 +6904,7 @@ function healthExamFormValue() {
   const file = clientState.healthExamSourceFile;
   if (
     (file === undefined &&
+      !clientState.backgroundReports?.has('health') &&
       clientState.healthExamEditingReport === null &&
       (clientState.healthExamCorrectingReport === null ||
         !clientState.healthExamCanCorrectWithSavedSource)) ||
@@ -6962,6 +6973,8 @@ async function handleHealthExamSave(event) {
     showToast(form.error, true);
     return;
   }
+  if (clientState.backgroundReports?.has('health'))
+    return clientState.backgroundReports.save('health', form.exam);
   const editing = clientState.healthExamEditingReport;
   const correcting = clientState.healthExamCorrectingReport;
   const uploadedFile =
@@ -9127,6 +9140,7 @@ function updateAsqNotesCount() {
 }
 
 function resetAsqEntryForm() {
+  clientState.backgroundReports?.leave('asq');
   clearReportCorrectionReview('asq');
   clientState.asqRetry = undefined;
   clientState.asqCorrectingReport = null;
@@ -9405,6 +9419,7 @@ function renderAsqReports() {
   const fragment = documentRef.createDocumentFragment();
   for (const report of clientState.asqReports) {
     const details = createElement('details', 'asq-report-entry');
+    details.dataset.reportId = report.id;
     const summary = createElement('summary');
     const identity = createElement('span', 'asq-report-entry__identity');
     identity.append(
@@ -9703,6 +9718,7 @@ function updateAsqControlAvailability() {
   const editingDisabled =
     !ready ||
     !clientState.asqCanEdit ||
+    clientState.backgroundReports?.busy('asq') ||
     clientState.asqBusy ||
     clientState.asqOcrBusy ||
     clientState.busy;
@@ -9744,7 +9760,9 @@ function updateAsqControlAvailability() {
   for (const button of elements.asqReportList.querySelectorAll('[data-asq-action]')) {
     const action = button.dataset.asqAction;
     const formActive =
-      clientState.asqEditingReport !== null || clientState.asqCorrectingReport !== null;
+      clientState.asqEditingReport !== null ||
+      clientState.asqCorrectingReport !== null ||
+      clientState.backgroundReports?.has('asq');
     const activeFormReport = clientState.asqEditingReport ?? clientState.asqCorrectingReport;
     button.disabled =
       !ready ||
@@ -9771,6 +9789,7 @@ function updateAsqControlAvailability() {
       (action === 'delete' &&
         (!clientState.asqCanDelete || button.dataset.canPermanentlyDelete !== 'true'));
   }
+  clientState.backgroundReports?.update('asq');
 }
 
 async function loadAsqReports(announce = false) {
@@ -9833,6 +9852,7 @@ function asqFormValue() {
   const file = clientState.asqFormSourceFile ?? elements.asqSourceFile.files?.[0];
   if (
     (file === undefined &&
+      !clientState.backgroundReports?.has('asq') &&
       clientState.asqEditingReport === null &&
       (clientState.asqCorrectingReport === null || !clientState.asqCanCorrectWithSavedSource)) ||
     (file !== undefined && !validAsqSourceFile(file))
@@ -9963,6 +9983,8 @@ async function handleAsqSave(event) {
     return;
   }
 
+  if (clientState.backgroundReports?.has('asq'))
+    return clientState.backgroundReports.save('asq', formValue.report);
   const editingReport = clientState.asqEditingReport;
   const correctingReport = clientState.asqCorrectingReport;
   const generation = ++clientState.asqRequestGeneration;
@@ -15914,6 +15936,7 @@ function activateSession(session, source) {
   clearMemberGovernance();
   clientState.governanceAdmin = undefined;
   clientState.governanceSaving = false;
+  clientState.backgroundReports?.reset();
   clientState.sessionGeneration += 1;
   clientState.authenticated = true;
   clientState.passkeySession = source === 'passkey' || source === 'restored-passkey';
@@ -15984,6 +16007,7 @@ function clearSession(showExpired) {
   clearMemberGovernance();
   clientState.governanceAdmin = undefined;
   clientState.governanceSaving = false;
+  clientState.backgroundReports?.reset();
   clientState.sessionGeneration += 1;
   clientState.authenticated = false;
   clientState.passkeySession = false;
@@ -23683,6 +23707,32 @@ globalThis.addEventListener('pagehide', () => {
   elements.googleBooksApiKey.value = '';
 });
 
+clientState.backgroundReports = globalThis.createReportReviewForms?.({
+  elements,
+  clientState,
+  requestJson,
+  clearSession,
+  showToast,
+  validAsqSourceFile,
+  sourceMimeType: normalizedAsqSourceMimeType,
+  formatProfileTimestamp,
+  forms: {
+    asq: {
+      control: asqOcrControl,
+      update: updateAsqControlAvailability,
+      reset: resetAsqEntryForm,
+      load: loadAsqReports,
+    },
+    health: {
+      control: (path) =>
+        Object.hasOwn(healthExamControls, path) ? healthExamControls[path] : undefined,
+      update: updateHealthExamControlAvailability,
+      reset: resetHealthExamForm,
+      load: loadHealthExamReports,
+    },
+  },
+  selectRecordWorkspaceView,
+});
 clientState.storageAvailable = storageIsAvailable();
 elements.childProfileBirthDate.max = currentLocalDateString();
 elements.asqAssessmentDate.max = currentLocalDateString();

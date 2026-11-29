@@ -151,7 +151,10 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
       rawDocumentProvider,
       healthAnswersEnabled,
     );
-    await registerLocalPilotRealTextAlphaWeb(app);
+    await registerLocalPilotRealTextAlphaWeb(
+      app,
+      options.runtimeDatabase.reportUploads?.publicOrigin,
+    );
     return app;
   } catch (error) {
     await closeAfterCompositionFailure(app);

@@ -1,3 +1,4 @@
+import helmet from '@fastify/helmet';
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 
@@ -9,7 +10,7 @@ import { rewritePilotApiUrl } from './http/api-path.js';
 import { registerLocalPilotRealTextAlphaWeb } from './real-text-alpha-web.js';
 
 describe('local real-text Alpha HTTPS browser shell', () => {
-  it('loads and serves only the three code-owned static resources', async () => {
+  it('loads and serves only the code-owned static resources', async () => {
     const app = Fastify({ logger: false, exposeHeadRoutes: false, rewriteUrl: rewritePilotApiUrl });
     app.setNotFoundHandler(async (_request, reply) => reply.status(404).send({ code: 'missing' }));
     await registerLocalPilotRealTextAlphaWeb(app);
@@ -29,13 +30,51 @@ describe('local real-text Alpha HTTPS browser shell', () => {
     expect(script.statusCode).toBe(200);
     expect(script.headers['content-type']).toBe('text/javascript; charset=utf-8');
     expect(script.body.length).toBeGreaterThan(0);
-    for (const url of ['/v1/app.js', '/v1/assets/styles.css', '/v1/']) {
+    for (const path of ['/report-upload.js', '/report-review-form.js']) {
+      expect((await app.inject({ method: 'GET', url: path })).headers['content-type']).toBe(
+        'text/javascript; charset=utf-8',
+      );
+      expect(localRealTextAlphaWebResource('GET', path + '?v=1')).toBeUndefined();
+    }
+    for (const url of [
+      '/v1/app.js',
+      '/v1/report-upload.js',
+      '/v1/report-review-form.js',
+      '/v1/assets/styles.css',
+      '/v1/',
+    ]) {
       const missing = await app.inject({ method: 'GET', url });
       expect(missing.statusCode).toBe(404);
     }
     expect(favicon.statusCode).toBe(404);
     expect(head.statusCode).toBe(404);
     await app.close();
+  });
+
+  it('limits browser PUT connections to the configured gateway while preserving the default shell policy', async () => {
+    for (const origin of [undefined, 'https://upload.example.test:8443']) {
+      const app = Fastify({ logger: false });
+      try {
+        await app.register(helmet);
+        await registerLocalPilotRealTextAlphaWeb(app, origin);
+        const res = await app.inject('/');
+        const policy = res.headers['content-security-policy'];
+        expect(policy).toMatch(/script-src 'self'/u);
+        expect(res.body).toContain(
+          '<meta name="report-upload-origin" content="' + (origin ?? '') + '" />',
+        );
+        if (origin)
+          expect(String(policy).split(';')).toContain("connect-src 'self' " + origin + '/put/');
+        else expect(policy).not.toContain('connect-src');
+        const script = await app.inject('/report-upload.js');
+        expect(script.headers['content-security-policy']).not.toContain('connect-src');
+      } finally {
+        await app.close();
+      }
+    }
+    await expect(
+      registerLocalPilotRealTextAlphaWeb(Fastify(), 'https://*.example.test'),
+    ).rejects.toThrow();
   });
 
   it('separates top-level navigation from exact same-origin subresource metadata', () => {

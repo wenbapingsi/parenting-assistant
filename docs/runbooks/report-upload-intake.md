@@ -1,6 +1,13 @@
 # ASQ-3 与体检原件直传
 
-收件 API 支持后台解析、重开核对结果及保存草稿。现有 Web 表单的直传入口在下一笔交付。
+## 在 WebUI 测试
+
+1. 登录后打开「宝宝档案」里的「ASQ-3 报告」或「健康体检」，进入「导入 / 新增报告」。
+2. 选一份 PDF、JPG 或 PNG（最大 8 MiB）。阅读「后台预填」区的处理和保留说明，再点击「上传并后台预填」。启用这条路径需要本部署已配置直传，且管理员已选用本地 Docling。普通手工录入和原有的即时识别入口仍可使用。
+3. 上传确认后可以关闭页面。用同一账号回到同类报告的录入页，在「我的待处理」报告列表点击「打开核对」。已识别的值会填进空字段，手填值会保留。未识别出字段、报告类型不符或解析失败时，可以对照手头的原件手填。未归档的收件从确认时起保留 24 小时。
+4. 逐项对照原件后勾选核对声明，在 ASQ-3 表单点击「保存报告草稿」，在体检表单点击「保存草稿」。保存成功后，「查询已保存报告」会展开刚保存的那一份草稿。退出或切换账号后需要用原账号才能继续处理该收件。
+
+选文件后若尚未完成直传就刷新了页面，先重开收件检查上传状态。已传完的文件可以继续确认；文件还没传完且页面已关闭时，取消该待上传收件，再重新选文件上传。
 
 ## 启用
 
@@ -26,7 +33,7 @@
 3. `POST /v1/report-uploads/{id}/confirm` 返回收件及任务 ID。`GET /v1/report-uploads` 列出本人待处理收件，`DELETE /v1/report-uploads/{id}` 取消。确认前票据有效 10 分钟；确认后可核对 24 小时。确认回执的 sourceVersion 是解析任务绑定的业务版本。家庭最多占用 16 个收件槽，每个原件至多 8 MiB。
 4. 在 writer 运维环境同时指定 `PA_REPORT_OBJECT_WRITER_CONFIG` 与 `PA_REPORT_UPLOAD_CONFIG`，定时运行 `npm run report-upload:cleanup`。每次处理有限数量，到期即拒绝读取；物理删除需回收进程与两个监听器在线。单件出错继续处理其余对象，报告 failed 并以非零退出。未核销的账目最早 60 秒后可重领。部署时配置此调度，监控退出码和积压；计划迁移前完成清理。同机绑定变更需按既有 runbook 重新核验。
 
-可复现的合成验收包含收件 API、实际网络 PUT、重复确认与 PG17 入队。运行 `npm run build` 后，使用已有 PostgreSQL 17 工具目录执行 `PA_J1_PG_BIN=/path/to/pg17/bin node scripts/ci-planned-host-transfer.mjs`。[协议与密文格式](../adr/0007-object-storage-and-provider-credentials.md#后续直传阶段-3)
+可复现的合成验收包含收件 API、实际网络 PUT、重复确认与 PG17 入队。运行 `npm run build` 后，使用已有 PostgreSQL 17 工具目录执行 `PA_J1_PG_BIN=/path/to/pg17/bin node scripts/ci-planned-host-transfer.mjs`。要从实际 Web 表单验收，在同一命令前另加 `PA_CI_REPORT_BROWSER="/path/to/chrome"`，指向本机 Chrome 或 Chromium 可执行文件。验收使用临时数据库、浏览器配置和合成报告。[协议与密文格式](../adr/0007-object-storage-and-provider-credentials.md#后续直传阶段-3)
 
 ## 后台解析和保存草稿
 
@@ -34,4 +41,4 @@
 2. 按[后台任务账号](managed-postgres-migrations.md#后台任务账号与进程)设置 worker 的五个环境变量。普通部署由运维从已核实的部署记录传入**无密码**的预期地址及 schema，例如 `npm run worker:start -- deployment postgresql://family_worker@127.0.0.1:5432/family family_app`。地址和当前受限连接须指向同一目标。换机首次恢复须在 B 停写时设置独立保管的 `PA_HOST_TRANSFER_CUTOFF`，把子命令改为 `transfer <预期地址> <schema> <转移配置绝对路径>`。监督进程核对截止点后仅向 worker 传入队列连接和核对 socket。
 3. 成员请求 `GET /v1/report-uploads/{id}/review` 获取核对版本、任务状态、解析结果以及候选字段。任务完成且结果为 `matched` 时可逐项采用或修改；`no_fields` 或 `type_mismatch` 时可手填。核对页应保留已经手填的值。
 4. 确认对照过源文件后，提交 `POST /v1/report-uploads/{id}/draft`。请求包含 `expectedReviewVersion`、`reviewedAgainstSource: true`、`documentType` 及 `fields`。其中 fields 使用对应正式报告的完整 report 或 exam 结构。成功后按返回的 reportId 在原报告库打开草稿。回执丢失时重发相同提交；版本或内容冲突返回 409，重开核对后处理。
-5. 含待核对候选或已保存回执的库须保留 0033，使用前向修复或停写时的成套备份恢复。启用面向家长的表单前，先在隔离环境演练两类报告的后台解析、保存及原件下载。
+5. 含待核对候选或已保存回执的库须保留 0033，使用前向修复或停写时的成套备份恢复。在隔离环境可按本页开头的步骤测试两类报告的后台解析、保存及原件下载。

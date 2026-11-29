@@ -5758,3 +5758,30 @@ html[data-admin-active-route='child/journal'] .child-profile-lifecycle {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.report-background {
+  display: grid;
+  gap: 0.65rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+.report-background p,
+.report-background__list {
+  margin: 0;
+  font-size: 0.875rem;
+}
+.report-background__list {
+  list-style: none;
+  padding: 0;
+}
+.report-background__list li {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.45rem 0;
+}
+.report-background__list li span {
+  flex: 1 1 12rem;
+}

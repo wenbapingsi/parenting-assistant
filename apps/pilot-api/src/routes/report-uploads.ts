@@ -51,6 +51,7 @@ const upload = z.strictObject({
     'x-amz-checksum-sha256': z.string(),
   }),
 });
+const jobStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'uncertain']).nullable();
 const identifier = z.strictObject({ id: z.uuid() });
 const reviewedForm = z
   .strictObject({
@@ -161,7 +162,7 @@ export function registerReportUploads(
   );
   app.get(
     base,
-    { schema: { response: response(z.object({ items: z.array(receipt) })) } },
+    { schema: { response: response(z.object({ items: z.array(receipt.extend({ jobStatus })) })) } },
     (req, reply) =>
       run(req, reply, async (service, p, signal) => ({ items: await service.list(p, signal) })),
   );
@@ -188,7 +189,7 @@ export function registerReportUploads(
             documentType: docType,
             status: receipt.shape.status,
             reviewVersion: z.int(),
-            jobStatus: z.enum(['queued', 'running', 'succeeded', 'failed', 'uncertain']).nullable(),
+            jobStatus,
             outcome: z.enum(['matched', 'type_mismatch', 'no_fields']).nullable(),
             fields: ReportReviewFieldsSchema,
           }),

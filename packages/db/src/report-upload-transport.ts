@@ -89,6 +89,9 @@ export class ReportUploadGateway {
       throw invalid();
     this.#backend = backend;
   }
+  get publicOrigin() {
+    return this.#origin;
+  }
   static isInstance(value: unknown): value is ReportUploadGateway {
     return typeof value === 'object' && value !== null && #backend in value;
   }

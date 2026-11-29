@@ -92,6 +92,10 @@ export class ReportUploadIntake {
     this.#writer = writer;
   }
 
+  get publicOrigin() {
+    return this.#gateway.publicOrigin;
+  }
+
   async issue(principal: Principal, form: Form, signal: AbortSignal) {
     const { operationId, documentType, mediaType, plainLength, cipherSha256, iv, key } = form;
     const id = createUuidV7();
@@ -128,7 +132,7 @@ export class ReportUploadIntake {
   async list(principal: Principal, signal: AbortSignal) {
     return (
       await this.#transactions.withPrincipalTransaction(principal, listReportUploads, { signal })
-    ).map(publicReceipt);
+    ).map((row) => ({ ...publicReceipt(row), jobStatus: row.jobStatus }));
   }
 
   async #find(principal: Principal, id: string, signal: AbortSignal) {

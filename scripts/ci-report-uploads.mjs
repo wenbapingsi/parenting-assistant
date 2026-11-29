@@ -63,7 +63,7 @@ function encrypt(documentType, mediaType, plain, corrupt = false) {
   };
   return { form, bytes };
 }
-async function processReview(worker, readStatus) {
+export async function processReview(worker, readStatus) {
   const target = new URL(worker.workerUrl);
   target.password = '';
   const env = {
@@ -161,7 +161,10 @@ export async function verifyReportUploads({ request, wife, husband }, db, cleanu
         [id, 'report_upload_parse'],
       );
       assert.deepEqual(jobs.rows, [{ id: a.jobId }]);
-      assert.ok((await call('GET', base, wife)).items.some((entry) => entry.id === id));
+      assert.equal(
+        (await call('GET', base, wife)).items.find((entry) => entry.id === id)?.jobStatus,
+        'queued',
+      );
       assert.ok(!(await call('GET', base, husband)).items.some((entry) => entry.id === id));
       const reports = await db.query(
         'SELECT EXISTS(SELECT FROM local_pilot_asq3_reports WHERE id=$1) AS present',
@@ -181,6 +184,8 @@ export async function verifyReportUploads({ request, wife, husband }, db, cleanu
         const result = await call('GET', item + '/review', wife);
         assert.equal(result.outcome, 'matched');
         assert.equal(result.jobStatus, 'succeeded');
+        const summary = (await call('GET', base, wife)).items.find((entry) => entry.id === id);
+        assert.deepEqual(summary, { ...a, jobStatus: 'succeeded' });
         assert.deepEqual(result, await call('GET', item + '/review', wife));
         const asq = kind === 'asq3_report';
         assert.ok(

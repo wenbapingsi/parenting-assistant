@@ -2,6 +2,8 @@ export const LOCAL_REAL_TEXT_ALPHA_WEB_PATHS = Object.freeze({
   document: '/',
   style: '/assets/styles.css',
   script: '/app.js',
+  uploadScript: '/report-upload.js',
+  reviewScript: '/report-review-form.js',
 });
 
 export type LocalRealTextAlphaWebResource = keyof typeof LOCAL_REAL_TEXT_ALPHA_WEB_PATHS;
@@ -14,7 +16,7 @@ export type LocalRealTextAlphaWebFetchMetadata = Readonly<{
 }>;
 
 /**
- * Classifies only the three code-owned browser resources. Query strings,
+ * Classifies only the code-owned browser resources. Query strings,
  * alternate spellings and non-GET methods deliberately stay outside this
  * boundary.
  */
@@ -54,7 +56,7 @@ export function isExactLocalRealTextAlphaWebFetch(
   return (
     hasExactValue(metadata.sites, 'same-origin') &&
     hasExactValue(metadata.modes, 'no-cors') &&
-    hasExactValue(metadata.destinations, resource)
+    hasExactValue(metadata.destinations, resource === 'style' ? 'style' : 'script')
   );
 }
 

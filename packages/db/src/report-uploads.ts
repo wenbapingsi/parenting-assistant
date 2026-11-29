@@ -1,3 +1,4 @@
+import type { BackgroundJob } from './background-jobs.js';
 import type { Queryable } from './index.js';
 import type { BlobReference } from './blob-store.js';
 
@@ -87,8 +88,16 @@ export function getReportUpload(tx: Queryable, id: string) {
 }
 
 export async function listReportUploads(tx: Queryable) {
-  const { rows } = await tx.query<{ receipt: ReceiptRow }>('SELECT pa_upload_list() AS receipt');
-  return rows.map(({ receipt: row }) => decode(row));
+  const { rows } = await tx.query<{
+    receipt: ReceiptRow;
+    job_status: BackgroundJob['status'] | null;
+  }>(
+    `SELECT receipt, CASE WHEN receipt->>'jobId' IS NOT NULL
+       THEN pa_job_get((receipt->>'jobId')::uuid)->>'status' END AS job_status
+     FROM pa_upload_list() WITH ORDINALITY AS uploads(receipt, position)
+     ORDER BY position`,
+  );
+  return rows.map(({ receipt: row, job_status }) => ({ ...decode(row), jobStatus: job_status }));
 }
 
 export function planReportUpload(
