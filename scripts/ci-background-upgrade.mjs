@@ -94,7 +94,7 @@ export async function verifyBackgroundUpgrade({ owner, pool, schema, roles, upgr
         ],
       ),
     );
-    assert.equal((await upgrade()).applied, 4);
+    assert.equal((await upgrade()).applied, 5);
     assert.deepEqual(await counts(), { jobs: 0, attempts: 0 });
     const id = await withPrincipalTransaction(runtime, member, (tx) =>
       enqueueBackgroundJob(tx, {

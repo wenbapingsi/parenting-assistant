@@ -47,6 +47,7 @@
     "define-safe-skill-capability-architecture",
     "design-report-review-push",
     "design-streaming-private-conversations",
+    "dispatch-mock-report-reminders",
     "enable-human-admin-conversation-review",
     "enable-local-alpha-child-resource-conversation-context",
     "enable-local-alpha-conversation-knowledge-retrieval",

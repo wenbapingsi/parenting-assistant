@@ -76,6 +76,13 @@ describe('background worker', () => {
     expect(queue.fail).toHaveBeenCalledWith(job, true);
     expect(queue.finish).not.toHaveBeenCalled();
   });
+  it('records the external intent and leaves settlement to the private sender', async () => {
+    const { options, queue, execute } = fixture('external-transactional');
+    await runWorkerOnce(options);
+    expect(queue.intent).toHaveBeenCalledWith(job);
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ operationId: 'operation' }));
+    expect(queue.finish).not.toHaveBeenCalled();
+  });
   it('never invokes a handler if the database refuses the external intent', async () => {
     const { options, queue, execute } = fixture('external');
     queue.intent.mockResolvedValue(null);

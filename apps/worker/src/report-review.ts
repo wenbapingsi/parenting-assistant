@@ -1,9 +1,16 @@
 import { request } from 'node:http';
+import { parsePushClaimScope, type PushClaimScope } from '@parenting-assistant/db/background-jobs';
 import { requirePrivateReportSocket } from '@parenting-assistant/db/report-object-socket';
 import { resolve, isAbsolute } from 'node:path';
 import type { JobHandler } from './worker.js';
 
-async function call(socketPath: string, path: string, signal: AbortSignal, body?: string) {
+async function call(
+  socketPath: string,
+  path: string,
+  signal: AbortSignal,
+  body?: string,
+  pushCutoffFingerprint?: string,
+) {
   return new Promise<string>((resolve, reject) => {
     const req = request(
       {
@@ -15,6 +22,7 @@ async function call(socketPath: string, path: string, signal: AbortSignal, body?
           headers: {
             'content-type': 'application/json',
             'content-length': Buffer.byteLength(body),
+            ...(pushCutoffFingerprint && { 'x-pa-push-cutoff': pushCutoffFingerprint }),
           },
         }),
       },
@@ -37,11 +45,12 @@ async function call(socketPath: string, path: string, signal: AbortSignal, body?
   });
 }
 
-export async function reportReviewHandler(
+async function checkSocketBinding(
   socketPath: string,
   target: URL,
   schema: string,
-): Promise<JobHandler> {
+  pushCutoffFingerprint?: string,
+) {
   if (!isAbsolute(socketPath) || resolve(socketPath) !== socketPath)
     throw new Error('REPORT_REVIEW_SOCKET_INVALID');
   await requirePrivateReportSocket(socketPath);
@@ -58,9 +67,21 @@ export async function reportReviewHandler(
     !('databaseName' in binding) ||
     '/' + String(binding.databaseName) !== target.pathname ||
     !('schemaName' in binding) ||
-    binding.schemaName !== schema
+    binding.schemaName !== schema ||
+    (pushCutoffFingerprint !== undefined &&
+      (!('pushCutoffFingerprint' in binding) ||
+        binding.pushCutoffFingerprint !== pushCutoffFingerprint))
   )
     throw new Error('REPORT_REVIEW_BINDING_MISMATCH');
+  return binding;
+}
+
+export async function reportReviewHandler(
+  socketPath: string,
+  target: URL,
+  schema: string,
+): Promise<JobHandler> {
+  await checkSocketBinding(socketPath, target, schema);
   return {
     mode: 'transactional',
     async execute({ job, signal }) {
@@ -72,6 +93,40 @@ export async function reportReviewHandler(
       });
       await call(socketPath, '/process', signal, body);
       return job.sourceId;
+    },
+  };
+}
+
+export async function reportReminderHandler(
+  socketPath: string,
+  target: URL,
+  schema: string,
+  pushCutoffFingerprint: string,
+): Promise<JobHandler & { pushClaimScope: PushClaimScope }> {
+  if (!/^[a-f0-9]{64}$/u.test(pushCutoffFingerprint))
+    throw new Error('REPORT_REVIEW_BINDING_MISMATCH');
+  const binding = await checkSocketBinding(socketPath, target, schema, pushCutoffFingerprint);
+  if (!('pushClaimScope' in binding)) throw new Error('REPORT_REVIEW_BINDING_MISMATCH');
+  return {
+    pushClaimScope: parsePushClaimScope(binding.pushClaimScope),
+    mode: 'external-transactional',
+    async execute({ job, signal, operationId }) {
+      if (!operationId) throw new Error('PUSH_INTENT_REQUIRED');
+      await call(
+        socketPath,
+        '/dispatch-reminder',
+        signal,
+        JSON.stringify({
+          jobId: job.id,
+          attempt: job.attempt,
+          leaseToken: job.leaseToken,
+          sourceVersion: job.sourceVersion,
+          targetId: job.targetId,
+          operationId,
+        }),
+        pushCutoffFingerprint,
+      );
+      return job.id;
     },
   };
 }

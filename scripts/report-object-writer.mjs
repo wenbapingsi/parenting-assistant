@@ -198,6 +198,10 @@ async function run([command, ...args], configPath) {
     reject();
   const pushSetting = process.env.PA_REPORT_REVIEW_PUSH_ENQUEUE ?? 'false';
   if (!['true', 'false'].includes(pushSetting)) reject();
+  const sendReminders =
+    command === 'serve' &&
+    process.env.NODE_ENV === 'test' &&
+    process.env.PA_REPORT_REVIEW_PUSH_MOCK === 'true';
   const store = await LocalFsBlobStore.open(root, { backendId, namespaceId });
   const raw = await readPrivate(keyringFile);
   let keyring;
@@ -206,8 +210,27 @@ async function run([command, ...args], configPath) {
   } finally {
     raw.fill(0);
   }
-  let fieldProtector;
+  let fieldProtector, pushChannel, pushCutoffFingerprint;
   try {
+    if (sendReminders) {
+      if (!process.env.PA_REPORT_REVIEW_SOCKET || !process.env.PA_REPORT_REVIEW_PUSH_CUTOFF_CONFIG)
+        reject();
+      const { parsePushChannel } = await import('@parenting-assistant/db/push-subscriptions');
+      pushChannel = parsePushChannel(
+        process.env.PA_REPORT_REVIEW_PUSH_ENVIRONMENT,
+        process.env.PA_REPORT_REVIEW_PUSH_TOPIC,
+      );
+      const { verifyWorkerTransferCutoff } = await import('./planned-host-transfer.mjs');
+      pushCutoffFingerprint = await verifyWorkerTransferCutoff(
+        process.env.PA_REPORT_REVIEW_PUSH_CUTOFF_CONFIG,
+        process.env.PA_HOST_TRANSFER_CUTOFF,
+        {
+          databaseUrl: config.databaseUrl,
+          schema: schemaName,
+          writer: { reportsRoot: root, keyring, householdId },
+        },
+      );
+    }
     fieldProtector = new NodeAes256GcmKeyringFieldProtector(keyring);
   } finally {
     for (const entry of keyring.keys) entry.masterKey.fill(0);
@@ -288,8 +311,32 @@ async function run([command, ...args], configPath) {
           await import('../apps/pilot-api/dist/local-report-prefill-socket.js');
         const { processLocalReportReview } =
           await import('../apps/pilot-api/dist/local-report-prefill-service.js');
-        reviewChannel = await serveLocalReportReviewSocket(reviewSocket, binding, (job, signal) =>
-          processLocalReportReview({ pool, householdId, store, fieldProtector }, job, signal),
+        let dispatch;
+        if (pushChannel) {
+          const { PgPushAttemptStore } = await import('../apps/worker/dist/pg-push-dispatch.js');
+          const { deliverPrivatePush } =
+            await import('../apps/worker/dist/private-push-delivery.js');
+          const { createMockApnsSender } = await import('../apps/worker/dist/mock-push.js');
+          const sender = createMockApnsSender(process.env);
+          if (!sender) reject();
+          const dependencies = {
+            store: new PgPushAttemptStore(pool, householdId),
+            protector: fieldProtector,
+            sender,
+            channel: pushChannel,
+          };
+          dispatch = (attempt, signal) => deliverPrivatePush(dependencies, attempt, signal);
+        }
+        reviewChannel = await serveLocalReportReviewSocket(
+          reviewSocket,
+          {
+            ...binding,
+            pushCutoffFingerprint,
+            ...(pushChannel && { pushClaimScope: { householdId, ...pushChannel } }),
+          },
+          (job, signal) =>
+            processLocalReportReview({ pool, householdId, store, fieldProtector }, job, signal),
+          dispatch,
         );
       }
       await new Promise((resolve) => {

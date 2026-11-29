@@ -28,14 +28,14 @@ import {
   getReportUpload,
 } from '@parenting-assistant/db/report-uploads';
 
+import { version7 } from './fixtures/confirmed-review-upload.mjs';
+
 const fixtures = [
   {
-    reportId: '00000000-0000-7000-8000-000000000739',
     documentType: 'asq3_report',
     fields: [{ path: 'domains.communication.score', value: 50, page: 1 }],
   },
   {
-    reportId: '00000000-0000-7000-8000-000000000740',
     documentType: 'child_health_exam',
     fields: [{ path: 'measurements.heightCm', value: 88.5, page: 1 }],
   },
@@ -71,8 +71,9 @@ async function prepareIntake(
   dir,
   namespaceId,
   rejectCutoff,
-  { reportId, documentType, fields },
+  { documentType, fields },
 ) {
+  const reportId = version7();
   const binding = { backendId: 'host_move', namespaceId };
   const store = await LocalFsBlobStore.open(join(dir, 'originals'), binding);
   const protector = new NodeAes256GcmKeyringFieldProtector(

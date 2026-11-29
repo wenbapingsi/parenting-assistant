@@ -3,6 +3,7 @@ import {
   PgBackgroundJobQueue,
   verifyWorkerLogin,
   type WorkerBinding,
+  type PushClaimScope,
 } from '@parenting-assistant/db/background-jobs';
 import { runWorker, type JobHandler } from './worker.js';
 
@@ -11,6 +12,7 @@ export interface StartWorkerOptions {
   handlers: ReadonlyMap<string, JobHandler>;
   signal: AbortSignal;
   timeoutMs?: number;
+  pushClaimScope?: PushClaimScope;
   // The launcher verifies the deployment (or the independently retained final transfer cutoff)
   // with its own privileges. Missing evidence keeps consumption closed.
   authorizeConsumption?: (binding: Readonly<WorkerBinding>) => Promise<boolean>;
@@ -22,6 +24,7 @@ export async function startBackgroundWorker({
   signal,
   authorizeConsumption,
   timeoutMs,
+  pushClaimScope,
 }: StartWorkerOptions) {
   if (env['PA_WORKER_ENABLED'] !== 'true' || signal.aborted) return 'disabled';
   if (!handlers.size) return 'no_handlers';
@@ -43,7 +46,7 @@ export async function startBackgroundWorker({
   });
   client.on('error', disconnected);
   try {
-    const queue = new PgBackgroundJobQueue(client, schema);
+    const queue = new PgBackgroundJobQueue(client, schema, pushClaimScope);
     await client.query('SET search_path TO pg_catalog');
     const binding = { database, schema, role };
     if (!(await verifyWorkerLogin(client, binding))) throw new Error('WORKER_BINDING_MISMATCH');

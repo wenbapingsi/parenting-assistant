@@ -224,6 +224,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0032_local_pilot_report_uploads.up.sql',
             '0033_local_pilot_report_review.up.sql',
             '0034_local_pilot_push_subscriptions.up.sql',
+            '0035_local_pilot_push_dispatch.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {

@@ -1,3 +1,5 @@
+import { OPAQUE_ID_PATTERN } from '@parenting-assistant/contracts';
+import { parsePushChannel, type PushChannel } from './push-subscriptions.js';
 import type { Queryable } from './index.js';
 import { INVALID_WORKER_PRIVILEGES } from './local-pilot-worker-catalog.js';
 
@@ -136,16 +138,48 @@ export async function verifyWorkerLogin(db: Queryable, { database, schema, role 
   return rows[0]?.ok === true;
 }
 
+export interface PushClaimScope extends PushChannel {
+  readonly householdId: string;
+}
+
+export function parsePushClaimScope(value: unknown): PushClaimScope {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('householdId' in value) ||
+    typeof value.householdId !== 'string' ||
+    !OPAQUE_ID_PATTERN.test(value.householdId) ||
+    !('environment' in value) ||
+    !('topic' in value)
+  )
+    throw new Error('PUSH_CLAIM_SCOPE_INVALID');
+  return { householdId: value.householdId, ...parsePushChannel(value.environment, value.topic) };
+}
+
 export class PgBackgroundJobQueue {
   private readonly prefix: string;
+  private readonly pushSelector?: string;
   constructor(
     private readonly db: Queryable,
     schema?: string,
+    pushClaimScope?: PushClaimScope,
   ) {
     this.prefix = schemaPrefix(schema) + 'pa_job_';
+    if (pushClaimScope !== undefined) {
+      const { householdId, environment, topic } = parsePushClaimScope(pushClaimScope);
+      this.pushSelector = ['report_review_push', householdId, environment, topic].join(':');
+    }
+  }
+  // Only the private writer binding can qualify a push kind. Other job kinds retain their names.
+  private selectors(kinds: readonly string[]) {
+    if (kinds.some((kind) => kind.startsWith('report_review_push:')))
+      throw new Error('WORKER_JOB_KIND_INVALID');
+    return kinds.map((kind) =>
+      kind === 'report_review_push' && this.pushSelector ? this.pushSelector : kind,
+    );
   }
   recover(kinds: readonly string[]) {
-    return value<number>(this.db, this.prefix + 'recover($1::text[])', [kinds]);
+    return value<number>(this.db, this.prefix + 'recover($1::text[])', [this.selectors(kinds)]);
   }
   async claim(
     kinds: readonly string[],
@@ -155,7 +189,7 @@ export class PgBackgroundJobQueue {
     const row = await value<(JobRow & { lease_token: string }) | null>(
       this.db,
       this.prefix + 'claim($1::text[],$2::integer,$3::integer)',
-      [kinds, leaseMs, timeoutMs],
+      [this.selectors(kinds), leaseMs, timeoutMs],
     );
     return row ? { ...jobFromRow(row), leaseToken: row.lease_token } : null;
   }

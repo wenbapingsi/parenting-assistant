@@ -37,6 +37,7 @@ import {
   REPORT_UPLOAD_CATALOG_SHA256,
   REPORT_REVIEW_CATALOG_SHA256,
   PUSH_CATALOG_SHA256,
+  PUSH_DISPATCH_CATALOG_SHA256,
   KNOWLEDGE_CATALOG_CTES,
   KNOWLEDGE_CATALOG_SHA256,
   REPORT_OBJECT_CATALOG_CTES,
@@ -100,6 +101,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0032_local_pilot_report_uploads.up.sql',
   '0033_local_pilot_report_review.up.sql',
   '0034_local_pilot_push_subscriptions.up.sql',
+  '0035_local_pilot_push_dispatch.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -3212,7 +3214,8 @@ export async function assertLocalPilotMaintenanceCatalogContract(
     | 'background-jobs'
     | 'report-uploads'
     | 'report-review'
-    | 'push-subscriptions' = 'push-subscriptions',
+    | 'push-subscriptions'
+    | 'push-dispatch' = 'push-dispatch',
 ): Promise<void> {
   try {
     const normalized = normalizeCoordinates(coordinates);
@@ -3719,286 +3722,52 @@ async function bindMigrationSession(
     return;
   }
 
-  const review = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'report-review'),
-  );
-  if (review.rows.length === 1 && review.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 33));
-    return;
-  }
-
-  const uploads = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'report-uploads'),
-  );
-  if (uploads.rows.length === 1 && uploads.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 32));
-    return;
-  }
-
-  const jobs = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'background-jobs'),
-  );
-  if (jobs.rows.length === 1 && jobs.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 31));
-    return;
-  }
-
-  const knowledge = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'knowledge-catalog'),
-  );
-  if (knowledge.rows.length === 1 && knowledge.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 30));
-    return;
-  }
-
-  const objectWritesV29 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'report-object-writes'),
-  );
-  if (objectWritesV29.rows.length === 1 && objectWritesV29.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 29));
-    return;
-  }
-
-  const sourceLocationsV28 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'report-source-locations'),
-  );
-  if (sourceLocationsV28.rows.length === 1 && sourceLocationsV28.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 28));
-    return;
-  }
-
-  const webRecoveryV27 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'web-recovery'),
-  );
-  if (webRecoveryV27.rows.length === 1 && webRecoveryV27.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 27));
-    return;
-  }
-
-  const privateReviewV26 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'private-review'),
-  );
-  if (privateReviewV26.rows.length === 1 && privateReviewV26.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 26));
-    return;
-  }
-
-  const passkeysV25 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'web-passkeys'),
-  );
-  if (passkeysV25.rows.length === 1 && passkeysV25.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 25));
-    return;
-  }
-
-  const claimsV24 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'account-claims'),
-  );
-  if (claimsV24.rows.length === 1 && claimsV24.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 24));
-    return;
-  }
-
-  const accountsV23 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'member-accounts'),
-  );
-  if (accountsV23.rows.length === 1 && accountsV23.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 23));
-    return;
-  }
-
-  const governanceV22 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'member-governance'),
-  );
-  if (governanceV22.rows.length === 1 && governanceV22.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 22));
-    return;
-  }
-
-  const growthAuthorityV21 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'growth-authority'),
-  );
-  if (growthAuthorityV21.rows.length === 1 && growthAuthorityV21.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 21));
-    return;
-  }
-
-  const reportAuthorityV20 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'report-authority'),
-  );
-  if (reportAuthorityV20.rows.length === 1 && reportAuthorityV20.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 20));
-    return;
-  }
-
-  const memberAuthorityV19 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'member-authority'),
-  );
-  if (memberAuthorityV19.rows.length === 1 && memberAuthorityV19.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 19));
-    return;
-  }
-
-  const reviewWorkItemsV18 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'review-work-items'),
-  );
-  if (reviewWorkItemsV18.rows.length === 1 && reviewWorkItemsV18.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 18));
-    return;
-  }
-
-  const structuredDocumentLineageV17 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'structured-document-lineage'),
-  );
-  if (
-    structuredDocumentLineageV17.rows.length === 1 &&
-    structuredDocumentLineageV17.rows[0]?.contract_ok === true
-  ) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 17));
-    return;
-  }
-
-  const childGrowthJournalsV16 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'child-growth-journals'),
-  );
-  if (
-    childGrowthJournalsV16.rows.length === 1 &&
-    childGrowthJournalsV16.rows[0]?.contract_ok === true
-  ) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 16));
-    return;
-  }
-
-  const presentationFailureCodeV15 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'presentation-failure-code'),
-  );
-  if (
-    presentationFailureCodeV15.rows.length === 1 &&
-    presentationFailureCodeV15.rows[0]?.contract_ok === true
-  ) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 15));
-    return;
-  }
-
-  const healthExamDeletionV14 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'health-exam-deletion'),
-  );
-  if (
-    healthExamDeletionV14.rows.length === 1 &&
-    healthExamDeletionV14.rows[0]?.contract_ok === true
-  ) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 14));
-    return;
-  }
-
-  const childResourcesV13 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'child-resources'),
-  );
-  if (childResourcesV13.rows.length === 1 && childResourcesV13.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 13));
-    return;
-  }
-
-  const childResourcesV12 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'child-resources-v12'),
-  );
-  if (childResourcesV12.rows.length === 1 && childResourcesV12.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 12));
-    return;
-  }
-
-  const asq3Deletion = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'asq3-deletion'),
-  );
-  if (asq3Deletion.rows.length === 1 && asq3Deletion.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 11));
-    return;
-  }
-
-  const structuredDocuments = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'structured-documents'),
-  );
-  if (structuredDocuments.rows.length === 1 && structuredDocuments.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 10));
-    return;
-  }
-
-  const asq3Guided = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'asq3-guided'),
-  );
-  if (asq3Guided.rows.length === 1 && asq3Guided.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 9));
-    return;
-  }
-
-  const asq3 = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'asq3'),
-  );
-  if (asq3.rows.length === 1 && asq3.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 8));
-    return;
-  }
-
-  const conversationRowLock = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'conversation-row-lock'),
-  );
-  if (conversationRowLock.rows.length === 1 && conversationRowLock.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 7));
-    return;
-  }
-
-  const lifecycle = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'lifecycle'),
-  );
-  if (lifecycle.rows.length === 1 && lifecycle.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 6));
-    return;
-  }
-
-  const conversation = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'conversation'),
-  );
-  if (conversation.rows.length === 1 && conversation.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 5));
-    return;
-  }
-
-  const profile = await client.query<{ contract_ok: boolean }>(
-    runtimeAttestationSql(),
-    runtimeAttestationValues(coordinates, false, 'profile'),
-  );
-  if (profile.rows.length === 1 && profile.rows[0]?.contract_ok === true) {
-    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 4));
-    return;
+  // Keep each historical catalog paired with its exact migration ledger.
+  const predecessors = [
+    [34, 'push-subscriptions'],
+    [33, 'report-review'],
+    [32, 'report-uploads'],
+    [31, 'background-jobs'],
+    [30, 'knowledge-catalog'],
+    [29, 'report-object-writes'],
+    [28, 'report-source-locations'],
+    [27, 'web-recovery'],
+    [26, 'private-review'],
+    [25, 'web-passkeys'],
+    [24, 'account-claims'],
+    [23, 'member-accounts'],
+    [22, 'member-governance'],
+    [21, 'growth-authority'],
+    [20, 'report-authority'],
+    [19, 'member-authority'],
+    [18, 'review-work-items'],
+    [17, 'structured-document-lineage'],
+    [16, 'child-growth-journals'],
+    [15, 'presentation-failure-code'],
+    [14, 'health-exam-deletion'],
+    [13, 'child-resources'],
+    [12, 'child-resources-v12'],
+    [11, 'asq3-deletion'],
+    [10, 'structured-documents'],
+    [9, 'asq3-guided'],
+    [8, 'asq3'],
+    [7, 'conversation-row-lock'],
+    [6, 'lifecycle'],
+    [5, 'conversation'],
+    [4, 'profile'],
+  ] as const;
+  for (const [version, contract] of predecessors) {
+    const result = await client.query<{ contract_ok: boolean }>(
+      runtimeAttestationSql(),
+      runtimeAttestationValues(coordinates, false, contract),
+    );
+    if (result.rows.length === 1 && result.rows[0]?.contract_ok === true) {
+      await assertExactPilotMigrationLedgerNames(
+        client,
+        PILOT_CONTRACT_MIGRATIONS.slice(0, version),
+      );
+      return;
+    }
   }
 
   const installed = await client.query<{ contract_ok: boolean }>(
@@ -4655,9 +4424,11 @@ function runtimeAttestationValues(
     | 'background-jobs'
     | 'report-uploads'
     | 'report-review'
-    | 'push-subscriptions' = 'push-subscriptions',
+    | 'push-subscriptions'
+    | 'push-dispatch' = 'push-dispatch',
 ): readonly unknown[] {
-  const hasPush = contractVersion === 'push-subscriptions';
+  const hasDispatch = contractVersion === 'push-dispatch';
+  const hasPush = hasDispatch || contractVersion === 'push-subscriptions';
   const hasReview = hasPush || contractVersion === 'report-review';
   const hasUploads = hasReview || contractVersion === 'report-uploads';
   const hasJobs = hasUploads || contractVersion === 'background-jobs';
@@ -4930,6 +4701,7 @@ function runtimeAttestationValues(
       hasUploads,
       hasReview,
       hasPush,
+      hasDispatch,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -5058,13 +4830,15 @@ END;
     hasKnowledge,
     KNOWLEDGE_CATALOG_SHA256,
     hasJobs,
-    hasPush
-      ? PUSH_CATALOG_SHA256
-      : hasReview
-        ? REPORT_REVIEW_CATALOG_SHA256
-        : hasUploads
-          ? REPORT_UPLOAD_CATALOG_SHA256
-          : JOB_CATALOG_SHA256,
+    hasDispatch
+      ? PUSH_DISPATCH_CATALOG_SHA256
+      : hasPush
+        ? PUSH_CATALOG_SHA256
+        : hasReview
+          ? REPORT_REVIEW_CATALOG_SHA256
+          : hasUploads
+            ? REPORT_UPLOAD_CATALOG_SHA256
+            : JOB_CATALOG_SHA256,
   ];
 }
 
@@ -5292,7 +5066,9 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasUploads = false,
   hasReview = false,
   hasPush = false,
+  hasDispatch = false,
 ): string {
+  if (hasDispatch) return 'bb49ab7b1775754755ab84d84b5870cb0db0935c13110931acc9e28616006cd2';
   if (hasPush) return '3f4f235bbcf58234bb619ae71fcf6c5770496d36c300cb41cc3cccd1d811ef67';
   if (hasReview) return 'cd97ba2e751ea7454213005e8a5c20f76604c4fa7d04f9ca2cec19ab0b0a954f';
   if (hasUploads) return 'fb200c246455413297d2a8c7b3f60987d7ff5bd739143634bd52c31b9704c3b5';

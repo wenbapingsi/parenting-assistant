@@ -34,16 +34,33 @@ const statements = {
   withdraw: 'SELECT pa_push_revoke($1,$2,$3,$4,$5,$6,$7) AS binding',
 };
 
-function installationSnapshot(installation: PushInstallation): PushInstallation {
+export function parsePushInstallation(value: unknown): PushInstallation {
+  if (!value || typeof value !== 'object') throw new Error('PUSH_INSTALLATION_INVALID');
+  const installation = value as Record<string, unknown>;
   const { householdId, memberId, accountId, installationId } = installation;
   if (
+    typeof householdId !== 'string' ||
     !OPAQUE_ID_PATTERN.test(householdId) ||
+    typeof memberId !== 'string' ||
     !OPAQUE_ID_PATTERN.test(memberId) ||
+    typeof accountId !== 'string' ||
     !uuid.test(accountId) ||
+    typeof installationId !== 'string' ||
     !uuid.test(installationId)
   )
     throw new Error('PUSH_INSTALLATION_INVALID');
   return { householdId, memberId, accountId, installationId };
+}
+
+export function parsePushChannel(environment: unknown, topic: unknown): PushChannel {
+  if (
+    (environment !== 'sandbox' && environment !== 'production') ||
+    typeof topic !== 'string' ||
+    topic.length > 255 ||
+    !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/u.test(topic)
+  )
+    throw new Error('PUSH_CHANNEL_INVALID');
+  return { environment, topic };
 }
 
 // A delivery resolves a generation to this exact context inside the key-holding service.
@@ -72,23 +89,15 @@ export class PushSubscriptions {
     private readonly protector: FieldProtector,
     channel: PushChannel,
   ) {
-    const { environment, topic } = channel;
-    if (
-      (environment !== 'sandbox' && environment !== 'production') ||
-      typeof topic !== 'string' ||
-      topic.length > 255 ||
-      !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/u.test(topic)
-    )
-      throw new Error('PUSH_CHANNEL_INVALID');
-    this.#channel = { environment, topic };
+    this.#channel = parsePushChannel(channel.environment, channel.topic);
   }
 
   async binding(installation: PushInstallation): Promise<PushBinding | null> {
-    return this.#query(installationSnapshot(installation), statements.binding, []);
+    return this.#query(parsePushInstallation(installation), statements.binding, []);
   }
 
   async register(installation: PushInstallation, input: Registration): Promise<PushBinding> {
-    const owner = installationSnapshot(installation);
+    const owner = parsePushInstallation(installation);
     const { expectedGeneration, deviceToken, consent } = input;
     if (
       consent !== true ||
@@ -125,7 +134,7 @@ export class PushSubscriptions {
 
   async withdraw(installation: PushInstallation, expectedGeneration: string): Promise<PushBinding> {
     if (!uuid.test(expectedGeneration)) throw new Error('PUSH_GENERATION_INVALID');
-    const receipt = await this.#query(installationSnapshot(installation), statements.withdraw, [
+    const receipt = await this.#query(parsePushInstallation(installation), statements.withdraw, [
       expectedGeneration,
     ]);
     if (!receipt || receipt.active) throw new Error('PUSH_SUBSCRIPTION_UNAVAILABLE');

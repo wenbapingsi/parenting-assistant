@@ -26,7 +26,7 @@ const port = process.env.PA_J1_PG_PORT;
 assert.match(port ?? '', /^[1-9][0-9]{0,4}$/u);
 assert.ok(Number(port) <= 65535);
 const database = 'j1h_pilot';
-const latestVersion = 34;
+const latestVersion = 35;
 const schema = 'j1h_schema';
 const roles = {
   MIGRATOR: 'j1h_migrator',
@@ -138,10 +138,15 @@ try {
     runCli({ ...workerHandoff, preflight: true, rejection: 'MANAGED_PILOT_ROLE_OR_ACL_INVALID' });
     await jobsOwner.query('REVOKE SELECT ON local_pilot_jobs FROM j1h_worker');
     assert.equal(runCli(workerHandoff).applied, 0);
-    // The worker may lease a parse job but cannot reopen a member's review.
-    await jobsOwner.query('GRANT EXECUTE ON FUNCTION pa_review_read(uuid,text) TO j1h_worker');
-    runCli({ ...workerHandoff, preflight: true, rejection: 'MANAGED_PILOT_ROLE_OR_ACL_INVALID' });
-    await jobsOwner.query('REVOKE EXECUTE ON FUNCTION pa_review_read(uuid,text) FROM j1h_worker');
+    // A worker lease cannot open report contents or release a delivery address.
+    for (const routine of [
+      'pa_review_read(uuid,text)',
+      'pa_push_begin(uuid,integer,uuid,uuid,integer,uuid)',
+    ]) {
+      await jobsOwner.query(`GRANT EXECUTE ON FUNCTION ${routine} TO j1h_worker`);
+      runCli({ ...workerHandoff, preflight: true, rejection: 'MANAGED_PILOT_ROLE_OR_ACL_INVALID' });
+      await jobsOwner.query(`REVOKE EXECUTE ON FUNCTION ${routine} FROM j1h_worker`);
+    }
     const jobFixture = {
       owner: jobsOwner,
       pool: (role) => new Pool(connectionOptions(role, jobsTarget)),
@@ -592,7 +597,7 @@ async function rewindFixtureTo(migrator, currentLedger, targetVersion) {
 async function revertFixtureMigration(migrator, name, inTransaction = false) {
   assert.match(
     name,
-    /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34)_[a-z_]+\.up\.sql$/u,
+    /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35)_[a-z_]+\.up\.sql$/u,
   );
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
