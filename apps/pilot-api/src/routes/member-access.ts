@@ -5,10 +5,40 @@ import {
 } from '@parenting-assistant/domain';
 import { LOCAL_REAL_TEXT_ALPHA_PRINCIPALS } from '../real-text-alpha-bootstrap.js';
 import type { LocalPilotAuthenticatedSession, LocalPilotPrincipal } from '../session-codec.js';
-import { isAccountSession } from '../http/session.js';
+import { isAccountSession, requireSession } from '../http/session.js';
+import type { FastifyRequest } from 'fastify';
+import { recheckWebSession, webSessionDigest } from './web-passkeys.js';
 import { PilotApiError } from '../http/errors.js';
 
 import type { ValidLocalPilotAppComposition } from './composition.js';
+
+export function conversationSessionBinding(session: LocalPilotAuthenticatedSession): {
+  webSessionDigest?: string;
+} {
+  return isAccountSession(session) ? { webSessionDigest: webSessionDigest(session) } : {};
+}
+
+export async function recheckConversationSession(
+  request: FastifyRequest,
+  composition: ValidLocalPilotAppComposition,
+  session: LocalPilotAuthenticatedSession,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (isAccountSession(session)) {
+    await recheckWebSession(session, composition.runtimeDatabase);
+  } else {
+    // HMAC sessions have no server row. Read and verify the cookie again, including expiry.
+    const current = requireSession(request, composition.sessionCodec);
+    if (
+      current.sessionId !== session.sessionId ||
+      current.principal.householdId !== session.principal.householdId ||
+      current.principal.memberId !== session.principal.memberId
+    )
+      throw new PilotApiError(401, 'unauthenticated', 'Authentication required');
+  }
+  await requireActiveAlphaMember(composition, session, signal);
+}
 
 export async function requireActiveAlphaMember(
   composition: ValidLocalPilotAppComposition,

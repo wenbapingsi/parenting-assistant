@@ -325,6 +325,7 @@ function validComposition(
     'requestIdDeriver',
     'runtimeDatabase',
     'webAuthDeployment',
+    'conversationStreamingEnabled',
   ]);
   if (
     !Object.hasOwn(candidate, 'audience') ||
@@ -344,6 +345,9 @@ function validComposition(
     webAuthDeployment = parseWebAuthDeployment(site['origin'], site['rpId']);
     if (!webAuthDeployment) throw new TypeError('Invalid configured Web origin');
   }
+  const streaming = candidate['conversationStreamingEnabled'];
+  if (streaming !== undefined && typeof streaming !== 'boolean')
+    throw new TypeError('Invalid conversation stream setting');
   const audience = candidate['audience'];
   const proofConsumer = candidate['proofConsumer'];
   const sessionCodec = candidate['sessionCodec'];
@@ -371,6 +375,7 @@ function validComposition(
     requestIdDeriver,
     runtimeDatabase,
     ...(webAuthDeployment && { webAuthDeployment }),
+    conversationStreamingEnabled: streaming === true,
     turns,
   });
 }

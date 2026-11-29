@@ -38,6 +38,7 @@ import {
   verifyDestinationResults,
 } from './ci-background-jobs.mjs';
 import { prepareTransferIntakes, verifyTransferredIntake } from './ci-report-intake-transfer.mjs';
+import { verifyPrivateConversationStream } from './ci-private-conversation-stream.mjs';
 import { uploadListener, verifyReportUploads } from './ci-report-uploads.mjs';
 import { verifyWorkerTransferCutoff } from './planned-host-transfer.mjs';
 import { buildLocalRealTextAlphaRuntimeEnvironment } from './local-real-text-alpha.mjs';
@@ -344,7 +345,27 @@ async function runner() {
       const husband = await authenticators.husband(request, initial?.husband);
       return { request, wife, husband };
     }
-    const expected = await seedHost(await sessions(requestA, claims));
+    const sourceFamily = await sessions(requestA, claims);
+    const expected = await seedHost(sourceFamily);
+    const streamPort = await reservePort();
+    const streamWeb = await startWeb(a, {
+      ...settings(a, pa, streamPort, namespaceId),
+      PA_CONVERSATION_STREAM_ENABLED: 'true',
+    });
+    try {
+      const streamRequest = clientFor(streamPort, ca);
+      await withDb(url(pa), async (db) =>
+        verifyPrivateConversationStream({
+          db,
+          disabled: requestA,
+          request: streamRequest,
+          family: await sessions(streamRequest),
+          dir: join(a, 'engine'),
+        }),
+      );
+    } finally {
+      await streamWeb.stop();
+    }
     const jobHost = (p) => ({
       schema,
       runtimeUrl: url(p, roles.runtime),

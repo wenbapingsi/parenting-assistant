@@ -295,6 +295,8 @@ export type OrchestratorInput = Readonly<{
 }>;
 
 export type OrchestratorOptions = Readonly<{
+  /** Recheck authority before each outbound call, after input and local-only decisions. */
+  beforeProvider?: () => Promise<void>;
   generationProvider: GenerationProvider;
   /** Optional public-knowledge retriever. Failure degrades to generation without knowledge. */
   knowledgeProvider?: KnowledgeRetrievalProvider;
@@ -1628,13 +1630,11 @@ export async function orchestrateAssist(
     intent,
     riskLevel: safetyEvaluation.riskLevel,
   });
-  try {
-    if (!options.generationProvider.approvedForSensitiveData) {
-      throw new ProviderPolicyError(
-        'PROVIDER_REGION_NOT_APPROVED',
-        'Provider is not approved for family-sensitive data',
-      );
-    }
+  const approvedProvider = options.generationProvider.approvedForSensitiveData;
+  if (approvedProvider) {
+    // Admission errors must not be caught and saved as a provider fallback.
+    if (options.beforeProvider) await options.beforeProvider();
+    options.signal?.throwIfAborted();
     if (options.knowledgeProvider !== undefined) {
       const retrieval = await retrieveKnowledge(
         options.knowledgeProvider,
@@ -1645,6 +1645,16 @@ export async function orchestrateAssist(
       knowledgeRetrieval = retrieval.trace;
       knowledgeSources = retrieval.sources;
       options.signal?.throwIfAborted();
+      if (options.beforeProvider) await options.beforeProvider();
+      options.signal?.throwIfAborted();
+    }
+  }
+  try {
+    if (!approvedProvider) {
+      throw new ProviderPolicyError(
+        'PROVIDER_REGION_NOT_APPROVED',
+        'Provider is not approved for family-sensitive data',
+      );
     }
     const providerContext = minimalProviderContext(
       input.context,

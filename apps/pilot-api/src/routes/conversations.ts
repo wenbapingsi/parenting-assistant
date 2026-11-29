@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   LocalPilotTurnAuthorityError,
   LocalPilotTurnPersistenceError,
@@ -6,14 +6,13 @@ import {
   LocalPilotTurnValidationError,
   LocalPilotConversationReplayConflictError,
   type LocalPilotTurn,
+  type StoredLocalPilotTurn,
   type SetLocalPilotTurnFeedbackInput,
 } from '@parenting-assistant/db';
 import {
   type LocalRealTextAlphaAsq3ReportBinding,
   type LocalRealTextAlphaBoundGenerationProvider,
   type LocalRealTextAlphaChildResourceTarget,
-  type StoreLocalRealTextAlphaFirstInput,
-  type StoreLocalRealTextAlphaContinuationInput,
   classifyLocalRealTextAlphaChildResourceSelection,
   effectiveLocalRealTextAlphaChildResourceTarget,
   isLocalRealTextAlphaTopicFreeContextualFollowUp,
@@ -40,7 +39,12 @@ import {
   requireConversationWorkspace,
 } from './conversation-workspace.js';
 import { exactAsq3RequestRecord } from './document-input.js';
-import { requireActiveAlphaMember } from './member-access.js';
+import {
+  conversationSessionBinding,
+  recheckConversationSession,
+  requireActiveAlphaMember,
+} from './member-access.js';
+import { ConversationStream } from './conversation-stream.js';
 
 import {
   type ConversationChildResourceTargetDisposition,
@@ -63,6 +67,18 @@ import {
   workspaceTurnResponseSchema,
 } from './conversation-schemas.js';
 
+const negotiatedTurnResponses = {
+  200: {
+    content: {
+      'application/json': { schema: workspaceTurnResponseSchema },
+      'text/event-stream': { schema: { type: 'string' } },
+    },
+  },
+  201: workspaceTurnResponseSchema,
+  406: errorResponseSchemas[400],
+  ...errorResponseSchemas,
+} as const;
+
 type ConversationChildResourceTarget = LocalRealTextAlphaChildResourceTarget;
 
 export function registerLocalAlphaConversationWorkspaceRoutes(
@@ -71,6 +87,121 @@ export function registerLocalAlphaConversationWorkspaceRoutes(
   providerAdmin: LocalAlphaProviderAdmin,
 ): void {
   const workspace = requireConversationWorkspace(composition.turns);
+
+  const storeWorkspaceTurn =
+    (first: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
+      const wantsStream = hasExactSingleRawHeader(request, 'accept', 'text/event-stream');
+      reply.header('vary', 'Accept');
+      const operation = beginLocalPilotOperation(
+        request.raw,
+        reply.raw,
+        wantsStream ? 60_000 : undefined,
+      );
+      let stream: ConversationStream | undefined;
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireActiveAlphaMember(composition, session, operation.signal);
+        if (wantsStream && composition.conversationStreamingEnabled !== true) {
+          throw new PilotApiError(
+            406,
+            'conversation_stream_unavailable',
+            'Conversation streaming unavailable',
+          );
+        }
+        const principal = session.principal;
+        const text = requiredConversationText(request);
+        const asq3Report = first ? optionalConversationAsq3Report(request) : undefined;
+        const childResourceTarget = optionalConversationChildResourceTarget(request);
+        const disposition = childResourceTargetDisposition(text, childResourceTarget);
+        const requestId = await derivePrivateRequestId(
+          composition,
+          principal,
+          requiredCanonicalIdempotencyKey(request),
+          operation.signal,
+        );
+        const conversationId = first ? requestId : requiredConversationId(request);
+        const assertActive = () =>
+          recheckConversationSession(request, composition, session, operation.signal);
+        if (wantsStream)
+          stream = new ConversationStream(
+            reply,
+            { conversationId, requestId },
+            operation.signal,
+            assertActive,
+          );
+        const signal = stream?.signal ?? operation.signal;
+        const replay = await exactWorkspaceReplay(
+          workspace,
+          principal,
+          conversationId,
+          requestId,
+          text,
+          signal,
+          first ? (asq3Report ?? null) : undefined,
+          childResourceTarget,
+        );
+        let stored: StoredLocalPilotTurn;
+        if (replay) {
+          stored = replay;
+          await stream?.open('replay');
+        } else {
+          const bound = await bindWorkspaceProvider(
+            workspace,
+            providerAdmin,
+            principal,
+            first ? undefined : conversationId,
+            signal,
+          );
+          const input = {
+            principal,
+            requestId,
+            request: text,
+            ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
+          };
+          const onAdmitted = stream?.open.bind(stream);
+          const hooks = {
+            ...conversationSessionBinding(session),
+            assertActive,
+            ...(onAdmitted && { onAdmitted }),
+          };
+          stored = first
+            ? await workspace.storeFirst(
+                { ...input, ...(asq3Report === undefined ? {} : { asq3Report }) },
+                bound,
+                signal,
+                hooks,
+              )
+            : await workspace.storeContinuation({ ...input, conversationId }, bound, signal, hooks);
+        }
+        if (!stream) {
+          return reply
+            .status(stored.replayed ? 200 : 201)
+            .send(publicWorkspaceTurn(stored, disposition));
+        }
+        if (!stream.opened) throw new LocalPilotTurnPersistenceError();
+        await stream.complete(async () => {
+          const current = await lookupWorkspaceTurn(
+            workspace,
+            principal,
+            conversationId,
+            requestId,
+            signal,
+          );
+          return publicWorkspaceTurn({ ...current, replayed: stored.replayed }, disposition);
+        });
+        await reply;
+        return reply;
+      } catch (error) {
+        if (!stream?.opened) throw error;
+        stream.fail(error);
+        await reply;
+        return reply;
+      } finally {
+        stream?.dispose();
+        operation.dispose();
+      }
+    };
 
   app.get(
     '/pilot/v1/private-conversations',
@@ -124,69 +255,10 @@ export function registerLocalAlphaConversationWorkspaceRoutes(
             version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
           }),
         }),
-        response: {
-          200: workspaceTurnResponseSchema,
-          201: workspaceTurnResponseSchema,
-          ...errorResponseSchemas,
-        },
+        response: negotiatedTurnResponses,
       },
     },
-    async (request, reply) => {
-      const operation = beginLocalPilotOperation(request.raw, reply.raw);
-      try {
-        const session = requireSession(request, composition.sessionCodec);
-        requireCsrf(request, composition.sessionCodec, session);
-        await requireActiveAlphaMember(composition, session, operation.signal);
-        const text = requiredConversationText(request);
-        const asq3Report = optionalConversationAsq3Report(request);
-        const childResourceTarget = optionalConversationChildResourceTarget(request);
-        const childResourceDisposition = childResourceTargetDisposition(text, childResourceTarget);
-        const requestId = await derivePrivateRequestId(
-          composition,
-          session.principal,
-          requiredCanonicalIdempotencyKey(request),
-          operation.signal,
-        );
-        const replay = await exactWorkspaceReplay(
-          workspace,
-          session.principal,
-          requestId,
-          requestId,
-          text,
-          operation.signal,
-          asq3Report ?? null,
-          childResourceTarget,
-        );
-        if (replay !== undefined) {
-          return reply.status(200).send(publicWorkspaceTurn(replay, childResourceDisposition));
-        }
-
-        let bound: LocalRealTextAlphaBoundGenerationProvider;
-        try {
-          bound = await providerAdmin.bindSelectedGenerationProvider();
-        } catch {
-          throw new PilotApiError(
-            503,
-            'generation_provider_not_selected',
-            'Generation provider is not selected',
-          );
-        }
-        const storeInput: StoreLocalRealTextAlphaFirstInput &
-          Readonly<{ childResourceTarget?: ConversationChildResourceTarget }> = {
-          principal: session.principal,
-          requestId,
-          request: text,
-          ...(asq3Report === undefined ? {} : { asq3Report }),
-          ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
-        };
-        const stored = await workspace.storeFirst(storeInput, bound, operation.signal);
-        return reply
-          .status(stored.replayed ? 200 : 201)
-          .send(publicWorkspaceTurn(stored, childResourceDisposition));
-      } finally {
-        operation.dispose();
-      }
-    },
+    storeWorkspaceTurn(true),
   );
 
   app.get(
@@ -238,11 +310,18 @@ export function registerLocalAlphaConversationWorkspaceRoutes(
             version: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
           }),
         }),
-        response: {
-          200: workspaceTurnResponseSchema,
-          201: workspaceTurnResponseSchema,
-          ...errorResponseSchemas,
-        },
+        response: negotiatedTurnResponses,
+      },
+    },
+    storeWorkspaceTurn(false),
+  );
+
+  app.post(
+    '/pilot/v1/private-conversations/turn-receipt',
+    {
+      schema: {
+        body: strictObjectSchema([], { conversationId: { type: 'string' } }),
+        response: { 200: workspaceTurnResponseSchema, ...errorResponseSchemas },
       },
     },
     async (request, reply) => {
@@ -251,74 +330,25 @@ export function registerLocalAlphaConversationWorkspaceRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         await requireActiveAlphaMember(composition, session, operation.signal);
-        const conversationId = requiredConversationId(request);
-        const text = requiredConversationText(request);
-        const childResourceTarget = optionalConversationChildResourceTarget(request);
-        const childResourceDisposition = childResourceTargetDisposition(text, childResourceTarget);
+        const body = request.body as { conversationId?: string };
         const requestId = await derivePrivateRequestId(
           composition,
           session.principal,
           requiredCanonicalIdempotencyKey(request),
           operation.signal,
         );
-        const replay = await exactWorkspaceReplay(
+        const conversationId = body.conversationId ?? requestId;
+        if (!UUID_V7_PATTERN.test(conversationId) || body.conversationId === requestId)
+          throw new PilotApiError(404, 'not_found', 'Resource not found');
+        const turn = await lookupWorkspaceTurn(
           workspace,
           session.principal,
           conversationId,
           requestId,
-          text,
-          operation.signal,
-          undefined,
-          childResourceTarget,
-        );
-        if (replay !== undefined) {
-          return reply.status(200).send(publicWorkspaceTurn(replay, childResourceDisposition));
-        }
-
-        const conversation = await workspace.getConversation(
-          { principal: session.principal, conversationId },
           operation.signal,
         );
-        if (conversation === undefined) {
-          throw new PilotApiError(404, 'not_found', 'Resource not found');
-        }
-        if (
-          !conversation.contextEligible ||
-          conversation.providerId === 'legacy' ||
-          conversation.providerConfigurationId === null
-        ) {
-          throw new PilotApiError(
-            409,
-            'conversation_read_only',
-            'Conversation cannot be continued',
-          );
-        }
-        let bound: LocalRealTextAlphaBoundGenerationProvider;
-        try {
-          bound = await providerAdmin.bindGenerationProvider({
-            providerId: conversation.providerId,
-            configurationId: conversation.providerConfigurationId,
-            model: conversation.model,
-          });
-        } catch {
-          throw new PilotApiError(
-            409,
-            'conversation_provider_unavailable',
-            'Conversation provider configuration is unavailable',
-          );
-        }
-        const storeInput: StoreLocalRealTextAlphaContinuationInput &
-          Readonly<{ childResourceTarget?: ConversationChildResourceTarget }> = {
-          principal: session.principal,
-          conversationId,
-          requestId,
-          request: text,
-          ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
-        };
-        const stored = await workspace.storeContinuation(storeInput, bound, operation.signal);
-        return reply
-          .status(stored.replayed ? 200 : 201)
-          .send(publicWorkspaceTurn(stored, childResourceDisposition));
+        await recheckConversationSession(request, composition, session, operation.signal);
+        return publicWorkspaceTurn({ ...turn, replayed: true });
       } finally {
         operation.dispose();
       }
@@ -382,6 +412,11 @@ export function registerLocalAlphaConversationWorkspaceRoutes(
         const deleted = await workspace.deleteConversation(
           { principal: session.principal, conversationId: requiredConversationId(request) },
           operation.signal,
+          {
+            ...conversationSessionBinding(session),
+            assertActive: () =>
+              recheckConversationSession(request, composition, session, operation.signal),
+          },
         );
         if (!deleted) throw new PilotApiError(404, 'not_found', 'Resource not found');
         return { deleted: true as const };
@@ -390,6 +425,68 @@ export function registerLocalAlphaConversationWorkspaceRoutes(
       }
     },
   );
+}
+
+async function bindWorkspaceProvider(
+  workspace: LocalPilotConversationWorkspacePort,
+  providerAdmin: LocalAlphaProviderAdmin,
+  principal: LocalPilotPrincipal,
+  conversationId: string | undefined,
+  signal: AbortSignal,
+): Promise<LocalRealTextAlphaBoundGenerationProvider> {
+  if (conversationId === undefined) {
+    try {
+      return await providerAdmin.bindSelectedGenerationProvider(signal);
+    } catch {
+      signal.throwIfAborted();
+      throw new PilotApiError(
+        503,
+        'generation_provider_not_selected',
+        'Generation provider is not selected',
+      );
+    }
+  }
+  const conversation = await workspace.getConversation({ principal, conversationId }, signal);
+  signal.throwIfAborted();
+  if (!conversation) throw new PilotApiError(404, 'not_found', 'Resource not found');
+  if (
+    !conversation.contextEligible ||
+    conversation.providerId === 'legacy' ||
+    conversation.providerConfigurationId === null
+  )
+    throw new PilotApiError(409, 'conversation_read_only', 'Conversation cannot be continued');
+  try {
+    return await providerAdmin.bindGenerationProvider(
+      {
+        providerId: conversation.providerId,
+        configurationId: conversation.providerConfigurationId,
+        model: conversation.model,
+      },
+      signal,
+    );
+  } catch {
+    signal.throwIfAborted();
+    throw new PilotApiError(
+      409,
+      'conversation_provider_unavailable',
+      'Conversation provider configuration is unavailable',
+    );
+  }
+}
+
+async function lookupWorkspaceTurn(
+  workspace: LocalPilotConversationWorkspacePort,
+  principal: LocalPilotPrincipal,
+  conversationId: string,
+  requestId: string,
+  signal: AbortSignal,
+) {
+  const turn = await workspace.findExact({ principal, requestId }, signal);
+  signal.throwIfAborted();
+  if (!turn || turn.conversationId !== conversationId)
+    throw new PilotApiError(404, 'not_found', 'Resource not found');
+  assertPulledTurn(turn, principal, requestId);
+  return turn;
 }
 
 async function derivePrivateRequestId(

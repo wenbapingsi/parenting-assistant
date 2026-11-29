@@ -70,6 +70,26 @@ test('published paths preserve the complete inline contract and share each repor
   );
   assert.deepEqual(expanded, original);
 
+  for (const path of [
+    '/v1/private-conversations',
+    '/v1/private-conversations/{conversationId}/turns',
+  ]) {
+    const post = published.paths[path].post;
+    assert.deepEqual(Object.keys(post.responses[200].content).sort(), [
+      'application/json',
+      'text/event-stream',
+    ]);
+    assert.deepEqual(Object.keys(post.responses[201].content), ['application/json']);
+    const media = post.responses[200].content['text/event-stream'];
+    assert.equal(media['x-decoded-event'].$ref, '#/components/schemas/ConversationStreamEvent');
+    assert.match(media.example, /^event: opened\ndata: .*\n\n$/u);
+  }
+  const receipt = published.paths['/v1/private-conversations/turn-receipt'].post;
+  assert.ok(receipt.parameters.some((param) => param.$ref?.endsWith('/IdempotencyKey')));
+  assert.equal(
+    receipt.responses[200].content['application/json'].schema.$ref,
+    '#/components/schemas/ConversationTurn',
+  );
   for (const [family, name] of [
     ['/v1/asq3-reports', 'Asq3ReportCollection'],
     ['/v1/health-exams', 'HealthExamCollection'],

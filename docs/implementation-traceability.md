@@ -33,7 +33,7 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **阶段 3.2 · F4 报告原件收件与核对。** 已合并的 PR #67、#68 分别交付数据库收件与 HTTP 直传。PR #69 确认 0033。持钥服务接本地 Docling；本人可通过 HTTP 重开候选、核对并保存到已有报告库，沿用原权限下载。两类 Web 表单接入密文直传、本人收件列表、重开核对与草稿保存。列表随收件返回任务状态，打开收件时再读取候选字段。PR #71 已合并，完成两类报告从浏览器选文件到重开已存草稿的验收。[0033 实施范围](adr/0007-object-storage-and-provider-credentials.md#0033-后台解析与草稿接管) · [收件部署与测试](runbooks/report-upload-intake.md)
 
-**阶段 3.3 · F5 私聊流式回答（设计待审）。** 现有首问与续轮继续返回 JSON。ADR-0009 提议在同一入口协商 SSE，允许合格的低风险结论提前显示；数据库提交决定最终回答，断线后按本人原请求查证。设计获批后的第一笔为服务端协议及只读查证，随后验证一种结构化流式适配器，再接入现有 Web。F9 在 F5 验收之后。[设计与验收](adr/0009-streaming-conversation.md) · [需求规格](../openspec/changes/design-streaming-private-conversations/specs/streaming-private-conversations/spec.md)
+**阶段 3.3 · F5 私聊流式回答。** #72 已批准 ADR-0009。第一笔接通两个现有 POST 的 SSE 协商，以及按本人成员和原幂等键只读查证的接口。JSON 与 SSE 的生成、提交和会话删除共享 PostgreSQL 执行锁；提交时再次核对通行密钥会话。协议目前发送进度和已保存的最终回合。现有路由会把“怎样让亲子共读更有趣”识别为图书阅读问题；下一笔需区分通用方法与查询自家图书，再用一种适配器验证结论提前显示及完整校验。之后接入现有 WebUI。[设计](adr/0009-streaming-conversation.md) · [本笔验收](../openspec/changes/serve-private-conversation-streams/specs/streaming-private-conversations/spec.md) · [启用与查证](runbooks/local-real-text-alpha.md#私聊流式接口)
 
 更新日期：2026-11-29
 

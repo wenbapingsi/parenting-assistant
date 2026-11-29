@@ -221,6 +221,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
       {
         audience: developmentAudience,
         ...(webAuthDeployment && { webAuthDeployment }),
+        ...(server.conversationStreamingEnabled && { conversationStreamingEnabled: true }),
         proofConsumer,
         sessionCodec,
         requestIdDeriver,

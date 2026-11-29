@@ -48,7 +48,7 @@ export async function reservePort() {
 }
 
 export function clientFor(port, ca) {
-  return (method, path, headers = {}, payload) =>
+  return (method, path, headers = {}, payload, { onChunk, signal } = {}) =>
     new Promise((resolve, reject) => {
       const req = https.request(
         {
@@ -59,7 +59,9 @@ export function clientFor(port, ca) {
           port,
           ca,
           agent: false,
-          signal: globalThis.AbortSignal.timeout(10000),
+          signal: signal
+            ? globalThis.AbortSignal.any([signal, globalThis.AbortSignal.timeout(10000)])
+            : globalThis.AbortSignal.timeout(10000),
           headers: {
             host: new URL(origin).host,
             origin,
@@ -73,7 +75,10 @@ export function clientFor(port, ca) {
         async (res) => {
           try {
             const chunks = [];
-            for await (const chunk of res) chunks.push(chunk);
+            for await (const chunk of res) {
+              chunks.push(chunk);
+              onChunk?.(chunk);
+            }
             resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) });
           } catch (error) {
             reject(error);

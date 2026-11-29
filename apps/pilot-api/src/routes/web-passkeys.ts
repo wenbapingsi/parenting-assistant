@@ -18,7 +18,7 @@ import {
 } from '../http/session.js';
 import { emptyBodySchema, strictObjectSchema } from '../http/schema.js';
 import { hasExactSingleRawHeader } from '../http/transport.js';
-import type { LocalPilotIssuedSession } from '../session-codec.js';
+import type { LocalPilotAuthenticatedSession, LocalPilotIssuedSession } from '../session-codec.js';
 
 const challengeTtl = 120_000;
 const challengeCookieName = (id: string) => '__Host-pa_passkey_browser_' + id;
@@ -28,6 +28,8 @@ const secret = () => randomBytes(32).toString('base64url');
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const denied = () => new PilotApiError(401, 'unauthenticated', 'Authentication required');
 const unavailable = () => new PilotApiError(503, 'pilot_unavailable', 'Pilot is unavailable');
+
+const webSessionDigests = new WeakMap<LocalPilotAuthenticatedSession, string>();
 
 type Database = Pick<LocalPilotRuntimeDatabaseBundle, 'webPasskey'>;
 type Action = Parameters<Database['webPasskey']>[0];
@@ -125,15 +127,16 @@ export async function resolveWebSession(
     route.startsWith('/pilot/v1/auth/passkeys/')
   )
     return;
+  const digestValue = sessionDigest(token, origin);
   let row: Record<string, unknown>;
   try {
-    row = await lookup(db, 'session', { session: sessionDigest(token, origin) });
+    row = await lookup(db, 'session', { session: digestValue });
   } catch (error) {
     // Invalid cookies share the anonymous rate limit. Protected handlers then return 401.
     if (error instanceof PilotApiError && error.statusCode === 401) return;
     throw error;
   }
-  bindWebSession(request, {
+  const session = {
     principal: validPrincipal({
       householdId: field(row, 'householdId'),
       memberId: field(row, 'memberId'),
@@ -145,7 +148,28 @@ export async function resolveWebSession(
       .slice(0, 22),
     csrfDigest: createHash('sha256').update(csrfFor(token)).digest('base64url'),
     expiresAt: new Date(field(row, 'expiresAt')).toISOString(),
-  });
+  };
+  webSessionDigests.set(session, digestValue);
+  bindWebSession(request, session);
+}
+
+/** Only the server-side session lookup can supply this origin-bound digest. */
+export function webSessionDigest(session: LocalPilotAuthenticatedSession): string {
+  const value = webSessionDigests.get(session);
+  if (!value) throw denied();
+  return value;
+}
+
+export async function recheckWebSession(
+  session: LocalPilotAuthenticatedSession,
+  db: Database,
+): Promise<void> {
+  const row = await lookup(db, 'session', { session: webSessionDigest(session) });
+  if (
+    row['memberId'] !== session.principal.memberId ||
+    row['householdId'] !== session.principal.householdId
+  )
+    throw denied();
 }
 
 export async function rotateWebSession(
