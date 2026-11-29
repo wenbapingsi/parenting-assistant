@@ -246,7 +246,7 @@ async function inventory(db, c, { requireKnowledgeEmpty = true, formalReportsOnl
   const {
     rows: [{ generation }],
   } = await db.query(
-    "SELECT CASE WHEN pg_catalog.to_regprocedure(pg_catalog.format('%I.pa_review_read(uuid,text)',$1::text)) IS NOT NULL THEN 33 WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_report_uploads',$1::text)) IS NOT NULL THEN 32 WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_jobs',$1::text)) IS NOT NULL THEN 31 WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_knowledge_catalogs',$1::text)) IS NOT NULL THEN 30 ELSE 29 END AS generation",
+    "SELECT CASE WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_push_subscriptions',$1::text)) IS NOT NULL THEN 34 WHEN pg_catalog.to_regprocedure(pg_catalog.format('%I.pa_review_read(uuid,text)',$1::text)) IS NOT NULL THEN 33 WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_report_uploads',$1::text)) IS NOT NULL THEN 32 WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_jobs',$1::text)) IS NOT NULL THEN 31 WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_knowledge_catalogs',$1::text)) IS NOT NULL THEN 30 ELSE 29 END AS generation",
     [c.schema],
   );
   await assertReportWriterCatalog(
@@ -258,10 +258,11 @@ async function inventory(db, c, { requireKnowledgeEmpty = true, formalReportsOnl
       31: 'background-jobs',
       32: 'report-uploads',
       33: 'report-review',
+      34: 'push-subscriptions',
     }[generation],
   );
   const names = (await readdir(migrations)).filter((n) => n.endsWith('.up.sql')).sort();
-  requireThat(names.length === 33, 'schema-version');
+  requireThat(names.length === 34, 'schema-version');
   const expected = await Promise.all(
     names.slice(0, generation).map(async (name) => ({
       name,
@@ -812,7 +813,7 @@ async function restore(c, assess = false) {
         const {
           rows: [{ previous }],
         } = await restored.query('SELECT count(*)::int AS previous FROM schema_migrations');
-        if (previous < 33) {
+        if (previous < 34) {
           const migrator = new Pool({
             host: socket,
             port: dbOptions.port,
@@ -832,6 +833,7 @@ async function restore(c, assess = false) {
                     '0031_local_pilot_background_jobs.up.sql',
                     '0032_local_pilot_report_uploads.up.sql',
                     '0033_local_pilot_report_review.up.sql',
+                    '0034_local_pilot_push_subscriptions.up.sql',
                   ].slice(previous - 29),
                 ),
               'schema-version',

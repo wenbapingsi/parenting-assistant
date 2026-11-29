@@ -196,6 +196,8 @@ async function run([command, ...args], configPath) {
     Number(url.port || 5432) > 65535
   )
     reject();
+  const pushSetting = process.env.PA_REPORT_REVIEW_PUSH_ENQUEUE ?? 'false';
+  if (!['true', 'false'].includes(pushSetting)) reject();
   const store = await LocalFsBlobStore.open(root, { backendId, namespaceId });
   const raw = await readPrivate(keyringFile);
   let keyring;
@@ -219,7 +221,11 @@ async function run([command, ...args], configPath) {
     password: decodeURIComponent(url.password),
     database: databaseName,
     ssl: false,
-    options: '-c search_path=' + schemaName,
+    options:
+      '-c search_path=' +
+      schemaName +
+      ' -c app.report_review_push_enqueue=' +
+      (pushSetting === 'true' ? 'on' : 'off'),
     connectionTimeoutMillis: 5000,
     statement_timeout: 25000,
     lock_timeout: 5000,

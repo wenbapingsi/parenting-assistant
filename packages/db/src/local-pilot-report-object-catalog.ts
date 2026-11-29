@@ -65,7 +65,7 @@ function catalogFacts(prefix: 'report_object' | 'knowledge' | 'job'): string {
     FROM ${prefix}_policies p CROSS JOIN target_schema s CROSS JOIN owner_role owner CROSS JOIN runtime_role role
     UNION ALL
     SELECT 'trigger', pg_catalog.jsonb_build_array(g.relname,g.tgname,g.tgenabled,
-      pg_catalog.pg_get_triggerdef(g.oid,true))
+      ${prefix === 'job' ? "pg_catalog.replace(pg_catalog.pg_get_triggerdef(g.oid,true),pg_catalog.quote_ident((SELECT nspname FROM target_schema))||'.','<schema>.')" : 'pg_catalog.pg_get_triggerdef(g.oid,true)'})
     FROM ${prefix}_triggers g
   ),
   ${prefix}_catalog AS (
@@ -149,10 +149,12 @@ export const REPORT_UPLOAD_CATALOG_SHA256 =
   'a47be53156c5b8d586658355f953046205ccb829f6ae748246a242632e555df1';
 export const REPORT_REVIEW_CATALOG_SHA256 =
   'e3084c89f3b4a6490a3780c06611da9f7823891c1d3ec24a209bb72e1da05133';
+export const PUSH_CATALOG_SHA256 =
+  '9a101308b3df292b6f5517f4f0e97afa662954a12d3703985fa132f9dafee084';
 export const JOB_CATALOG_CTES = `
   job_tables AS (
     SELECT t.* FROM pg_catalog.pg_class t JOIN target_schema s ON s.oid=t.relnamespace
-    WHERE t.relname IN ('local_pilot_jobs','local_pilot_job_attempts','local_pilot_report_uploads','local_pilot_report_upload_cleanup')
+    WHERE t.relname IN ('local_pilot_jobs','local_pilot_job_attempts','local_pilot_report_uploads','local_pilot_report_upload_cleanup','local_pilot_push_subscriptions')
   ),
   job_relations AS (
     SELECT oid FROM job_tables UNION ALL
@@ -165,15 +167,16 @@ export const JOB_CATALOG_CTES = `
   job_routines AS (
     SELECT p.* FROM pg_catalog.pg_proc p JOIN target_schema s ON s.oid=p.pronamespace
     WHERE pg_catalog.starts_with(p.proname::text,'pa_job_') OR pg_catalog.starts_with(p.proname::text,'pa_upload_')
-       OR pg_catalog.starts_with(p.proname::text,'pa_review_')
+       OR pg_catalog.starts_with(p.proname::text,'pa_review_') OR pg_catalog.starts_with(p.proname::text,'pa_push_')
   ),
   job_policies AS (
     SELECT p.*,t.relname FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class t ON t.oid=p.polrelid
     JOIN target_schema s ON s.oid=t.relnamespace
-    WHERE t.oid IN (SELECT oid FROM job_tables) OR p.polname IN ('job_source_select','job_source_lock','upload_writer_select','upload_writer_lock')
+    WHERE t.oid IN (SELECT oid FROM job_tables) OR pg_catalog.starts_with(p.polname::text,'pa_push_') OR p.polname IN ('job_source_select','job_source_lock','upload_writer_select','upload_writer_lock')
   ),
   job_triggers AS (
-    SELECT g.*,t.relname FROM pg_catalog.pg_trigger g JOIN job_tables t ON t.oid=g.tgrelid
-    WHERE NOT g.tgisinternal
+    SELECT g.*,t.relname FROM pg_catalog.pg_trigger g JOIN pg_catalog.pg_class t ON t.oid=g.tgrelid
+    JOIN target_schema s ON s.oid=t.relnamespace
+    WHERE NOT g.tgisinternal AND (t.oid IN (SELECT oid FROM job_tables) OR g.tgfoid IN (SELECT oid FROM job_routines))
   ),
   ${catalogFacts('job')}`;

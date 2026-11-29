@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { rewindPushSubscriptions } from './fixtures/rewind-push-subscriptions.mjs';
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -48,6 +49,7 @@ export async function verifyBackgroundUpgrade({ owner, pool, schema, roles, upgr
       ),
       'utf8',
     );
+    await rewindPushSubscriptions(owner);
     await owner.query(reviewDown);
     await owner.query(
       "DELETE FROM schema_migrations WHERE name='0033_local_pilot_report_review.up.sql'",
@@ -92,7 +94,7 @@ export async function verifyBackgroundUpgrade({ owner, pool, schema, roles, upgr
         ],
       ),
     );
-    assert.equal((await upgrade()).applied, 3);
+    assert.equal((await upgrade()).applied, 4);
     assert.deepEqual(await counts(), { jobs: 0, attempts: 0 });
     const id = await withPrincipalTransaction(runtime, member, (tx) =>
       enqueueBackgroundJob(tx, {
@@ -109,7 +111,8 @@ export async function verifyBackgroundUpgrade({ owner, pool, schema, roles, upgr
     assert.ok(await queue.intent(leased));
     assert.ok(await queue.fail(leased, true));
     assert.deepEqual(await counts(), { jobs: 1, attempts: 1 });
-    await owner.query(reviewDown.replace(/COMMIT;\s*$/u, ''));
+    await rewindPushSubscriptions(owner, { keepTransactionOpen: true });
+    await owner.query(reviewDown.replace(/^BEGIN;|COMMIT;\s*$/gu, ''));
     await owner.query(
       "DELETE FROM schema_migrations WHERE name='0033_local_pilot_report_review.up.sql'",
     );

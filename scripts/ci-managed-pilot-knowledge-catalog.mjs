@@ -11,6 +11,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { promisify } from 'node:util';
 import { openLocalAlphaKnowledgeSourceCatalog } from '../apps/pilot-api/dist/local-knowledge-source-catalog.js';
 
+import { rewindPushSubscriptions } from './fixtures/rewind-push-subscriptions.mjs';
 import { verifyKnowledgeReadParity } from './ci-managed-pilot-knowledge-read-parity.mjs';
 
 const run = promisify(execFile);
@@ -256,6 +257,7 @@ export async function verifyKnowledgeCatalog({ owner, peer, schema, roles, port,
       [schema, roles.RUNTIME, roles.ISSUER, roles.MAINTENANCE],
     );
     try {
+      await rewindPushSubscriptions(owner, { keepTransactionOpen: true });
       const reviewDown = await readFile(
         new URL(
           '../packages/db/pilot-migrations/0033_local_pilot_report_review.down.sql',
@@ -263,7 +265,7 @@ export async function verifyKnowledgeCatalog({ owner, peer, schema, roles, port,
         ),
         'utf8',
       );
-      await owner.query(reviewDown.replace(/COMMIT;\s*$/u, ''));
+      await owner.query(reviewDown.replace(/^BEGIN;|COMMIT;\s*$/gu, ''));
       await owner.query(
         "DELETE FROM schema_migrations WHERE name='0033_local_pilot_report_review.up.sql'",
       );

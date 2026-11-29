@@ -17,7 +17,10 @@ import {
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client, Pool } from 'pg';
-import { LOCAL_REAL_TEXT_ALPHA_PRINCIPALS as family } from '@parenting-assistant/config';
+import {
+  LOCAL_REAL_TEXT_ALPHA_PRINCIPALS as family,
+  LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE,
+} from '@parenting-assistant/config';
 import { provisionLocalPilotHousehold } from '@parenting-assistant/db';
 import { createFixturePasskey } from './fixtures/redeployment-passkey.mjs';
 import { createHostTransferIngress } from './fixtures/host-transfer-ingress.mjs';
@@ -38,6 +41,7 @@ import {
   verifyDestinationResults,
 } from './ci-background-jobs.mjs';
 import { prepareTransferIntakes, verifyTransferredIntake } from './ci-report-intake-transfer.mjs';
+import { enrollWriterFixture, verifyPushSubscriptions } from './ci-push-subscriptions.mjs';
 import { verifyPrivateConversationStream } from './ci-private-conversation-stream.mjs';
 import { uploadListener, verifyReportUploads } from './ci-report-uploads.mjs';
 import { verifyWorkerTransferCutoff } from './planned-host-transfer.mjs';
@@ -93,12 +97,12 @@ async function withDb(address, action) {
     await db.end();
   }
 }
-async function createDatabase(port) {
+async function createDatabase(port, name = database) {
   await withDb(url(port, 'postgres', 'postgres'), async (db) => {
-    await db.query(`CREATE DATABASE ${database} OWNER ${roles.migrator} TEMPLATE template0`);
-    await db.query(`REVOKE ALL ON DATABASE ${database} FROM PUBLIC`);
+    await db.query(`CREATE DATABASE ${name} OWNER ${roles.migrator} TEMPLATE template0`);
+    await db.query(`REVOKE ALL ON DATABASE ${name} FROM PUBLIC`);
     await db.query(
-      `GRANT CONNECT ON DATABASE ${database} TO ${roles.runtime},${roles.issuer},${roles.maintenance},${roles.worker}`,
+      `GRANT CONNECT ON DATABASE ${name} TO ${roles.runtime},${roles.issuer},${roles.maintenance},${roles.worker}`,
     );
   });
 }
@@ -143,15 +147,15 @@ async function startCluster(dir, port) {
     throw error;
   }
 }
-async function initFamily(port) {
-  await withDb(url(port), async (db) => {
+async function initFamily(port, name = database, principals = family) {
+  await withDb(url(port, 'postgres', name), async (db) => {
     await db.query(`CREATE SCHEMA ${schema} AUTHORIZATION ${roles.migrator}`);
     await db.query('REVOKE ALL ON SCHEMA public FROM PUBLIC');
   });
   const env = {
     PA_MANAGED_PG_HOST: '127.0.0.1',
     PA_MANAGED_PG_PORT: String(port),
-    PA_MANAGED_PG_DATABASE: database,
+    PA_MANAGED_PG_DATABASE: name,
     PA_MANAGED_PG_SCHEMA: schema,
     PA_MANAGED_PG_TLS: 'loopback-test',
   };
@@ -162,23 +166,23 @@ async function initFamily(port) {
   success(nodeTool('scripts/managed-pilot-postgres.mjs', [], env));
   // Provisioning expects a pg Pool with a dedicated client for its transaction.
   const owner = new Pool({
-    connectionString: url(port, roles.migrator),
+    connectionString: url(port, roles.migrator, name),
     options: '-c search_path=' + schema,
   });
   try {
-    await provisionLocalPilotHousehold(owner, coordinates, family);
+    await provisionLocalPilotHousehold(owner, coordinates, principals);
   } finally {
     await owner.end();
   }
-  return withDb(url(port, roles.issuer), async (db) => {
+  return withDb(url(port, roles.issuer, name), async (db) => {
     const claims = {};
     for (const [key, id] of [
-      ['wife', family.wifeMemberId],
-      ['husband', family.husbandMemberId],
+      ['wife', principals.wifeMemberId],
+      ['husband', principals.husbandMemberId],
     ]) {
       claims[key] = randomBytes(32).toString('base64url');
       await db.query('SELECT pa_local_pilot_manage_account_claim($1,$2,$3,$4)', [
-        family.householdId,
+        principals.householdId,
         id,
         'issue',
         createHash('sha256').update(claims[key]).digest(),
@@ -213,7 +217,7 @@ function settings(dir, dbPort, webPort, namespaceId) {
     { node: process.versions.node, npm: '11' },
   );
 }
-async function startWriter(dir, port, namespaceId) {
+async function startWriter(dir, port, namespaceId, pushEnqueue = false) {
   const configFile = join(dir, 'writer.json');
   const keyringFile = join(dir, 'writer-keyring.json');
   await writeFile(keyringFile, await readFile(join(dir, 'keys', 'paf2-keyring.json')), {
@@ -238,6 +242,7 @@ async function startWriter(dir, port, namespaceId) {
     ['scripts/report-object-writer.mjs', 'serve'],
     {
       PA_REPORT_OBJECT_WRITER_CONFIG: configFile,
+      ...(pushEnqueue ? { PA_REPORT_REVIEW_PUSH_ENQUEUE: 'true' } : {}),
       PA_REPORT_REVIEW_SOCKET: join(dir, 'review.sock'),
       NODE_OPTIONS:
         '--import=' +
@@ -308,6 +313,24 @@ async function runner() {
   try {
     const pa = await reservePort();
     stopA = await startCluster(a, pa);
+    const pushOnly = process.argv.includes('--push-subscriptions');
+    if (pushOnly || (!process.env.PA_CI_REPORT_BROWSER && !process.env.PA_CI_CHAT_BROWSER)) {
+      const name = 'push_ci';
+      await createDatabase(pa, name);
+      const claims = await initFamily(pa, name, LOCAL_PILOT_SYNTHETIC_HTTPS_PROFILE.principals);
+      await verifyPushSubscriptions({
+        schema,
+        claims,
+        coordinates,
+        pool(role) {
+          return new Pool({
+            connectionString: url(pa, role === 'inspect' ? 'postgres' : roles[role], name),
+            options: '-c search_path=' + schema,
+          });
+        },
+      });
+      if (pushOnly) return;
+    }
     const pb = await reservePort();
     stopB = await startCluster(b, pb);
     const sys = (port) =>
@@ -602,7 +625,7 @@ async function runner() {
         npm_config_user_agent: 'npm/11',
       }),
     );
-    writer = await startWriter(b, pb, namespaceId);
+    writer = await startWriter(b, pb, namespaceId, true);
     instance = await startWeb(b, envB, finalBinding);
     if (process.env.PA_CI_REPORT_BROWSER) {
       const { verifyReportUploadBrowser } = await import('./ci-report-upload-browser.mjs');
@@ -628,8 +651,24 @@ async function runner() {
     ingress.admit(portB);
     const resumedFamily = await sessions(clientFor(ingress.port, caB));
     await writeOnRestoredHost({ ...resumedFamily, expected });
-    await withDb(url(pb), (db) =>
-      verifyReportUploads(
+    await withDb(url(pb), async (db) => {
+      const owner = new Pool({
+        connectionString: url(pb, roles.migrator),
+        options: '-c search_path=' + schema,
+      });
+      let generation;
+      try {
+        generation = await enrollWriterFixture(
+          owner,
+          db,
+          await readFile(join(b, 'writer-keyring.json')),
+          family.householdId,
+          family.wifeMemberId,
+        );
+      } finally {
+        await owner.end();
+      }
+      await verifyReportUploads(
         resumedFamily,
         db,
         () =>
@@ -640,8 +679,9 @@ async function runner() {
             }),
           ),
         { workerUrl: bJobs.workerUrl, schema, socketPath: join(b, 'review.sock') },
-      ),
-    );
+        generation,
+      );
+    });
     const health = expected.reports[1];
     await checkDeletedSource(bJobs, health, async () => {
       const deletion = { expectedVersion: health.version, confirmPermanentDeletion: true };
@@ -674,7 +714,11 @@ async function runner() {
 }
 
 await runner();
-if (!process.env.PA_CI_REPORT_BROWSER && !process.env.PA_CI_CHAT_BROWSER)
+if (
+  !process.argv.includes('--push-subscriptions') &&
+  !process.env.PA_CI_REPORT_BROWSER &&
+  !process.env.PA_CI_CHAT_BROWSER
+)
   process.stdout.write(
     'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: both reports resumed review after transfer; encrypted PUT, local processing, concurrent filing, draft reopen, exact original download and cleanup verified.\n',
   );

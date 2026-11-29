@@ -187,7 +187,7 @@ async function verifyCaptureBoundary(db, b) {
   );
   requireEvidence(rows[0]?.ok === true);
   const { rows: catalog } = await db.query(
-    "SELECT CASE WHEN to_regprocedure('pa_review_read(uuid,text)') IS NOT NULL THEN 'report-review' WHEN to_regclass('local_pilot_report_uploads') IS NOT NULL THEN 'report-uploads' WHEN to_regclass('local_pilot_jobs') IS NOT NULL THEN 'background-jobs' WHEN to_regclass('local_pilot_knowledge_catalogs') IS NOT NULL THEN 'knowledge-catalog' ELSE 'report-object-writes' END AS contract",
+    "SELECT CASE WHEN to_regclass('local_pilot_push_subscriptions') IS NOT NULL THEN 'push-subscriptions' WHEN to_regprocedure('pa_review_read(uuid,text)') IS NOT NULL THEN 'report-review' WHEN to_regclass('local_pilot_report_uploads') IS NOT NULL THEN 'report-uploads' WHEN to_regclass('local_pilot_jobs') IS NOT NULL THEN 'background-jobs' WHEN to_regclass('local_pilot_knowledge_catalogs') IS NOT NULL THEN 'knowledge-catalog' ELSE 'report-object-writes' END AS contract",
   );
   await assertReportWriterCatalog(
     db,

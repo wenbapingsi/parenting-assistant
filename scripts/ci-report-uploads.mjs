@@ -96,7 +96,13 @@ export async function processReview(worker, readStatus) {
   }
 }
 
-export async function verifyReportUploads({ request, wife, husband }, db, cleanup, worker) {
+export async function verifyReportUploads(
+  { request, wife, husband },
+  db,
+  cleanup,
+  worker,
+  pushGeneration,
+) {
   const base = '/v1/report-uploads';
   async function call(method, path, headers, payload, status = 200) {
     let result = await request(method, path, headers, payload);
@@ -184,6 +190,18 @@ export async function verifyReportUploads({ request, wife, husband }, db, cleanu
         const result = await call('GET', item + '/review', wife);
         assert.equal(result.outcome, 'matched');
         assert.equal(result.jobStatus, 'succeeded');
+        const reminders = await db.query(
+          "SELECT target_id,source_version,status,attempt FROM local_pilot_jobs WHERE kind='report_review_push' AND source_id=$1",
+          [id],
+        );
+        assert.deepEqual(reminders.rows, [
+          {
+            target_id: pushGeneration,
+            source_version: result.reviewVersion,
+            status: 'queued',
+            attempt: 0,
+          },
+        ]);
         const summary = (await call('GET', base, wife)).items.find((entry) => entry.id === id);
         assert.deepEqual(summary, { ...a, jobStatus: 'succeeded' });
         assert.deepEqual(result, await call('GET', item + '/review', wife));

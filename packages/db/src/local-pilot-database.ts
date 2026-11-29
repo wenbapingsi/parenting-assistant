@@ -36,6 +36,7 @@ import {
   JOB_CATALOG_SHA256,
   REPORT_UPLOAD_CATALOG_SHA256,
   REPORT_REVIEW_CATALOG_SHA256,
+  PUSH_CATALOG_SHA256,
   KNOWLEDGE_CATALOG_CTES,
   KNOWLEDGE_CATALOG_SHA256,
   REPORT_OBJECT_CATALOG_CTES,
@@ -98,6 +99,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0031_local_pilot_background_jobs.up.sql',
   '0032_local_pilot_report_uploads.up.sql',
   '0033_local_pilot_report_review.up.sql',
+  '0034_local_pilot_push_subscriptions.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -3209,7 +3211,8 @@ export async function assertLocalPilotMaintenanceCatalogContract(
     | 'knowledge-catalog'
     | 'background-jobs'
     | 'report-uploads'
-    | 'report-review' = 'report-review',
+    | 'report-review'
+    | 'push-subscriptions' = 'push-subscriptions',
 ): Promise<void> {
   try {
     const normalized = normalizeCoordinates(coordinates);
@@ -3713,6 +3716,15 @@ async function bindMigrationSession(
   );
   if (current.rows.length === 1 && current.rows[0]?.contract_ok === true) {
     await assertExactPilotMigrationLedger(client);
+    return;
+  }
+
+  const review = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'report-review'),
+  );
+  if (review.rows.length === 1 && review.rows[0]?.contract_ok === true) {
+    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 33));
     return;
   }
 
@@ -4642,9 +4654,11 @@ function runtimeAttestationValues(
     | 'knowledge-catalog'
     | 'background-jobs'
     | 'report-uploads'
-    | 'report-review' = 'report-review',
+    | 'report-review'
+    | 'push-subscriptions' = 'push-subscriptions',
 ): readonly unknown[] {
-  const hasReview = contractVersion === 'report-review';
+  const hasPush = contractVersion === 'push-subscriptions';
+  const hasReview = hasPush || contractVersion === 'report-review';
   const hasUploads = hasReview || contractVersion === 'report-uploads';
   const hasJobs = hasUploads || contractVersion === 'background-jobs';
   const hasKnowledge = hasJobs || contractVersion === 'knowledge-catalog';
@@ -4915,6 +4929,7 @@ function runtimeAttestationValues(
       hasJobs,
       hasUploads,
       hasReview,
+      hasPush,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -5043,11 +5058,13 @@ END;
     hasKnowledge,
     KNOWLEDGE_CATALOG_SHA256,
     hasJobs,
-    hasReview
-      ? REPORT_REVIEW_CATALOG_SHA256
-      : hasUploads
-        ? REPORT_UPLOAD_CATALOG_SHA256
-        : JOB_CATALOG_SHA256,
+    hasPush
+      ? PUSH_CATALOG_SHA256
+      : hasReview
+        ? REPORT_REVIEW_CATALOG_SHA256
+        : hasUploads
+          ? REPORT_UPLOAD_CATALOG_SHA256
+          : JOB_CATALOG_SHA256,
   ];
 }
 
@@ -5274,7 +5291,9 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasJobs = false,
   hasUploads = false,
   hasReview = false,
+  hasPush = false,
 ): string {
+  if (hasPush) return '3f4f235bbcf58234bb619ae71fcf6c5770496d36c300cb41cc3cccd1d811ef67';
   if (hasReview) return 'cd97ba2e751ea7454213005e8a5c20f76604c4fa7d04f9ca2cec19ab0b0a954f';
   if (hasUploads) return 'fb200c246455413297d2a8c7b3f60987d7ff5bd739143634bd52c31b9704c3b5';
   if (hasJobs) return '9a392e967e5f942d85dc1817f8c5d591b0362eb0f13de83e7c37dec1d0011f62';
@@ -7680,7 +7699,9 @@ function runtimeAttestationSql(): string {
                            pg_catalog.quote_literal(maintenance.rolname), '<maintenance>'), pg_catalog.quote_literal(issuer.rolname), '<issuer>'))
                          ORDER BY r.relname, p.polname) = $75::jsonb
                        FROM pg_catalog.pg_policy AS p JOIN pg_catalog.pg_class AS r ON r.oid = p.polrelid
-                       WHERE r.relnamespace = schema.oid AND (r.relname = 'local_pilot_accounts'
+                       WHERE r.relnamespace = schema.oid
+                         AND (NOT $86::boolean OR p.oid NOT IN (SELECT oid FROM job_policies))
+                         AND (r.relname = 'local_pilot_accounts'
                          OR (r.relname = 'local_pilot_households' AND p.polname IN
                            ('account_provision_household_read','account_provision_household_lock')))
                      ))
