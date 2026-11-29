@@ -240,7 +240,8 @@ export type LocalRealTextAlphaTurnHooks = Readonly<{
   /** Digest of the origin-bound Passkey session, for the final transaction only. */
   webSessionDigest?: string;
   assertActive: () => Promise<void>;
-  onAdmitted?: (mode: 'final_only' | 'replay') => Promise<void>;
+  onAdmitted?: (mode: 'final_only' | 'preview_allowed' | 'replay') => Promise<void>;
+  onPreview?: (conclusion: string, signal: AbortSignal) => Promise<void>;
 }>;
 
 export type StoreLocalRealTextAlphaContinuationInput = StoreLocalPilotTurnInput &
@@ -793,6 +794,11 @@ async function storeWorkspaceTurn(
   const store = workspaceTurnStore(state.turns);
   const conversationId =
     target.kind === 'new' ? target.conversationId : target.conversation.conversationId;
+  const unboundFirstTurn = target.kind === 'new' && target.asq3Report === undefined;
+  const generalMethod =
+    unboundFirstTurn &&
+    target.childResourceTarget === undefined &&
+    isGeneralParentingMethod(normalized.request);
   const submittedGrowthJournalRequest = classifyGrowthJournalContextRequest(normalized.request);
   const submittedChildResourceSelectionMode = classifyLocalRealTextAlphaChildResourceSelection(
     normalized.request,
@@ -815,16 +821,16 @@ async function storeWorkspaceTurn(
   );
   signal?.throwIfAborted();
   if (existing !== undefined) {
-    const childResourceReplayMatches =
-      (inheritsPriorTurnContext &&
-        (existing.childResourceContext?.selectionOrigin === 'inherited_context' ||
-          existing.childResourceContext?.selectionOrigin === undefined)) ||
-      sameChildResourceSelection(existing, submittedChildResourceSelectionMode);
     if (
       existing.request !== normalized.request ||
       existing.conversationId !== conversationId ||
       !sameAsq3ReportBinding(existing, target.asq3Report) ||
-      !childResourceReplayMatches
+      !matchesLocalRealTextAlphaChildResourceReplay(
+        existing,
+        normalized.request,
+        target.childResourceTarget,
+        unboundFirstTurn,
+      )
     ) {
       throw new LocalPilotTurnReplayConflictError();
     }
@@ -890,9 +896,10 @@ async function storeWorkspaceTurn(
     : undefined;
   signal?.throwIfAborted();
 
-  const confirmedChildProfile = shouldLoadElaborationContext
-    ? await state.childProfiles.getConfirmed(normalized.principal, signal)
-    : undefined;
+  const confirmedChildProfile =
+    shouldLoadElaborationContext && !generalMethod
+      ? await state.childProfiles.getConfirmed(normalized.principal, signal)
+      : undefined;
   signal?.throwIfAborted();
 
   const latestConfirmedHealthExam = shouldLoadElaborationContext
@@ -924,7 +931,7 @@ async function storeWorkspaceTurn(
   signal?.throwIfAborted();
 
   const childResourceSelection =
-    childResourceSelectionMode.mode === 'none'
+    generalMethod || childResourceSelectionMode.mode === 'none'
       ? undefined
       : inheritedChildResourceContext === undefined
         ? await resolveChildResourceSelection(
@@ -1033,12 +1040,14 @@ async function storeWorkspaceTurn(
   // Local policy answers never need an upstream call. Admit those after the successful
   // local decision; for provider paths admit only after the same input safety checks.
   let admitted = false;
-  const admit = async () => {
+  const admit = async (mode?: 'final_only' | 'preview_allowed') => {
     await hooks?.assertActive();
     signal?.throwIfAborted();
-    if (!admitted) await hooks?.onAdmitted?.('final_only');
-    signal?.throwIfAborted();
-    admitted = true;
+    if (mode && !admitted) {
+      await hooks?.onAdmitted?.(mode);
+      signal?.throwIfAborted();
+      admitted = true;
+    }
   };
   const result = await orchestrateAssist(
     {
@@ -1054,6 +1063,8 @@ async function storeWorkspaceTurn(
     },
     {
       generationProvider: target.generationProvider,
+      generalMethodFirstTurn: generalMethod,
+      ...(generalMethod && hooks?.onPreview && { onPreview: hooks.onPreview }),
       ...(hooks === undefined ? {} : { beforeProvider: admit }),
       ...(state.knowledgeProvider === undefined
         ? {}
@@ -1143,7 +1154,7 @@ async function storeWorkspaceTurn(
   } as const;
   if (hooks) {
     if (admitted) await hooks.assertActive();
-    else await admit();
+    else await admit('final_only');
     signal?.throwIfAborted();
   }
   const stored = await store.storeResolved(
@@ -2339,6 +2350,49 @@ export function classifyLocalRealTextAlphaChildResourceSelection(
   return classifyChildResourceContextRequest(request) === undefined
     ? Object.freeze({ mode: 'none' as const })
     : Object.freeze({ mode: 'untargeted' as const });
+}
+
+// Match the entire question. A nickname, title, request for sources, health detail or other
+// qualifier keeps the original personalized path. This list describes method questions only.
+function isGeneralParentingMethod(request: string): boolean {
+  const text = request
+    .normalize('NFKC')
+    .trim()
+    .replace(/^(?:请问|请教一下)\s*/u, '')
+    .replace(/[?。!]+$/u, '')
+    .trim();
+  return [
+    /^(?:如何|怎样|怎么)让(?:亲子共读|亲子阅读|亲子游戏)(?:变得)?(?:更有趣|更好玩|更有互动性)$/u,
+    /^(?:如何|怎样|怎么)(?:开展|开始|进行|组织)(?:亲子共读|亲子阅读|亲子游戏)$/u,
+    /^(?:亲子共读|亲子阅读|亲子游戏)(?:应该)?(?:怎么做|怎么玩|如何开展|有哪些(?:方法|技巧)|有什么(?:方法|技巧))$/u,
+  ].some((pattern) => pattern.test(text));
+}
+
+/** Both HTTP and the locked recheck must admit new generic turns and their pre-F5 versions. */
+export function matchesLocalRealTextAlphaChildResourceReplay(
+  existing: LocalPilotTurn,
+  request: string,
+  submittedTarget: LocalRealTextAlphaChildResourceTarget | undefined,
+  unboundFirstTurn: boolean,
+): boolean {
+  if (submittedTarget === undefined) {
+    if (
+      unboundFirstTurn &&
+      existing.childResourceContext == null &&
+      isGeneralParentingMethod(request)
+    )
+      return true;
+    if (
+      isLocalRealTextAlphaTopicFreeContextualFollowUp(request) &&
+      (existing.childResourceContext?.selectionOrigin === 'inherited_context' ||
+        existing.childResourceContext?.selectionOrigin === undefined)
+    )
+      return true;
+  }
+  return sameChildResourceSelection(
+    existing,
+    classifyLocalRealTextAlphaChildResourceSelection(request, submittedTarget),
+  );
 }
 
 function sameChildResourceSelection(

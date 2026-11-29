@@ -4,6 +4,7 @@ import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { URL } from 'node:url';
+import { TextEncoder } from 'node:util';
 import { LOCAL_ALPHA_PROVIDER_CATALOG } from '../../apps/pilot-api/dist/local-provider-admin.js';
 
 const workspace = 'family-reference';
@@ -19,6 +20,77 @@ async function documents() {
   }
 }
 
+// The controlled Qwen server finishes the household answer only after the HTTPS client sees a preview.
+async function previewResponse(payload, input, signal) {
+  const probe = input.userInput.startsWith('合成兼容性测试');
+  const conclusion = probe ? '一起挑一本绘本。' : '先让孩子选一页喜欢的图。';
+  assert.equal(payload.enable_thinking, false);
+  assert.equal(payload.response_format.type, 'json_schema');
+  assert.equal(payload.response_format.json_schema.strict, true);
+  assert.equal(input.schemaName, 'read_only_generation_output');
+  if (probe) {
+    assert.deepEqual(input.context, {});
+    try {
+      await readFile(join(folder, 'preview.reject'));
+      return globalThis.Response.json({ choices: [] });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  } else {
+    assert.equal(input.userInput, '怎样让亲子共读更有趣？');
+    assert.deepEqual(input.context, {}, 'generic question must not project any household fields');
+    await appendFile(join(folder, 'preview.called'), '1');
+  }
+  const answer = JSON.stringify({
+    schemaVersion: '1',
+    intent: 'consultation',
+    riskLevel: 'non_health',
+    answer: {
+      conclusion,
+      explanation: '可以一起找找画面里的细节。',
+      actions: [],
+      observe: [],
+      escalation: null,
+    },
+  });
+  const split = answer.indexOf('"explanation"');
+  const encoder = new TextEncoder();
+  const frame = (content, finish_reason) =>
+    'data: ' +
+    JSON.stringify({
+      id: 'chatcmpl-fixture',
+      object: 'chat.completion.chunk',
+      model: payload.model,
+      choices: [{ index: 0, delta: { content }, finish_reason }],
+    }) +
+    '\n\n';
+  return new globalThis.Response(
+    new globalThis.ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(frame(answer.slice(0, split), null)));
+      },
+      async pull(controller) {
+        if (!probe) {
+          const deadline = Date.now() + 6000;
+          for (;;) {
+            signal.throwIfAborted();
+            try {
+              await readFile(join(folder, 'preview.release'));
+              break;
+            } catch (e) {
+              if (e.code !== 'ENOENT' || Date.now() >= deadline) throw e;
+              await delay(20);
+            }
+          }
+        }
+        controller.enqueue(encoder.encode(frame(answer.slice(split), 'stop') + 'data: [DONE]\n\n'));
+        controller.close();
+      },
+    }),
+    { headers: { 'content-type': 'text/event-stream' } },
+  );
+}
+
 globalThis.fetch = async (url, init) => {
   const { origin, pathname } = new URL(url);
   const bearer = new globalThis.Headers(init.headers).get('authorization');
@@ -28,6 +100,8 @@ globalThis.fetch = async (url, init) => {
     const payload = JSON.parse(init.body);
     assert.equal(payload.model, LOCAL_ALPHA_PROVIDER_CATALOG.qwen.defaultModel);
     const message = payload.messages.find((item) => item.role === 'user');
+    if (payload.stream === true)
+      return previewResponse(payload, JSON.parse(message.content), init.signal);
     let source;
     try {
       source = JSON.parse(message.content).context?.knowledgeSources?.[0];
@@ -96,7 +170,10 @@ globalThis.fetch = async (url, init) => {
     });
   }
   if (route === 'POST /api/v1/workspace/' + workspace + '/vector-search') {
-    if (process.env.PA_CI_TRANSFER_ENGINE_UNAVAILABLE === 'true') {
+    if (
+      process.env.PA_CI_TRANSFER_ENGINE_UNAVAILABLE === 'true' ||
+      JSON.parse(init.body).query.includes('亲子共读更有趣')
+    ) {
       return globalThis.Response.json({ results: [] });
     }
     return globalThis.Response.json({

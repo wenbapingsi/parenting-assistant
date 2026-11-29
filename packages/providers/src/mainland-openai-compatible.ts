@@ -8,6 +8,7 @@ import type {
 } from './index.js';
 import { buildOpenAIResponsesStrictJsonSchema } from './openai-responses.js';
 import { ProviderOperationError } from './provider-errors.js';
+import { readQwenConclusionStream } from './qwen-conclusion-stream.js';
 
 export const MAINLAND_MODEL_PROVIDER_IDS = ['minimax', 'qwen', 'glm', 'kimi'] as const;
 export type MainlandModelProviderId = (typeof MAINLAND_MODEL_PROVIDER_IDS)[number];
@@ -105,10 +106,16 @@ type MainlandProviderBaseOptions = Readonly<{
 
 export type MainlandOpenAICompatibleGenerationProviderOptions = MainlandProviderBaseOptions &
   (
-    | Readonly<{ providerId: 'qwen'; qwenWorkspaceId?: string }>
+    | Readonly<{
+        providerId: 'qwen';
+        qwenWorkspaceId?: string;
+        /** Enabled only for the synthetic capability test or its verified binding. */
+        qwenConclusionPreview?: true;
+      }>
     | Readonly<{
         providerId: Exclude<MainlandModelProviderId, 'qwen'>;
         qwenWorkspaceId?: never;
+        qwenConclusionPreview?: never;
       }>
   );
 
@@ -151,6 +158,7 @@ const optionsSchema = z
     apiKey: apiKeySchema,
     model: modelSchema.optional(),
     qwenWorkspaceId: workspaceIdSchema.optional(),
+    qwenConclusionPreview: z.literal(true).optional(),
     dataHandling: dataHandlingSchema.optional(),
     testOnlyFetch: z
       .custom<MainlandOpenAICompatibleFetch>((value) => typeof value === 'function')
@@ -220,6 +228,7 @@ export class MainlandOpenAICompatibleGenerationProvider implements GenerationPro
   readonly approvedForSensitiveData: boolean;
   readonly descriptor: GenerationProviderDescriptor;
   readonly endpoint: string;
+  readonly supportsConclusionPreview: boolean;
   readonly #apiKey: string;
   readonly #model: string;
   readonly #region: string;
@@ -230,7 +239,10 @@ export class MainlandOpenAICompatibleGenerationProvider implements GenerationPro
   constructor(options: MainlandOpenAICompatibleGenerationProviderOptions) {
     const parsed = optionsSchema.safeParse(options);
     if (!parsed.success) throw configurationError();
-    if (parsed.data.providerId !== 'qwen' && parsed.data.qwenWorkspaceId !== undefined) {
+    if (
+      parsed.data.providerId !== 'qwen' &&
+      (parsed.data.qwenWorkspaceId !== undefined || parsed.data.qwenConclusionPreview)
+    ) {
       throw configurationError();
     }
 
@@ -244,6 +256,7 @@ export class MainlandOpenAICompatibleGenerationProvider implements GenerationPro
     }
 
     this.provider = parsed.data.providerId;
+    this.supportsConclusionPreview = parsed.data.qwenConclusionPreview === true;
     this.#apiKey = parsed.data.apiKey;
     this.#model = parsed.data.model ?? catalogEntry.defaultModel;
     this.#region = parsed.data.dataHandling?.region ?? catalogEntry.region;
@@ -278,6 +291,12 @@ export class MainlandOpenAICompatibleGenerationProvider implements GenerationPro
     }
 
     const normalized = normalizeRequest(request);
+    const candidateHook =
+      this.supportsConclusionPreview &&
+      normalized.schemaName === 'read_only_generation_output' &&
+      normalized.schemaVersion === '1'
+        ? request.onConclusionCandidate
+        : undefined;
     const jsonSchema = buildOpenAIResponsesStrictJsonSchema(normalized.schema);
     const startedAt = this.#now();
     const controller = new AbortController();
@@ -300,9 +319,16 @@ export class MainlandOpenAICompatibleGenerationProvider implements GenerationPro
         await raceForAbort(
           this.#performRequest(
             candidate,
-            serializeRequestBody(candidate, this.provider, this.#model, jsonSchema),
+            serializeRequestBody(
+              candidate,
+              this.provider,
+              this.#model,
+              jsonSchema,
+              !!candidateHook,
+            ),
             controller.signal,
             startedAt,
+            candidateHook,
           ),
           controller.signal,
           () => (abortKind === 'external' ? abortedError() : timeoutError()),
@@ -340,13 +366,14 @@ export class MainlandOpenAICompatibleGenerationProvider implements GenerationPro
     body: string,
     signal: AbortSignal,
     startedAt: number,
+    candidateHook: GenerationRequest<T>['onConclusionCandidate'],
   ): Promise<GenerationResult<T>> {
     let response: Response;
     try {
       response = await this.#fetch(this.endpoint, {
         method: 'POST',
         headers: {
-          accept: 'application/json',
+          accept: candidateHook ? 'text/event-stream' : 'application/json',
           authorization: `Bearer ${this.#apiKey}`,
           'content-type': 'application/json',
         },
@@ -370,14 +397,24 @@ export class MainlandOpenAICompatibleGenerationProvider implements GenerationPro
       throw classifyHttpStatus(response.status);
     }
 
-    const responseText = await readBoundedResponseBody(response, signal);
-    assertNotAborted(signal);
     let decoded: unknown;
-    try {
-      decoded = JSON.parse(responseText) as unknown;
-    } catch {
-      throw invalidOutputError();
+    if (candidateHook) {
+      decoded = await readQwenConclusionStream(
+        response,
+        this.#model,
+        signal,
+        candidateHook,
+        MAX_MAINLAND_CHAT_COMPLETIONS_RESPONSE_BYTES,
+      );
+    } else {
+      const responseText = await readBoundedResponseBody(response, signal);
+      try {
+        decoded = JSON.parse(responseText) as unknown;
+      } catch {
+        throw invalidOutputError();
+      }
     }
+    assertNotAborted(signal);
     const envelope = responseEnvelopeSchema.safeParse(decoded);
     if (!envelope.success) throw invalidOutputError();
     const choice = envelope.data.choices[0];
@@ -472,6 +509,7 @@ function serializeRequestBody<T>(
   providerId: MainlandModelProviderId,
   model: string,
   schema: Readonly<Record<string, unknown>>,
+  stream: boolean,
 ): string {
   let userMessage: string;
   let schemaText: string;
@@ -505,7 +543,8 @@ function serializeRequestBody<T>(
         { role: 'system', content: strictOutputInstruction },
         { role: 'user', content: userMessage },
       ],
-      stream: false,
+      stream,
+      ...(stream && { stream_options: { include_usage: true } }),
       ...(providerId === 'glm'
         ? { max_tokens: request.maxOutputTokens }
         : { max_completion_tokens: request.maxOutputTokens }),

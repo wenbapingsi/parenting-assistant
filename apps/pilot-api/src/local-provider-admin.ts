@@ -1,6 +1,7 @@
 import { TextDecoder, TextEncoder } from 'node:util';
 
 import { z } from 'zod';
+import { ReadOnlyGenerationOutputSchema } from '@parenting-assistant/contracts';
 import type { createKnowledgeReadView } from './knowledge-catalog-read-view.js';
 
 import {
@@ -390,6 +391,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   #snapshot: LocalAlphaProviderVaultSnapshot;
   #mutation: Promise<void> = Promise.resolve();
   #disposed = false;
+  #previewCheck: { configurationId: string; verified: boolean } | undefined;
 
   constructor(
     vault: LocalAlphaProviderVault,
@@ -923,7 +925,11 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     } catch {
       credential = invalidConfiguration();
     }
-    return boundProviderFromCredential(credential);
+    return boundProviderFromCredential(
+      credential,
+      this.#previewCheck?.verified === true &&
+        this.#previewCheck.configurationId === credential.configurationId,
+    );
   }
 
   /** Resolves a stored conversation binding without consulting current selection. */
@@ -948,7 +954,11 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
       credential.dispose();
       return invalidConfiguration();
     }
-    return boundProviderFromCredential(credential);
+    return boundProviderFromCredential(
+      credential,
+      this.#previewCheck?.verified === true &&
+        this.#previewCheck.configurationId === credential.configurationId,
+    );
   }
 
   async configure(input: ConfigureLocalAlphaProviderInput): Promise<void> {
@@ -959,6 +969,8 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
         selectedDocumentParser: this.#snapshot.selectedDocumentParser,
         replacement: normalized,
       });
+      // The existing conversation binding survives API key rotation, compatibility evidence does not.
+      if (normalized.providerId === 'qwen') this.#previewCheck = undefined;
     });
   }
 
@@ -1227,6 +1239,54 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
       maxOutputTokens: 1_024,
       ...(signal === undefined ? {} : { signal }),
     });
+  }
+
+  /** One explicitly requested synthetic call. Household questions never establish capability. */
+  async testConclusionPreview(signal?: AbortSignal): Promise<void> {
+    await waitForMutationBarrier(this.#mutation, signal);
+    signal?.throwIfAborted();
+    this.#assertActive();
+    const credential = this.#vault.load('qwen');
+    const check = { configurationId: credential.configurationId, verified: false };
+    this.#previewCheck = check;
+    const { binding, generationProvider } = boundProviderFromCredential(credential, true);
+    const expected = '一起挑一本绘本。';
+    let earlyConclusion: string | undefined;
+    const result = await generationProvider.generateStructured({
+      schema: ReadOnlyGenerationOutputSchema,
+      schemaName: 'read_only_generation_output',
+      schemaVersion: '1',
+      promptTemplateVersion: '32',
+      classification: 'synthetic',
+      correlationId: 'qwen-conclusion-probe-v1',
+      systemInstructions:
+        'Return a consultation with riskLevel non_health. Emit schemaVersion, intent, riskLevel, then answer. Start answer with conclusion, followed by explanation, actions, observe and escalation.',
+      userInput: '合成兼容性测试。结论逐字填写“一起挑一本绘本。”，随后用两句话解释共同阅读。',
+      context: {},
+      timeoutMs: 8_000,
+      maxOutputTokens: 512,
+      onConclusionCandidate: async (text) => {
+        earlyConclusion = text;
+      },
+      ...(signal && { signal }),
+    });
+    signal?.throwIfAborted();
+    this.#assertActive();
+    if (
+      this.#previewCheck !== check ||
+      earlyConclusion !== expected ||
+      result.value.answer.conclusion !== expected ||
+      result.value.intent !== 'consultation' ||
+      result.value.riskLevel !== 'non_health' ||
+      result.metadata.version !== binding.model
+    ) {
+      throw new ProviderOperationError(
+        'PROVIDER_INVALID_OUTPUT',
+        'Preview verification failed',
+        false,
+      );
+    }
+    check.verified = true;
   }
 
   async generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>> {
@@ -1738,7 +1798,10 @@ function normalizeConfiguration(
   });
 }
 
-function providerFromCredential(credential: LocalAlphaProviderCredential): GenerationProvider {
+function providerFromCredential(
+  credential: LocalAlphaProviderCredential,
+  preview = false,
+): GenerationProvider {
   let keyBytes: Uint8Array | undefined;
   try {
     const snapshot = credential.snapshot();
@@ -1763,6 +1826,7 @@ function providerFromCredential(credential: LocalAlphaProviderCredential): Gener
       providerId: credential.provider,
       apiKey,
       model: credential.model,
+      ...(preview && credential.provider === 'qwen' ? { qwenConclusionPreview: true } : {}),
       ...(credential.provider === 'qwen' && credential.workspaceId !== undefined
         ? { qwenWorkspaceId: credential.workspaceId }
         : {}),
@@ -1784,6 +1848,7 @@ function providerFromCredential(credential: LocalAlphaProviderCredential): Gener
 
 function boundProviderFromCredential(
   credential: LocalAlphaProviderCredential,
+  preview: boolean,
 ): BoundLocalAlphaGenerationProvider {
   const binding = Object.freeze({
     providerId: credential.provider,
@@ -1792,7 +1857,7 @@ function boundProviderFromCredential(
   });
   const generationProvider = providerWithLocalRequestPolicy(
     credential.provider,
-    providerFromCredential(credential),
+    providerFromCredential(credential, preview),
   );
   return Object.freeze({ binding, generationProvider });
 }
@@ -1863,11 +1928,14 @@ function providerWithLocalRequestPolicy(
   return Object.freeze({
     provider: provider.provider,
     approvedForSensitiveData: provider.approvedForSensitiveData,
+    ...(provider.supportsConclusionPreview === true && { supportsConclusionPreview: true }),
     descriptor: provider.descriptor,
     async generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>> {
       return await provider.generateStructured({
         ...request,
-        timeoutMs: LOCAL_ALPHA_PROVIDER_REQUEST_TIMEOUT_MS,
+        timeoutMs: request.onConclusionCandidate
+          ? Math.min(request.timeoutMs, LOCAL_ALPHA_PROVIDER_REQUEST_TIMEOUT_MS)
+          : LOCAL_ALPHA_PROVIDER_REQUEST_TIMEOUT_MS,
         // MiniMax and Kimi account for model-side reasoning/protocol overhead in
         // the completion allowance. A smaller answer-presentation budget is a
         // visible-content policy, not permission to truncate the JSON envelope.

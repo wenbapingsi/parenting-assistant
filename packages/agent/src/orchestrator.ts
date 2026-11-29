@@ -296,7 +296,10 @@ export type OrchestratorInput = Readonly<{
 
 export type OrchestratorOptions = Readonly<{
   /** Recheck authority before each outbound call, after input and local-only decisions. */
-  beforeProvider?: () => Promise<void>;
+  beforeProvider?: (mode?: 'preview_allowed' | 'final_only') => Promise<void>;
+  /** The workspace matched a generic method question on a first turn with no selected records. */
+  generalMethodFirstTurn?: boolean;
+  onPreview?: (text: string, signal: AbortSignal) => Promise<void>;
   generationProvider: GenerationProvider;
   /** Optional public-knowledge retriever. Failure degrades to generation without knowledge. */
   knowledgeProvider?: KnowledgeRetrievalProvider;
@@ -1123,8 +1126,23 @@ function minimalProviderContext(
   childResourceContext:
     Extract<AgentChildResourceContext, Readonly<{ status: 'retrieved' }>> | undefined,
   includeElaborationTopic: boolean,
+  generalMethod: boolean,
 ): Readonly<Record<string, unknown>> {
+  const references = knowledgeSources.length
+    ? {
+        knowledgeSources: knowledgeSources.map(
+          ({ documentId, documentName, content, similarity }) => ({
+            documentId,
+            documentName,
+            content,
+            similarity,
+          }),
+        ),
+      }
+    : {};
+  if (generalMethod) return references;
   return {
+    ...references,
     confirmedChildFacts: context.confirmedChildFacts,
     recentSharedEvents: context.recentSharedEvents.slice(-5),
     memberPrivatePreferences: context.memberPrivatePreferences,
@@ -1135,16 +1153,6 @@ function minimalProviderContext(
     ...(!includeElaborationTopic || context.elaborationTopic === undefined
       ? {}
       : { elaborationTopic: { request: context.elaborationTopic.request } }),
-    ...(knowledgeSources.length === 0
-      ? {}
-      : {
-          knowledgeSources: knowledgeSources.map((source) => ({
-            documentId: source.documentId,
-            documentName: source.documentName,
-            content: source.content,
-            similarity: source.similarity,
-          })),
-        }),
     ...(context.selectedAsq3Report === undefined
       ? {}
       : {
@@ -1251,6 +1259,7 @@ function providerInstructions(
   hasChildResourceContext: boolean,
   hasExplicitChildResourceTarget: boolean,
   hasElaborationTopic: boolean,
+  generalMethod: boolean,
   presentationPolicy: AnswerPresentationPolicy,
 ): string {
   const outputShapeExample = JSON.stringify({
@@ -1269,8 +1278,12 @@ function providerInstructions(
     '你是私人家庭育儿助手。先回答用户真正询问的内容，再按本轮回答策略决定是否需要解释、行动和观察点。',
     ...answerPresentationInstructions(presentationPolicy),
     '面向家长的 conclusion、explanation、actions、observe 和 escalation 必须使用自然、易懂的中文日常表达；不得复述任何 JSON 对象名、字段名、字段路径、snake_case 枚举代码或英文状态值。',
-    '描述上下文时请说“已确认的宝宝资料”“家庭玩具和图书记录”“成长记录”“记录日期”“月龄”“阅读方式”“观察阶段”“理解表现”等，不要说 confirmedChildFacts、childResourceContext、events、occurredOn、ageMonths、readingMode、observationStage 或 comprehensionSignals。',
-    '受控取值也必须转成日常中文，例如 listening 说“听读”，exploring 说“正在探索”，completed_with_support 说“协助下完成”，completed_independently 说“独立完成”。书名、玩具名称、作者、品牌和资料标题等业务专名必须原样保留。',
+    ...(generalMethod
+      ? ['家长询问通用亲子方法。直接给出可以独立阅读的简短结论，不推测这个家庭的经历或孩子的表现。']
+      : [
+          '描述上下文时请说“已确认的宝宝资料”“家庭玩具和图书记录”“成长记录”“记录日期”“月龄”“阅读方式”“观察阶段”“理解表现”等，不要说 confirmedChildFacts、childResourceContext、events、occurredOn、ageMonths、readingMode、observationStage 或 comprehensionSignals。',
+          '受控取值也必须转成日常中文，例如 listening 说“听读”，exploring 说“正在探索”，completed_with_support 说“协助下完成”，completed_independently 说“独立完成”。书名、玩具名称、作者、品牌和资料标题等业务专名必须原样保留。',
+        ]),
     '不得诊断、开处方、调整处方或计算个性化药物剂量。',
     '只使用给定上下文；不得引用不在 allowedSourceIds 中的来源。',
     ...(hasElaborationTopic
@@ -1381,6 +1394,33 @@ function readOnlyGenerationDecision(
     proposedRecords: [],
     proposedReviewItems: [],
   });
+}
+
+/** Only the complete self-contained conclusion is eligible for transient display. */
+function checkedPreviewConclusion(
+  candidate: string,
+  policy: AnswerPresentationPolicy,
+): string | undefined {
+  if (typeof candidate !== 'string' || candidate.length > 2_000) return undefined;
+  const text = localizeProviderAnswerText(candidate.trim(), []);
+  if (!/\p{Script=Han}/u.test(text) || /[\p{Cc}\p{Cf}\p{Cs}<>{}[\]`]|https?:\/\//iu.test(text))
+    return undefined;
+  const pre = runSafetyPreCheck(text);
+  if (
+    pre.riskLevel !== 'non_health' ||
+    pre.prohibitedCapabilities.length ||
+    exceedsAnswerPresentationHardLimit({ conclusion: text, actions: [], observe: [] }, policy)
+  )
+    return undefined;
+  return validateGeneratedSafety({
+    text,
+    riskLevel: 'non_health',
+    citationIds: [],
+    allowedCitationIds: [],
+    proposedActions: [],
+  }).safe
+    ? text
+    : undefined;
 }
 
 /**
@@ -1631,24 +1671,59 @@ export async function orchestrateAssist(
     riskLevel: safetyEvaluation.riskLevel,
   });
   const approvedProvider = options.generationProvider.approvedForSensitiveData;
-  if (approvedProvider) {
-    // Admission errors must not be caught and saved as a provider fallback.
-    if (options.beforeProvider) await options.beforeProvider();
+  const generalMethod =
+    options.generalMethodFirstTurn === true &&
+    Object.keys(input.context.confirmedChildFacts).length === 0 &&
+    Object.keys(input.context.memberPrivatePreferences).length === 0 &&
+    !input.context.recentSharedEvents.length &&
+    !input.context.recentMemberTurns?.length &&
+    !input.context.allowedSourceIds.length &&
+    !input.context.elaborationTopic &&
+    !input.context.selectedAsq3Report &&
+    !input.context.latestConfirmedHealthExam &&
+    !growthJournalContext &&
+    !input.context.childResourceContext;
+  const previewCandidate =
+    generalMethod &&
+    intent === 'consultation' &&
+    intents.length === 1 &&
+    safetyEvaluation.riskLevel === 'non_health' &&
+    !safetyEvaluation.isHealthRelated &&
+    options.generationProvider.provider === 'qwen' &&
+    options.generationProvider.supportsConclusionPreview === true
+      ? options.onPreview
+      : undefined;
+  if (approvedProvider && options.knowledgeProvider !== undefined) {
+    // A capable generic request may still retrieve a source; decide its mode after that lookup.
+    await options.beforeProvider?.(previewCandidate ? undefined : 'final_only');
     options.signal?.throwIfAborted();
-    if (options.knowledgeProvider !== undefined) {
-      const retrieval = await retrieveKnowledge(
-        options.knowledgeProvider,
-        effectiveTopicText,
-        correlationId,
-        options.signal,
-      );
-      knowledgeRetrieval = retrieval.trace;
-      knowledgeSources = retrieval.sources;
-      options.signal?.throwIfAborted();
-      if (options.beforeProvider) await options.beforeProvider();
-      options.signal?.throwIfAborted();
-    }
+    const retrieval = await retrieveKnowledge(
+      options.knowledgeProvider,
+      effectiveTopicText,
+      correlationId,
+      options.signal,
+    );
+    knowledgeRetrieval = retrieval.trace;
+    knowledgeSources = retrieval.sources;
+    options.signal?.throwIfAborted();
   }
+  const providerContext = minimalProviderContext(
+    input.context,
+    includeLatestConfirmedHealthExam,
+    knowledgeSources,
+    projectedGrowthJournalContext,
+    projectedChildResourceContext,
+    elaborationTopicRequest !== undefined,
+    generalMethod,
+  );
+  const preview = Object.keys(providerContext).length === 0 ? previewCandidate : undefined;
+  if (approvedProvider) {
+    await options.beforeProvider?.(preview ? 'preview_allowed' : 'final_only');
+    options.signal?.throwIfAborted();
+  }
+  // Authorization and client delivery failures must escape the provider fallback handler even
+  // when the adapter translates an onConclusionCandidate exception into an upstream failure.
+  let deliveryFailure: { error: unknown } | undefined;
   try {
     if (!approvedProvider) {
       throw new ProviderPolicyError(
@@ -1656,14 +1731,6 @@ export async function orchestrateAssist(
         'Provider is not approved for family-sensitive data',
       );
     }
-    const providerContext = minimalProviderContext(
-      input.context,
-      includeLatestConfirmedHealthExam,
-      knowledgeSources,
-      projectedGrowthJournalContext,
-      projectedChildResourceContext,
-      elaborationTopicRequest !== undefined,
-    );
     generationContextUsage = Object.freeze({
       confirmedChildFacts: Object.keys(input.context.confirmedChildFacts).length > 0,
       selectedAsq3Report: input.context.selectedAsq3Report !== undefined,
@@ -1676,6 +1743,20 @@ export async function orchestrateAssist(
       knowledgeSources: knowledgeSources.length > 0,
     });
     const generated = await options.generationProvider.generateStructured({
+      ...(preview && {
+        onConclusionCandidate: async (candidate: string, candidateSignal: AbortSignal) => {
+          options.signal?.throwIfAborted();
+          candidateSignal.throwIfAborted();
+          const text = checkedPreviewConclusion(candidate, answerPresentationPolicy);
+          if (!text) return;
+          try {
+            await preview(text, candidateSignal);
+          } catch (error) {
+            if (!candidateSignal.aborted) deliveryFailure = { error };
+            throw error;
+          }
+        },
+      }),
       schema: ReadOnlyGenerationOutputSchema,
       systemInstructions: providerInstructions(
         intent,
@@ -1688,6 +1769,7 @@ export async function orchestrateAssist(
         includeChildResourceContext,
         includeExplicitChildResourceTarget,
         elaborationTopicRequest !== undefined,
+        generalMethod,
         answerPresentationPolicy,
       ),
       userInput: request.input.text,
@@ -1696,8 +1778,11 @@ export async function orchestrateAssist(
       correlationId,
       schemaName: 'read_only_generation_output',
       schemaVersion: '1',
-      promptTemplateVersion:
-        projectedGrowthJournalContext !== undefined
+      promptTemplateVersion: generalMethod
+        ? knowledgeSources.length
+          ? '33'
+          : '32'
+        : projectedGrowthJournalContext !== undefined
           ? knowledgeSources.length > 0
             ? '31'
             : '30'
@@ -1722,6 +1807,7 @@ export async function orchestrateAssist(
       timeoutMs: 8_000,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
+    if (deliveryFailure) throw deliveryFailure.error;
     providerMetadata = generated.metadata;
     decision = readOnlyGenerationDecision(
       generated.value,
@@ -1735,6 +1821,7 @@ export async function orchestrateAssist(
     }
   } catch (error) {
     options.signal?.throwIfAborted();
+    if (deliveryFailure) throw deliveryFailure.error;
     decision = providerFallback(intent, safetyEvaluation.isHealthRelated);
     decisionSource = 'provider_fallback';
     providerFailureCode = classifyProviderFallbackFailure(error);

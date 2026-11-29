@@ -1641,6 +1641,10 @@ adapter 会把较小的逻辑预算映射为 API completion transport 的 4096-t
 
 在 Web 进程环境设置 `PA_CONVERSATION_STREAM_ENABLED=true`，按该部署的升级流程加载即可启用流式接口。开关默认关闭，现有聊天页面使用 JSON。接口客户端在首问或追问的 POST 请求中发送 `Accept: text/event-stream`，并携带本人的同源登录会话、CSRF、原请求体和 Idempotency-Key。收到 `opened` 可以显示“正在生成”。收到 `final` 或 `replace` 时，显示该帧中已保存的完整回答。
 
+管理员需要核对 Qwen 时，可在同源管理员会话向 `POST /v1/admin/generation-providers/qwen/test` 提交 `{"mode":"conclusion_preview"}`，携带原有的 CSRF 请求头。这会向当前北京绑定发起一次可能计费的合成请求。原有的 `{}` 仍是普通连通性测试。收到 200 表示这次验证的配置可在当前进程提供预览。重启 Web 或重新保存 Qwen 凭据后需要重新验证；多实例部署按进程验证。若上游拒绝严格 Schema、流式或关闭思考的组合，该配置继续使用完整回答。[百炼错误码说明](https://help.aliyun.com/zh/model-studio/error-code)
+
+验证通过后，可用同一 SSE 接口首问“怎样让亲子共读更有趣？”。当响应 `opened.mode=preview_allowed`，客户端可以在收到 `preview` 时显示其中的 `text`，并标为生成中。正文可能一次性生成，届时直接显示最终回答。若收到 `replace`，用其已保存的答复替换整段预览。健康、资料解读和依赖知识引用的问题等待完整答复。当前 Web 聊天页面仍使用 JSON。
+
 连接中断且未收到最终回答时，以原成员身份发送 `POST /v1/private-conversations/turn-receipt`，带原 Idempotency-Key 和 CSRF。首问使用 `{}`，追问使用 `{"conversationId":"原会话 UUID"}`。200 返回已保存的回合。404 表示查询当时没有匹配的可读结果，可以稍后再查。查证只读数据库。同一请求仍在生成时，重复提交或删除该会话会收到 409（`turn_in_progress`）。关闭流式开关后，请求 SSE 会收到 406，原有回合仍可查证。
 
 Web 进程通过直连或会话池连接 PostgreSQL，以支持会话级锁。每个进程最多同时持有四个私聊执行连接，容量用尽时返回 503。流式请求总时限为 60 秒，等待期间每 10 秒可发送一条无正文心跳。部署反向代理时，关闭此路径的响应缓冲并给心跳留足读取时间。回滚时关闭流式开关并等待在途请求结束。
