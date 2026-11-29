@@ -27,7 +27,9 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **G1 客户端 OCR。** 客户端可提交 RawDocument v1 预览 ASQ-3 和体检字段。HTTP 回归使用合成报告检查五个领域分数、身高体重与单位、证据和缺失字段，并读回列表核对预览未建档。服务端 Web 默认接受客户端 OCR，macOS Vision 仅供显式开启的开发环境使用。[验收规格](../openspec/changes/accept-client-ocr-preview/specs/client-ocr-preview/spec.md) · [接入示例](runbooks/local-real-text-alpha.md#用客户端-ocr-结果预览报告)
 
-**后续对照。** 合并 G1 后按原计划复核阶段 2 的剩余项，包括已后移的移动认证、D3 后续切换及 F1 生成物交付方式。下一项独立基础能力是 F6 后台任务队列，先评审 ADR-0008。
+**阶段 2 复核。** 本次对照以 11 月 26 日的 Execution Brief 和随后在 Git 落实的分项调整为准。G1 已合并。移动认证及设备管理继续后移；D3 的换版、撤回和跨机恢复在 PostgreSQL 知识目录切为默认前验收。F1 采用仓库保存摘要、CI 提供完整契约的交付方式。这些边界在 F6 期间继续有效。
+
+**阶段 3.1 · F6（设计待审）。** 首批拟实现 PostgreSQL 后台队列和独立 worker，以合成任务验收并发领取、重启恢复、供应商结果待核对以及停写换机后 B 接手。本次提交设计；上述能力的实现与测试在设计批准后进行。[ADR-0008 与验收表](adr/0008-postgres-background-jobs.md)
 
 更新日期：2026-11-29
 
