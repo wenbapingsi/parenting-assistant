@@ -43,6 +43,7 @@
     "complete-local-alpha-trusted-record-maintenance",
     "compose-exact-unlistened-local-pilot",
     "configure-pilot-server-deployment",
+    "configure-sidecar-endpoints",
     "configure-web-passkey-origin",
     "define-safe-skill-capability-architecture",
     "design-report-review-push",

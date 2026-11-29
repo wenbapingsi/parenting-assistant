@@ -16,6 +16,10 @@ import { TextDecoder } from 'node:util';
 
 import { z } from 'zod';
 
+import {
+  DEFAULT_SIDECAR_ENDPOINTS,
+  isSidecarOrigin,
+} from '@parenting-assistant/config/sidecar-endpoints';
 import { MAX_ANYTHINGLLM_KNOWLEDGE_DOCUMENT_BYTES } from '@parenting-assistant/providers';
 
 export const LOCAL_ALPHA_KNOWLEDGE_CATALOG_ERROR_CODE =
@@ -68,9 +72,19 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
 const MANAGED_TITLE_PREFIX = '[PAKB:';
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
 
+// Historical bindings used the fixed AnythingLLM origin. Keep that representation for default deployments.
+export function knowledgeBindingOrigin(binding: { origin?: string | undefined }): string {
+  return binding.origin ?? DEFAULT_SIDECAR_ENDPOINTS.anythingllm;
+}
+
+function nonDefaultOrigin(origin?: string) {
+  return origin === undefined || origin === DEFAULT_SIDECAR_ENDPOINTS.anythingllm ? {} : { origin };
+}
+
 const engineBindingSchema = z
   .object({
     provider: z.literal('anythingllm'),
+    origin: z.string().refine(isSidecarOrigin).optional(),
     workspaceSlug: z.string().trim().regex(WORKSPACE_SLUG_PATTERN),
     documentLocation: z.string().trim().min(1).max(2_048),
     documentName: z.string().trim().min(1).max(2_048),
@@ -82,6 +96,7 @@ const engineBindingSchema = z
 const publishAttemptSchema = z
   .object({
     provider: z.literal('anythingllm'),
+    origin: z.string().refine(isSidecarOrigin).optional(),
     workspaceSlug: z.string().trim().regex(WORKSPACE_SLUG_PATTERN),
     managedFileName: z.string().trim().min(1).max(255),
     managedTitle: z.string().trim().min(1).max(1_024),
@@ -286,6 +301,7 @@ export type LocalAlphaKnowledgeSourcePublicVersion = Readonly<{
 }>;
 
 export type LocalAlphaKnowledgeEngineBinding = Readonly<{
+  origin?: string | undefined;
   provider: 'anythingllm';
   workspaceSlug: string;
   documentLocation: string;
@@ -328,6 +344,7 @@ export type LocalAlphaKnowledgePublicationMaterial = Readonly<{
 }>;
 
 export type LocalAlphaKnowledgePublicationPreflight = Readonly<{
+  origin?: string | undefined;
   version: LocalAlphaKnowledgeSourcePublicVersion;
   workspaceSlug: string | null;
 }>;
@@ -343,6 +360,7 @@ export type LocalAlphaKnowledgeWithdrawalMaterial = Readonly<{
 export type LocalAlphaKnowledgeSyncCheckMaterial = LocalAlphaKnowledgeWithdrawalMaterial;
 
 export type CompleteLocalAlphaKnowledgePublicationInput = Readonly<{
+  origin?: string | undefined;
   versionId: string;
   expectedRevision: number;
   workspaceSlug: string;
@@ -352,6 +370,7 @@ export type CompleteLocalAlphaKnowledgePublicationInput = Readonly<{
 }>;
 
 export type BeginLocalAlphaKnowledgePublicationInput = Readonly<{
+  origin?: string | undefined;
   versionId: string;
   expectedRevision: number;
   workspaceSlug: string;
@@ -363,6 +382,7 @@ export type LocalAlphaKnowledgeVersionMutationInput = Readonly<{
 }>;
 
 export type CompleteLocalAlphaKnowledgeRebuildInput = Readonly<{
+  origin?: string | undefined;
   versionId: string;
   expectedRevision: number;
   workspaceSlug: string;
@@ -438,9 +458,10 @@ export interface LocalAlphaKnowledgeSourceCatalog {
   resolvePublishedDocument(
     documentName: string,
     workspaceSlug: string,
+    origin?: string,
   ): LocalAlphaKnowledgeSourcePublicVersion | undefined;
   hasPublishedSources(): boolean;
-  allowsKnowledgeEngineTarget(engineId: string, targetId: string): boolean;
+  allowsKnowledgeEngineTarget(engineId: string, targetId: string, origin?: string): boolean;
   dispose(): void;
 }
 
@@ -698,7 +719,13 @@ class FileLocalAlphaKnowledgeSourceCatalog implements LocalAlphaKnowledgeSourceC
       const normalized = normalizePublication(input);
       const target = findVersion(this.#state, normalized.versionId);
       assertExpectedRevision(target, normalized.expectedRevision);
-      if (target.status !== 'published' || target.engine === null) invalid('not_allowed');
+      if (
+        target.status !== 'published' ||
+        target.engine === null ||
+        target.engine.workspaceSlug !== normalized.workspaceSlug ||
+        knowledgeBindingOrigin(target.engine) !== knowledgeBindingOrigin(normalized)
+      )
+        invalid('not_allowed');
       const completedAt = validNow(this.#now());
       const rebuilt = sourceVersionSchema.parse({
         ...target,
@@ -757,9 +784,10 @@ class FileLocalAlphaKnowledgeSourceCatalog implements LocalAlphaKnowledgeSourceC
   resolvePublishedDocument(
     documentNameInput: string,
     workspaceSlugInput: string,
+    origin?: string,
   ): LocalAlphaKnowledgeSourcePublicVersion | undefined {
     this.#assertActive();
-    return resolveKnowledgeDocument(this.#state, documentNameInput, workspaceSlugInput);
+    return resolveKnowledgeDocument(this.#state, documentNameInput, workspaceSlugInput, origin);
   }
 
   hasPublishedSources(): boolean {
@@ -767,9 +795,9 @@ class FileLocalAlphaKnowledgeSourceCatalog implements LocalAlphaKnowledgeSourceC
     return this.#state.sources.some((entry) => entry.status === 'published');
   }
 
-  allowsKnowledgeEngineTarget(engineId: string, targetId: string): boolean {
+  allowsKnowledgeEngineTarget(engineId: string, targetId: string, origin?: string): boolean {
     this.#assertActive();
-    return allowsKnowledgeEngineTarget(this.#state, engineId, targetId);
+    return allowsKnowledgeEngineTarget(this.#state, engineId, targetId, origin);
   }
 
   dispose(): void {
@@ -933,6 +961,7 @@ export function publicationPreflightFor(
   const version = publicationTarget(current, versionId, expectedRevision, firstOnly);
   return Object.freeze({
     version: publicVersion(version),
+    ...nonDefaultOrigin(version.publishAttempt?.origin),
     workspaceSlug: version.publishAttempt?.workspaceSlug ?? null,
   });
 }
@@ -943,18 +972,24 @@ export function prepareKnowledgePublication(
   now: () => Date,
   firstOnly = false,
 ) {
-  const { versionId, expectedRevision, workspaceSlug } = normalizeBeginPublication(input);
+  const { versionId, expectedRevision, workspaceSlug, origin } = normalizeBeginPublication(input);
   const source = publicationTarget(current, versionId, expectedRevision, firstOnly);
   if (source.publishAttempt !== null) {
     // A resumed PostgreSQL request may inspect an existing remote result, but cannot begin a second upload.
-    if (firstOnly || source.publishAttempt.workspaceSlug !== workspaceSlug) invalid('not_allowed');
+    if (
+      firstOnly ||
+      source.publishAttempt.workspaceSlug !== workspaceSlug ||
+      knowledgeBindingOrigin(source.publishAttempt) !== knowledgeBindingOrigin(input)
+    )
+      invalid('not_allowed');
     return { catalog: current, version: source };
   }
-  if (firstOnly && !allowsKnowledgeEngineTarget(current, 'anythingllm', workspaceSlug))
+  if (firstOnly && !allowsKnowledgeEngineTarget(current, 'anythingllm', workspaceSlug, origin))
     invalid('not_allowed');
   const startedAt = validNow(now());
   const attempt = publishAttemptSchema.parse({
     provider: 'anythingllm',
+    ...nonDefaultOrigin(origin),
     workspaceSlug,
     managedFileName: managedFileNameFor(source),
     managedTitle: managedTitleFor(source),
@@ -995,6 +1030,7 @@ export function completeKnowledgePublication(
   if (
     source.publishAttempt === null ||
     source.publishAttempt.workspaceSlug !== normalized.workspaceSlug ||
+    knowledgeBindingOrigin(source.publishAttempt) !== knowledgeBindingOrigin(normalized) ||
     source.publishAttempt.managedTitle !== normalized.managedTitle
   )
     invalid('not_allowed');
@@ -1122,12 +1158,14 @@ function normalizePublication<T extends CompleteLocalAlphaKnowledgePublicationIn
       'versionId',
       'expectedRevision',
       'workspaceSlug',
+      'origin',
       'documentLocation',
       'documentName',
       'managedTitle',
     ]) ||
     !VERSION_ID_PATTERN.test(input.versionId) ||
     !validRevision(input.expectedRevision) ||
+    (input.origin !== undefined && !isSidecarOrigin(input.origin)) ||
     !WORKSPACE_SLUG_PATTERN.test(input.workspaceSlug) ||
     !validHumanText(input.documentLocation, 2_048) ||
     !validHumanText(input.documentName, 2_048) ||
@@ -1143,9 +1181,10 @@ function normalizeBeginPublication(
   input: BeginLocalAlphaKnowledgePublicationInput,
 ): BeginLocalAlphaKnowledgePublicationInput {
   if (
-    !hasOnlyKeys(input, ['versionId', 'expectedRevision', 'workspaceSlug']) ||
+    !hasOnlyKeys(input, ['versionId', 'expectedRevision', 'workspaceSlug', 'origin']) ||
     !VERSION_ID_PATTERN.test(input.versionId) ||
     !validRevision(input.expectedRevision) ||
+    (input.origin !== undefined && !isSidecarOrigin(input.origin)) ||
     !WORKSPACE_SLUG_PATTERN.test(input.workspaceSlug)
   ) {
     invalid();
@@ -1186,6 +1225,7 @@ function storedEngine(
 ): StoredEngineBinding {
   return engineBindingSchema.parse({
     provider: 'anythingllm',
+    ...nonDefaultOrigin(input.origin),
     workspaceSlug: input.workspaceSlug,
     documentLocation: input.documentLocation,
     documentName: input.documentName,
@@ -1379,34 +1419,41 @@ export function allowsKnowledgeEngineTarget(
   catalog: StoredCatalog,
   engineId: string,
   targetId: string,
+  origin = DEFAULT_SIDECAR_ENDPOINTS.anythingllm,
 ): boolean {
-  const protectedWorkspaces = catalog.sources.flatMap((source) => {
+  const protectedBindings = catalog.sources.flatMap<{
+    workspaceSlug: string;
+    origin?: string | undefined;
+  }>((source) => {
     if (
       (source.status === 'published' || source.status === 'superseded') &&
       source.engine !== null
     ) {
-      return [source.engine.workspaceSlug];
+      return [source.engine];
     }
     if (
       source.status === 'withdrawn' &&
       (source.syncState === 'cleanup_pending' || source.syncState === 'cleanup_failed') &&
       source.engine !== null
     ) {
-      return [source.engine.workspaceSlug];
+      return [source.engine];
     }
     if (
       source.status === 'draft' &&
       source.syncState === 'publish_pending' &&
       source.publishAttempt !== null
     ) {
-      return [source.publishAttempt.workspaceSlug];
+      return [source.publishAttempt];
     }
     return [];
   });
   return (
-    protectedWorkspaces.length === 0 ||
+    protectedBindings.length === 0 ||
     (engineId === 'anythingllm' &&
-      protectedWorkspaces.every((workspaceSlug) => workspaceSlug === targetId))
+      protectedBindings.every(
+        (binding) =>
+          binding.workspaceSlug === targetId && knowledgeBindingOrigin(binding) === origin,
+      ))
   );
 }
 
@@ -1414,6 +1461,7 @@ export function resolveKnowledgeDocument(
   catalog: StoredCatalog,
   documentNameInput: string,
   workspaceSlugInput: string,
+  origin = DEFAULT_SIDECAR_ENDPOINTS.anythingllm,
 ): LocalAlphaKnowledgeSourcePublicVersion | undefined {
   if (
     typeof documentNameInput !== 'string' ||
@@ -1429,6 +1477,7 @@ export function resolveKnowledgeDocument(
       source.syncState !== 'indexed' ||
       !source.sourceAvailable ||
       source.engine === null ||
+      knowledgeBindingOrigin(source.engine) !== origin ||
       source.engine.workspaceSlug !== workspaceSlugInput
     ) {
       continue;

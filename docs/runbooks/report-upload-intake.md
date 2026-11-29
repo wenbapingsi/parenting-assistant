@@ -37,7 +37,7 @@
 
 ## 后台解析和保存草稿
 
-1. 在本机启动 Docling。给正式原件 writer 和 worker 设置同一 `PA_REPORT_REVIEW_SOCKET`，使用独立的绝对 socket 路径，父目录权限 0700。writer 运行 `serve` 时打开该 socket。worker 使用单独的队列登录。
+1. 在本机启动 Docling。若使用自定义端口，在 Web 服务和正式原件 writer 的启动环境设置同一 `PA_DOCLING_ORIGIN`（例如 `http://127.0.0.1:15002`）。两者分别负责即时识别和后台预填，默认均使用 `http://127.0.0.1:5002`。给正式原件 writer 和 worker 设置同一 `PA_REPORT_REVIEW_SOCKET`，使用独立的绝对 socket 路径，父目录权限 0700。writer 运行 `serve` 时打开该 socket。worker 使用单独的队列登录。
 2. 按[后台任务账号](managed-postgres-migrations.md#后台任务账号与进程)设置 worker 的五个环境变量。普通部署由运维从已核实的部署记录传入**无密码**的预期地址及 schema，例如 `npm run worker:start -- deployment postgresql://family_worker@127.0.0.1:5432/family family_app`。地址和当前受限连接须指向同一目标。换机首次恢复须在 B 停写时设置独立保管的 `PA_HOST_TRANSFER_CUTOFF`，把子命令改为 `transfer <预期地址> <schema> <转移配置绝对路径>`。监督进程核对截止点后仅向 worker 传入队列连接和核对 socket。
 3. 成员请求 `GET /v1/report-uploads/{id}/review` 获取核对版本、任务状态、解析结果以及候选字段。任务完成且结果为 `matched` 时可逐项采用或修改；`no_fields` 或 `type_mismatch` 时可手填。核对页应保留已经手填的值。
 4. 确认对照过源文件后，提交 `POST /v1/report-uploads/{id}/draft`。请求包含 `expectedReviewVersion`、`reviewedAgainstSource: true`、`documentType` 及 `fields`。其中 fields 使用对应正式报告的完整 report 或 exam 结构。成功后按返回的 reportId 在原报告库打开草稿。回执丢失时重发相同提交；版本或内容冲突返回 409，重开核对后处理。

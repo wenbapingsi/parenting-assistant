@@ -64,7 +64,7 @@ test('doctor checks only the fixed loopback readiness endpoint', async () => {
   assert.match(output.value(), /Docling Serve 已就绪/u);
 });
 
-test('up uses only the dedicated fixed compose profile and completes the synthetic canary', async () => {
+test('up uses only the configured loopback binding and completes the synthetic canary', async () => {
   const output = outputBuffer();
   const composeCalls = [];
   let readyUrl;
@@ -79,21 +79,23 @@ test('up uses only the dedicated fixed compose profile and completes the synthet
       },
       readFile: async () => Buffer.alloc(0),
       stat: async () => ({ isFile: () => false, size: 0 }),
-      runCompose: async (arguments_) => void composeCalls.push(arguments_),
-      createProvider: () => ({
+      runCompose: async (args, origin) => void composeCalls.push([args, origin]),
+      createProvider: (endpoint) => ({
         parse: async (request) => {
+          assert.equal(endpoint, 'http://[::1]:6502/v1/convert/file');
           observedRequest = request;
           return syntheticCanaryResult(request.source.bytes.byteLength);
         },
       }),
     },
     output.output,
+    { PA_DOCLING_ORIGIN: 'http://[::1]:6502' },
   );
 
   assert.deepEqual(composeCalls, [
-    ['up', '--detach', '--wait', '--wait-timeout', '600', 'docling'],
+    [['up', '--detach', '--wait', '--wait-timeout', '600', 'docling'], 'http://[::1]:6502'],
   ]);
-  assert.equal(readyUrl, 'http://127.0.0.1:5002/ready');
+  assert.equal(readyUrl, 'http://[::1]:6502/ready');
   assert.equal(observedRequest.classification, 'synthetic');
   assert.equal(observedRequest.source.kind, 'inline_image');
   assert.equal(observedRequest.source.mimeType, 'image/png');
@@ -117,7 +119,7 @@ test('up uses only the dedicated fixed compose profile and completes the synthet
     textCharacterCount: 24,
     canary: 'synthetic-png-v1',
     sidecar: 'started',
-    endpoint: '127.0.0.1:5002',
+    endpoint: '[::1]:6502',
   });
   assert.doesNotMatch(output.value(), /synthetic-canary-content/u);
 });
@@ -220,8 +222,9 @@ test('inspect sends a family-sensitive inline source and prints content-free str
       fetch: async () => new globalThis.Response('{}'),
       readFile: async () => Buffer.from(original),
       stat: async () => ({ isFile: () => true, size: original.byteLength }),
-      createProvider: () => ({
+      createProvider: (endpoint) => ({
         parse: async (request) => {
+          assert.equal(endpoint, 'http://127.0.0.1:9502/v1/convert/file');
           observedRequest = request;
           return {
             document: {
@@ -273,6 +276,7 @@ test('inspect sends a family-sensitive inline source and prints content-free str
       }),
     },
     output.output,
+    { PA_DOCLING_ORIGIN: 'http://127.0.0.1:9502' },
   );
 
   assert.equal(observedRequest.classification, 'family_sensitive');
@@ -381,7 +385,16 @@ function scriptBoundaryReferences(path, source) {
     extname(path) === '.ts' ? ts.ScriptKind.TS : ts.ScriptKind.JS,
   );
   const references = new Set();
+  const relativePath = relative(REPOSITORY_ROOT, path);
   const visit = (node) => {
+    // Deployment config names the loopback service without importing any OCR implementation.
+    const configToken =
+      (ts.isIdentifier(node) || ts.isStringLiteral(node)) &&
+      ((relativePath === 'packages/config/src/server-config.ts' &&
+        node.text === 'PA_DOCLING_ORIGIN') ||
+        (relativePath === 'packages/config/src/sidecar-endpoints.ts' &&
+          ['docling', 'PA_DOCLING_ORIGIN'].includes(node.text)));
+    if (configToken) return;
     if (ts.isIdentifier(node) && RAW_DOCUMENT_IDENTIFIER_REFERENCE.test(node.text)) {
       references.add(node.text);
     }

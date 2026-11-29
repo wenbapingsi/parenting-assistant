@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
+
+import { runLocalSidecarCompose } from './local-sidecar-compose.mjs';
 
 import {
   LocalAlphaStackCommandError,
@@ -193,7 +197,7 @@ test('probes the configured listener independently of the public browser URL', a
   assert.equal(result[0].endpoint, 'https://127.0.0.1:8455');
 });
 
-test('fixed probes cannot be redirected to caller-controlled endpoints', async () => {
+test('default sidecar probes and the web listener preserve their historical addresses', async () => {
   const observed = [];
   const result = await probeLocalAlphaStackServices({
     probeTcp: async (host, port) => {
@@ -214,6 +218,95 @@ test('fixed probes cannot be redirected to caller-controlled endpoints', async (
     result.map(({ status }) => status),
     ['ready', 'ready', 'ready'],
   );
+});
+
+test('stack startup and diagnostics use the same configured loopback endpoints', async () => {
+  const environment = {
+    PA_DOCLING_ORIGIN: 'http://[::1]:6502',
+    PA_ANYTHINGLLM_ORIGIN: 'http://127.0.0.1:6301',
+  };
+  const probes = [];
+  const starts = [];
+  const output = outputBuffer();
+  const deps = dependencies({
+    anythingllm: async (command, env) => starts.push([command, env.PA_ANYTHINGLLM_ORIGIN]),
+    docling: async (command, env) => starts.push([command, env.PA_DOCLING_ORIGIN]),
+    probe: async (server) =>
+      probeLocalAlphaStackServices(
+        {
+          probeTcp: async () => 'ready',
+          probeHttp: async (url) => {
+            probes.push(url);
+            return 'ready';
+          },
+        },
+        server,
+      ),
+  });
+  for (const command of ['up', 'status', 'doctor']) {
+    await runLocalAlphaStackCommand(command, [], deps, output.output, environment);
+  }
+  assert.deepEqual(starts, [
+    ['up', environment.PA_ANYTHINGLLM_ORIGIN],
+    ['up', environment.PA_DOCLING_ORIGIN],
+  ]);
+  assert.deepEqual(
+    probes,
+    Array(3).fill(['http://127.0.0.1:6301/api/ping', 'http://[::1]:6502/ready']).flat(),
+  );
+  assert.ok(output.value().includes('已就绪 · Docling · http://[::1]:6502'));
+  assert.ok(output.value().includes('已就绪 · AnythingLLM · http://127.0.0.1:6301'));
+  await assert.rejects(
+    runLocalAlphaStackCommand('up', [], deps, output.output, {
+      ...environment,
+      PA_DOCLING_ORIGIN: 'http://0.0.0.0:6502',
+    }),
+  );
+  assert.equal(starts.length, 2);
+});
+
+test('Compose replaces only the managed project port with the validated loopback binding', async () => {
+  const invocations = [];
+  const spawnDocker = (binary, args, options) => {
+    const invocation = { binary, args, options, input: '' };
+    invocations.push(invocation);
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdin.on('data', (data) => {
+      invocation.input += data.toString();
+    });
+    globalThis.queueMicrotask(() => child.emit('close', 0, null));
+    return child;
+  };
+  for (const [service, origin, binding] of [
+    ['docling', 'http://[::1]:6512', '[::1]:6512:5001'],
+    ['anythingllm', 'http://127.0.0.1:6311', '127.0.0.1:6311:3001'],
+  ]) {
+    await runLocalSidecarCompose(service, ['up', service], origin, spawnDocker);
+    const invocation = invocations.at(-1);
+    assert.equal(invocation.binary, 'docker');
+    assert.deepEqual(invocation.args.slice(0, 4), [
+      'compose',
+      '--project-name',
+      `parenting-assistant-local-${service}-v1`,
+      '--file',
+    ]);
+    assert.ok(invocation.args[4].endsWith(`/infra/compose/docker-compose.local-${service}.yml`));
+    assert.deepEqual(invocation.args.slice(5), ['--file', '-', 'up', service]);
+    assert.equal(
+      invocation.input,
+      `services:\n  ${service}:\n    ports: !override\n      - '${binding}'\n`,
+    );
+    assert.equal(invocation.options.shell, false);
+    await runLocalSidecarCompose(service, ['down', '--remove-orphans'], origin, spawnDocker);
+    assert.deepEqual(invocations.at(-1).args.slice(5), ['down', '--remove-orphans']);
+  }
+  await runLocalSidecarCompose('docling', ['up', 'docling'], 'http://127.0.0.1:5002', spawnDocker);
+  assert.deepEqual(invocations.at(-1).args.slice(5), ['up', 'docling']);
+  await assert.rejects(
+    runLocalSidecarCompose('docling', ['up'], 'http://0.0.0.0:6512', spawnDocker),
+  );
+  assert.equal(invocations.length, 5);
 });
 
 test('package scripts expose Node 24 stack lifecycle and include its check', async () => {

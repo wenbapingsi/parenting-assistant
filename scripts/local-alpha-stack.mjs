@@ -14,28 +14,6 @@ import {
 
 const PROBE_TIMEOUT_MS = 1_500;
 
-const STACK_SERVICES = Object.freeze([
-  Object.freeze({
-    id: 'alpha_web',
-    label: 'Alpha Web',
-    kind: 'tcp',
-  }),
-  Object.freeze({
-    id: 'anythingllm',
-    label: 'AnythingLLM',
-    endpoint: 'http://127.0.0.1:3001',
-    kind: 'http',
-    readyEndpoint: 'http://127.0.0.1:3001/api/ping',
-  }),
-  Object.freeze({
-    id: 'docling',
-    label: 'Docling',
-    endpoint: 'http://127.0.0.1:5002',
-    kind: 'http',
-    readyEndpoint: 'http://127.0.0.1:5002/ready',
-  }),
-]);
-
 export class LocalAlphaStackCommandError extends Error {
   constructor(code, message) {
     super(message);
@@ -72,7 +50,7 @@ export async function runLocalAlphaStackCommand(
   if (command === 'stop') {
     const failures = [];
     for (const stop of [
-      () => dependencies.alpha('stop'),
+      () => dependencies.alpha('stop', environment),
       () => dependencies.docling('down'),
       () => dependencies.anythingllm('down'),
     ]) {
@@ -94,11 +72,11 @@ export async function runLocalAlphaStackCommand(
 
   let starting = 'AnythingLLM';
   try {
-    await dependencies.anythingllm('up');
+    await dependencies.anythingllm('up', environment);
     starting = 'Docling';
-    await dependencies.docling('up');
+    await dependencies.docling('up', environment);
     starting = 'Alpha Web';
-    await dependencies.alpha(command === 'restart' ? 'restart' : 'up');
+    await dependencies.alpha(command === 'restart' ? 'restart' : 'up', environment);
   } catch (error) {
     const detail = safeComponentFailure(error);
     throw new LocalAlphaStackCommandError(
@@ -111,7 +89,7 @@ export async function runLocalAlphaStackCommand(
   if (services.some(({ status }) => status !== 'ready')) {
     throw new LocalAlphaStackCommandError(
       'LOCAL_ALPHA_STACK_UNAVAILABLE',
-      '启动命令已完成，但至少一个固定本地端点尚未就绪。',
+      '启动命令已完成，但至少一个本地端点尚未就绪。',
     );
   }
   output.write(
@@ -137,26 +115,25 @@ export async function probeLocalAlphaStackServices(
   const host = connectHost(server.listen.host);
   const webEndpoint = `https://${host.includes(':') ? '[' + host + ']' : host}:${server.listen.port}`;
 
-  return await Promise.all(
-    STACK_SERVICES.map(async (service) =>
-      Object.freeze({
-        id: service.id,
-        label: service.label,
-        endpoint: service.kind === 'tcp' ? webEndpoint : service.endpoint,
-        status:
-          service.kind === 'tcp'
-            ? await dependencies.probeTcp(host, server.listen.port, PROBE_TIMEOUT_MS)
-            : await dependencies.probeHttp(service.readyEndpoint, PROBE_TIMEOUT_MS),
-      }),
-    ),
-  );
+  const { anythingllm, docling } = server.sidecarEndpoints;
+  const [webStatus, anythingStatus, doclingStatus] = await Promise.all([
+    dependencies.probeTcp(host, server.listen.port, PROBE_TIMEOUT_MS),
+    dependencies.probeHttp(`${anythingllm}/api/ping`, PROBE_TIMEOUT_MS),
+    dependencies.probeHttp(`${docling}/ready`, PROBE_TIMEOUT_MS),
+  ]);
+  return [
+    { id: 'alpha_web', label: 'Alpha Web', endpoint: webEndpoint, status: webStatus },
+    { id: 'anythingllm', label: 'AnythingLLM', endpoint: anythingllm, status: anythingStatus },
+    { id: 'docling', label: 'Docling', endpoint: docling, status: doclingStatus },
+  ].map(Object.freeze);
 }
 
 function defaultDependencies() {
   return Object.freeze({
-    anythingllm: async (command) => await runLocalAnythingLlmCommand(command),
-    docling: async (command) => await runLocalDoclingCommand(command),
-    alpha: async (command) => await runLocalRealTextAlphaManagedCommand(command),
+    anythingllm: (command, env) =>
+      runLocalAnythingLlmCommand(command, [], undefined, process.stdout, env),
+    docling: (command, env) => runLocalDoclingCommand(command, [], undefined, process.stdout, env),
+    alpha: (command, env) => runLocalRealTextAlphaManagedCommand(command, env),
     probe: (server) => probeLocalAlphaStackServices(defaultProbeDependencies(), server),
   });
 }

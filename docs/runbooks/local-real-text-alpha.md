@@ -234,7 +234,7 @@ AnythingLLM 与 `alpha:web` 仍是数据和 lifecycle 相互独立的组件；�
 npm run alpha:anythingllm:up
 ```
 
-命令使用官方多架构镜像的固定 digest，只发布 `http://127.0.0.1:3001`。首次下载可能较慢；成功后在
+命令使用官方多架构镜像的固定 digest，默认发布到 `http://127.0.0.1:3001`。首次下载可能较慢；成功后在
 该地址完成 AnythingLLM 初始化。正常停止、查看状态、诊断和日志分别使用：
 
 ```bash
@@ -251,7 +251,7 @@ npm run alpha:anythingllm:logs
 
 建议使用以下测试流程：
 
-1. 打开 `http://127.0.0.1:3001`，完成 AnythingLLM 首次初始化并创建一个专用 Workspace，例如
+1. 打开本部署的 AnythingLLM 地址（默认 `http://127.0.0.1:3001`），完成 AnythingLLM 首次初始化并创建一个专用 Workspace，例如
    `parenting-standards`。在设置中启用 Developer API、生成 API Key，同时记下浏览器 URL 中的
    Workspace Slug；需要的是 slug，不是显示名称。受管资料应从 Alpha WebUI 上传，不再建议先在
    AnythingLLM UI 手工上传。会话检索词可能含宝宝信息；优先使用本地 embedding。若另行选择云端
@@ -291,7 +291,7 @@ npm run alpha:anythingllm:logs
    来源附注。宝宝体检、ASQ、档案和家庭笔记始终由产品数据库管理，不会同步到 AnythingLLM/RAGFlow。
 
 如需继续测试 RAGFlow，在同一面板切换为“RAGFlow（高级）”，提交 API Key 与 32 位小写十六进制
-Dataset ID；adapter 固定连接 `http://127.0.0.1:9380`。C3.1 草稿仍可保存，但产品侧发布只支持
+Dataset ID；适配器默认连接 `http://127.0.0.1:9380`。C3.1 草稿仍可保存，但产品侧发布只支持
 AnythingLLM；RAGFlow 文档仍需在其自身系统管理。应用不会在失败时自动切换引擎，也不会迁移两边的
 文档或索引。RAGFlow 官方栈资源较重且当前没有官方 ARM64 镜像，Apple Silicon 不再把它作为默认路径。
 
@@ -387,7 +387,7 @@ element/cell evidence，但没有 repository 权限；preview 不写数据库，
 所选生成模型可用于语义匹配，页面会对这一次识别单独询问是否允许发送有界识别文字。取消只跳过该云端
 文字分析，Docling 原件始终留在本机，确定性建议仍可使用。
 
-adapter 固定调用 `http://127.0.0.1:5002/v1/convert/file`，发送固定名
+适配器使用部署指定的地址及固定路径 `/v1/convert/file`，默认完整地址为 `http://127.0.0.1:5002/v1/convert/file`，发送固定名
 `document.pdf|jpg|png`，请求 Docling JSON、中文 `rapidocr`、accurate table mode、placeholder image
 export 和 abort-on-error；不发送用户文件名、远程 URL、数据库坐标或 provider 凭证。底层 provider 最多
 接受 20 MiB/100 页和 32 MiB 响应，但当前 ASQ 产品入口仍严格限制原件不超过 8 MiB，且扩展名、声明
@@ -399,7 +399,7 @@ Docling 未启动、不支持该文件、超限、超时、返回无效结构或
 把原件改发 Qwen、阿里云或聊天模型，不重试/修复 Docling；请求被取消时也不会再启动 fallback。未启用 Vision 或回退仍失败时，可继续手工录入。
 
 sidecar 使用仓库固定的 Docling Serve CPU `v1.32.0` image digest
-`sha256:576fc2074ac77bcfbf3fe27633aa0dd89b452a170b2cd31689c8751e94d60f7a`，只发布
+`sha256:576fc2074ac77bcfbf3fe27633aa0dd89b452a170b2cd31689c8751e94d60f7a`，默认发布到
 宿主 `127.0.0.1:5002`，映射到容器内部 `5001`；容器使用专用 bridge，且没有产品/数据库/provider 凭证或宿主报告
 目录，root 只读，scratch/cache 在 tmpfs，remote service、外部 plugin、自定义模型和 artifact storage
 均关闭。专用 bridge 本身不是 outbound firewall；本机处理依赖这些 remote/plugin/custom 能力关闭、
@@ -772,7 +772,7 @@ npm run alpha:docling:up
 ```
 
 只有命令输出 `sidecar: started` 且带 `canary: synthetic-png-v1` 的无正文计数，才继续使用真实 ASQ
-原件。保持该终端对应的 sidecar 运行；它不需要 Key，也不要在 `.env` 中增加 endpoint。宿主固定地址是
+原件。保持该终端对应的 sidecar 运行；它不需要 Key。宿主默认地址是
 `127.0.0.1:5002`（容器内部仍为 `5001`）。若命令失败，先按末尾故障处理修复，或在页面继续选择
 基础本地 OCR；不要把 `/ready` 单独成功当成转换已经可用。
 
@@ -1841,7 +1841,7 @@ physical purge、存储介质/WAL/备份擦除证明、readiness record 和受�
   可用，但本次 response envelope 或 `kv_result` 未通过本地合同；它不同于认证失败。单个字段无法
   规范化时只留空该字段，不会拖垮其他有效字段。任何失败都不会改投其他云或自动调用聊天 provider。
 - Docling up/doctor/canary 不可用：先确认 Docker Desktop 正常，再运行
-  `npm run alpha:docling:up`，不要手工启动另一版本。宿主只应监听 `127.0.0.1:5002`，容器内部仍为
+  `npm run alpha:docling:up`，不要手工启动另一版本。宿主应监听部署指定的回环地址，默认 `127.0.0.1:5002`，容器内部仍为
   `5001`；选择 `5002` 是为了避开本机已有的其他 `5001` 服务，不要停止或覆盖那个无关进程。
   `LOCAL_DOCLING_START_FAILED` 表示固定 Compose/镜像/容器 health 启动失败，
   `LOCAL_DOCLING_UNAVAILABLE` 表示宿主 `/ready` 未就绪，`LOCAL_DOCLING_CANARY_FAILED` 表示 health
@@ -1960,6 +1960,24 @@ export PA_TRUSTED_PROXIES=127.0.0.1 PA_LOG_LEVEL=info
 初始建库、原家庭升级和 proof 补发工具仍使用本地默认部署。第二套数据库先按上面的数据库准备步骤交接，正式域名使用通行密钥。
 
 在第二套环境的仓库根按其正常方式运行 `npm run alpha:doctor`、`npm run alpha:web`，从浏览器域名访问 `/readyz` 后打开登录页。若配置数据库发生变化，先核对运行账号、数据库、schema 及其角色。DSN 中需显式写入端口，包括默认的 `:5432`。连接远端数据库须在 DSN 使用 `?sslmode=verify-full`，并让服务信任数据库证书的签发机构。日志仍只输出既有允许字段。回到原环境时使用原密钥目录和该环境原来的配置。这个流程可在合成环境完成，不需要切换运行中的家庭库。
+
+## 配置同机文档解析与知识服务
+
+默认安装可继续使用 Docling 的 5002、AnythingLLM 的 3001 和 RAGFlow 的 9380。需要避开端口冲突时，在 Web、报告后台写入服务及运维命令的启动环境设置相应变量，然后重启相应进程。以下示例只使用本机回环。
+
+```bash
+export PA_DOCLING_ORIGIN=http://127.0.0.1:15002
+export PA_ANYTHINGLLM_ORIGIN=http://127.0.0.1:13001
+export PA_RAGFLOW_ORIGIN='http://[::1]:19380'
+```
+
+每一项可独立设置，格式为 `http://127.0.0.1:端口` 或 `http://[::1]:端口`，选择 1–65535 内的显式非默认端口（HTTP 默认端口 80 会被拒绝）。应用会自行追加固定 API 路径。指定无效值会阻止启动。端口应由对应服务独占。
+
+使用仓库管理的 Docling 和 AnythingLLM 时，在同样的环境中运行各自的启动或诊断命令。自定义宿主映射使用 Docker Compose 2.24.4 或以上版本。项目名、持久卷和容器内端口沿用原配置。自行运行的 RAGFlow 需要在所填地址监听。
+
+登录 Web 后，在「系统设置」切换知识引擎，核对显示地址。在「测试实验室」点击组件的「刷新状态」，核对 Docling 和 AnythingLLM 地址与状态。随后可用合成 PDF 预览文档、用公开参考资料测试检索。健康检查只验证服务可达，Docling 启动命令另用合成 PNG 验证转换。
+
+知识库 API Key 与保存时的引擎地址绑定。改用新的地址后须在设置里重新输入该目标的 Key。已发布或等待核对的资料继续绑定原目标。迁移保留现有资料的知识库时，在目标宿主机恢复引擎索引并使用原回环地址、端口和工作区，然后按需重新配置凭据。历史记录对应原默认 AnythingLLM 地址。若已在非默认地址保存凭据或发布资料，降级到 B7 之前的版本须同时恢复升级前配套的目录与凭据快照。
 
 ## 用恢复码找回账号
 

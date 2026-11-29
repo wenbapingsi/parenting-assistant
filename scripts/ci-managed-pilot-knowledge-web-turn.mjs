@@ -3,7 +3,14 @@ import { randomBytes } from 'node:crypto';
 
 import { LOCAL_ALPHA_PROVIDER_CATALOG } from '../apps/pilot-api/dist/local-provider-admin.js';
 
-export async function verifyKnowledgeWebTurn({ app, admin, member, expectedVersionId, workspace }) {
+export async function verifyKnowledgeWebTurn({
+  app,
+  admin,
+  member,
+  expectedVersionId,
+  workspace,
+  knowledgeOrigin = 'http://127.0.0.1:3001',
+}) {
   const list = await app.inject({
     method: 'GET',
     url: '/v1/admin/knowledge-sources',
@@ -35,7 +42,7 @@ export async function verifyKnowledgeWebTurn({ app, admin, member, expectedVersi
       escalation: null,
     },
   };
-  const vectorUrl = `http://127.0.0.1:3001/api/v1/workspace/${workspace}/vector-search`;
+  const vectorUrl = `${knowledgeOrigin}/api/v1/workspace/${workspace}/vector-search`;
   const vectorFixture = globalThis.fetch;
   const generatedFrom = [];
   let searches = 0;

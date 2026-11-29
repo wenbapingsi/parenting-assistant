@@ -8,6 +8,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./sidecar-endpoints": {
+      "types": "./dist/sidecar-endpoints.d.ts",
+      "default": "./dist/sidecar-endpoints.js"
+    },
     "./web-auth-deployment": {
       "types": "./dist/web-auth-deployment.d.ts",
       "default": "./dist/web-auth-deployment.js"

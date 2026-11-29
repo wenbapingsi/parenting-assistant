@@ -81,9 +81,8 @@ configured/ready 不能被写成“知识资料不会离开设备”，也不能
 ## UI-C1 只读诊断走查
 
 - [ ] `LAB-01` 登录后打开 `#/lab`，确认快照只显示固定依赖 readiness、当前 provider/model/parser 以及知识
-      引擎是否 configured；只允许上述两个固定无凭据 GET，不显示 endpoint、Workspace、Key、容器或上游
-      正文，不执行业务 operation；这里的 endpoint 禁止项是 snapshot payload 与任意可配置地址，既有组件卡
-      只可从前端固定映射显示代码内置 loopback 地址。AnythingLLM 行显示 fixed-loopback 与“下游外发未观测”，
+      引擎是否 configured；只允许上述两个固定无凭据 GET，快照隐藏地址、Workspace、Key、容器或上游正文。
+      点击组件的「刷新状态」后，卡片显示后端实际探测的回环地址。AnythingLLM 行显示 fixed-loopback 与“下游外发未观测”，
       不显示“不外发”。
       核对页面显示本次 `checkedAt`，且自动进入只产生一轮质量快照请求，不重复请求 legacy runtime status。
 - [ ] `LAB-01A` 核对 parser 两列语义：local 为“配置可用/不依赖独立运行服务”；Docling 配置可用且运行时

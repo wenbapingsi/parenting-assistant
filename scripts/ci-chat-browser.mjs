@@ -119,6 +119,25 @@ export async function verifyChatBrowser(context) {
         releaseGovernance();
         releaseProbe();
       }
+      const knowledgeEndpoint = node('#knowledge-endpoint') + '.textContent';
+      await wait(
+        knowledgeEndpoint + ' === "http://127.0.0.1:23001"',
+        'configured AnythingLLM address',
+      );
+      await change('#knowledge-engine', 'ragflow');
+      assert.equal(await evaluate(knowledgeEndpoint), 'http://[::1]:29380');
+      await change('#knowledge-engine', 'anythingllm');
+      await click('a[data-admin-route="lab"]');
+      await click('#refresh-runtime-dependencies-button');
+      await wait(
+        node('#runtime-dependency-list') + '.textContent.includes("http://127.0.0.1:25982")',
+        'configured Docling readiness address',
+      );
+      assert.ok(
+        (await evaluate(node('#runtime-dependency-list') + '.textContent')).includes(
+          'http://127.0.0.1:23001',
+        ),
+      );
       await click(assistant);
       const ordinary = await beginPreview('slow');
       assert.equal(proxy.probes.length, 1, 'one explicit probe');

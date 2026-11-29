@@ -1,3 +1,4 @@
+import { DEFAULT_SIDECAR_ENDPOINTS } from './sidecar-endpoints.js';
 import { describe, expect, it } from 'vitest';
 import { assertServerDatabaseUrl, parseServerConfig, ServerConfigSchema } from './server-config.js';
 
@@ -32,6 +33,7 @@ describe('Alpha server deployment', () => {
         issuerRole: 'parenting_alpha_issuer_v1',
         maintenanceRole: 'parenting_alpha_maintenance_v1',
       },
+      sidecarEndpoints: DEFAULT_SIDECAR_ENDPOINTS,
       trustedProxies: [],
       logLevel: 'info',
       conversationStreamingEnabled: false,
@@ -56,6 +58,7 @@ describe('Alpha server deployment', () => {
         maintenanceRole: 'ci_maintenance',
         schemaName: 'ci_family',
       },
+      sidecarEndpoints: DEFAULT_SIDECAR_ENDPOINTS,
       trustedProxies: ['192.0.2.17', '2001:db8:1::/64'],
       logLevel: 'warn',
       conversationStreamingEnabled: true,

@@ -295,6 +295,26 @@ test('forwards the selected quota store and rejects an unknown mode before loadi
   assert.ok(!calls.includes('load-secrets'));
 });
 
+test('passes deployment sidecar origins to Web and rejects an invalid origin before loading secrets', async () => {
+  const endpoints = {
+    PA_DOCLING_ORIGIN: 'http://[::1]:15002',
+    PA_ANYTHINGLLM_ORIGIN: 'http://127.0.0.1:13001',
+    PA_RAGFLOW_ORIGIN: 'http://127.0.0.1:19380',
+  };
+  const source = operatorEnvironment(endpoints);
+  const runtime = buildLocalRealTextAlphaRuntimeEnvironment(source, DATABASE_URL, VERSIONS);
+  for (const [name, endpoint] of Object.entries(endpoints)) assert.equal(runtime[name], endpoint);
+  const calls = [];
+  await assert.rejects(
+    prepareLocalRealTextAlphaRuntime(
+      { ...source, PA_DOCLING_ORIGIN: 'http://0.0.0.0:5002' },
+      fakeDependencies({ calls }),
+    ),
+    { code: 'ALPHA_SERVER_CONFIGURATION_INVALID' },
+  );
+  assert.ok(!calls.includes('load-secrets'));
+});
+
 test('runtime environment enables browser provider setup and removes injected credentials', () => {
   const environment = buildLocalRealTextAlphaRuntimeEnvironment(
     operatorEnvironment({

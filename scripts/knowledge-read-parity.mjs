@@ -88,7 +88,8 @@ async function compareReads(file, db, expectedRevision) {
   function citation(view, probe) {
     if (!view.governanceEnabled()) return 'ungoverned';
     return (
-      view.resolvePublishedDocument(probe.documentName, probe.workspaceSlug)?.versionId ?? null
+      view.resolvePublishedDocument(probe.documentName, probe.workspaceSlug, probe.origin)
+        ?.versionId ?? null
     );
   }
   let citationProbes = 0;

@@ -13,6 +13,8 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+import { createKnowledgeReadView } from './knowledge-catalog-read-view.js';
+
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -25,6 +27,7 @@ import {
 } from './local-knowledge-source-catalog.js';
 
 const roots = new Set<string>();
+const publicationOrigins = [undefined, 'http://[::1]:13001'];
 
 afterEach(async () => {
   for (const root of roots) await rm(root, { recursive: true, force: true });
@@ -32,7 +35,7 @@ afterEach(async () => {
 });
 
 describe('LocalAlphaKnowledgeSourceCatalog', () => {
-  it('permits only the first publish and binds its pending revision to the exact target', () => {
+  it.each(publicationOrigins)('binds a first publication to its exact target (%s)', (origin) => {
     const now = () => new Date('2026-11-29T10:00:00Z');
     const input = {
       sourceKey: 'synthetic-guide',
@@ -50,8 +53,18 @@ describe('LocalAlphaKnowledgeSourceCatalog', () => {
       input,
     );
     const b = prepareKnowledgeDraft(a.catalog, { ...input, versionLabel: 'v2' });
-    const first = { versionId: a.version.versionId, expectedRevision: 1, workspaceSlug: 'home' };
-    const other = { versionId: b.version.versionId, expectedRevision: 1, workspaceSlug: 'home' };
+    const first = {
+      origin,
+      versionId: a.version.versionId,
+      expectedRevision: 1,
+      workspaceSlug: 'home',
+    };
+    const other = {
+      origin,
+      versionId: b.version.versionId,
+      expectedRevision: 1,
+      workspaceSlug: 'home',
+    };
     const pending = prepareKnowledgePublication(b.catalog, first, now, true);
     const resumed = { ...first, expectedRevision: pending.version.recordRevision };
     expect(
@@ -86,6 +99,28 @@ describe('LocalAlphaKnowledgeSourceCatalog', () => {
       ),
     ).toThrow();
     const published = completeKnowledgePublication(pending.catalog, verified, now, true);
+    const wrongOrigin = 'http://127.0.0.1:13002';
+    expect(() =>
+      completeKnowledgePublication(
+        pending.catalog,
+        { ...verified, origin: wrongOrigin },
+        now,
+        true,
+      ),
+    ).toThrow();
+    const view = createKnowledgeReadView(published.catalog, async () => {
+      throw new Error('unexpected original read');
+    });
+    expect(view.allowsKnowledgeEngineTarget('anythingllm', 'home', origin)).toBe(true);
+    expect(view.allowsKnowledgeEngineTarget('anythingllm', 'home', wrongOrigin)).toBe(false);
+    expect(view.resolvePublishedDocument(verified.documentName, 'home', origin)?.versionId).toBe(
+      first.versionId,
+    );
+    expect(
+      view.resolvePublishedDocument(verified.documentName, 'home', wrongOrigin),
+    ).toBeUndefined();
+    if (origin === undefined) expect(published.version.engine).not.toHaveProperty('origin');
+    else expect(published.version.engine?.origin).toBe(origin);
     expect(published.version.status).toBe('published');
     expect(() => prepareKnowledgePublication(published.catalog, other, now, true)).toThrow();
     const independent = prepareKnowledgeDraft(published.catalog, {

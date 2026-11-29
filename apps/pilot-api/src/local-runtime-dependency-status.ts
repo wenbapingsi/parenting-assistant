@@ -1,19 +1,16 @@
+import {
+  DEFAULT_SIDECAR_ENDPOINTS,
+  type SidecarEndpoints,
+} from '@parenting-assistant/config/sidecar-endpoints';
+
+export type { SidecarEndpoints };
+
 const LOCAL_RUNTIME_PROBE_TIMEOUT_MS = 1_500;
 
-const LOCAL_RUNTIME_DEPENDENCIES = Object.freeze([
-  Object.freeze({
-    id: 'anythingllm' as const,
-    label: 'AnythingLLM',
-    endpoint: 'http://127.0.0.1:3001',
-    readyEndpoint: 'http://127.0.0.1:3001/api/ping',
-  }),
-  Object.freeze({
-    id: 'docling' as const,
-    label: 'Docling',
-    endpoint: 'http://127.0.0.1:5002',
-    readyEndpoint: 'http://127.0.0.1:5002/ready',
-  }),
-]);
+const LOCAL_RUNTIME_DEPENDENCIES = [
+  { id: 'anythingllm', label: 'AnythingLLM', readyPath: '/api/ping' },
+  { id: 'docling', label: 'Docling', readyPath: '/ready' },
+] as const;
 
 export type LocalRuntimeDependencyState = Readonly<{
   id: 'alpha_web' | 'anythingllm' | 'docling';
@@ -31,6 +28,7 @@ export type LocalRuntimeDependencyStatus = Readonly<{
 
 type ProbeOptions = Readonly<{
   webOrigin?: string;
+  sidecarEndpoints?: SidecarEndpoints;
   fetch?: typeof fetch;
   now?: () => Date;
   signal?: AbortSignal;
@@ -38,7 +36,7 @@ type ProbeOptions = Readonly<{
 }>;
 
 /**
- * Probes only the fixed sidecars. The Web endpoint is the already verified
+ * Probes only sidecars from validated deployment settings. The Web endpoint is the verified
  * browser origin and is never used as an outgoing URL. It exposes no upstream
  * response body, credentials, container metadata, or user-controlled endpoint.
  */
@@ -46,6 +44,7 @@ export async function probeLocalRuntimeDependencies(
   options: ProbeOptions = {},
 ): Promise<LocalRuntimeDependencyStatus> {
   const fetch_ = options.fetch ?? globalThis.fetch;
+  const endpoints = options.sidecarEndpoints ?? DEFAULT_SIDECAR_ENDPOINTS;
   const now = options.now ?? (() => new Date());
   const timeoutMs = options.timeoutMs ?? LOCAL_RUNTIME_PROBE_TIMEOUT_MS;
   options.signal?.throwIfAborted();
@@ -56,12 +55,12 @@ export async function probeLocalRuntimeDependencies(
         id: dependency.id,
         label: dependency.label,
         status: await probeReadyEndpoint(
-          dependency.readyEndpoint,
+          endpoints[dependency.id] + dependency.readyPath,
           fetch_,
           timeoutMs,
           options.signal,
         ),
-        endpoint: dependency.endpoint,
+        endpoint: endpoints[dependency.id],
         optional: true,
       }),
     ),

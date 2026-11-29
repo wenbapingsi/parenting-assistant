@@ -171,6 +171,18 @@ export async function seedHost({ request, wife, husband }) {
     targetId: workspace,
     approvedForLocalKnowledge: true,
   });
+  const knowledge = await json('GET', base + '/admin/knowledge-engine', husband);
+  assert.equal(knowledge.endpoint, 'http://127.0.0.1:23001');
+  const status = await json('GET', base + '/admin/local-runtime-status', husband);
+  assert.deepEqual(
+    status.services
+      .filter((service) => service.optional)
+      .map(({ endpoint, status }) => [endpoint, status]),
+    [
+      ['http://127.0.0.1:23001', 'ready'],
+      ['http://127.0.0.1:25982', 'ready'],
+    ],
+  );
   const draft = (
     await json('POST', sources, husband, {
       sourceKey: 'host-transfer-guide',

@@ -3,7 +3,7 @@ import { syntheticDoclingReport } from '../../apps/pilot-api/dist/test-support/r
 import assert from 'node:assert/strict';
 
 globalThis.fetch = async (url, init) => {
-  assert.equal(String(url), 'http://127.0.0.1:5002/v1/convert/file');
+  assert.equal(String(url), 'http://127.0.0.1:25982/v1/convert/file');
   const input = init.body.get('files');
   const lines =
     input.type === 'application/pdf'

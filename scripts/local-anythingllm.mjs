@@ -1,17 +1,16 @@
-import { spawn } from 'node:child_process';
 import { chmod, mkdir, open } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath, URL } from 'node:url';
 
+import { parseSidecarEndpoints } from '../packages/config/src/sidecar-endpoints.ts';
+import { runLocalSidecarCompose } from './local-sidecar-compose.mjs';
+
 const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
-const COMPOSE_FILE = resolve(REPOSITORY_ROOT, 'infra/compose/docker-compose.local-anythingllm.yml');
-const COMPOSE_PROJECT = 'parenting-assistant-local-anythingllm-v1';
 const LOCAL_STATE_ROOT = resolve(REPOSITORY_ROOT, '.local/anythingllm');
 const LOCAL_STORAGE_ROOT = resolve(LOCAL_STATE_ROOT, 'storage');
 const LOCAL_ENV_FILE = resolve(LOCAL_STATE_ROOT, '.env');
-const READY_ENDPOINT = 'http://127.0.0.1:3001/api/ping';
 const READY_TIMEOUT_MS = 5_000;
 
 export class LocalAnythingLlmCommandError extends Error {
@@ -27,19 +26,22 @@ export async function runLocalAnythingLlmCommand(
   arguments_ = [],
   dependencies = defaultDependencies(),
   output = process.stdout,
+  environment = process.env,
 ) {
+  const origin = parseSidecarEndpoints(command === 'down' ? {} : environment).anythingllm;
   if (command === 'up') {
     if (arguments_.length !== 0) invalidUsage();
     await dependencies.ensureState();
     await runCompose(
       dependencies.runCompose,
+      origin,
       ['up', '--detach', '--wait', '--wait-timeout', '300', 'anythingllm'],
       'LOCAL_ANYTHINGLLM_START_FAILED',
       'AnythingLLM 启动失败；请确认 Docker Desktop 已启动且官方 ARM64 镜像可下载。',
     );
-    await checkReady(dependencies.fetch);
+    await checkReady(dependencies.fetch, origin);
     output.write(
-      'AnythingLLM 已就绪：http://127.0.0.1:3001。首次使用请在该页面完成初始化、创建 Workspace 并生成 Developer API Key。\n',
+      `AnythingLLM 已就绪：${origin}。首次使用请在该页面完成初始化、创建 Workspace 并生成 Developer API Key。\n`,
     );
     return 0;
   }
@@ -47,6 +49,7 @@ export async function runLocalAnythingLlmCommand(
     if (arguments_.length !== 0) invalidUsage();
     await runCompose(
       dependencies.runCompose,
+      origin,
       ['down', '--remove-orphans'],
       'LOCAL_ANYTHINGLLM_STOP_FAILED',
       'AnythingLLM 停止失败；请确认 Docker Desktop 可用。',
@@ -56,14 +59,15 @@ export async function runLocalAnythingLlmCommand(
   }
   if (command === 'doctor') {
     if (arguments_.length !== 0) invalidUsage();
-    await checkReady(dependencies.fetch);
-    output.write('AnythingLLM 已就绪：固定本地地址 127.0.0.1:3001。\n');
+    await checkReady(dependencies.fetch, origin);
+    output.write(`AnythingLLM 已就绪：${origin}。\n`);
     return 0;
   }
   if (command === 'status') {
     if (arguments_.length !== 0) invalidUsage();
     await runCompose(
       dependencies.runCompose,
+      origin,
       ['ps'],
       'LOCAL_ANYTHINGLLM_STATUS_FAILED',
       '无法读取 AnythingLLM 状态；请确认 Docker Desktop 可用。',
@@ -74,6 +78,7 @@ export async function runLocalAnythingLlmCommand(
     if (arguments_.length !== 0) invalidUsage();
     await runCompose(
       dependencies.runCompose,
+      origin,
       ['logs', '--tail', '200', 'anythingllm'],
       'LOCAL_ANYTHINGLLM_LOGS_FAILED',
       '无法读取 AnythingLLM 日志；请确认 Docker Desktop 可用。',
@@ -87,7 +92,7 @@ function defaultDependencies() {
   return Object.freeze({
     fetch: globalThis.fetch,
     ensureState: ensureLocalState,
-    runCompose: runAnythingLlmCompose,
+    runCompose: (args, origin) => runLocalSidecarCompose('anythingllm', args, origin),
   });
 }
 
@@ -100,47 +105,20 @@ export async function ensureLocalState() {
   await chmod(LOCAL_ENV_FILE, 0o600);
 }
 
-async function runCompose(runCompose_, arguments_, code, message) {
+async function runCompose(runCompose_, origin, arguments_, code, message) {
   try {
-    await runCompose_(arguments_);
+    await runCompose_(arguments_, origin);
   } catch {
     throw new LocalAnythingLlmCommandError(code, message);
   }
 }
 
-async function runAnythingLlmCompose(arguments_) {
-  await runProcess('docker', [
-    'compose',
-    '--project-name',
-    COMPOSE_PROJECT,
-    '--file',
-    COMPOSE_FILE,
-    ...arguments_,
-  ]);
-}
-
-async function runProcess(command, arguments_) {
-  await new Promise((resolve_, reject) => {
-    const child = spawn(command, arguments_, {
-      cwd: REPOSITORY_ROOT,
-      env: process.env,
-      shell: false,
-      stdio: 'inherit',
-    });
-    child.once('error', reject);
-    child.once('exit', (code, signal) => {
-      if (code === 0 && signal === null) resolve_();
-      else reject(new Error('Local AnythingLLM process failed'));
-    });
-  });
-}
-
-async function checkReady(fetch_) {
+async function checkReady(fetch_, origin) {
   const controller = new globalThis.AbortController();
   const timer = setTimeout(() => controller.abort(), READY_TIMEOUT_MS);
   let response;
   try {
-    response = await fetch_(READY_ENDPOINT, {
+    response = await fetch_(`${origin}/api/ping`, {
       method: 'GET',
       headers: Object.freeze({ accept: 'application/json' }),
       cache: 'no-store',

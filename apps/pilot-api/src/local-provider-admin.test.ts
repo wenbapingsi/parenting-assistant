@@ -390,6 +390,81 @@ describe('local Alpha provider administration', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['anythingllm', KNOWLEDGE_WORKSPACE_SLUG, 'http://127.0.0.1:13001'],
+    ['ragflow', 'c7ee74067a2c11efb21d0242ac120006', 'http://[::1]:19380'],
+  ] as const)(
+    'requires a newly supplied key when the %s origin changes',
+    async (engineId, targetId, newOrigin) => {
+      const { admin, vaultRoot } = await createAdmin();
+      const config = { engineId, targetId, approvedForLocalKnowledge: true as const };
+      await admin.configureKnowledgeEngine({ ...config, apiKey: KNOWLEDGE_API_KEY });
+      const oldState = admin.publicKnowledgeState(true);
+      const endpoints = { ...admin.sidecarEndpoints, [engineId]: newOrigin };
+      await admin.close();
+
+      const vault = await openLocalAlphaProviderVault({ root: vaultRoot });
+      const moved = new LocalAlphaProviderAdmin(vault, undefined, undefined, null, endpoints);
+      admins.push(moved);
+      expect(moved.publicKnowledgeState(true)).toMatchObject({
+        configured: false,
+        endpoint: newOrigin,
+        targetId: null,
+      });
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          engineId === 'anythingllm'
+            ? { results: [] }
+            : { code: 0, data: { total: 0, chunks: [] } },
+        ),
+      );
+      vi.stubGlobal('fetch', fetcher);
+      await expect(moved.testKnowledgeEngine()).rejects.toMatchObject({
+        code: 'PROVIDER_CONFIGURATION_INVALID',
+      });
+      await expect(moved.previewKnowledge('synthetic query')).rejects.toMatchObject({
+        code: 'PROVIDER_CONFIGURATION_INVALID',
+      });
+      await expect(moved.retargetKnowledgeEngine(config)).rejects.toMatchObject({
+        code: 'PROVIDER_CONFIGURATION_INVALID',
+      });
+      expect(fetcher).not.toHaveBeenCalled();
+
+      await moved.configure(configuration('minimax'));
+      expect(vault.snapshot().knowledgeEngine).toMatchObject({
+        endpoint: oldState.endpoint,
+        targetId,
+      });
+      const newKey = 'fixture-explicitly-supplied-replacement';
+      await moved.configureKnowledgeEngine({ ...config, apiKey: newKey });
+      expect(vault.snapshot().providers.minimax?.apiKeyConfigured).toBe(true);
+      await moved.close();
+
+      const restarted = new LocalAlphaProviderAdmin(
+        await openLocalAlphaProviderVault({ root: vaultRoot }),
+        undefined,
+        undefined,
+        null,
+        endpoints,
+      );
+      admins.push(restarted);
+      expect(restarted.publicKnowledgeState(true)).toMatchObject({
+        configured: true,
+        endpoint: newOrigin,
+        targetId,
+      });
+      await restarted.testKnowledgeEngine();
+      const [url, init] = fetcher.mock.calls[0]!;
+      const path =
+        engineId === 'anythingllm'
+          ? `/api/v1/workspace/${targetId}/vector-search`
+          : '/api/v1/retrieval';
+      expect(url).toBe(newOrigin + path);
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${newKey}`);
+      expect(fetcher).toHaveBeenCalledOnce();
+    },
+  );
+
   it('checks the selected read authority before saving knowledge-engine settings', async () => {
     const { vault } = await createAdmin();
     const view = createKnowledgeReadView(
@@ -434,7 +509,11 @@ describe('local Alpha provider administration', () => {
         approvedForLocalKnowledge: true,
       }),
     ).rejects.toMatchObject({ code: 'LOCAL_ALPHA_KNOWLEDGE_TARGET_IN_USE' });
-    expect(checkTarget).toHaveBeenCalledWith('anythingllm', 'different-workspace');
+    expect(checkTarget).toHaveBeenCalledWith(
+      'anythingllm',
+      'different-workspace',
+      reader.sidecarEndpoints.anythingllm,
+    );
     expect(vault.snapshot()).toEqual(configured);
     expect(reader.publicKnowledgeState(true).targetId).toBe(KNOWLEDGE_WORKSPACE_SLUG);
   });
@@ -1180,11 +1259,13 @@ function configuration(providerId: LocalAlphaGenerationProvider): ConfigureLocal
 async function createAdmin(): Promise<{
   admin: LocalAlphaProviderAdmin;
   vault: LocalAlphaProviderVault;
+  vaultRoot: string;
 }> {
   const parent = await realpath(await mkdtemp(join(tmpdir(), 'parenting-provider-admin-')));
   roots.push(parent);
-  const vault = await openLocalAlphaProviderVault({ root: join(parent, 'vault') });
+  const vaultRoot = join(parent, 'vault');
+  const vault = await openLocalAlphaProviderVault({ root: vaultRoot });
   const admin = new LocalAlphaProviderAdmin(vault);
   admins.push(admin);
-  return { admin, vault };
+  return { admin, vault, vaultRoot };
 }

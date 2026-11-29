@@ -50,4 +50,6 @@ Web 管理后台的 localhost 入口通过 WebAuthn 在既有成员账号上登�
 
 后台私聊人工查阅复用已登记的管理员职责。专用数据库入口核验成员与家庭并记录访问，后台在内存中解密本页候选并匹配关键词。普通对话仓储仍按本人行级权限读取；查阅结果只返回操作页面。[ADR-0004](0004-member-roles-and-permissions.md#管理员人工查阅与模型检索)
 
+阶段 3.5 的 B7 将文档解析、知识引擎和运维探针的本机地址纳入部署配置。Web、报告后台写入服务与运维命令读取同一组地址，各适配器继续负责自己的固定 API 路径。知识库凭据及受管资料按引擎、服务地址与工作区识别。管理页面从已认证的后端读取实际地址。[B7 规格](../../openspec/changes/configure-sidecar-endpoints/specs/server-deployment/spec.md)
+
 阶段 3.5 的 B5 设计允许同一公开来源的多个 Web 进程使用 PostgreSQL 共享现有限流窗口。应用复用 PAF2 的带密钥指纹接口，以独立用途计算来源与限流键的摘要，数据库只需保存摘要、计数及到期时间。本地单进程保留现有默认设置。验收范围见 [B5 规格](../../openspec/changes/share-web-rate-limit/specs/server-deployment/spec.md)。

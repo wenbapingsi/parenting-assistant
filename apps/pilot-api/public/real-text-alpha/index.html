@@ -3711,7 +3711,7 @@
               <article class="runtime-service-card">
                 <span class="runtime-service-card__indicator" aria-hidden="true"></span>
                 <div>
-                  <strong>运行状态尚未载入</strong><small>登录后会检查固定本机端点。</small>
+                  <strong>运行状态尚未载入</strong><small>登录后会检查此部署使用的本机服务。</small>
                 </div>
               </article>
             </div>
@@ -3827,8 +3827,9 @@
             <div class="provider-disclosure" role="note">
               <span aria-hidden="true">知</span>
               <p>
-                默认使用可直接运行在 ARM64 Mac 上的 AnythingLLM，也可切换 RAGFlow。当前连接固定为
-                <code id="knowledge-endpoint">http://127.0.0.1:3001</code>；API Key
+                默认使用可直接运行在 ARM64 Mac 上的 AnythingLLM，也可切换
+                RAGFlow。当前部署的连接地址为
+                <code id="knowledge-endpoint">—</code>；API Key
                 保存在后端本地私有文件中且不会回显。<span
                   >C2 会在需要模型回答的会话中检索最多 4 个有界片段</span
                 >，
