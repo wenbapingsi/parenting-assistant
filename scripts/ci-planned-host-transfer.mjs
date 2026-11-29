@@ -37,6 +37,7 @@ import {
   checkTransferredJobs,
   verifyDestinationResults,
 } from './ci-background-jobs.mjs';
+import { prepareTransferIntake, verifyTransferredIntake } from './ci-report-intake-transfer.mjs';
 import { verifyWorkerTransferCutoff } from './planned-host-transfer.mjs';
 import { buildLocalRealTextAlphaRuntimeEnvironment } from './local-real-text-alpha.mjs';
 
@@ -370,12 +371,25 @@ async function runner() {
       PGPASSWORD: adminPassword,
     });
     const oldDump = join(archive, 'before-external-intent.dump');
+    const sourceConfig = await makeConfig(a, pa, dump);
+    const intake = await withDb(url(pa), (db) =>
+      withDb(url(pa, roles.migrator), (owner) =>
+        prepareTransferIntake(jobHost(pa), db, owner, a, namespaceId, () => {
+          const result = gate('capture', sourceConfig);
+          assert.equal(result.status, 1);
+          assert.equal(
+            result.stderr.trim(),
+            'PA_HOST_TRANSFER_FAILED upload-reconciliation-required',
+          );
+        }),
+      ),
+    );
     pg('pg_dump', ['--format=custom', '--file=' + oldDump], backupConnection(pa));
     await chmod(oldDump, 0o600);
     const jobs = await stopSourceAfterAcceptance(jobHost(pa), staged, acceptedOnA);
     pg('pg_dump', ['--format=custom', '--file=' + dump], backupConnection(pa));
     await chmod(dump, 0o600);
-    const token = success(gate('capture', await makeConfig(a, pa, dump)));
+    const token = success(gate('capture', sourceConfig));
     assert.match(token, /^pa-transfer-v1\.[0-9a-f]{64}$/u);
     for (const name of [
       'keys',
@@ -476,6 +490,17 @@ async function runner() {
     assert.equal(acceptedOnA.length, 1);
     await withheld();
     await resetCandidate();
+    await withDb(url(pb), (db) => verifyTransferredIntake(bJobs, db, b, intake));
+    const intakeObject = join(
+      b,
+      'originals',
+      namespaceId + '.' + intake.ref.key,
+      intake.ref.version,
+    );
+    const withheldIntake = join(root, 'withheld-intake');
+    await rename(intakeObject, withheldIntake);
+    await reject('missing-material');
+    await rename(withheldIntake, intakeObject);
     const missing = join(b, 'originals');
     await rename(missing, missing + '-saved');
     await mkdir(missing, { mode: 0o700 });

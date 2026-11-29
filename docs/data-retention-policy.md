@@ -28,7 +28,7 @@ a fresh passkey check preserves the credential and sessions. The cleartext code 
 for offline storage. Household purge removes the account-bound data. See the
 [account recovery procedure](runbooks/local-real-text-alpha.md#用恢复码找回账号).
 
-**Proposed F4 retention, pending approval.** For a member who explicitly chooses background prefill, ADR-0007 proposes a 24-hour review window from upload confirmation for the unfiled report original and encrypted suggested field values with optional page numbers. Saving a reviewed draft transfers the original to the existing report lifecycle and clears the suggestions. Cancellation, expiry and household purge revoke access and schedule physical cleanup. Full OCR text stays transient. The existing request-local preview policy below continues to apply to ordinary previews. [F4 design](adr/0007-object-storage-and-provider-credentials.md#后续直传阶段-3)
+**F4 retention approved in PR #66.** For a member who explicitly chooses background prefill, ADR-0007 sets a 24-hour review window from upload confirmation for the unfiled report original and encrypted suggested field values with optional page numbers. Migration 0032 enforces the deadline on unfiled originals and preserves the exact pending cleanup coordinates. The planned draft workflow transfers the original to the existing report lifecycle and clears the suggestions. Cancellation, expiry and household purge revoke access and schedule physical cleanup. Full OCR text stays transient. The existing request-local preview policy below continues to apply to ordinary previews. [F4 design](adr/0007-object-storage-and-provider-credentials.md#后续直传阶段-3)
 
 Within that supervised Alpha only, ASQ-3 and `child-health-exam/v1` sources plus spouse-reviewed
 structured reports are

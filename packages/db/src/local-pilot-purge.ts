@@ -222,6 +222,7 @@ async function assertMaintenanceSession(
            FROM pg_catalog.pg_proc AS other_routine
            WHERE other_routine.pronamespace = namespace.oid
              AND other_routine.oid <> routine.oid
+             AND other_routine.proname NOT IN ('pa_upload_expire','pa_upload_cleanup_due','pa_upload_cleanup_done')
              AND pg_catalog.has_function_privilege(role.oid, other_routine.oid, 'EXECUTE')
          )
          AND NOT EXISTS (

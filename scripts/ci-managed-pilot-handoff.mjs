@@ -25,7 +25,7 @@ const port = process.env.PA_J1_PG_PORT;
 assert.match(port ?? '', /^[1-9][0-9]{0,4}$/u);
 assert.ok(Number(port) <= 65535);
 const database = 'j1h_pilot';
-const latestVersion = 31;
+const latestVersion = 32;
 const schema = 'j1h_schema';
 const roles = {
   MIGRATOR: 'j1h_migrator',
@@ -236,6 +236,12 @@ try {
   await owner.query('GRANT SELECT ON local_pilot_knowledge_versions TO j1h_runtime');
   runCli({ preflight: true, rejection: 'MANAGED_PILOT_CATALOG_INVALID' });
   await owner.query('REVOKE SELECT ON local_pilot_knowledge_versions FROM j1h_runtime');
+  await owner.query('GRANT SELECT ON local_pilot_report_uploads TO j1h_runtime');
+  runCli({ preflight: true, rejection: 'MANAGED_PILOT_CATALOG_INVALID' });
+  await owner.query('REVOKE SELECT ON local_pilot_report_uploads FROM j1h_runtime');
+  await rewindFixtureTo(owner, first, 31);
+  migrateFrom(31);
+  assert.deepEqual((await owner.query(ledger)).rows.slice(0, 31), first.slice(0, 31));
   await rewindFixtureTo(owner, first, 30);
   migrateFrom(30);
   assert.deepEqual((await owner.query(ledger)).rows.slice(0, 30), first.slice(0, 30));
@@ -577,7 +583,7 @@ async function rewindFixtureTo(migrator, currentLedger, targetVersion) {
 }
 
 async function revertFixtureMigration(migrator, name, inTransaction = false) {
-  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31)_[a-z_]+\.up\.sql$/u);
+  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31|32)_[a-z_]+\.up\.sql$/u);
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
     new URL('../packages/db/pilot-migrations/' + file, import.meta.url),

@@ -178,9 +178,25 @@ async function databaseState(c, runtimeDsn) {
       EXISTS (SELECT FROM {schema}.local_pilot_report_object_writes WHERE state IN ('planned', 'verified', 'abandoned'))
       OR EXISTS (SELECT FROM {schema}.local_pilot_report_object_cleanup WHERE completed_at IS NULL) AS pending`);
     requireState(!pendingReports.rows[0].pending, 'report-reconciliation-required');
+    // A planned move drains the staging service. Only the verified PASQ1 object travels.
+    const hasIntakes = tables.some((t) => t.relname === 'local_pilot_report_uploads');
+    if (hasIntakes) {
+      const {
+        rows: [state],
+      } = await query(`SELECT
+        EXISTS (SELECT FROM {schema}.local_pilot_report_uploads WHERE status IN ('issued','planned'))
+        OR EXISTS (TABLE {schema}.local_pilot_report_upload_cleanup) AS pending`);
+      requireState(!state.pending, 'upload-reconciliation-required');
+    }
     const { rows: refs } =
       await query(`SELECT namespace_id || '.' || object_key || '/' || object_version AS path,
-      ciphertext_sha256 AS sha256, ciphertext_byte_length::text AS length FROM {schema}.local_pilot_report_blob_sources`);
+      ciphertext_sha256 AS sha256, ciphertext_byte_length::text AS length FROM {schema}.local_pilot_report_blob_sources
+      ${
+        hasIntakes
+          ? `UNION ALL SELECT namespace_id || '.' || final_key || '/' || final_version,
+        final_sha256, final_length::text FROM {schema}.local_pilot_report_uploads WHERE status='confirmed'`
+          : ''
+      }`);
     const hash = createHash('sha256');
     for (const t of tables) {
       requireState(

@@ -162,6 +162,7 @@ test('the pinned ordered migration ledger and minimal production closure cannot 
       '0029_local_pilot_report_object_writes.up.sql',
       '0030_local_pilot_knowledge_catalog.up.sql',
       '0031_local_pilot_background_jobs.up.sql',
+      '0032_local_pilot_report_uploads.up.sql',
     ],
   );
   for (const migration of hostContract.MIGRATIONS) {

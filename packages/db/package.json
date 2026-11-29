@@ -31,6 +31,10 @@
     "./local-pilot-purge": {
       "types": "./dist/local-pilot-purge.d.ts",
       "default": "./dist/local-pilot-purge.js"
+    },
+    "./report-uploads": {
+      "types": "./dist/report-uploads.d.ts",
+      "default": "./dist/report-uploads.js"
     }
   },
   "scripts": {

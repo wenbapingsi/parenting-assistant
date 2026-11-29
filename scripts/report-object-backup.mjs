@@ -241,12 +241,12 @@ async function publishRecord(root, name, data) {
   await syncDir(root);
   await syncDir(dirname(root));
 }
-async function inventory(db, c, requireKnowledgeEmpty = true) {
+async function inventory(db, c, { requireKnowledgeEmpty = true, formalReportsOnly = false } = {}) {
   // Determine the catalog generation using only pg_catalog before reading any application relation.
   const {
     rows: [{ generation }],
   } = await db.query(
-    "SELECT CASE WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_jobs',$1::text)) IS NOT NULL THEN 31 WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_knowledge_catalogs',$1::text)) IS NOT NULL THEN 30 ELSE 29 END AS generation",
+    "SELECT CASE WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_report_uploads',$1::text)) IS NOT NULL THEN 32 WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_jobs',$1::text)) IS NOT NULL THEN 31 WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_knowledge_catalogs',$1::text)) IS NOT NULL THEN 30 ELSE 29 END AS generation",
     [c.schema],
   );
   await assertReportWriterCatalog(
@@ -256,10 +256,11 @@ async function inventory(db, c, requireKnowledgeEmpty = true) {
       29: 'report-object-writes',
       30: 'knowledge-catalog',
       31: 'background-jobs',
+      32: 'report-uploads',
     }[generation],
   );
   const names = (await readdir(migrations)).filter((n) => n.endsWith('.up.sql')).sort();
-  requireThat(names.length === 31, 'schema-version');
+  requireThat(names.length === 32, 'schema-version');
   const expected = await Promise.all(
     names.slice(0, generation).map(async (name) => ({
       name,
@@ -311,7 +312,7 @@ async function inventory(db, c, requireKnowledgeEmpty = true) {
     )
   ).rows;
   requireThat(roles.length === Object.keys(c.roles).length, 'database-roles');
-  if (generation === 31) {
+  if (generation >= 31) {
     const { rows: grants } = await db.query(
       `SELECT pg_get_userbyid(a.grantee) AS worker FROM pg_database d
         CROSS JOIN LATERAL aclexplode(d.datacl) a WHERE d.datname=current_database()
@@ -324,6 +325,16 @@ async function inventory(db, c, requireKnowledgeEmpty = true) {
       'database-roles',
     );
   }
+  if (generation >= 32) {
+    const {
+      rows: [state],
+    } = await db.query(`SELECT
+      EXISTS (SELECT FROM local_pilot_report_uploads WHERE status IN ('issued','planned'))
+      OR EXISTS (TABLE local_pilot_report_upload_cleanup) AS pending,
+      EXISTS (SELECT FROM local_pilot_report_uploads WHERE status='confirmed') AS has_intakes`);
+    requireThat(!state.pending, 'upload-reconciliation-required');
+    requireThat(!formalReportsOnly || !state.has_intakes, 'unfiled-intake-needs-host-transfer');
+  }
   const records = (
     await db.query(`
     SELECT household_id,backend_id,namespace_id,object_key,object_version,ciphertext_byte_length,ciphertext_sha256,'required' AS need
@@ -331,7 +342,13 @@ async function inventory(db, c, requireKnowledgeEmpty = true) {
     SELECT household_id,backend_id,namespace_id,object_key,object_version,ciphertext_byte_length,ciphertext_sha256,
       CASE WHEN state IN ('verified','committed') THEN 'required' ELSE 'optional' END FROM local_pilot_report_object_writes UNION ALL
     SELECT NULL,backend_id,namespace_id,object_key,object_version,ciphertext_byte_length,ciphertext_sha256,
-      CASE WHEN completed_at IS NULL THEN 'optional' ELSE 'absent' END FROM local_pilot_report_object_cleanup`)
+      CASE WHEN completed_at IS NULL THEN 'optional' ELSE 'absent' END FROM local_pilot_report_object_cleanup
+      ${
+        generation >= 32
+          ? `UNION ALL SELECT household_id,backend_id,namespace_id,final_key,final_version,final_length,final_sha256,'required'
+        FROM local_pilot_report_uploads WHERE status='confirmed'`
+          : ''
+      }`)
   ).rows;
   const refs = new Map();
   for (const r of records) {
@@ -425,6 +442,21 @@ async function loginPassword(c) {
     ? (await privateBytes(c.passwordFile, 8192)).toString('utf8').replace(/\r?\n$/u, '')
     : undefined;
 }
+async function lockReportInputs(db, base, mode) {
+  await db.query('LOCK TABLE schema_migrations,' + base + ' IN ' + mode + ' MODE');
+  await db.query('SAVEPOINT optional_upload_tables');
+  try {
+    await db.query(
+      'LOCK TABLE local_pilot_report_uploads,local_pilot_report_upload_cleanup IN ' +
+        mode +
+        ' MODE',
+    );
+  } catch (error) {
+    if (error.code !== '42P01') throw error;
+    await db.query('ROLLBACK TO SAVEPOINT optional_upload_tables');
+  }
+  await db.query('RELEASE SAVEPOINT optional_upload_tables');
+}
 async function create(c) {
   exact(c, Object.hasOwn(c, 'passwordFile') ? [...createKeys, 'passwordFile'] : createKeys);
   validateConnection(c);
@@ -442,8 +474,10 @@ async function create(c) {
       await db.query('SET LOCAL row_security=off');
       // EXCLUSIVE conflicts with SELECT FOR UPDATE used around PUT and DELETE.
       // The first snapshot-taking SELECT follows these locks. pg_dump retains ACCESS SHARE.
-      await db.query(
-        'LOCK local_pilot_report_object_writes, local_pilot_report_object_cleanup, local_pilot_report_blob_sources IN EXCLUSIVE MODE',
+      await lockReportInputs(
+        db,
+        'local_pilot_report_object_writes, local_pilot_report_object_cleanup, local_pilot_report_blob_sources',
+        'EXCLUSIVE',
       );
       const refs = await inventory(db, c);
       const origin = await readBackupOrigin(db);
@@ -549,10 +583,12 @@ async function withReportSnapshot(connection, inspect) {
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
     await db.query("SET LOCAL lock_timeout='5s'");
     await db.query('SET LOCAL row_security=off');
-    await db.query(
-      'LOCK TABLE local_pilot_households,local_pilot_asq3_reports,local_pilot_deletion_requests,local_pilot_purge_receipts IN SHARE MODE',
+    await lockReportInputs(
+      db,
+      'local_pilot_households,local_pilot_asq3_reports,local_pilot_deletion_requests,local_pilot_purge_receipts',
+      'SHARE',
     );
-    await inventory(db, connection, false);
+    await inventory(db, connection, { requireKnowledgeEmpty: false, formalReportsOnly: true });
     const result = await inspect(db);
     await db.query('COMMIT');
     return result;
@@ -768,14 +804,14 @@ async function restore(c, assess = false) {
       let remainingObjects = copied.length;
       const restored = await dbClient(dbOptions, 'postgres', m.binding.database);
       try {
-        const dbRefs = await inventory(restored, m.binding);
+        const dbRefs = await inventory(restored, m.binding, { formalReportsOnly: withCheckpoint });
         const verified = await copyObjects(m.binding, dbRefs, objects);
         requireThat(JSON.stringify(verified) === JSON.stringify(copied), 'restored-binding');
         // Only this new, private-socket quarantine can be migrated. The source and archive stay intact.
         const {
           rows: [{ previous }],
         } = await restored.query('SELECT count(*)::int AS previous FROM schema_migrations');
-        if (previous < 31) {
+        if (previous < 32) {
           const migrator = new Pool({
             host: socket,
             port: dbOptions.port,
@@ -793,6 +829,7 @@ async function restore(c, assess = false) {
                   [
                     '0030_local_pilot_knowledge_catalog.up.sql',
                     '0031_local_pilot_background_jobs.up.sql',
+                    '0032_local_pilot_report_uploads.up.sql',
                   ].slice(previous - 29),
                 ),
               'schema-version',

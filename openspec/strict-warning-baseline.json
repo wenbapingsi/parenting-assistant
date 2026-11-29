@@ -75,6 +75,7 @@
     "read-registered-report-originals",
     "recover-web-account-with-offline-code",
     "register-report-source-locations",
+    "register-report-upload-receipts",
     "rehearse-report-source-transfer",
     "reorganize-local-alpha-management-console",
     "replay-report-deletions-at-recovery",
