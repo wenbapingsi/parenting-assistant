@@ -10,6 +10,9 @@
     />
     <title>育儿助手管理后台 · 本地真实数据 Alpha</title>
     <link rel="stylesheet" href="/assets/styles.css" />
+    <meta name="report-upload-origin" content="" />
+    <script src="/report-upload.js" defer></script>
+    <script src="/report-review-form.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -1408,6 +1411,44 @@
                 </p>
 
                 <section
+                  class="report-background"
+                  id="asq-background"
+                  aria-labelledby="asq-background-title"
+                >
+                  <div class="asq-ocr__heading">
+                    <strong id="asq-background-title">后台预填</strong>
+                    <button
+                      class="secondary-button"
+                      id="asq-background-upload"
+                      type="button"
+                      aria-describedby="asq-background-help"
+                      disabled
+                    >
+                      上传并后台预填
+                    </button>
+                  </div>
+                  <p id="asq-background-help">
+                    点击后会加密上传这份原件，由本地 Docling 解析。确认收件后可在 24
+                    小时内回来核对并保存草稿。
+                  </p>
+                  <div class="asq-ocr__heading">
+                    <strong>我的待处理 ASQ-3 报告</strong>
+                    <button class="text-button" id="asq-background-refresh" type="button" disabled>
+                      刷新收件
+                    </button>
+                  </div>
+                  <ul class="report-background__list" id="asq-background-list"></ul>
+                  <p
+                    class="report-background__status"
+                    id="asq-background-status"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    登录后可查看自己的待处理收件。
+                  </p>
+                </section>
+
+                <section
                   class="document-parser-settings"
                   id="document-parser-settings"
                   aria-labelledby="document-parser-title"
@@ -1904,6 +1945,49 @@
                 <p class="selected-file" id="health-exam-selected-file" aria-live="polite">
                   尚未选择体检报告
                 </p>
+
+                <section
+                  class="report-background"
+                  id="health-exam-background"
+                  aria-labelledby="health-exam-background-title"
+                >
+                  <div class="asq-ocr__heading">
+                    <strong id="health-exam-background-title">后台预填</strong>
+                    <button
+                      class="secondary-button"
+                      id="health-exam-background-upload"
+                      type="button"
+                      aria-describedby="health-exam-background-help"
+                      disabled
+                    >
+                      上传并后台预填
+                    </button>
+                  </div>
+                  <p id="health-exam-background-help">
+                    点击后会加密上传这份原件，由本地 Docling 解析。确认收件后可在 24
+                    小时内回来核对并保存草稿。
+                  </p>
+                  <div class="asq-ocr__heading">
+                    <strong>我的待处理体检报告</strong>
+                    <button
+                      class="text-button"
+                      id="health-exam-background-refresh"
+                      type="button"
+                      disabled
+                    >
+                      刷新收件
+                    </button>
+                  </div>
+                  <ul class="report-background__list" id="health-exam-background-list"></ul>
+                  <p
+                    class="report-background__status"
+                    id="health-exam-background-status"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    登录后可查看自己的待处理收件。
+                  </p>
+                </section>
 
                 <section
                   class="document-parser-settings"

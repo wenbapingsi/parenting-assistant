@@ -568,6 +568,22 @@ async function runner() {
     );
     writer = await startWriter(b, pb, namespaceId);
     instance = await startWeb(b, envB, finalBinding);
+    if (process.env.PA_CI_REPORT_BROWSER) {
+      const { verifyReportUploadBrowser } = await import('./ci-report-upload-browser.mjs');
+      const members = await sessions(privateB);
+      await withDb(url(pb), (db) =>
+        verifyReportUploadBrowser({
+          binary: process.env.PA_CI_REPORT_BROWSER,
+          dir: b,
+          port: portB,
+          ca: caB,
+          family: members,
+          db,
+          worker: { workerUrl: bJobs.workerUrl, schema, socketPath: join(b, 'review.sock') },
+        }),
+      );
+      return;
+    }
     await verifyRestoredHost({ ...(await sessions(privateB)), expected });
     await withheld();
     const created = await checkTransferredJobs(bJobs, jobs);
@@ -622,6 +638,7 @@ async function runner() {
 }
 
 await runner();
-process.stdout.write(
-  'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: both reports resumed review after transfer; encrypted PUT, local processing, concurrent filing, draft reopen, exact original download and cleanup verified.\n',
-);
+if (!process.env.PA_CI_REPORT_BROWSER)
+  process.stdout.write(
+    'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: both reports resumed review after transfer; encrypted PUT, local processing, concurrent filing, draft reopen, exact original download and cleanup verified.\n',
+  );

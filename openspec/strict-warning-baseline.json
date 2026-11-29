@@ -88,6 +88,7 @@
     "stabilize-local-alpha-operator-baseline",
     "store-immutable-ciphertext-blobs",
     "transfer-knowledge-catalog-to-encrypted-objects",
+    "use-web-report-upload-review",
     "verify-managed-postgres-migrations",
     "verify-planned-cloud-host-transfer",
     "verify-same-host-web-redeployment",
