@@ -442,48 +442,40 @@ const sourcePresentations = Object.freeze({
 
 const providerFailurePresentations = Object.freeze({
   provider_authentication_failed: Object.freeze({
-    assistantMessage:
-      '当前模型认证失败。本次本地回退已保存；原输入已保留，请由管理员更新 API Key 或确认模型权限后重新发送。',
-    toast: '模型认证失败：请检查 API Key 和模型权限，然后重新发送。',
+    reason: '当前模型认证失败。',
+    retryHint: '请由管理员更新 API Key 或确认模型权限后重新发送。',
   }),
   provider_rate_limited: Object.freeze({
-    assistantMessage:
-      '当前模型被限流或账户额度不足。本次本地回退已保存；原输入已保留，请检查额度或稍后重新发送。',
-    toast: '模型限流或额度不足：请检查账户额度或稍后重新发送。',
+    reason: '当前模型被限流或账户额度不足。',
+    retryHint: '请检查额度或稍后重新发送。',
   }),
   provider_timeout: Object.freeze({
-    assistantMessage: '当前模型响应超时。本次本地回退已保存；原输入已保留，请稍后重新发送。',
-    toast: '模型响应超时：原输入已保留，请稍后重新发送。',
+    reason: '当前模型响应超时。',
+    retryHint: '请稍后重新发送。',
   }),
   provider_configuration_invalid: Object.freeze({
-    assistantMessage:
-      '当前模型配置无效。本次本地回退已保存；原输入已保留，请由管理员检查模型设置后重新发送。',
-    toast: '模型配置无效：请检查供应商配置后重新发送。',
+    reason: '当前模型配置无效。',
+    retryHint: '请由管理员检查模型设置后重新发送。',
   }),
   provider_request_rejected: Object.freeze({
-    assistantMessage:
-      '模型供应商拒绝了本次请求。本次本地回退已保存；原输入已保留，请调整输入或确认模型可用性后重新发送。',
-    toast: '供应商拒绝请求：请调整输入或检查模型可用性后重新发送。',
+    reason: '模型供应商拒绝了本次请求。',
+    retryHint: '请调整输入或确认模型可用性后重新发送。',
   }),
   provider_response_invalid: Object.freeze({
-    assistantMessage:
-      '模型返回的内容不符合当前结构要求，因此未被采用。本次本地回退已保存；原输入已保留，请重新发送，仍失败时可切换模型。',
-    toast: '模型返回内容无效：请重新发送，仍失败时可切换模型。',
+    reason: '模型返回的内容不符合当前结构要求，因此未被采用。',
+    retryHint: '请重新发送，仍失败时可切换模型。',
   }),
   provider_upstream_error: Object.freeze({
-    assistantMessage:
-      '模型供应商服务异常。本次本地回退已保存；原输入已保留，请稍后重新发送或切换模型。',
-    toast: '供应商服务异常：请稍后重新发送或切换模型。',
+    reason: '模型供应商服务异常。',
+    retryHint: '请稍后重新发送或切换模型。',
   }),
   intent_mismatch: Object.freeze({
-    assistantMessage:
-      '模型回复与当前请求不匹配，因此未被采用。本次本地回退已保存；原输入已保留，请补充更具体的上下文后重新发送。',
-    toast: '模型回复与请求不匹配：请补充更具体的上下文后重新发送。',
+    reason: '模型回复与当前请求不匹配，因此未被采用。',
+    retryHint: '请补充更具体的上下文后重新发送。',
   }),
   post_safety_rejected: Object.freeze({
-    assistantMessage:
-      '模型回复未通过本地输出安全检查，因此未被采用。本次本地回退已保存；原输入已保留，请调整问题后重新发送。',
-    toast: '模型回复未通过本地安全检查：请调整问题后重新发送。',
+    reason: '模型回复未通过本地输出安全检查，因此未被采用。',
+    retryHint: '请调整问题后重新发送。',
   }),
 });
 
@@ -498,9 +490,8 @@ const catalogFailurePresentations = Object.freeze({
 });
 
 const genericProviderFallbackPresentation = Object.freeze({
-  assistantMessage:
-    '当前模型未能生成可采用的回答。本次本地回退已保存；原输入已保留，请稍后重新发送或切换模型。',
-  toast: '模型回答未完成：原输入已保留，请重新发送或切换模型。',
+  reason: '当前模型未能生成可采用的回答。',
+  retryHint: '请稍后重新发送或切换模型。',
 });
 
 const genericStoredProviderFallbackPrefixes = Object.freeze([
@@ -1388,6 +1379,7 @@ const clientState = {
   toySelectedCandidate: undefined,
   toyRequestGeneration: 0,
   toys: Object.freeze([]),
+  pendingTurn: undefined,
   turnBusy: false,
   turnGeneration: 0,
 };
@@ -1644,6 +1636,9 @@ async function requestJson(path, options = {}) {
 }
 
 function errorMessage(status, code) {
+  if (code === 'turn_receipt_missing') return '尚未找到已保存的回复。';
+  if (code === 'turn_receipt_unavailable') return '暂时无法核实这条回复是否已保存。';
+  if (code === 'turn_in_progress') return '这条提问仍在处理，请稍后重试。';
   if (code === 'generation_provider_not_selected') return '新对话还没有可用的当前模型。';
   if (code === 'conversation_provider_unavailable')
     return '这个对话原先绑定的模型配置已不可用；请恢复原配置或新建对话。';
@@ -4729,6 +4724,8 @@ function applyAdminRoute(route, options = {}) {
   ) {
     cancelKnowledgeSourceRouteOperation();
   }
+  if (previousRoutePath === 'assistant' && resolved.module !== 'assistant')
+    cancelPendingConversationTurn();
   if (routeChanged && previousRoutePath === 'settings') clearMemberGovernance();
   clientState.adminRoutePath = resolved.path;
 
@@ -10994,6 +10991,27 @@ function createProviderCard(provider) {
   testButton.disabled = !clientState.providerCanManage || !provider.configured;
   testButton.addEventListener('click', () => handleProviderTest(provider.id, testButton));
   buttons.append(saveButton, selectButton, testButton);
+  if (
+    provider.id === 'qwen' &&
+    clientState.providerCanManage &&
+    provider.configured &&
+    conversationStreamEnabled()
+  ) {
+    const previewButton = createElement('button', 'secondary-button', '验证回答预览');
+    previewButton.type = 'button';
+    previewButton.dataset.providerAction = 'preview-test';
+    previewButton.addEventListener('click', () =>
+      handleProviderTest(provider.id, previewButton, true),
+    );
+    buttons.append(previewButton);
+    form.append(
+      createElement(
+        'p',
+        'provider-readonly-note',
+        '验证回答预览会向千问发送一次合成测试，可能产生费用。',
+      ),
+    );
+  }
   form.append(buttons);
 
   const testResult = createElement('p', 'provider-test-result', '尚未执行连接测试。');
@@ -11168,7 +11186,6 @@ function updateConversationAvailability() {
   elements.newConversationButton.disabled =
     !clientState.authenticated ||
     clientState.busy ||
-    clientState.turnBusy ||
     clientState.conversationListBusy ||
     clientState.conversationDeleteBusy;
   elements.refreshConversationsButton.disabled =
@@ -12388,7 +12405,7 @@ async function handleDocumentParserSelection() {
   }
 }
 
-async function handleProviderTest(providerId, button) {
+async function handleProviderTest(providerId, button, preview = false) {
   if (
     clientState.busy ||
     clientState.turnBusy ||
@@ -12399,13 +12416,15 @@ async function handleProviderTest(providerId, button) {
     return;
   const provider = clientState.providers.find((candidate) => candidate.id === providerId);
   if (provider === undefined || !provider.configured) return;
+  if (preview && (provider.id !== 'qwen' || !conversationStreamEnabled())) return;
+  const label = preview ? '回答预览验证' : '合成连接测试';
   const sessionGeneration = clientState.sessionGeneration;
   const generation = ++clientState.providerRequestGeneration;
   setProviderControlsBusy(true, button, '正在测试…');
   setProviderResult(provider.id, '正在发送固定合成文本，不会读取聊天或家庭资料。');
   const runId = beginQualityDiagnosticRun({
     operationKind: 'generation_provider_test',
-    label: `${providerPresentation(provider).label} 合成连接测试`,
+    label: `${providerPresentation(provider).label} ${label}`,
     provider: providerPresentation(provider).label,
     model: provider.model || provider.defaultModel || '未提供',
     externalDisclosure: '进入外部供应商测试路径；页面不能单独证明上游是否实际接收',
@@ -12418,7 +12437,7 @@ async function handleProviderTest(providerId, button) {
       {
         method: 'POST',
         headers: postHeaders(clientState.csrfToken, undefined),
-        body: JSON.stringify({}),
+        body: JSON.stringify(preview ? { mode: 'conclusion_preview' } : {}),
       },
     );
     if (
@@ -12428,14 +12447,20 @@ async function handleProviderTest(providerId, button) {
     ) {
       return;
     }
-    setProviderResult(provider.id, '连接测试成功；未发送聊天或家庭资料。', 'success');
+    setProviderResult(
+      provider.id,
+      preview
+        ? '验证成功，当前千问配置可为普通问题提前显示结论。'
+        : '连接测试成功；未发送聊天或家庭资料。',
+      'success',
+    );
     finishQualityDiagnosticRun(runId, {
       outcome: 'succeeded',
-      resultSummary: '合成连接测试完成',
+      resultSummary: label + '完成',
       httpClass: '2xx',
       errorStage: '未发生错误',
     });
-    showToast(`${providerPresentation(provider).label} 合成连接测试成功。`);
+    showToast(`${providerPresentation(provider).label} ${label}成功。`);
   } catch (error) {
     if (
       !clientState.authenticated ||
@@ -12445,10 +12470,16 @@ async function handleProviderTest(providerId, button) {
       return;
     }
     const normalized = normalizeError(error);
-    setProviderResult(provider.id, normalized.publicMessage, 'error');
+    setProviderResult(
+      provider.id,
+      preview
+        ? '预览验证未完成。' + normalized.publicMessage + ' 聊天仍可使用完整回答。'
+        : normalized.publicMessage,
+      'error',
+    );
     finishQualityDiagnosticRun(runId, {
       outcome: 'failed',
-      resultSummary: '合成连接测试未完成',
+      resultSummary: label + '未完成',
       httpClass: qualityDiagnosticHttpClass(normalized),
       errorStage: qualityDiagnosticErrorStage(normalized),
     });
@@ -16063,6 +16094,7 @@ async function handleLogout() {
   ) {
     return;
   }
+  cancelPendingConversationTurn();
   setBusy(true, 'logout');
   try {
     const payload = await requestJson('/pilot/v1/auth/session', {
@@ -16742,12 +16774,14 @@ function updateConversationListAvailability() {
   const disabled =
     !clientState.authenticated ||
     clientState.busy ||
-    clientState.turnBusy ||
     clientState.conversationListBusy ||
     clientState.conversationDeleteBusy;
   const activeId = clientState.activeConversation?.conversation.conversationId;
   for (const button of elements.conversationList.querySelectorAll('[data-conversation-id]')) {
-    button.disabled = disabled || clientState.conversationDetailBusy;
+    button.disabled =
+      disabled ||
+      clientState.conversationDetailBusy ||
+      (clientState.turnBusy && button.dataset.conversationId === activeId);
     button.setAttribute(
       'aria-current',
       button.dataset.conversationId === activeId ? 'true' : 'false',
@@ -17262,7 +17296,36 @@ function refreshRenderedBindingBadges() {
   for (const badge of elements.chatFeed.querySelectorAll('.message-binding')) setText(badge, label);
 }
 
+function withdrawPendingConversationMessages(userMessage, assistantMessage, notice) {
+  userMessage.remove();
+  assistantMessage.remove();
+  if (clientState.retry?.assistantMessage === assistantMessage) {
+    clientState.retry.userMessage = undefined;
+    clientState.retry.assistantMessage = undefined;
+  }
+  if (clientState.activeConversation === null) {
+    showEmptyConversation(notice, '提问已保留，可以手动重新发送。');
+  }
+  setText(elements.replyState, notice);
+}
+
+function cancelPendingConversationTurn() {
+  const pending = clientState.pendingTurn;
+  if (pending === undefined) return;
+  clientState.turnGeneration += 1;
+  pending.controller.abort();
+  clientState.pendingTurn = undefined;
+  withdrawPendingConversationMessages(
+    pending.userMessage,
+    pending.assistantMessage,
+    '已停止接收这条回复。',
+  );
+  clientState.visibleFailedTurn = true;
+  setBusy(false, 'turn');
+}
+
 function clearConversationWorkspace(loadState) {
+  cancelPendingConversationTurn();
   clientState.conversationListGeneration += 1;
   clientState.conversationDetailGeneration += 1;
   clientState.turnGeneration += 1;
@@ -17322,7 +17385,6 @@ function startNewConversation() {
   if (
     !clientState.authenticated ||
     clientState.busy ||
-    clientState.turnBusy ||
     clientState.conversationListBusy ||
     clientState.conversationDeleteBusy
   ) {
@@ -17333,6 +17395,7 @@ function startNewConversation() {
 }
 
 function enterNewConversationState() {
+  cancelPendingConversationTurn();
   clientState.conversationDetailGeneration += 1;
   clientState.conversationDetailBusy = false;
   clientState.activeConversation = null;
@@ -17455,7 +17518,8 @@ async function loadConversations(announce = false, preferredConversationId, rest
 async function selectConversation(conversationId) {
   if (
     clientState.busy ||
-    clientState.turnBusy ||
+    (clientState.turnBusy &&
+      clientState.activeConversation?.conversation.conversationId === conversationId) ||
     clientState.conversationDeleteBusy ||
     clientState.conversationDetailBusy
   ) {
@@ -17470,6 +17534,12 @@ async function selectConversation(conversationId) {
 
 async function loadConversation(summary, announce = false) {
   if (!clientState.authenticated) return;
+  cancelPendingConversationTurn();
+  if (clientState.activeConversation?.conversation.conversationId !== summary.conversationId) {
+    elements.messageInput.value = '';
+    updateCharacterCount();
+  }
+  setText(elements.sendButton.firstElementChild, '发送');
   const sessionGeneration = clientState.sessionGeneration;
   const requestGeneration = ++clientState.conversationDetailGeneration;
   const conversationId = summary.conversationId;
@@ -17553,14 +17623,8 @@ function renderConversationTurns(detail) {
   const fragment = documentRef.createDocumentFragment();
   for (const turn of detail.turns) {
     fragment.append(createMessage('user', turn.request, undefined, turn.createdAt));
-    const fallbackPresentation = providerFallbackPresentation(turn);
-    const assistant = createMessage(
-      'assistant',
-      fallbackPresentation?.assistantMessage ?? turn.reply,
-      turn.source,
-      turn.createdAt,
-    );
-    decorateAssistantMessage(assistant, turn, detail.conversation);
+    const assistant = createMessage('assistant', turn.reply, turn.source, turn.createdAt);
+    completeAssistantMessage(assistant, turn, detail.conversation);
     fragment.append(assistant);
   }
   elements.chatFeed.replaceChildren(fragment);
@@ -17877,7 +17941,21 @@ function markMessagePending(article) {
   article.querySelector('.message-feedback')?.remove();
 }
 
+function showTurnProgress(article, label, text) {
+  let status = article.querySelector('[data-stream-status]');
+  if (status === null) {
+    status = createElement('span', 'message__stream-status');
+    status.dataset.streamStatus = 'true';
+    status.setAttribute('role', 'status');
+    article.querySelector('.message__meta').append(status);
+  }
+  setText(status, label);
+  setText(article.querySelector('.message__bubble'), text);
+  scrollChatToBottom();
+}
+
 function markMessageFailed(article, message, retryable = true) {
+  article.querySelector('[data-stream-status]')?.remove();
   article.classList.remove('is-pending');
   article.classList.add('is-error');
   const bubble = article.querySelector('.message__bubble');
@@ -17892,12 +17970,13 @@ function markMessageFailed(article, message, retryable = true) {
   if (meta !== null) meta.append(createSourceBadge('unknown'));
 }
 
-function completeAssistantMessage(article, turn, reply, conversation) {
+function completeAssistantMessage(article, turn, conversation) {
+  article.querySelector('[data-stream-status]')?.remove();
   article.classList.remove('is-pending', 'is-error');
   article.dataset.conversationId = turn.conversationId;
   article.dataset.requestId = turn.requestId;
   const bubble = article.querySelector('.message__bubble');
-  if (bubble !== null) setText(bubble, reply);
+  if (bubble !== null) setText(bubble, turn.reply);
   const time = article.querySelector('time');
   if (time !== null) setText(time, formatTime(turn.createdAt));
   const meta = article.querySelector('.message__meta');
@@ -17939,16 +18018,12 @@ function completeAssistantMessage(article, turn, reply, conversation) {
     isGroundedChildResourceFallback(turn),
   );
   if (childResourcePanel !== undefined) article.append(childResourcePanel);
+  const fallbackPresentation = providerFallbackPresentation(turn);
+  if (fallbackPresentation !== undefined && fallbackPresentation.reason !== turn.reply) {
+    article.append(createElement('p', 'message__failure-note', fallbackPresentation.reason));
+  }
   appendFeedbackControls(article, turn, conversation);
-}
-
-function decorateAssistantMessage(article, turn, conversation) {
-  completeAssistantMessage(
-    article,
-    turn,
-    providerFallbackPresentation(turn)?.assistantMessage ?? turn.reply,
-    conversation,
-  );
+  return fallbackPresentation;
 }
 
 function appendFeedbackControls(article, turn, conversation) {
@@ -18194,6 +18269,30 @@ function invalidateConversationListRefreshForTurn() {
   renderConversationList();
 }
 
+function conversationStreamEnabled() {
+  return (
+    documentRef.querySelector?.('meta[name="conversation-stream-enabled"]')?.content === 'true'
+  );
+}
+
+function turnMatchesRequestedContext(turn, asqReport, target, event) {
+  const turnAsqReport = turn.asq3ReportContext;
+  if (!sameAsq3ReportReference(asqReport, turnAsqReport)) return false;
+  // Receipts project the saved turn, so they carry provenance but no submission disposition.
+  if (event === 'receipt' && turn.childResourceTargetDisposition === undefined) {
+    return (
+      target === null ||
+      turn.childResourceContext === null ||
+      childResourceContextMatchesTarget(turn.childResourceContext, target, 'applied')
+    );
+  }
+  return childResourceContextMatchesTarget(
+    turn.childResourceContext,
+    target,
+    turn.childResourceTargetDisposition,
+  );
+}
+
 async function handleTurn(event) {
   event.preventDefault();
   const active = clientState.activeConversation;
@@ -18246,18 +18345,21 @@ async function handleTurn(event) {
   }
   if (active !== null) invalidateConversationListRefreshForTurn();
   const idempotencyKey = isRetry ? clientState.retry.idempotencyKey : randomIdempotencyKey();
+  let userMessage;
   let assistantMessage;
-  if (isRetry) {
+  if (isRetry && clientState.retry.assistantMessage !== undefined) {
+    userMessage = clientState.retry.userMessage;
     assistantMessage = clientState.retry.assistantMessage;
     markMessagePending(assistantMessage);
   } else {
     removeEmptyChat();
-    appendMessage('user', text, undefined, new Date());
+    userMessage = appendMessage('user', text, undefined, new Date());
     assistantMessage = appendMessage('assistant', '正在处理…', undefined, new Date(), true);
   }
   clientState.retry = {
     text,
     idempotencyKey,
+    userMessage,
     assistantMessage,
     conversationId: targetConversationId,
     sessionGeneration,
@@ -18265,62 +18367,92 @@ async function handleTurn(event) {
     childResourceTarget: requestedChildResourceTarget,
   };
   const requestGeneration = ++clientState.turnGeneration;
+  const controller = new globalThis.AbortController();
+  clientState.pendingTurn = { controller, userMessage, assistantMessage };
+  const isCurrentTurn = () =>
+    clientState.pendingTurn?.controller === controller &&
+    !controller.signal.aborted &&
+    clientState.authenticated &&
+    sessionGeneration === clientState.sessionGeneration &&
+    requestGeneration === clientState.turnGeneration &&
+    (clientState.activeConversation?.conversation.conversationId ?? null) === targetConversationId;
+  const body = {
+    text,
+    ...(targetConversationId === null && requestedAsq3Report !== null
+      ? { asq3Report: requestedAsq3Report }
+      : {}),
+    ...(requestedChildResourceTarget === null
+      ? {}
+      : { childResourceTarget: requestedChildResourceTarget }),
+  };
+  const headers = postHeaders(clientState.csrfToken, idempotencyKey);
+  const validateTurn = (payload, eventType) => {
+    const turn = validTurnPayload(payload, targetConversationId ?? undefined);
+    if (
+      turn === undefined ||
+      turn.request !== text.trim() ||
+      (targetConversationId === null && turn.conversationId !== turn.requestId) ||
+      !turnMatchesRequestedContext(
+        turn,
+        requestedAsq3Report,
+        requestedChildResourceTarget,
+        eventType,
+      )
+    ) {
+      return undefined;
+    }
+    return turn;
+  };
   setBusy(true, 'turn');
 
   try {
-    const path =
-      targetConversationId === null
-        ? ALPHA_API_PATHS.conversations
-        : `/pilot/v1/private-conversations/${encodeURIComponent(targetConversationId)}/turns`;
-    const payload = await requestJson(path, {
-      method: 'POST',
-      headers: postHeaders(clientState.csrfToken, idempotencyKey),
-      body: JSON.stringify({
-        text,
-        ...(targetConversationId === null && requestedAsq3Report !== null
-          ? { asq3Report: requestedAsq3Report }
-          : {}),
-        ...(requestedChildResourceTarget === null
-          ? {}
-          : { childResourceTarget: requestedChildResourceTarget }),
-      }),
-    });
-    const turn = validTurnPayload(payload, targetConversationId ?? undefined);
-    if (turn === undefined) {
-      throw new AlphaRequestError(500, 'invalid_response', '对话响应缺少必要字段。');
-    }
-    const turnAsq3Report =
-      turn.asq3ReportContext === null
-        ? null
-        : Object.freeze({
-            id: turn.asq3ReportContext.id,
-            version: turn.asq3ReportContext.version,
-          });
-    if (!sameAsq3ReportReference(requestedAsq3Report, turnAsq3Report)) {
-      throw new AlphaRequestError(500, 'invalid_response', '对话响应的 ASQ-3 绑定与请求不一致。');
-    }
+    let turn;
     if (
-      !childResourceContextMatchesTarget(
-        turn.childResourceContext,
-        requestedChildResourceTarget,
-        turn.childResourceTargetDisposition,
-      )
+      conversationStreamEnabled() &&
+      typeof globalThis.sendPrivateConversationTurn === 'function'
     ) {
-      throw new AlphaRequestError(
-        500,
-        'invalid_response',
-        '对话响应的玩具或图书分析对象与请求不一致。',
-      );
+      const result = await globalThis.sendPrivateConversationTurn({
+        conversationId: targetConversationId,
+        headers,
+        body,
+        signal: controller.signal,
+        validateTurn,
+        makeError: (status, code) =>
+          new AlphaRequestError(status, code, errorMessage(status, code)),
+        onOpened: (mode) => {
+          if (isCurrentTurn()) {
+            showTurnProgress(
+              assistantMessage,
+              mode === 'replay' ? '正在恢复' : '生成中',
+              mode === 'replay' ? '正在读取已保存的回复…' : '正在生成回复…',
+            );
+          }
+        },
+        onPreview: (preview) => {
+          if (isCurrentTurn()) showTurnProgress(assistantMessage, '生成中', preview);
+        },
+        onLookup: () => {
+          if (isCurrentTurn()) showTurnProgress(assistantMessage, '正在核对是否已保存…', '');
+        },
+      });
+      turn = result.turn;
+    } else {
+      const path =
+        targetConversationId === null
+          ? ALPHA_API_PATHS.conversations
+          : `/pilot/v1/private-conversations/${encodeURIComponent(targetConversationId)}/turns`;
+      const payload = await requestJson(path, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      turn = validateTurn(payload, 'json');
+      if (turn === undefined) {
+        throw new AlphaRequestError(500, 'invalid_response', '对话响应与本次提问不匹配。');
+      }
     }
-    if (
-      !clientState.authenticated ||
-      sessionGeneration !== clientState.sessionGeneration ||
-      requestGeneration !== clientState.turnGeneration ||
-      (clientState.activeConversation?.conversation.conversationId !== targetConversationId &&
-        !(targetConversationId === null && clientState.activeConversation === null))
-    ) {
-      return;
-    }
+    if (!isCurrentTurn()) return;
 
     let conversation;
     let turns;
@@ -18347,13 +18479,7 @@ async function handleTurn(event) {
     upsertConversationSummary(conversation);
     updateConversationBinding();
 
-    const fallbackPresentation = providerFallbackPresentation(turn);
-    completeAssistantMessage(
-      assistantMessage,
-      turn,
-      fallbackPresentation?.assistantMessage ?? turn.reply,
-      conversation,
-    );
+    const fallbackPresentation = completeAssistantMessage(assistantMessage, turn, conversation);
     clientState.childResourceTarget = null;
     renderChildResourceTarget();
     renderToyDetail();
@@ -18365,7 +18491,7 @@ async function handleTurn(event) {
       elements.messageInput.value = '';
     } else {
       elements.messageInput.value = text;
-      showToast(fallbackPresentation.toast, true);
+      showToast(`本次本地回退已保存，原输入已保留。${fallbackPresentation.retryHint}`, true);
     }
     updateCharacterCount();
     void loadConversations(false, turn.conversationId, false);
@@ -18380,6 +18506,25 @@ async function handleTurn(event) {
     clientState.visibleFailedTurn = true;
     const asqBindingUnavailable = normalized.code === 'asq3_report_binding_unavailable';
     const resourceTargetUnavailable = normalized.code === 'child_resource_target_unavailable';
+    if (normalized.status === 403 && normalized.code === 'forbidden') {
+      clearSession(false);
+      showToast('当前账号已无权访问这段对话，请重新登录。', true);
+      return;
+    }
+    if (normalized.status === 404 && normalized.code === 'not_found') {
+      clearConversationWorkspace('loading');
+      void loadConversations();
+      showToast('这段对话已无法访问，正在刷新本人会话。', true);
+      return;
+    }
+    if (
+      normalized.code === 'turn_receipt_missing' ||
+      normalized.code === 'turn_receipt_unavailable'
+    ) {
+      withdrawPendingConversationMessages(userMessage, assistantMessage, normalized.publicMessage);
+      showToast(normalized.publicMessage + '提问已保留，可以手动重新发送。', true);
+      return;
+    }
     markMessageFailed(
       assistantMessage,
       normalized.publicMessage,
@@ -18411,6 +18556,7 @@ async function handleTurn(event) {
       sessionGeneration === clientState.sessionGeneration &&
       requestGeneration === clientState.turnGeneration
     ) {
+      clientState.pendingTurn = undefined;
       setBusy(false, 'turn');
       scrollChatToBottom();
     }
@@ -23688,6 +23834,7 @@ elements.reviewForm.addEventListener('submit', (event) => {
 });
 elements.reviewMember.addEventListener('change', resetPrivateReviewResults);
 elements.reviewKeyword.addEventListener('input', resetPrivateReviewResults);
+globalThis.addEventListener('pagehide', cancelPendingConversationTurn);
 globalThis.addEventListener('pagehide', clearPrivateReview);
 elements.governanceReload.addEventListener('click', () => void loadMemberGovernance());
 globalThis.document.addEventListener('visibilitychange', () => {

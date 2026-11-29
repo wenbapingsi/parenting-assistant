@@ -10,7 +10,7 @@ const MAX_STYLESHEET_BYTES = 256 * 1_024;
 // The main no-build console has a separate startup size bound from its small feature scripts.
 // Keep a narrow headroom above the current asset while retaining a startup
 // fail-closed bound against accidental bundling or generated payloads.
-export const LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES = 928 * 1_024;
+export const LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES = 944 * 1_024;
 
 type LoadedAsset = Readonly<{
   content: string;
@@ -25,6 +25,7 @@ type LoadedAsset = Readonly<{
 export async function registerLocalPilotRealTextAlphaWeb(
   app: FastifyInstance,
   uploadOrigin?: string,
+  conversationStreamEnabled = false,
 ): Promise<void> {
   if (uploadOrigin !== undefined) {
     const url = new URL(uploadOrigin);
@@ -36,26 +37,34 @@ export async function registerLocalPilotRealTextAlphaWeb(
       throw new Error('Invalid upload origin for browser shell');
     }
   }
-  const [document, stylesheet, script, uploadScript, reviewScript] = await Promise.all([
-    loadAsset('index.html', 'text/html; charset=utf-8', MAX_DOCUMENT_BYTES),
-    loadAsset('styles.css', 'text/css; charset=utf-8', MAX_STYLESHEET_BYTES),
-    loadAsset('app.js', 'text/javascript; charset=utf-8', LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES),
-    loadAsset('report-upload.js', 'text/javascript; charset=utf-8', 24 * 1024),
-    loadAsset('report-review-form.js', 'text/javascript; charset=utf-8', 48 * 1024),
-  ]);
+  const [document, stylesheet, script, uploadScript, reviewScript, conversationScript] =
+    await Promise.all([
+      loadAsset('index.html', 'text/html; charset=utf-8', MAX_DOCUMENT_BYTES),
+      loadAsset('styles.css', 'text/css; charset=utf-8', MAX_STYLESHEET_BYTES),
+      loadAsset('app.js', 'text/javascript; charset=utf-8', LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES),
+      loadAsset('report-upload.js', 'text/javascript; charset=utf-8', 24 * 1024),
+      loadAsset('report-review-form.js', 'text/javascript; charset=utf-8', 48 * 1024),
+      loadAsset('conversation-transport.js', 'text/javascript; charset=utf-8', 24 * 1024),
+    ]);
 
   const marker = '<meta name="report-upload-origin" content="" />';
   if (uploadOrigin && !document.content.includes(marker))
     throw new Error('Missing upload origin marker');
-  const shell = uploadOrigin
-    ? {
-        ...document,
-        content: document.content.replace(
-          marker,
-          '<meta name="report-upload-origin" content="' + uploadOrigin + '" />',
-        ),
-      }
-    : document;
+  const streamMarker = '<meta name="conversation-stream-enabled" content="false" />';
+  if (!document.content.includes(streamMarker))
+    throw new Error('Missing conversation stream marker');
+  const shell = {
+    ...document,
+    content: document.content
+      .replace(
+        marker,
+        '<meta name="report-upload-origin" content="' + (uploadOrigin ?? '') + '" />',
+      )
+      .replace(
+        streamMarker,
+        '<meta name="conversation-stream-enabled" content="' + conversationStreamEnabled + '" />',
+      ),
+  };
   app.get(
     LOCAL_REAL_TEXT_ALPHA_WEB_PATHS.document,
     uploadOrigin
@@ -81,10 +90,19 @@ export async function registerLocalPilotRealTextAlphaWeb(
   app.get(LOCAL_REAL_TEXT_ALPHA_WEB_PATHS.reviewScript, async (_req, reply) =>
     sendAsset(reply, reviewScript),
   );
+  app.get(LOCAL_REAL_TEXT_ALPHA_WEB_PATHS.conversationScript, async (_req, reply) =>
+    sendAsset(reply, conversationScript),
+  );
 }
 
 async function loadAsset(
-  fileName: 'index.html' | 'styles.css' | 'app.js' | 'report-upload.js' | 'report-review-form.js',
+  fileName:
+    | 'index.html'
+    | 'styles.css'
+    | 'app.js'
+    | 'report-upload.js'
+    | 'report-review-form.js'
+    | 'conversation-transport.js',
   contentType: string,
   maximumBytes: number,
 ): Promise<LoadedAsset> {

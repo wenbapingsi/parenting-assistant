@@ -83,7 +83,16 @@ async function previewResponse(payload, input, signal) {
             }
           }
         }
-        controller.enqueue(encoder.encode(frame(answer.slice(split), 'stop') + 'data: [DONE]\n\n'));
+        let tail = answer.slice(split);
+        if (!probe) {
+          try {
+            await readFile(join(folder, 'preview.invalid'));
+            tail = 'broken JSON';
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
+        }
+        controller.enqueue(encoder.encode(frame(tail, 'stop') + 'data: [DONE]\n\n'));
         controller.close();
       },
     }),

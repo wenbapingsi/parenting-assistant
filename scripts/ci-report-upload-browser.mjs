@@ -12,7 +12,7 @@ import { URL } from 'node:url';
 import { origin } from './ci-managed-pilot-redeployment.mjs';
 import { processReview } from './ci-report-uploads.mjs';
 
-async function browser({ binary, dir, port, ca }, test) {
+export async function withFixtureBrowser({ binary, dir, port, ca }, test) {
   const host = new URL(origin).hostname;
   const key = new X509Certificate(ca).publicKey.export({ type: 'spki', format: 'der' });
   const child = spawn(
@@ -105,15 +105,15 @@ async function browser({ binary, dir, port, ca }, test) {
         );
       return result.value;
     };
-    const wait = async (expression, description) => {
-      const deadline = Date.now() + 20000;
+    const wait = async (expression, description, timeout = 20_000) => {
+      const deadline = Date.now() + timeout;
       do {
         const value = await evaluate(expression);
         if (value) return value;
         await delay(100);
       } while (Date.now() < deadline);
       const status = await evaluate(
-        `[...document.querySelectorAll('#connection-state,#asq-access-state,#health-exam-access-state,#asq-background-status,#health-exam-background-status,#asq-form-status,#health-exam-form-status')].map(e=>e.id+'='+e.textContent).join(' / ')`,
+        `[...document.querySelectorAll('#connection-state,#conversation-list-state,[data-stream-status],#chat-feed .is-error .message__bubble,#asq-access-state,#health-exam-access-state,#asq-background-status,#health-exam-background-status,#asq-form-status,#health-exam-form-status')].map(e=>e.id+'='+e.textContent).join(' / ')`,
       );
       assert.fail(
         'Browser timed out waiting for ' +
@@ -157,7 +157,7 @@ async function browser({ binary, dir, port, ca }, test) {
         sameSite: 'Strict',
       });
       assert.ok(success);
-      await send('Page.navigate', { url: origin + '/#/child/' + route });
+      await send('Page.navigate', { url: origin + '/#' + route });
       await wait(
         "document.querySelector('#connection-state')?.textContent === '会话已连接'",
         'restore session',
@@ -202,9 +202,9 @@ export async function verifyReportUploadBrowser(context) {
     ).status,
     200,
   );
-  await browser(context, async (ui) => {
+  await withFixtureBrowser(context, async (ui) => {
     const { login, send, evaluate, wait, node, click, change, file, dropConfirmResponse } = ui;
-    await login(family.wife, 'asq');
+    await login(family.wife, '/child/asq');
     await click('#asq-import-view-tab');
     assert.equal(
       await evaluate('isSecureContext && typeof crypto.subtle.encrypt === "function"'),
@@ -329,7 +329,7 @@ export async function verifyReportUploadBrowser(context) {
         assert.equal(await evaluate(node(field) + '.value'), '');
         assert.equal(await evaluate('Boolean(' + node(open) + ')'), false);
         await send('Page.navigate', { url: 'about:blank' });
-        await login(family.husband, 'asq');
+        await login(family.husband, '/child/asq');
         await click(tab);
         await wait(
           node(list) + '.textContent.includes("暂无待处理收件")',

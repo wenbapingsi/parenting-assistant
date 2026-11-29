@@ -35,9 +35,140 @@ describe('local real-text Alpha browser assets', () => {
     const script = await asset('app.js');
     const bytes = Buffer.byteLength(script, 'utf8');
 
-    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(928 * 1_024);
+    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(944 * 1_024);
     expect(bytes).toBeLessThanOrEqual(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES);
     expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES - bytes).toBeLessThan(64 * 1_024);
+  });
+
+  it('binds saved stream and receipt replies to the requested report and resource', async () => {
+    const script = await asset('app.js');
+    const matches = new Script(
+      [
+        sourceSection(
+          script,
+          'function sameAsq3ReportReference(',
+          'function validOriginalReplySource(',
+        ),
+        sourceSection(
+          script,
+          'function childResourceContextMatchesTarget(',
+          'function renderChildResourceTarget(',
+        ),
+        sourceSection(
+          script,
+          'function turnMatchesRequestedContext(',
+          'async function handleTurn(',
+        ),
+        'turnMatchesRequestedContext',
+      ].join('\n'),
+    ).runInNewContext() as (
+      turn: object,
+      report: object | null,
+      target: object | null,
+      event: string,
+    ) => boolean;
+    const report = { id: 'asq', version: 2 };
+    const book = { kind: 'book', resourceId: 'book', version: 4 };
+    const turn = {
+      asq3ReportContext: report,
+      childResourceContext: { status: 'retrieved', sources: [book] },
+    };
+    expect(matches(turn, report, book, 'receipt')).toBe(true);
+    expect(matches(turn, { ...report, version: 1 }, book, 'receipt')).toBe(false);
+    expect(matches(turn, report, { ...book, version: 3 }, 'receipt')).toBe(false);
+    expect(matches(turn, report, book, 'final')).toBe(false);
+    expect(
+      matches({ ...turn, childResourceTargetDisposition: 'applied' }, report, book, 'final'),
+    ).toBe(true);
+    expect(matches({ ...turn, childResourceContext: null }, report, book, 'receipt')).toBe(true);
+  });
+
+  it('discards late previews, lookups and final replies after leaving a private chat', async () => {
+    const script = await asset('app.js');
+    const state = {
+      adminRoutePath: 'assistant',
+      sessionGeneration: 2,
+      turnGeneration: 0,
+      authenticated: true,
+      newConversation: true,
+      activeConversation: null,
+      newConversationAsq3Report: null,
+      childResourceTarget: null,
+    };
+    const progress = vi.fn();
+    const removeBubble = vi.fn();
+    const complete = vi.fn();
+    type Options = { signal: AbortSignal; onPreview: (text: string) => void; onLookup: () => void };
+    let transport!: Options;
+    let resolveTurn!: (value: object) => void;
+    const pending = new Promise<object>((resolve) => {
+      resolveTurn = resolve;
+    });
+    const controls = new Script(
+      [
+        sourceSection(
+          script,
+          'function withdrawPendingConversationMessages(',
+          'function clearConversationWorkspace(',
+        ),
+        sourceSection(
+          script,
+          'async function handleTurn(event)',
+          'async function handleConversationDelete(',
+        ),
+        sourceSection(script, 'function applyAdminRoute(', 'function writeAdminRouteHistory('),
+        '({ send: () => handleTurn({preventDefault() {}}), leave: () => applyAdminRoute({path:"settings",module:"settings"}) })',
+      ].join('\n'),
+    ).runInNewContext({
+      clientState: state,
+      elements: { messageInput: { value: '合成提问' } },
+      AbortController,
+      selectedProvider: () => ({}),
+      validTurnText: () => true,
+      effectiveOutboundChildResourceTarget: () => null,
+      shouldBlockContextualFollowUpAfterVisibleFailure: () => false,
+      randomIdempotencyKey: () => 'test-key',
+      postHeaders: () => ({}),
+      removeEmptyChat: vi.fn(),
+      appendMessage: () => ({ remove: removeBubble }),
+      showEmptyConversation: vi.fn(),
+      setText: vi.fn(),
+      ADMIN_ROUTE_DEFINITIONS: {
+        assistant: { module: 'assistant' },
+        settings: { module: 'settings' },
+      },
+      document: {
+        querySelectorAll: () => [],
+        getElementById: () => null,
+        documentElement: { dataset: {} },
+      },
+      setAdminNavigationOpen: vi.fn(),
+      loadAdminRouteData: vi.fn(),
+      setBusy: vi.fn(),
+      conversationStreamEnabled: () => true,
+      showTurnProgress: progress,
+      completeAssistantMessage: complete,
+      sendPrivateConversationTurn: (options: Options) => {
+        transport = options;
+        return pending;
+      },
+    }) as { send: () => Promise<void>; leave: () => void };
+    const sending = controls.send();
+    transport.onPreview('第一段');
+    expect(progress).toHaveBeenLastCalledWith(expect.anything(), '生成中', '第一段');
+    transport.onLookup();
+    expect(progress).toHaveBeenLastCalledWith(expect.anything(), '正在核对是否已保存…', '');
+    controls.leave();
+    expect(state.adminRoutePath).toBe('settings');
+    expect(transport.signal.aborted).toBe(true);
+    expect(removeBubble).toHaveBeenCalledTimes(2);
+    transport.onPreview('迟到的预览');
+    transport.onLookup();
+    resolveTurn({ turn: { reply: '迟到的回答' } });
+    await sending;
+    expect(progress).toHaveBeenCalledTimes(2);
+    expect(state.activeConversation).toBeNull();
+    expect(complete).not.toHaveBeenCalled();
   });
 
   it('limits member management choices to the selected member and shows handoff confirmation separately', async () => {
@@ -1319,7 +1450,7 @@ describe('local real-text Alpha browser assets', () => {
     const completion = sourceSection(
       script,
       'function markMessagePending(',
-      'function decorateAssistantMessage(',
+      'function appendFeedbackControls(',
     );
     expect(completion).toContain('createGrowthJournalUsageBadge(turn.growthJournalContext)');
     expect(completion).toContain('createGrowthJournalContextPanel(');
@@ -3065,12 +3196,12 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain("source !== 'provider_fallback'");
     expect(script).toContain('!Object.hasOwn(providerFailurePresentations, value)');
     expect(script).toContain('const fallbackPresentation = providerFallbackPresentation(turn)');
-    expect(script).toContain('fallbackPresentation?.assistantMessage ?? turn.reply');
+    expect(script).toContain('setText(bubble, turn.reply)');
     expect(script).toContain('genericStoredProviderFallbackPrefixes');
     expect(script).toContain("turn.childResourceContext?.status === 'retrieved'");
     expect(script).toContain('clientState.retry = undefined');
     expect(script).toContain('elements.messageInput.value = text');
-    expect(script).toContain('showToast(fallbackPresentation.toast, true)');
+    expect(script).toContain('原输入已保留。${fallbackPresentation.retryHint}');
     expect(script).toContain('本次本地回退已保存');
   });
 
@@ -3099,7 +3230,7 @@ describe('local real-text Alpha browser assets', () => {
         },
       });
     `).runInNewContext() as {
-      present: (turn: unknown) => Readonly<{ assistantMessage: string; toast: string }> | undefined;
+      present: (turn: unknown) => Readonly<{ reason: string; retryHint: string }> | undefined;
     };
     const childResourceContext = {
       intent: 'toy_progress',
@@ -3147,20 +3278,20 @@ describe('local real-text Alpha browser assets', () => {
       presentation.present({
         ...publicTurn,
         reply: '当前智能回答暂时不可用，已停止本次生成；请稍后重试。',
-      })?.assistantMessage,
+      })?.reason,
     ).toContain('模型返回的内容不符合当前结构要求');
     expect(
       presentation.present({
         ...publicTurn,
         reply: '家庭记录显示：2026-10-13，玩具“木质火车”有一条玩耍观察。',
         childResourceContext: { ...childResourceContext, disclosure: 'not_disclosed' },
-      })?.assistantMessage,
+      })?.reason,
     ).toContain('模型返回的内容不符合当前结构要求');
     expect(
       presentation.present({
         ...publicTurn,
         reply: '另一个历史本地回退回答，没有确定性有据回退标记。',
-      })?.assistantMessage,
+      })?.reason,
     ).toContain('模型返回的内容不符合当前结构要求');
     expect(
       presentation.present({
@@ -3169,15 +3300,73 @@ describe('local real-text Alpha browser assets', () => {
         source: 'provider_fallback',
         replayed: true,
         reply: '当前智能回答暂时不可用，已停止本次生成；请稍后重试。',
-      })?.assistantMessage,
+      })?.reason,
     ).toContain('模型返回的内容不符合当前结构要求');
     expect(
       presentation.present({
         ...publicTurn,
         providerFailureCode: 'provider_configuration_invalid',
         reply: '家庭记录显示：2026-10-13，玩具“木质火车”有一条玩耍观察。',
-      })?.assistantMessage,
+      })?.reason,
     ).toContain('模型配置无效');
+  });
+
+  it('restores the stored fallback body and its cause separately without a stale draft notice', async () => {
+    const script = await asset('app.js');
+    const bubble = { textContent: '' };
+    const notes: string[] = [];
+    const feedback = vi.fn();
+    const render = new Script(
+      [
+        sourceSection(script, 'function renderConversationTurns(', 'function createMessage('),
+        sourceSection(
+          script,
+          'function completeAssistantMessage(',
+          'function appendFeedbackControls(',
+        ),
+        sourceSection(
+          script,
+          'const providerFailurePresentations =',
+          'const feedbackReasonPresentations =',
+        ),
+        sourceSection(
+          script,
+          'function isGroundedChildResourceFallback(',
+          'function providerLabel(',
+        ),
+        'renderConversationTurns',
+      ].join('\n'),
+    ).runInNewContext({
+      documentRef: { createDocumentFragment: () => ({ append: vi.fn() }) },
+      elements: { chatFeed: { replaceChildren: vi.fn() } },
+      createMessage: () => ({
+        classList: { remove: vi.fn() },
+        dataset: {},
+        querySelector: (selector: string) => (selector === '.message__bubble' ? bubble : null),
+        querySelectorAll: () => [],
+        append: (text: string) => {
+          notes.push(text);
+        },
+      }),
+      setText: (node: typeof bubble, text: string) => {
+        node.textContent = text;
+      },
+      createElement: (_tag: string, _className: string, text: string) => text,
+      createGrowthJournalContextPanel: () => undefined,
+      createChildResourceContextPanel: () => undefined,
+      appendFeedbackControls: feedback,
+      scrollChatToBottom: vi.fn(),
+    }) as (detail: object) => void;
+    const turn = {
+      request: '合成提问',
+      reply: '已保存的安全回答。',
+      source: 'provider_fallback',
+      providerFailureCode: 'post_safety_rejected',
+    };
+    render({ conversation: {}, turns: [turn] });
+    expect(bubble.textContent).toBe(turn.reply);
+    expect(notes).toEqual(['模型回复未通过本地输出安全检查，因此未被采用。']);
+    expect(feedback).toHaveBeenCalledOnce();
   });
 
   it('supports five-provider administration, selection and synthetic connection tests', async () => {
@@ -4480,9 +4669,7 @@ describe('local real-text Alpha browser assets', () => {
       'sameChildResourceTarget(clientState.retry.childResourceTarget, requestedChildResourceTarget)',
     );
     expect(resourceTurnHandler).toContain('{ childResourceTarget: requestedChildResourceTarget }');
-    expect(resourceTurnHandler).toContain(
-      'childResourceContextMatchesTarget(\n        turn.childResourceContext,\n        requestedChildResourceTarget,\n        turn.childResourceTargetDisposition,',
-    );
+    expect(resourceTurnHandler).toContain('turnMatchesRequestedContext(');
     expect(script).toContain('selectChildResourceForAnalysis');
     expect(script).toContain('openChildResourceSource(source)');
     expect(script).toContain('loadChildResourceSourceEventHistory(source, sessionGeneration)');

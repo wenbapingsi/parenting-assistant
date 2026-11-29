@@ -162,6 +162,7 @@ describe('local real-text Alpha admin routing', () => {
       ${constants}
       const routeCalls = [];
       const reviewClearCalls = [];
+      let cancelledTurns = 0;
       const historyCalls = [];
       const scrollCalls = [];
       const listeners = {};
@@ -282,6 +283,7 @@ describe('local real-text Alpha admin routing', () => {
         element.textContent = text;
         return element;
       }
+      function cancelPendingConversationTurn() { cancelledTurns++; }
       function clearReportCorrectionReview(kind) { reviewClearCalls.push(kind); }
       function selectChildProfileTab(tab, focus, _load, synchronize) {
         routeCalls.push(['child', tab, focus, synchronize]);
@@ -314,6 +316,7 @@ describe('local real-text Alpha admin routing', () => {
         reviewClearCalls,
         historyCalls,
         scrollCalls,
+        get cancelledTurns() { return cancelledTurns; },
         navigate: navigateAdminRoute,
       });
     `).runInNewContext() as {
@@ -338,6 +341,7 @@ describe('local real-text Alpha admin routing', () => {
       reviewClearCalls: string[];
       historyCalls: Array<[string, string]>;
       scrollCalls: Array<{ top: number; left: number; behavior: string }>;
+      cancelledTurns: number;
       navigate: (path: string) => boolean;
     };
 
@@ -404,9 +408,11 @@ describe('local real-text Alpha admin routing', () => {
     expect(harness.quickAction.classes.has('is-active')).toBe(false);
     expect(harness.quickAction.attributes.has('aria-current')).toBe(false);
 
+    expect(harness.cancelledTurns).toBe(0);
     harness.location.hash = '#provider-section';
     harness.listeners['hashchange']?.();
     expect(harness.location.hash).toBe('#/settings');
+    expect(harness.cancelledTurns).toBe(1);
     expect(harness.scrollCalls).toHaveLength(7);
   });
 });

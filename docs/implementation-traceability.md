@@ -33,7 +33,7 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **阶段 3.2 · F4 报告原件收件与核对。** 已合并的 PR #67、#68 分别交付数据库收件与 HTTP 直传。PR #69 确认 0033。持钥服务接本地 Docling；本人可通过 HTTP 重开候选、核对并保存到已有报告库，沿用原权限下载。两类 Web 表单接入密文直传、本人收件列表、重开核对与草稿保存。列表随收件返回任务状态，打开收件时再读取候选字段。PR #71 已合并，完成两类报告从浏览器选文件到重开已存草稿的验收。[0033 实施范围](adr/0007-object-storage-and-provider-credentials.md#0033-后台解析与草稿接管) · [收件部署与测试](runbooks/report-upload-intake.md)
 
-**阶段 3.3 · F5 私聊流式回答。** #72 批准 ADR-0009，#73 交付进度、已保存回合及只读查证。第二笔区分亲子共读等通用方法与查询自家资料，通过验证的 Qwen 绑定可在同一生成请求中提前显示一条已检查的结论。健康、个性化、知识引用及不确定的问题使用完整结果。云端模型兼容性按部署实测，现有 WebUI 接入列在第三笔。[设计](adr/0009-streaming-conversation.md) · [预览验收](../openspec/changes/preview-private-conversation-conclusions/specs/streaming-private-conversations/spec.md) · [运行手册](runbooks/local-real-text-alpha.md#私聊流式接口)
+**阶段 3.3 · F5 私聊流式回答。** #72 批准 ADR-0009，#73 交付进度、已保存回合及只读查证。第二笔区分亲子共读等通用方法与查询自家资料，通过验证的 Qwen 绑定可在同一生成请求中提前显示一条已检查的结论。健康、个性化、知识引用及不确定的问题使用完整结果。Web 聊天页随部署开关使用流式首问和追问，断线后按原成员及请求标识查证。Chrome 验收使用临时 PostgreSQL 17、HTTPS 代理和合成供应商，云端模型兼容性按部署实测。[Web 验收范围](../openspec/changes/use-private-conversation-streams-in-web/specs/streaming-private-conversations/spec.md) ·[设计](adr/0009-streaming-conversation.md) · [预览验收](../openspec/changes/preview-private-conversation-conclusions/specs/streaming-private-conversations/spec.md) · [运行手册](runbooks/local-real-text-alpha.md#私聊流式接口)
 
 更新日期：2026-11-29
 
