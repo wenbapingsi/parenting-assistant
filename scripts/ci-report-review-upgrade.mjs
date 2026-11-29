@@ -1,22 +1,12 @@
 import assert from 'node:assert/strict';
+import { rewindPushSubscriptions } from './fixtures/rewind-push-subscriptions.mjs';
 import { Buffer } from 'node:buffer';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
 import { withPrincipalTransaction } from '@parenting-assistant/db';
 import { PgBackgroundJobQueue } from '@parenting-assistant/db/background-jobs';
-import {
-  confirmReportUpload,
-  issueReportUpload,
-  planReportUpload,
-} from '@parenting-assistant/db/report-uploads';
-
-function version7() {
-  const id = randomUUID();
-  return id.slice(0, 14) + '7' + id.slice(15);
-}
-const seal = (header) => Buffer.concat([Buffer.from(header), randomBytes(64)]);
-const one = async (connection, sql, args) => (await connection.query(sql, args)).rows[0]?.value;
+import { makeConfirmedUpload, version7, one, seal } from './fixtures/confirmed-review-upload.mjs';
 
 // The managed handoff supplies a disposable database. Start from its real predecessor
 // with a live, confirmed upload, then exercise both document types as the actual logins.
@@ -36,54 +26,15 @@ export async function verifyReportReviewUpgrade({ owner, pool, schema, roles, up
     ),
     'utf8',
   );
+  const assertReviewDowngradeRefused = async () => {
+    await rewindPushSubscriptions(owner, { keepTransactionOpen: true });
+    await assert.rejects(owner.query(down.replace(/^BEGIN;/u, '')), { code: '55000' });
+    await owner.query('ROLLBACK');
+  };
   const read = (member, id) =>
     as(member, (tx) => one(tx, 'SELECT pa_review_read($1) AS value', [id]));
-  const make = async (
-    documentType,
-    fingerprint = randomBytes(32).toString('hex'),
-    member = primary,
-  ) => {
-    const ticket = {
-      id: randomUUID(),
-      reportId: version7(),
-      operationId: randomUUID(),
-      documentType,
-      mediaType: 'image/png',
-      plainLength: 8,
-      cipherSha256: 'a'.repeat(64),
-      inputFingerprint: 'b'.repeat(64),
-      wrappedKey: seal('PAF2'),
-      iv: 'i'.repeat(16),
-      backendId: 'ci_review',
-      namespaceId: randomUUID(),
-    };
-    await as(member, (tx) => issueReportUpload(tx, ticket));
-    const ciphertext = seal('PASQ1');
-    ciphertext[5] = 1;
-    const plan = await as(member, (tx) =>
-      planReportUpload(tx, ticket.id, {
-        stageVersion: 'stage-1',
-        sourceFingerprint: fingerprint,
-        ciphertext,
-      }),
-    );
-    assert.equal(
-      await one(owner, 'SELECT pa_upload_published($1,$2) AS value', [ticket.id, 'final-1']),
-      true,
-    );
-    const confirmed = await as(member, (tx) =>
-      confirmReportUpload(tx, ticket.id, {
-        backendId: ticket.backendId,
-        namespaceId: ticket.namespaceId,
-        key: plan.finalKey,
-        version: 'final-1',
-        format: 'PASQ1',
-        byteLength: plan.finalLength,
-        sha256: plan.finalSha256,
-      }),
-    );
-    return { ...ticket, confirmed, fingerprint };
-  };
+  const make = (documentType, fingerprint, member = primary) =>
+    makeConfirmedUpload(owner, (op) => as(member, op), documentType, fingerprint);
   const claim = async (ticket) => {
     const lease = await queue.claim(['report_upload_parse'], 60000, 90000);
     assert.equal(lease?.id, ticket.confirmed.jobId);
@@ -109,6 +60,7 @@ export async function verifyReportReviewUpgrade({ owner, pool, schema, roles, up
     );
   try {
     await owner.query("SELECT set_config('app.local_pilot_schema',$1,false)", [schema]);
+    await rewindPushSubscriptions(owner);
     await owner.query(down);
     await owner.query(
       "DELETE FROM schema_migrations WHERE name='0033_local_pilot_report_review.up.sql'",
@@ -119,7 +71,7 @@ export async function verifyReportReviewUpgrade({ owner, pool, schema, roles, up
       [householdId, primary, other],
     );
     const legacy = await make('asq3_report');
-    assert.equal((await upgrade()).applied, 1);
+    assert.equal((await upgrade()).applied, 2);
     for (const ticket of [legacy, await make('child_health_exam')]) {
       const lease = await claim(ticket);
       const exact = await source(lease);
@@ -154,8 +106,7 @@ export async function verifyReportReviewUpgrade({ owner, pool, schema, roles, up
       assert.equal(review.reviewVersion, 2);
       assert.equal(review.jobStatus, 'succeeded');
       assert.equal(review.candidateCiphertext, encrypted?.toString('hex') ?? null);
-      await assert.rejects(owner.query(down), { code: '55000' });
-      await owner.query('ROLLBACK');
+      await assertReviewDowngradeRefused();
       const fp = randomBytes(32).toString('hex');
       await assert.rejects(save(primary, ticket.id, 1, fp), { code: '55000' });
       await assert.rejects(save(primary, ticket.id, 2, fp, false), { code: '22023' });
@@ -259,8 +210,7 @@ export async function verifyReportReviewUpgrade({ owner, pool, schema, roles, up
       ),
       'final',
     );
-    await assert.rejects(owner.query(down), { code: '55000' });
-    await owner.query('ROLLBACK');
+    await assertReviewDowngradeRefused();
   } finally {
     await Promise.all([runtime.end(), worker.end(), maintenance.end()]);
   }

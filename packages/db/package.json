@@ -16,6 +16,10 @@
       "types": "./dist/report-uploads.d.ts",
       "default": "./dist/report-uploads.js"
     },
+    "./push-subscriptions": {
+      "types": "./dist/push-subscriptions.d.ts",
+      "default": "./dist/push-subscriptions.js"
+    },
     "./background-jobs": {
       "types": "./dist/background-jobs.d.ts",
       "default": "./dist/background-jobs.js"

@@ -54,6 +54,7 @@
     "enable-local-alpha-growth-journal-conversation-context",
     "enable-local-alpha-targeted-child-resource-analysis",
     "enable-test-web-postgres-knowledge-reads",
+    "enqueue-report-review-reminders",
     "enroll-and-login-with-web-passkeys",
     "exercise-synthetic-local-pilot-purge-and-restore",
     "extend-local-alpha-asq3-guided-workflow",

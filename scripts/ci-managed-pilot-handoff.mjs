@@ -26,7 +26,7 @@ const port = process.env.PA_J1_PG_PORT;
 assert.match(port ?? '', /^[1-9][0-9]{0,4}$/u);
 assert.ok(Number(port) <= 65535);
 const database = 'j1h_pilot';
-const latestVersion = 33;
+const latestVersion = 34;
 const schema = 'j1h_schema';
 const roles = {
   MIGRATOR: 'j1h_migrator',
@@ -590,7 +590,10 @@ async function rewindFixtureTo(migrator, currentLedger, targetVersion) {
 }
 
 async function revertFixtureMigration(migrator, name, inTransaction = false) {
-  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33)_[a-z_]+\.up\.sql$/u);
+  assert.match(
+    name,
+    /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34)_[a-z_]+\.up\.sql$/u,
+  );
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
     new URL('../packages/db/pilot-migrations/' + file, import.meta.url),

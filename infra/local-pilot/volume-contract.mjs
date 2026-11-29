@@ -137,6 +137,10 @@ export const LOCAL_PILOT_MIGRATIONS = Object.freeze([
     name: '0033_local_pilot_report_review.up.sql',
     sha256: 'c2897cee7f92302c5678a907e83ddc0a5c1857b7c08beafa0934c9c3c990a115',
   }),
+  Object.freeze({
+    name: '0034_local_pilot_push_subscriptions.up.sql',
+    sha256: '163797cb54d1579c551ccd8232161148ca589800cbb7a55ecdf1204a143ea930',
+  }),
 ]);
 export const LOCAL_PILOT_SEALED_PGDATA_HBA_BYTES = 76;
 export const LOCAL_PILOT_SEALED_PGDATA_HBA_SHA256 =
@@ -190,7 +194,7 @@ export function localPilotVolumeMarker(initializerImageId, initializationNonce, 
 }
 
 // The canonical marker has fixed-width identities and uses the exact migration manifest above.
-const VOLUME_MARKER_BYTES = 4_810;
+const VOLUME_MARKER_BYTES = 4_940;
 
 export function parseLocalPilotVolumeMarker(value) {
   if (typeof value !== 'string' || value.length !== VOLUME_MARKER_BYTES || value.includes('\n')) {

@@ -75,6 +75,7 @@ describe('standalone local-pilot database primitives', () => {
       '0031_local_pilot_background_jobs.up.sql',
       '0032_local_pilot_report_uploads.up.sql',
       '0033_local_pilot_report_review.up.sql',
+      '0034_local_pilot_push_subscriptions.up.sql',
     ]);
 
     expect(connect).toHaveBeenCalledOnce();
@@ -525,6 +526,7 @@ describe('standalone local-pilot database primitives', () => {
       '0031_local_pilot_background_jobs.up.sql',
       '0032_local_pilot_report_uploads.up.sql',
       '0033_local_pilot_report_review.up.sql',
+      '0034_local_pilot_push_subscriptions.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('pg_advisory_lock');
   });
@@ -567,6 +569,7 @@ describe('standalone local-pilot database primitives', () => {
       '0031_local_pilot_background_jobs.up.sql',
       '0032_local_pilot_report_uploads.up.sql',
       '0033_local_pilot_report_review.up.sql',
+      '0034_local_pilot_push_subscriptions.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('AS contract_ok');
     expect(client.commands[3]?.text).toContain('AS ledger_ok');
@@ -576,18 +579,19 @@ describe('standalone local-pilot database primitives', () => {
   it('admits only the exact stop-use predecessor plus its two-row ledger for an upgrade bind', async () => {
     const client = new RecordingMigrationClient();
     client.emptySchema = false;
-    // v33 through v3 are refused before the exact v2 contract is recognized.
-    client.installedContractResults.push(...Array.from({ length: 31 }, () => false), true);
+    // v34 through v3 are refused before the exact v2 contract is recognized.
+    client.installedContractResults.push(...Array.from({ length: 32 }, () => false), true);
 
     await expect(
       provisionLocalPilotHousehold(providerFor(client), COORDINATES, PROVISIONING),
     ).resolves.toEqual({ state: 'created', ...PROVISIONING });
 
     const catalogCalls = client.commands.filter(({ text }) => text.includes('AS contract_ok'));
-    // 0033, 0032 and 0031 each pin their exact report and queue contracts.
+    // 0034, 0033, 0032 and 0031 each pin their exact report and queue contracts.
     expect(catalogCalls[0]?.values?.[86]).not.toEqual(catalogCalls[1]?.values?.[86]);
     expect(catalogCalls[1]?.values?.[86]).not.toEqual(catalogCalls[2]?.values?.[86]);
-    const predecessors = catalogCalls.slice(2);
+    expect(catalogCalls[2]?.values?.[86]).not.toEqual(catalogCalls[3]?.values?.[86]);
+    const predecessors = catalogCalls.slice(3);
     // Each prior schema drops exactly the most recent capability.
     const recentCapabilities = [66, 68, 70, 72, 73, 76, 77, 78, 79, 80, 81, 83, 85];
     for (let step = 0; step <= recentCapabilities.length; step++) {

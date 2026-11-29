@@ -11,7 +11,7 @@
 
 ## 启用
 
-先按现有报告对象运维方案配置正式原件读目录和独立 Unix writer，更新数据库到 0033。给 Web 与暂存服务设置 `PA_REPORT_UPLOAD_CONFIG`，值为同一份配置文件的绝对路径。配置父目录和暂存目录由运行用户持有，权限 0700；文件权限 0600。暂存目录独立于家庭密钥、正式原件、配置和 writer 的目录。以下为示例，主机名、命名空间和密钥需替换。
+先按现有报告对象运维方案配置正式原件读目录和独立 Unix writer，更新数据库到 0034。给 Web 与暂存服务设置 `PA_REPORT_UPLOAD_CONFIG`，值为同一份配置文件的绝对路径。配置父目录和暂存目录由运行用户持有，权限 0700；文件权限 0600。暂存目录独立于家庭密钥、正式原件、配置和 writer 的目录。以下为示例，主机名、命名空间和密钥需替换。
 
 ```json
 {
@@ -42,3 +42,9 @@
 3. 成员请求 `GET /v1/report-uploads/{id}/review` 获取核对版本、任务状态、解析结果以及候选字段。任务完成且结果为 `matched` 时可逐项采用或修改；`no_fields` 或 `type_mismatch` 时可手填。核对页应保留已经手填的值。
 4. 确认对照过源文件后，提交 `POST /v1/report-uploads/{id}/draft`。请求包含 `expectedReviewVersion`、`reviewedAgainstSource: true`、`documentType` 及 `fields`。其中 fields 使用对应正式报告的完整 report 或 exam 结构。成功后按返回的 reportId 在原报告库打开草稿。回执丢失时重发相同提交；版本或内容冲突返回 409，重开核对后处理。
 5. 含待核对候选或已保存回执的库须保留 0033，使用前向修复或停写时的成套备份恢复。在隔离环境可按本页开头的步骤测试两类报告的后台解析、保存及原件下载。
+
+## 待核对提醒
+
+测试事务入队时，在独立报告 writer 的启动环境设置 `PA_REPORT_REVIEW_PUSH_ENQUEUE=true`，重启该 writer。默认值为 `false`。只有在报告进入待核对状态前已登记的上传人订阅才会生成任务。关闭开关后，用户仍可从原收件列表核对并保存。当前仅提供私有合成订阅夹具。手机登记和实际投递尚待接入。
+
+要复验入队逻辑，在 Node.js 24.18.0 的开发环境安装项目依赖并执行 `npm run build`。将 `PA_J1_PG_BIN` 指向 PostgreSQL 17 工具目录，然后执行 `node scripts/ci-planned-host-transfer.mjs --push-subscriptions`。脚本创建临时数据库和合成安装，完成后自动清理。
