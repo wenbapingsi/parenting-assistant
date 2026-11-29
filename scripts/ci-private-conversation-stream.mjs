@@ -167,6 +167,26 @@ export async function verifyPrivateConversationStream({ request, disabled, famil
     assert.equal(JSON.parse((await receipt(wife, previewKey)).body).reply, turn.reply);
     assert.equal(await calls('preview'), 1);
     assert.equal((await request('DELETE', base + '/' + turn.conversationId, wife)).status, 200);
+    async function assertFinalOnly() {
+      const withoutProof = stored(
+        await post(request, base, wife, key(), { text: '怎样让亲子共读更有趣？' }, true),
+        'final_only',
+      );
+      assert.equal(
+        (await request('DELETE', base + '/' + withoutProof.conversationId, wife)).status,
+        200,
+      );
+      assert.equal(await calls('preview'), 1);
+    }
+    await writeFile(join(dir, 'preview.reject'), '');
+    try {
+      const rejected = await post(request, probe, husband, key(), mode);
+      assert.equal(rejected.status, 502, 'a JSON-only response cannot verify streaming');
+    } finally {
+      await rm(join(dir, 'preview.reject'), { force: true });
+    }
+    await assertFinalOnly();
+    assert.equal((await post(request, probe, husband, key(), mode)).status, 200);
     // Re-saving a key can keep the same historical conversation binding; it must invalidate the probe.
     const config = {
       model: 'qwen3.7-plus',
@@ -181,22 +201,7 @@ export async function verifyPrivateConversationStream({ request, disabled, famil
       config,
     );
     assert.equal(reconfigured.status, 200);
-    await writeFile(join(dir, 'preview.reject'), '');
-    try {
-      const rejected = await post(request, probe, husband, key(), mode);
-      assert.equal(rejected.status, 502, 'a JSON-only response cannot verify streaming');
-    } finally {
-      await rm(join(dir, 'preview.reject'), { force: true });
-    }
-    const withoutProof = stored(
-      await post(request, base, wife, key(), { text: '怎样让亲子共读更有趣？' }, true),
-      'final_only',
-    );
-    assert.equal(
-      (await request('DELETE', base + '/' + withoutProof.conversationId, wife)).status,
-      200,
-    );
-    assert.equal(await calls('preview'), 1);
+    await assertFinalOnly();
   }
   try {
     await verifyEarlyPreview();
