@@ -663,13 +663,15 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
         Awaited<ReturnType<LocalAlphaKnowledgeSourceCatalog['beginPublication']>> | undefined;
       let keyBytes: Uint8Array | undefined;
       try {
+        const workspaceSlug = credential.targetId;
         if (
           credential.id !== 'anythingllm' ||
           (preflight.workspaceSlug !== null &&
-            knowledgeBindingOrigin(preflight) !== credential.endpoint)
-        )
+            (preflight.workspaceSlug !== workspaceSlug ||
+              knowledgeBindingOrigin(preflight) !== credential.endpoint))
+        ) {
           return invalidConfiguration();
-        const workspaceSlug = preflight.workspaceSlug ?? credential.targetId;
+        }
         await this.#assertKnowledgeTargetCompatible(credential.id, workspaceSlug, signal);
         keyBytes = credential.copyApiKey();
         const manager = new AnythingLlmKnowledgeDocumentManager({

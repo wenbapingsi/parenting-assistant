@@ -883,9 +883,9 @@ OpenAI region、凭据版本和 public transport identity 的完整管理属于�
 
 文档解析器与上表“当前模型”独立选择：
 
-| 文档解析 Provider | 固定 endpoint                                                | 固定 model                  | 当前媒体/披露边界                                 |
+| 文档解析 Provider | 连接地址                                                     | 固定 model                  | 当前媒体/披露边界                                 |
 | ----------------- | ------------------------------------------------------------ | --------------------------- | ------------------------------------------------- |
-| Local Docling     | host `127.0.0.1:5002` → container `5001`                     | `docling-standard-pipeline` | PDF/JPG/PNG ≤8 MiB；原件留在同一台机器            |
+| Local Docling     | 默认 `127.0.0.1:5002` → 容器 `5001`                          | `docling-standard-pipeline` | PDF/JPG/PNG ≤8 MiB；原件留在同一台机器            |
 | Qwen Document OCR | 图片用原生接口；PDF 用默认或固定 Beijing workspace Responses | `qwen3.5-ocr`               | 单张 JPG/PNG ≤7 MiB；PDF ≤8 MiB；逐次同意原件外发 |
 
 Docling 不需要 API Key，也不复用任何云 provider 配置；它要求先用 `alpha:docling:up` 启动并通过 pinned

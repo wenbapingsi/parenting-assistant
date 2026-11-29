@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createKnowledgeReadView } from './knowledge-catalog-read-view.js';
+import { openLocalAlphaKnowledgeSourceCatalog } from './local-knowledge-source-catalog.js';
 import { ReadOnlyGenerationOutputSchema } from '@parenting-assistant/contracts';
 import {
   DEFAULT_QWEN_WEB_CATALOG_MODEL,
@@ -464,6 +465,44 @@ describe('local Alpha provider administration', () => {
       expect(fetcher).toHaveBeenCalledOnce();
     },
   );
+
+  it('refuses a pending publication in another workspace before contacting the same server', async () => {
+    const { admin, vault, vaultRoot } = await createAdmin();
+    await admin.configureKnowledgeEngine({
+      engineId: 'anythingllm',
+      apiKey: KNOWLEDGE_API_KEY,
+      targetId: 'other-workspace',
+      approvedForLocalKnowledge: true,
+    });
+    const catalog = await openLocalAlphaKnowledgeSourceCatalog({ root: vaultRoot + '-catalog' });
+    const resumed = new LocalAlphaProviderAdmin(vault, catalog);
+    admins.push(resumed);
+    const draft = await catalog.createDraft({
+      sourceKey: 'synthetic',
+      sourceType: 'other',
+      title: 'Synthetic guide',
+      versionLabel: 'v1',
+      publisher: 'Fixture',
+      fileName: 'guide.txt',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('synthetic guide'),
+      approvedForKnowledge: true,
+    });
+    const pending = await catalog.beginPublication({
+      versionId: draft.versionId,
+      expectedRevision: draft.recordRevision,
+      origin: admin.sidecarEndpoints.anythingllm,
+      workspaceSlug: KNOWLEDGE_WORKSPACE_SLUG,
+    });
+    pending.bytes.fill(0);
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetcher);
+    await expect(
+      resumed.publishKnowledgeSource(draft.versionId, pending.version.recordRevision),
+    ).rejects.toMatchObject({ code: 'PROVIDER_CONFIGURATION_INVALID' });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(catalog.list()).toEqual([pending.version]);
+  });
 
   it('checks the selected read authority before saving knowledge-engine settings', async () => {
     const { vault } = await createAdmin();
