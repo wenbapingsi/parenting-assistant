@@ -9,6 +9,11 @@ The service SHALL bind one ASQ-3 or health exam upload to the consenting member,
 - **WHEN** the member reopens a receipt after its ciphertext reached storage
 - **THEN** the receipt shows the upload and repeated confirmations return the same job
 
+#### Scenario: The client prepares the upload
+
+- **WHEN** the client requests a signed URL
+- **THEN** it must supply a lowercase UUIDv4 identical to the value used in the encryption context, and the URL expires by the earlier of the receipt deadline and ten minutes after signing
+
 #### Scenario: A file fails authentication
 
 - **WHEN** the digest matches the uploaded bytes but the authentication tag or declared file type fails verification

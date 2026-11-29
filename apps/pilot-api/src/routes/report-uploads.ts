@@ -10,7 +10,10 @@ import { requireFamilyMemberAction } from './member-access.js';
 
 const docType = z.enum(['asq3_report', 'child_health_exam']);
 const form = z.strictObject({
-  operationId: z.uuidv4(),
+  // The client and PostgreSQL must use the same UUID spelling in the authenticated data.
+  operationId: z
+    .string()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u),
   documentType: docType,
   mediaType: z.enum(['application/pdf', 'image/png', 'image/jpeg']),
   plainLength: z
@@ -34,6 +37,7 @@ const receipt = z.strictObject({
 });
 const upload = z.strictObject({
   url: z.string(),
+  expiresAt: z.iso.datetime(),
   headers: z.strictObject({
     'content-type': z.literal('application/octet-stream'),
     'if-none-match': z.literal('*'),

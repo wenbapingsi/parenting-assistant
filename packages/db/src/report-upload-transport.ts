@@ -11,6 +11,7 @@ import {
 } from './report-source-codec.js';
 
 const MAX_PLAIN = 8 * 1024 * 1024;
+const MAX_TICKET_LIFETIME_MS = 10 * 60 * 1000;
 const TAG = 16;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
@@ -101,16 +102,10 @@ export class ReportUploadGateway {
     return new ReportUploadGateway(options, S3BlobStore.uploadStaging(options.namespaceId, client));
   }
 
-  #path(ticket: StageTicket) {
+  #path(ticket: StageTicket, expiry = Date.parse(ticket.ticketExpiresAt)) {
     validate(ticket);
     const path =
-      '/put/' +
-      [
-        ticket.stageKey,
-        ticket.plainLength,
-        ticket.cipherSha256,
-        Date.parse(ticket.ticketExpiresAt),
-      ].join('/');
+      '/put/' + [ticket.stageKey, ticket.plainLength, ticket.cipherSha256, expiry].join('/');
     const mac = createHmac('sha256', this.#key)
       .update(
         JSON.stringify(['report-upload-put-v1', this.#origin, this.namespaceId, this.#web, path]),
@@ -119,10 +114,14 @@ export class ReportUploadGateway {
     return path + '/' + mac;
   }
   sign(ticket: StageTicket) {
-    const path = this.#path(ticket),
-      remaining = Date.parse(ticket.ticketExpiresAt) - Date.now();
-    if (remaining <= 0 || remaining > 600_000) throw invalid();
-    return { url: this.#origin + path, headers: requiredHeaders(ticket.cipherSha256) };
+    const now = Date.now();
+    const expiry = Math.min(Date.parse(ticket.ticketExpiresAt), now + MAX_TICKET_LIFETIME_MS);
+    if (!(expiry > now)) throw invalid();
+    return {
+      url: this.#origin + this.#path(ticket, expiry),
+      headers: requiredHeaders(ticket.cipherSha256),
+      expiresAt: new Date(expiry).toISOString(),
+    };
   }
   async #load(ticket: StageTicket, version?: string) {
     validate(ticket);

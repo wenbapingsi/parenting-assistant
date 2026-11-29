@@ -73,7 +73,20 @@ export async function verifyReportUploads({ request, wife, husband }, db, cleanu
     ['asq3_report', 'application/pdf', Buffer.from('%PDF-1.4\n%%EOF'), true],
   ]) {
     const specimen = encrypt(kind, mime, bytes, corrupt);
-    const { id, upload, reportId } = await call('POST', base, wife, specimen.form);
+    if (kind === 'child_health_exam') {
+      await call(
+        'POST',
+        base,
+        wife,
+        { ...specimen.form, operationId: '00000000-0000-4000-8000-00000000000A' },
+        400,
+      );
+    }
+    const { id, upload, reportId, ticketExpiresAt } = await call('POST', base, wife, specimen.form);
+    assert.ok(
+      Date.now() < Date.parse(upload.expiresAt) &&
+        Date.parse(upload.expiresAt) <= Date.parse(ticketExpiresAt),
+    );
     const item = base + '/' + id;
     assert.equal((await call('POST', base, wife, specimen.form)).id, id);
     await call('POST', base, wife, { ...specimen.form, plainLength: bytes.length + 1 }, 409);

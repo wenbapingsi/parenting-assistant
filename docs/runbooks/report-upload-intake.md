@@ -21,8 +21,8 @@
 
 ## 收件与清理
 
-1. 客户端按 ADR-0007 使用独立 AES-GCM 密钥加密文件。提交 `POST /v1/report-uploads`，包含操作 UUID、报告及媒体类型、明文长度、密文 SHA-256（小写十六进制）、base64url 编码的密钥与 IV，并显式传入 `backgroundPrefillConsent: true`。家庭 API 使用现有会话及 CSRF。
-2. 对返回的 `upload.url` 发送密文和返回的三个请求头。浏览器指定 `credentials: 'omit'`。回执丢失时查询 `GET /v1/report-uploads/{id}` 的 `uploaded`，已上传即可确认。暂存监听器离线时，恢复监听后可在剩余有效期内重发同一密文。相同操作重发使用原参数；重新选文件需重新加密并分配操作 UUID。
+1. 客户端按 ADR-0007 使用独立 AES-GCM 密钥加密文件。提交 `POST /v1/report-uploads`，包含小写的操作 UUIDv4（与 AES-GCM 附加认证数据中的拼写一致）、报告及媒体类型、明文长度、密文 SHA-256（小写十六进制）、base64url 编码的密钥与 IV，并显式传入 `backgroundPrefillConsent: true`。家庭 API 使用现有会话及 CSRF。
+2. 在 `upload.expiresAt` 前对返回的 `upload.url` 发送密文和返回的三个请求头。浏览器指定 `credentials: 'omit'`。回执丢失时查询 `GET /v1/report-uploads/{id}` 的 `uploaded`，已上传即可确认。暂存监听器离线时，恢复监听后可在剩余有效期内重发同一密文。相同操作重发使用原参数；重新选文件需重新加密并分配操作 UUID。
 3. `POST /v1/report-uploads/{id}/confirm` 返回收件及任务 ID。`GET /v1/report-uploads` 列出本人待处理收件，`DELETE /v1/report-uploads/{id}` 取消。确认前票据有效 10 分钟；确认后可核对 24 小时。确认回执的 sourceVersion 是解析任务绑定的业务版本。家庭最多占用 16 个收件槽，每个原件至多 8 MiB。
 4. 在 writer 运维环境同时指定 `PA_REPORT_OBJECT_WRITER_CONFIG` 与 `PA_REPORT_UPLOAD_CONFIG`，定时运行 `npm run report-upload:cleanup`。每次处理有限数量，到期即拒绝读取；物理删除需回收进程与两个监听器在线。单件出错继续处理其余对象，报告 failed 并以非零退出。未核销的账目最早 60 秒后可重领。部署时配置此调度，监控退出码和积压；计划迁移前完成清理。同机绑定变更需按既有 runbook 重新核验。
 

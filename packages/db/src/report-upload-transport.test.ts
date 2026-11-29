@@ -9,6 +9,38 @@ import { ReportUploadGateway, prepareReportUpload } from './report-upload-transp
 import { MemoryVersionedS3Client } from './s3-blob-store.test-support.js';
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+it('caps each signed PUT at both the database receipt deadline and ten minutes on the signer clock', () => {
+  const now = Date.parse('2026-01-01T00:00:00Z');
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    const gateway = ReportUploadGateway.withS3(
+      {
+        namespaceId: randomUUID(),
+        signingKey: randomBytes(32),
+        publicOrigin: 'https://uploads.example',
+        webOrigin: 'https://family.example',
+      },
+      new MemoryVersionedS3Client(),
+    );
+    const ticket = { stageKey: randomUUID(), plainLength: 1, cipherSha256: hash(Buffer.alloc(17)) };
+    const sign = (offset: number) =>
+      gateway.sign({
+        ...ticket,
+        ticketExpiresAt: new Date(now + offset).toISOString(),
+      });
+    const capped = sign(600_250);
+    expect(capped.expiresAt).toBe(new Date(now + 600_000).toISOString());
+    expect(capped.url).toBe(sign(600_000).url);
+    const short = sign(5_000);
+    expect(short.expiresAt).toBe(new Date(now + 5_000).toISOString());
+    expect(short.url).not.toBe(capped.url);
+    expect(() => sign(0)).toThrow();
+    expect(() => sign(-1)).toThrow();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it('honors the browser PUT and exact-version contract and drains the real staging writer before cleanup', async () => {
   const server = createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
