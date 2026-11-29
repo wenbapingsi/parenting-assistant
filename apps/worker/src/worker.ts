@@ -7,9 +7,9 @@ type Queue = Pick<
 >;
 
 export interface JobHandler {
-  mode: 'local' | 'external' | 'transactional';
+  mode: 'local' | 'external' | 'transactional' | 'external-transactional';
   // Local handlers compute a result reference. External handlers send once, with SDK retries disabled.
-  // Only finish() publishes this result. Handlers must observe signal before invoking external I/O.
+  // Transactional handlers settle their own attempt. All senders must observe signal before external I/O.
   execute(context: {
     job: LeasedJob;
     signal: AbortSignal;
@@ -118,7 +118,7 @@ async function processAttempt(
       if (handler.mode === 'local' || handler.mode === 'transactional') {
         // A claim contains only references. Recheck current source authority before local processing.
         if (!(await queue.renew(leased, leaseMs))) return;
-      } else if (handler.mode === 'external') {
+      } else if (handler.mode === 'external' || handler.mode === 'external-transactional') {
         operationId = await queue.intent(leased);
         if (!operationId) return;
       } else {
@@ -136,7 +136,8 @@ async function processAttempt(
       return;
     }
     // Transactional handlers commit the domain result and lease acknowledgement together.
-    if (handler.mode !== 'transactional') await queue.finish(leased, resultRef);
+    if (handler.mode === 'local' || handler.mode === 'external')
+      await queue.finish(leased, resultRef);
   } finally {
     expire();
     clearInterval(heartbeat);

@@ -13,11 +13,12 @@ const reviewJob = z.strictObject({
   sourceVersion: z.int32().positive(),
 });
 
-async function readJob(req: IncomingMessage): Promise<LocalReportReviewJob | null> {
+const pushAttempt = reviewJob.extend({ operationId: z.uuid(), targetId: z.uuid() });
+
+async function readJob<T>(req: IncomingMessage, schema: z.ZodType<T>): Promise<T | null> {
   const length = Number(req.headers['content-length']);
   if (
     req.method !== 'POST' ||
-    req.url !== '/process' ||
     req.headers['content-type'] !== 'application/json' ||
     req.headers['transfer-encoding'] !== undefined ||
     !Number.isSafeInteger(length) ||
@@ -35,7 +36,7 @@ async function readJob(req: IncomingMessage): Promise<LocalReportReviewJob | nul
   }
   if (received !== length || !req.complete) return null;
   try {
-    const result = reviewJob.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    const result = schema.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
     return result.success ? result.data : null;
   } catch {
     return null;
@@ -57,6 +58,7 @@ export async function serveLocalReportReviewSocket(
     schemaName: string;
   }>,
   processJob: (job: LocalReportReviewJob, signal: AbortSignal) => Promise<boolean>,
+  dispatchReminder?: (attempt: z.infer<typeof pushAttempt>, signal: AbortSignal) => Promise<void>,
 ) {
   if (
     !isAbsolute(path) ||
@@ -69,7 +71,13 @@ export async function serveLocalReportReviewSocket(
 
   const active = new Set<Promise<void>>();
   const shutdown = new AbortController();
-  const binding = JSON.stringify({ databaseHost, databasePort, databaseName, schemaName });
+  const binding = JSON.stringify({
+    databaseHost,
+    databasePort,
+    databaseName,
+    schemaName,
+    ...(dispatchReminder && { reportReviewPush: true }),
+  });
   const server = createServer(
     { requestTimeout: 10_000, headersTimeout: 10_000, maxHeaderSize: 2048 },
     (req, res) => {
@@ -100,11 +108,20 @@ export async function serveLocalReportReviewSocket(
         let status = 503;
         try {
           if (active.size < 4) {
-            const job = await readJob(req);
-            status = !job ? 400 : (await processJob(job, signal)) ? 204 : 409;
+            status = 400;
+            if (req.url === '/process') {
+              const job = await readJob(req, reviewJob);
+              if (job) status = (await processJob(job, signal)) ? 204 : 409;
+            } else if (req.url === '/dispatch-reminder' && dispatchReminder) {
+              const attempt = await readJob(req, pushAttempt);
+              if (attempt) {
+                await dispatchReminder(attempt, signal);
+                status = 204;
+              }
+            }
           }
         } catch {
-          // The worker retries through its lease. Do not expose provider or storage errors.
+          status = 503; // Return no decrypted data or provider errors to the queue worker.
         }
         if (!res.destroyed) {
           res.writeHead(status, {

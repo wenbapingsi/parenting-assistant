@@ -41,7 +41,13 @@ import {
   verifyDestinationResults,
 } from './ci-background-jobs.mjs';
 import { prepareTransferIntakes, verifyTransferredIntake } from './ci-report-intake-transfer.mjs';
-import { enrollWriterFixture, verifyPushSubscriptions } from './ci-push-subscriptions.mjs';
+import {
+  changeTransferSubscriptions,
+  seedTransferSubscriptions,
+  withTransferSubscriptions,
+  verifyPushSubscriptions,
+  verifyRestoredSubscriptions,
+} from './ci-push-subscriptions.mjs';
 import { verifyPrivateConversationStream } from './ci-private-conversation-stream.mjs';
 import { uploadListener, verifyReportUploads } from './ci-report-uploads.mjs';
 import { verifyWorkerTransferCutoff } from './planned-host-transfer.mjs';
@@ -438,6 +444,26 @@ async function runner() {
     });
     const oldDump = join(archive, 'before-external-intent.dump');
     const sourceConfig = await makeConfig(a, pa, dump);
+    const subscriptionsOn = async (port, dir, action) => {
+      const owner = new Pool({
+        connectionString: url(port, roles.migrator),
+        options: '-c search_path=' + schema,
+      });
+      try {
+        return await withTransferSubscriptions(
+          owner,
+          await readFile(join(dir, 'keys', 'paf2-keyring.json')),
+          action,
+        );
+      } finally {
+        await owner.end();
+      }
+    };
+    const push = await subscriptionsOn(pa, a, (service) =>
+      withDb(url(pa), (db) =>
+        seedTransferSubscriptions(service, db, family.householdId, family.wifeMemberId),
+      ),
+    );
     const intakes = await withDb(url(pa), (db) =>
       withDb(url(pa, roles.migrator), (owner) =>
         prepareTransferIntakes(jobHost(pa), db, owner, a, namespaceId, () => {
@@ -452,6 +478,9 @@ async function runner() {
     );
     pg('pg_dump', ['--format=custom', '--file=' + oldDump], backupConnection(pa));
     await chmod(oldDump, 0o600);
+    const finalPush = await subscriptionsOn(pa, a, (service) =>
+      changeTransferSubscriptions(service, push),
+    );
     const jobs = await stopSourceAfterAcceptance(jobHost(pa), staged, acceptedOnA);
     pg('pg_dump', ['--format=custom', '--file=' + dump], backupConnection(pa));
     await chmod(dump, 0o600);
@@ -547,6 +576,10 @@ async function runner() {
       db.query('SELECT status FROM local_pilot_jobs WHERE id=$1', [jobs.ambiguous]),
     );
     assert.equal(earlier.rows[0].status, 'queued');
+    await subscriptionsOn(pb, b, async (service) => {
+      for (const { installation, generation } of [push.rotating, push.withdrawing])
+        assert.deepEqual(await service.binding(installation), { active: true, generation });
+    });
     await assert.rejects(prepareConsumer(undefined), /cutoff-required/u);
     await assert.rejects(prepareConsumer(token), /cutoff-mismatch/u);
     await assert.rejects(
@@ -555,6 +588,20 @@ async function runner() {
     );
     assert.equal(acceptedOnA.length, 1);
     await withheld();
+    await resetCandidate();
+    await subscriptionsOn(pb, b, (service, protector) =>
+      withDb(url(pb), (db) => verifyRestoredSubscriptions(db, service, protector, push, finalPush)),
+    );
+    await prepareConsumer(token);
+    // This otherwise exact copy loses just the newest consent-withdrawal record.
+    await withDb(url(pb), async (db) => {
+      const missing = await db.query(
+        'DELETE FROM local_pilot_push_subscriptions WHERE generation=$1',
+        [finalPush.inactive.generation],
+      );
+      assert.equal(missing.rowCount, 1);
+    });
+    await assert.rejects(prepareConsumer(token), /cutoff-mismatch/u);
     await resetCandidate();
     for (const intake of intakes)
       await withDb(url(pb), (db) => verifyTransferredIntake(bJobs, db, b, intake));
@@ -652,22 +699,6 @@ async function runner() {
     const resumedFamily = await sessions(clientFor(ingress.port, caB));
     await writeOnRestoredHost({ ...resumedFamily, expected });
     await withDb(url(pb), async (db) => {
-      const owner = new Pool({
-        connectionString: url(pb, roles.migrator),
-        options: '-c search_path=' + schema,
-      });
-      let generation;
-      try {
-        generation = await enrollWriterFixture(
-          owner,
-          db,
-          await readFile(join(b, 'writer-keyring.json')),
-          family.householdId,
-          family.wifeMemberId,
-        );
-      } finally {
-        await owner.end();
-      }
       await verifyReportUploads(
         resumedFamily,
         db,
@@ -679,7 +710,7 @@ async function runner() {
             }),
           ),
         { workerUrl: bJobs.workerUrl, schema, socketPath: join(b, 'review.sock') },
-        generation,
+        finalPush.active.generation,
       );
     });
     const health = expected.reports[1];
@@ -720,5 +751,5 @@ if (
   !process.env.PA_CI_CHAT_BROWSER
 )
   process.stdout.write(
-    'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: both reports resumed review after transfer; encrypted PUT, local processing, concurrent filing, draft reopen, exact original download and cleanup verified.\n',
+    'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: both reports resumed review after transfer; encrypted PUT, local processing, concurrent filing, draft reopen, exact original download and cleanup verified. F9: recovered active and revoked subscriptions, authenticated the current address, and refused stale consent.\n',
   );

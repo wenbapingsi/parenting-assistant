@@ -48,3 +48,5 @@
 测试事务入队时，在独立报告 writer 的启动环境设置 `PA_REPORT_REVIEW_PUSH_ENQUEUE=true`，重启该 writer。默认值为 `false`。只有在报告进入待核对状态前已登记的上传人订阅才会生成任务。关闭开关后，用户仍可从原收件列表核对并保存。当前仅提供私有合成订阅夹具。手机登记和实际投递尚待接入。
 
 要复验入队逻辑，在 Node.js 24.18.0 的开发环境安装项目依赖并执行 `npm run build`。将 `PA_J1_PG_BIN` 指向 PostgreSQL 17 工具目录，然后执行 `node scripts/ci-planned-host-transfer.mjs --push-subscriptions`。脚本创建临时数据库和合成安装，完成后自动清理。
+
+在开发环境运行模拟投递验证，可执行 `npm exec -- vitest run apps/worker/src/mock-push.test.ts apps/worker/src/private-push-delivery.test.ts`。两组测试使用合成令牌，无需 Apple 凭据。模拟器仅在测试进程设置 `NODE_ENV=test` 和 `PA_REPORT_REVIEW_PUSH_MOCK=true` 时启用。用现有 0034 数据库运行 `node scripts/ci-planned-host-transfer.mjs` 可验证停写换机后的订阅与撤回记录，所需 PostgreSQL 17 工具目录同上。0034 的运行服务只登记提醒。

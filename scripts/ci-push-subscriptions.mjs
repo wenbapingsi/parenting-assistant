@@ -146,23 +146,74 @@ function reportFixture({ owner, inspect, runtime, worker, schema }, installation
   return { as, complete, queue };
 }
 
-export async function enrollWriterFixture(owner, inspect, keyring, householdId, memberId) {
+// Two synthetic installations span the old backup and the independently retained final cutoff.
+export async function seedTransferSubscriptions(service, inspect, householdId, memberId) {
+  const accountId = await one(
+    inspect,
+    "SELECT account_id AS value FROM local_pilot_accounts WHERE household_id=$1 AND member_id=$2 AND status='active'",
+    [householdId, memberId],
+  );
+  const install = async () => {
+    const installation = { householdId, memberId, accountId, installationId: randomUUID() };
+    const binding = await service.register(installation, {
+      consent: true,
+      deviceToken: hex(),
+      expectedGeneration: null,
+    });
+    return { installation, generation: binding.generation };
+  };
+  return { rotating: await install(), withdrawing: await install() };
+}
+
+export async function changeTransferSubscriptions(service, { rotating, withdrawing }) {
+  const token = hex();
+  const active = await service.register(rotating.installation, {
+    consent: true,
+    deviceToken: token,
+    expectedGeneration: rotating.generation,
+  });
+  const inactive = await service.withdraw(withdrawing.installation, withdrawing.generation);
+  return { active, inactive, tokenDigest: createHash('sha256').update(token).digest('hex') };
+}
+
+export async function withTransferSubscriptions(owner, keyring, operation) {
   const protector = new NodeAes256GcmKeyringFieldProtector(parsePaf2Keyring(keyring));
   try {
-    const accountId = await one(
-      inspect,
-      "SELECT account_id AS value FROM local_pilot_accounts WHERE household_id=$1 AND member_id=$2 AND status='active'",
-      [householdId, memberId],
+    return await operation(
+      new PushSubscriptions(new PgTransactionPort(owner), protector, channel),
+      protector,
     );
-    const service = new PushSubscriptions(new PgTransactionPort(owner), protector, channel);
-    const { generation } = await service.register(
-      { householdId, memberId, accountId, installationId: randomUUID() },
-      { consent: true, deviceToken: hex(), expectedGeneration: null },
-    );
-    return generation;
   } finally {
     protector.dispose();
   }
+}
+
+export async function verifyRestoredSubscriptions(
+  db,
+  service,
+  protector,
+  { rotating, withdrawing },
+  final,
+) {
+  assert.deepEqual(await service.binding(rotating.installation), final.active);
+  assert.deepEqual(await service.binding(withdrawing.installation), final.inactive);
+  const active = await one(
+    db,
+    'SELECT token_ciphertext AS value FROM local_pilot_push_subscriptions WHERE generation=$1',
+    [final.active.generation],
+  );
+  const recovered = await protector.revealString(
+    active,
+    pushTokenContext(rotating.installation, channel, final.active.generation),
+  );
+  assert.equal(createHash('sha256').update(recovered).digest('hex'), final.tokenDigest);
+  const erased = await one(
+    db,
+    `SELECT count(*)::int AS value FROM local_pilot_push_subscriptions
+    WHERE generation=ANY($1::uuid[]) AND disabled_at IS NOT NULL AND token_ciphertext IS NULL AND token_fingerprint IS NULL`,
+    [[rotating.generation, withdrawing.generation, final.inactive.generation]],
+  );
+  assert.equal(erased, 3);
 }
 
 export async function verifyPushSubscriptions({ schema, claims, coordinates, pool }) {

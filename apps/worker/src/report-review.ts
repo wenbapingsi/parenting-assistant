@@ -37,11 +37,12 @@ async function call(socketPath: string, path: string, signal: AbortSignal, body?
   });
 }
 
-export async function reportReviewHandler(
+async function checkSocketBinding(
   socketPath: string,
   target: URL,
   schema: string,
-): Promise<JobHandler> {
+  reminder = false,
+): Promise<void> {
   if (!isAbsolute(socketPath) || resolve(socketPath) !== socketPath)
     throw new Error('REPORT_REVIEW_SOCKET_INVALID');
   await requirePrivateReportSocket(socketPath);
@@ -58,9 +59,18 @@ export async function reportReviewHandler(
     !('databaseName' in binding) ||
     '/' + String(binding.databaseName) !== target.pathname ||
     !('schemaName' in binding) ||
-    binding.schemaName !== schema
+    binding.schemaName !== schema ||
+    (reminder && (!('reportReviewPush' in binding) || binding.reportReviewPush !== true))
   )
     throw new Error('REPORT_REVIEW_BINDING_MISMATCH');
+}
+
+export async function reportReviewHandler(
+  socketPath: string,
+  target: URL,
+  schema: string,
+): Promise<JobHandler> {
+  await checkSocketBinding(socketPath, target, schema);
   return {
     mode: 'transactional',
     async execute({ job, signal }) {
@@ -72,6 +82,34 @@ export async function reportReviewHandler(
       });
       await call(socketPath, '/process', signal, body);
       return job.sourceId;
+    },
+  };
+}
+
+export async function reportReminderHandler(
+  socketPath: string,
+  target: URL,
+  schema: string,
+): Promise<JobHandler> {
+  await checkSocketBinding(socketPath, target, schema, true);
+  return {
+    mode: 'external-transactional',
+    async execute({ job, signal, operationId }) {
+      if (!operationId) throw new Error('PUSH_INTENT_REQUIRED');
+      await call(
+        socketPath,
+        '/dispatch-reminder',
+        signal,
+        JSON.stringify({
+          jobId: job.id,
+          attempt: job.attempt,
+          leaseToken: job.leaseToken,
+          sourceVersion: job.sourceVersion,
+          targetId: job.targetId,
+          operationId,
+        }),
+      );
+      return job.id;
     },
   };
 }

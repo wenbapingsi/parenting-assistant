@@ -160,8 +160,12 @@ it('serves only lease coordinates, opens the exact object, and seals the fields 
       schemaName: 'family_test_schema',
     };
     const writerConfig = { ...binding, fieldProtector, householdId, store };
-    channel = await serveLocalReportReviewSocket(socketPath, writerConfig, (inputJob, signal) =>
-      processLocalReportReview(service, inputJob, signal),
+    const dispatch = vi.fn(async () => {});
+    channel = await serveLocalReportReviewSocket(
+      socketPath,
+      writerConfig,
+      (inputJob, signal) => processLocalReportReview(service, inputJob, signal),
+      dispatch,
     );
     expect((await lstat(socketPath)).mode & 0o7777).toBe(0o600);
     const call = (path: string, payload?: Record<string, unknown>) =>
@@ -187,7 +191,15 @@ it('serves only lease coordinates, opens the exact object, and seals the fields 
       });
     const identity = await call('/binding');
     expect(identity.status).toBe(200);
-    expect(JSON.parse(identity.body)).toEqual(binding);
+    expect(JSON.parse(identity.body)).toEqual({ ...binding, reportReviewPush: true });
+    const push = { ...job, operationId: randomUUID(), targetId: randomUUID() };
+    expect((await call('/dispatch-reminder', job)).status).toBe(400);
+    expect(
+      (await call('/dispatch-reminder', { ...push, deviceToken: 'not accepted' })).status,
+    ).toBe(400);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await call('/dispatch-reminder', push)).toEqual({ status: 204, body: '' });
+    expect(dispatch).toHaveBeenCalledWith(push, expect.any(AbortSignal));
     const post = async (payload: Record<string, unknown>) => {
       const result = await call('/process', payload);
       expect(result.body).toBe('');
@@ -200,6 +212,10 @@ it('serves only lease coordinates, opens the exact object, and seals the fields 
     source.finalVersion = randomUUID();
     expect(await post(job)).toBe(503);
     expect(query.mock.calls.filter(([sql]) => sql.includes('pa_review_complete'))).toHaveLength(1);
+    await channel.close();
+    channel = await serveLocalReportReviewSocket(socketPath, writerConfig, async () => false);
+    expect(JSON.parse((await call('/binding')).body)).toEqual(binding);
+    expect((await call('/dispatch-reminder', push)).status).toBe(400);
   } finally {
     await channel?.close();
     fieldProtector.dispose();

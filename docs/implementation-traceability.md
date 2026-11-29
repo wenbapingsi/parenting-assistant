@@ -4,6 +4,8 @@ B1/B3 为同一后端提供可配置的 HTTPS 监听、浏览器域名、数据�
 
 按 2026-11-26 Execution Brief、11 月 28 日复盘及 11 月 29 日用户明确的云部署目标，后续沿以下顺序推进。以用户可验证的操作判断每一项是否完成。
 
+按已确认的阶段 1–3 范围，主线固定为 16 项（5、6、5），每项等权。整项达到验收终点、CI 通过且已合并后计入。每次开发交付说明合并前后完成项数、百分比、当前项的分步结果和下一项。改变分母须先确认并记录。#77 合并时为 14/16（87.5%），F9 完成了两步中的第一步；模拟投递、回执和换机全部验收并合并后为 15/16（93.75%）。
+
 每个 PR 记录原计划编号、本次验收终点、验证结果和剩余缺口。准备为同一编号连续开第三个 PR 时，先列出尚未满足的原始验收和它阻塞的下一项。可以独立交付的改进另列待办；改变主线顺序或范围时先与用户确认。
 
 | 顺序 | 原计划项           | 交付结果                                                                                    |
@@ -36,6 +38,8 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 **阶段 3.3 · F5 私聊流式回答。** #75 已合并，现有 Web 聊天页和隔离 Chrome 验收已交付。#72 批准 ADR-0009，#73 交付进度、已保存回合及只读查证。第二笔区分亲子共读等通用方法与查询自家资料，通过验证的 Qwen 绑定可在同一生成请求中提前显示一条已检查的结论。健康、个性化、知识引用及不确定的问题使用完整结果。Web 聊天页随部署开关使用流式首问和追问，断线后按原成员及请求标识查证。Chrome 验收使用临时 PostgreSQL 17、HTTPS 代理和合成供应商，云端模型兼容性按部署实测。[Web 验收范围](../openspec/changes/use-private-conversation-streams-in-web/specs/streaming-private-conversations/spec.md) · [设计](adr/0009-streaming-conversation.md) · [预览验收](../openspec/changes/preview-private-conversation-conclusions/specs/streaming-private-conversations/spec.md) · [运行手册](runbooks/local-real-text-alpha.md#私聊流式接口)
 
 **阶段 3.4 · F9 报告待核对提醒（第一步）。** 0034 已将 F4 的本人收件接入 F6 的事务队列。首批仅在上传人主动订阅、本人收件刚进入可核对状态时登记提醒。私有订阅与事务入队见[实现规格](../openspec/changes/enqueue-report-review-reminders/specs/report-review-push/spec.md)。下一笔验收模拟 APNs 和停写换机，随后转阶段 3.5；真实手机登记与接收按客户端计划安排。[ADR-0008 的 F9 方案](adr/0008-postgres-background-jobs.md#f9-报告待核对提醒) · [验收规格](../openspec/changes/design-report-review-push/specs/report-review-push/spec.md)
+
+**F9 第二步的验证范围。** 已用模拟器和内存尝试记录验证固定文案、并发调用和回执丢失；在两个独立 PostgreSQL 17 实例间核对了有效地址、轮换与撤回记录、历史密钥和停写截止点。0034 仍禁止 worker 领取提醒。持久发送起点、回执收口和带发送记录的换机，是本项剩余验收。[模拟投递规格](../openspec/changes/dispatch-mock-report-reminders/specs/report-review-push/spec.md)
 
 更新日期：2026-11-29
 
