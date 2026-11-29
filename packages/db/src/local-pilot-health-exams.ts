@@ -1580,6 +1580,18 @@ function normalizeGetConfirmedExactInput(input: GetConfirmedExactLocalPilotHealt
   });
 }
 
+export function reviewedHealthExamEnvelope(
+  householdId: string,
+  reportId: string,
+  filename: string,
+  fields: unknown,
+) {
+  return {
+    plaintext: canonicalEnvelope({ filename, exam: normalizeExam(fields) }),
+    context: payloadProtectionContext(householdId, reportId),
+  };
+}
+
 function normalizeExam(value: unknown): LocalPilotHealthExamData {
   const candidate = exactRecord(value, [
     'ageMonths',

@@ -37,7 +37,7 @@ import {
   checkTransferredJobs,
   verifyDestinationResults,
 } from './ci-background-jobs.mjs';
-import { prepareTransferIntake, verifyTransferredIntake } from './ci-report-intake-transfer.mjs';
+import { prepareTransferIntakes, verifyTransferredIntake } from './ci-report-intake-transfer.mjs';
 import { uploadListener, verifyReportUploads } from './ci-report-uploads.mjs';
 import { verifyWorkerTransferCutoff } from './planned-host-transfer.mjs';
 import { buildLocalRealTextAlphaRuntimeEnvironment } from './local-real-text-alpha.mjs';
@@ -235,7 +235,13 @@ async function startWriter(dir, port, namespaceId) {
   );
   return startProcess(
     ['scripts/report-object-writer.mjs', 'serve'],
-    { PA_REPORT_OBJECT_WRITER_CONFIG: configFile },
+    {
+      PA_REPORT_OBJECT_WRITER_CONFIG: configFile,
+      PA_REPORT_REVIEW_SOCKET: join(dir, 'review.sock'),
+      NODE_OPTIONS:
+        '--import=' +
+        pathToFileURL(join(process.cwd(), 'scripts/fixtures/report-review-docling.mjs')).href,
+    },
     '{"status":"ready"}',
   );
 }
@@ -373,9 +379,9 @@ async function runner() {
     });
     const oldDump = join(archive, 'before-external-intent.dump');
     const sourceConfig = await makeConfig(a, pa, dump);
-    const intake = await withDb(url(pa), (db) =>
+    const intakes = await withDb(url(pa), (db) =>
       withDb(url(pa, roles.migrator), (owner) =>
-        prepareTransferIntake(jobHost(pa), db, owner, a, namespaceId, () => {
+        prepareTransferIntakes(jobHost(pa), db, owner, a, namespaceId, () => {
           const result = gate('capture', sourceConfig);
           assert.equal(result.status, 1);
           assert.equal(
@@ -491,12 +497,13 @@ async function runner() {
     assert.equal(acceptedOnA.length, 1);
     await withheld();
     await resetCandidate();
-    await withDb(url(pb), (db) => verifyTransferredIntake(bJobs, db, b, intake));
+    for (const intake of intakes)
+      await withDb(url(pb), (db) => verifyTransferredIntake(bJobs, db, b, intake));
     const intakeObject = join(
       b,
       'originals',
-      namespaceId + '.' + intake.ref.key,
-      intake.ref.version,
+      namespaceId + '.' + intakes[0].ref.key,
+      intakes[0].ref.version,
     );
     const withheldIntake = join(root, 'withheld-intake');
     await rename(intakeObject, withheldIntake);
@@ -570,13 +577,17 @@ async function runner() {
     const resumedFamily = await sessions(clientFor(ingress.port, caB));
     await writeOnRestoredHost({ ...resumedFamily, expected });
     await withDb(url(pb), (db) =>
-      verifyReportUploads(resumedFamily, db, () =>
-        success(
-          nodeTool('scripts/report-object-writer.mjs', ['reclaim-uploads'], {
-            PA_REPORT_OBJECT_WRITER_CONFIG: join(b, 'writer.json'),
-            PA_REPORT_UPLOAD_CONFIG: upload.path,
-          }),
-        ),
+      verifyReportUploads(
+        resumedFamily,
+        db,
+        () =>
+          success(
+            nodeTool('scripts/report-object-writer.mjs', ['reclaim-uploads'], {
+              PA_REPORT_OBJECT_WRITER_CONFIG: join(b, 'writer.json'),
+              PA_REPORT_UPLOAD_CONFIG: upload.path,
+            }),
+          ),
+        { workerUrl: bJobs.workerUrl, schema, socketPath: join(b, 'review.sock') },
       ),
     );
     const health = expected.reports[1];
@@ -612,5 +623,5 @@ async function runner() {
 
 await runner();
 process.stdout.write(
-  'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: encrypted PUT, replay, scoped confirmation and cleanup verified.\n',
+  'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: both reports resumed review after transfer; encrypted PUT, local processing, concurrent filing, draft reopen, exact original download and cleanup verified.\n',
 );

@@ -1,9 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type {
-  BackgroundJob,
-  LeasedJob,
-  PgBackgroundJobQueue,
-} from '@parenting-assistant/db/background-jobs';
+import type { LeasedJob, PgBackgroundJobQueue } from '@parenting-assistant/db/background-jobs';
 
 type Queue = Pick<
   PgBackgroundJobQueue,
@@ -11,11 +7,11 @@ type Queue = Pick<
 >;
 
 export interface JobHandler {
-  mode: 'local' | 'external';
+  mode: 'local' | 'external' | 'transactional';
   // Local handlers compute a result reference. External handlers send once, with SDK retries disabled.
   // Only finish() publishes this result. Handlers must observe signal before invoking external I/O.
   execute(context: {
-    job: BackgroundJob;
+    job: LeasedJob;
     signal: AbortSignal;
     operationId: string | null;
   }): Promise<string>;
@@ -119,7 +115,7 @@ async function processAttempt(
       checkLease();
       shutdown.throwIfAborted();
       let operationId: string | null = null;
-      if (handler.mode === 'local') {
+      if (handler.mode === 'local' || handler.mode === 'transactional') {
         // A claim contains only references. Recheck current source authority before local processing.
         if (!(await queue.renew(leased, leaseMs))) return;
       } else if (handler.mode === 'external') {
@@ -139,7 +135,8 @@ async function processAttempt(
       await queue.fail(leased, !(error instanceof PermanentJobError));
       return;
     }
-    await queue.finish(leased, resultRef);
+    // Transactional handlers commit the domain result and lease acknowledgement together.
+    if (handler.mode !== 'transactional') await queue.finish(leased, resultRef);
   } finally {
     expire();
     clearInterval(heartbeat);

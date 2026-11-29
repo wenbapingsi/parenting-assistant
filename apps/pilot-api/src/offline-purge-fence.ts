@@ -26,7 +26,7 @@ const IMAGE_ID_PATTERN = /^sha256:[a-f0-9]{64}$/u;
 const UUID_V7_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const ISO_INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 // All variable fields have fixed widths in the canonical 0030 fence.
-const MAX_FENCE_BYTES = 4_886;
+const MAX_FENCE_BYTES = 5_011;
 const FILE_MODE = 0o400n;
 const DIRECTORY_MODE = 0o700n;
 const UTF8 = new TextDecoder('utf-8', { fatal: true });

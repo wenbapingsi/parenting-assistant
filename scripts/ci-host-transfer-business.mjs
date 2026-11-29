@@ -63,7 +63,7 @@ const book = {
 };
 
 const score = { score: 45, result: 'on_schedule' };
-const reportInputs = [
+export const reportInputs = [
   {
     path: base + '/asq3-reports',
     data: {

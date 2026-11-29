@@ -493,7 +493,7 @@ function requiredHealthExamDraft(
   }
 }
 
-function requiredHealthExamData(value: unknown): LocalPilotHealthExamData {
+export function requiredHealthExamData(value: unknown): LocalPilotHealthExamData {
   const exam = exactAsq3RequestRecord(value, [
     'examDate',
     'ageMonths',

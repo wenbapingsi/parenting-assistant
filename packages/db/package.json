@@ -39,6 +39,14 @@
     "./local-pilot-purge": {
       "types": "./dist/local-pilot-purge.d.ts",
       "default": "./dist/local-pilot-purge.js"
+    },
+    "./report-review-context": {
+      "types": "./dist/report-review-context.d.ts",
+      "default": "./dist/report-review-context.js"
+    },
+    "./report-source-codec": {
+      "types": "./dist/report-source-codec.d.ts",
+      "default": "./dist/report-source-codec.js"
     }
   },
   "scripts": {

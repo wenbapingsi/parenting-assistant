@@ -17,7 +17,7 @@
   "scripts": {
     "build": "tsc -b",
     "preworker:start": "npm run --silent build --workspace @parenting-assistant/worker",
-    "worker:start": "node apps/worker/dist/index.js",
+    "worker:start": "node scripts/report-review-worker.mjs",
     "clean": "tsc -b --clean",
     "typecheck": "tsc -b --pretty false",
     "lint": "eslint . --max-warnings 0",

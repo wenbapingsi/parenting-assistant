@@ -8,6 +8,7 @@ import {
   rewindAccountFixture,
   verifyRevocationPreservesBindings,
 } from './ci-managed-pilot-account-bindings.mjs';
+import { verifyReportReviewUpgrade } from './ci-report-review-upgrade.mjs';
 import { verifyBackgroundUpgrade } from './ci-background-upgrade.mjs';
 import { verifyPrivateReview } from './ci-managed-pilot-private-review.mjs';
 import { verifyWebAccountRecovery } from './ci-managed-pilot-web-recovery.mjs';
@@ -25,7 +26,7 @@ const port = process.env.PA_J1_PG_PORT;
 assert.match(port ?? '', /^[1-9][0-9]{0,4}$/u);
 assert.ok(Number(port) <= 65535);
 const database = 'j1h_pilot';
-const latestVersion = 32;
+const latestVersion = 33;
 const schema = 'j1h_schema';
 const roles = {
   MIGRATOR: 'j1h_migrator',
@@ -137,13 +138,19 @@ try {
     runCli({ ...workerHandoff, preflight: true, rejection: 'MANAGED_PILOT_ROLE_OR_ACL_INVALID' });
     await jobsOwner.query('REVOKE SELECT ON local_pilot_jobs FROM j1h_worker');
     assert.equal(runCli(workerHandoff).applied, 0);
-    await verifyBackgroundUpgrade({
+    // The worker may lease a parse job but cannot reopen a member's review.
+    await jobsOwner.query('GRANT EXECUTE ON FUNCTION pa_review_read(uuid,text) TO j1h_worker');
+    runCli({ ...workerHandoff, preflight: true, rejection: 'MANAGED_PILOT_ROLE_OR_ACL_INVALID' });
+    await jobsOwner.query('REVOKE EXECUTE ON FUNCTION pa_review_read(uuid,text) FROM j1h_worker');
+    const jobFixture = {
       owner: jobsOwner,
       pool: (role) => new Pool(connectionOptions(role, jobsTarget)),
       schema,
       roles: workerHandoff.logins,
       upgrade: () => runCli(workerHandoff),
-    });
+    };
+    await verifyBackgroundUpgrade(jobFixture);
+    await verifyReportReviewUpgrade(jobFixture);
   } finally {
     await jobsOwner.end();
   }
@@ -583,7 +590,7 @@ async function rewindFixtureTo(migrator, currentLedger, targetVersion) {
 }
 
 async function revertFixtureMigration(migrator, name, inTransaction = false) {
-  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31|32)_[a-z_]+\.up\.sql$/u);
+  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33)_[a-z_]+\.up\.sql$/u);
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
     new URL('../packages/db/pilot-migrations/' + file, import.meta.url),

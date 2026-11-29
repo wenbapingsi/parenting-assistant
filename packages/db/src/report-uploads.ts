@@ -23,7 +23,7 @@ export interface IssueReportUpload {
 export interface UploadReceipt extends Omit<IssueReportUpload, 'inputFingerprint' | 'wrappedKey'> {
   householdId: string;
   memberId: string;
-  status: 'issued' | 'planned' | 'confirmed' | 'cancelled' | 'expired';
+  status: 'issued' | 'planned' | 'confirmed' | 'filed' | 'cancelled' | 'expired';
   ticketExpiresAt: string;
   reviewExpiresAt: string | null;
   stageKey: string;

@@ -227,7 +227,7 @@ async function run([command, ...args], configPath) {
     application_name: 'report-object-writer',
   });
   pool.on('error', () => process.stderr.write('REPORT_OBJECT_WRITER_UNAVAILABLE\n'));
-  let channel;
+  let channel, reviewChannel;
   try {
     const client = await pool.connect();
     try {
@@ -270,6 +270,22 @@ async function run([command, ...args], configPath) {
       process.stdout.write(JSON.stringify(await reclaimUploads(pool, binding, configPath)) + '\n');
     } else if (command === 'serve') {
       channel = await serveReportObjectSocket(binding, writer);
+      const reviewSocket = process.env.PA_REPORT_REVIEW_SOCKET;
+      if (reviewSocket !== undefined) {
+        if (
+          reviewSocket === socketPath ||
+          reviewSocket === root ||
+          reviewSocket.startsWith(root + sep)
+        )
+          reject();
+        const { serveLocalReportReviewSocket } =
+          await import('../apps/pilot-api/dist/local-report-prefill-socket.js');
+        const { processLocalReportReview } =
+          await import('../apps/pilot-api/dist/local-report-prefill-service.js');
+        reviewChannel = await serveLocalReportReviewSocket(reviewSocket, binding, (job, signal) =>
+          processLocalReportReview({ pool, householdId, store, fieldProtector }, job, signal),
+        );
+      }
       await new Promise((resolve) => {
         process.once('SIGINT', resolve);
         process.once('SIGTERM', resolve);
@@ -284,7 +300,11 @@ async function run([command, ...args], configPath) {
     }
   } finally {
     try {
-      if (channel) await channel.close();
+      try {
+        if (reviewChannel) await reviewChannel.close();
+      } finally {
+        if (channel) await channel.close();
+      }
     } finally {
       try {
         await pool.end();

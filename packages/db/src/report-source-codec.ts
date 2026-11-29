@@ -119,8 +119,8 @@ export async function decodeReportSource(
   identity: ReportSourceIdentity,
   ciphertext: Uint8Array,
   signal?: AbortSignal,
-): Promise<Uint8Array> {
-  let plaintext: Uint8Array | undefined;
+): Promise<Uint8Array<ArrayBuffer>> {
+  let plaintext: Uint8Array<ArrayBuffer> | undefined;
   try {
     signal?.throwIfAborted();
     const { documentType, householdId, reportId, sourceByteSize, sourceFingerprint } = identity;

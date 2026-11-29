@@ -1,10 +1,10 @@
 # ASQ-3 与体检原件直传
 
-此版本提供收件 API，适合在隔离部署以合成文件验收。一次成功确认会返回 `jobId`。下一阶段接入 Docling 处理和 Web 表单后，家长才能查看识别结果并保存草稿。
+收件 API 支持后台解析、重开核对结果及保存草稿。现有 Web 表单的直传入口在下一笔交付。
 
 ## 启用
 
-先按现有报告对象运维方案配置正式原件读目录和独立 Unix writer，更新数据库到 0032。给 Web 与暂存服务设置 `PA_REPORT_UPLOAD_CONFIG`，值为同一份配置文件的绝对路径。配置父目录和暂存目录由运行用户持有，权限 0700；文件权限 0600。暂存目录独立于家庭密钥、正式原件、配置和 writer 的目录。以下为示例，主机名、命名空间和密钥需替换。
+先按现有报告对象运维方案配置正式原件读目录和独立 Unix writer，更新数据库到 0033。给 Web 与暂存服务设置 `PA_REPORT_UPLOAD_CONFIG`，值为同一份配置文件的绝对路径。配置父目录和暂存目录由运行用户持有，权限 0700；文件权限 0600。暂存目录独立于家庭密钥、正式原件、配置和 writer 的目录。以下为示例，主机名、命名空间和密钥需替换。
 
 ```json
 {
@@ -27,3 +27,11 @@
 4. 在 writer 运维环境同时指定 `PA_REPORT_OBJECT_WRITER_CONFIG` 与 `PA_REPORT_UPLOAD_CONFIG`，定时运行 `npm run report-upload:cleanup`。每次处理有限数量，到期即拒绝读取；物理删除需回收进程与两个监听器在线。单件出错继续处理其余对象，报告 failed 并以非零退出。未核销的账目最早 60 秒后可重领。部署时配置此调度，监控退出码和积压；计划迁移前完成清理。同机绑定变更需按既有 runbook 重新核验。
 
 可复现的合成验收包含收件 API、实际网络 PUT、重复确认与 PG17 入队。运行 `npm run build` 后，使用已有 PostgreSQL 17 工具目录执行 `PA_J1_PG_BIN=/path/to/pg17/bin node scripts/ci-planned-host-transfer.mjs`。[协议与密文格式](../adr/0007-object-storage-and-provider-credentials.md#后续直传阶段-3)
+
+## 后台解析和保存草稿
+
+1. 在本机启动 Docling。给正式原件 writer 和 worker 设置同一 `PA_REPORT_REVIEW_SOCKET`，使用独立的绝对 socket 路径，父目录权限 0700。writer 运行 `serve` 时打开该 socket。worker 使用单独的队列登录。
+2. 按[后台任务账号](managed-postgres-migrations.md#后台任务账号与进程)设置 worker 的五个环境变量。普通部署由运维从已核实的部署记录传入**无密码**的预期地址及 schema，例如 `npm run worker:start -- deployment postgresql://family_worker@127.0.0.1:5432/family family_app`。地址和当前受限连接须指向同一目标。换机首次恢复须在 B 停写时设置独立保管的 `PA_HOST_TRANSFER_CUTOFF`，把子命令改为 `transfer <预期地址> <schema> <转移配置绝对路径>`。监督进程核对截止点后仅向 worker 传入队列连接和核对 socket。
+3. 成员请求 `GET /v1/report-uploads/{id}/review` 获取核对版本、任务状态、解析结果以及候选字段。任务完成且结果为 `matched` 时可逐项采用或修改；`no_fields` 或 `type_mismatch` 时可手填。核对页应保留已经手填的值。
+4. 确认对照过源文件后，提交 `POST /v1/report-uploads/{id}/draft`。请求包含 `expectedReviewVersion`、`reviewedAgainstSource: true`、`documentType` 及 `fields`。其中 fields 使用对应正式报告的完整 report 或 exam 结构。成功后按返回的 reportId 在原报告库打开草稿。回执丢失时重发相同提交；版本或内容冲突返回 409，重开核对后处理。
+5. 含待核对候选或已保存回执的库须保留 0033，使用前向修复或停写时的成套备份恢复。启用面向家长的表单前，先在隔离环境演练两类报告的后台解析、保存及原件下载。

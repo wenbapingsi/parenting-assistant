@@ -41,6 +41,17 @@ export async function verifyBackgroundUpgrade({ owner, pool, schema, roles, upgr
     ).rows[0];
   try {
     await owner.query("SELECT set_config('app.local_pilot_schema',$1,false)", [schema]);
+    const reviewDown = await readFile(
+      new URL(
+        '../packages/db/pilot-migrations/0033_local_pilot_report_review.down.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    await owner.query(reviewDown);
+    await owner.query(
+      "DELETE FROM schema_migrations WHERE name='0033_local_pilot_report_review.up.sql'",
+    );
     const intakeDown = await readFile(
       new URL(
         '../packages/db/pilot-migrations/0032_local_pilot_report_uploads.down.sql',
@@ -81,7 +92,7 @@ export async function verifyBackgroundUpgrade({ owner, pool, schema, roles, upgr
         ],
       ),
     );
-    assert.equal((await upgrade()).applied, 2);
+    assert.equal((await upgrade()).applied, 3);
     assert.deepEqual(await counts(), { jobs: 0, attempts: 0 });
     const id = await withPrincipalTransaction(runtime, member, (tx) =>
       enqueueBackgroundJob(tx, {
@@ -98,7 +109,11 @@ export async function verifyBackgroundUpgrade({ owner, pool, schema, roles, upgr
     assert.ok(await queue.intent(leased));
     assert.ok(await queue.fail(leased, true));
     assert.deepEqual(await counts(), { jobs: 1, attempts: 1 });
-    await owner.query(intakeDown.replace(/COMMIT;\s*$/u, ''));
+    await owner.query(reviewDown.replace(/COMMIT;\s*$/u, ''));
+    await owner.query(
+      "DELETE FROM schema_migrations WHERE name='0033_local_pilot_report_review.up.sql'",
+    );
+    await owner.query(intakeDown.replace(/^BEGIN;|COMMIT;\s*$/gu, ''));
     await owner.query(
       "DELETE FROM schema_migrations WHERE name='0032_local_pilot_report_uploads.up.sql'",
     );

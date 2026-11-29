@@ -81,6 +81,7 @@
     "reorganize-local-alpha-management-console",
     "replay-report-deletions-at-recovery",
     "reuse-versioned-api-schemas",
+    "review-uploaded-reports",
     "run-recoverable-background-jobs",
     "run-synthetic-only-local-pilot-shell",
     "save-test-web-knowledge-drafts",

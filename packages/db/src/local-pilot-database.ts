@@ -35,10 +35,12 @@ import {
   JOB_CATALOG_CTES,
   JOB_CATALOG_SHA256,
   REPORT_UPLOAD_CATALOG_SHA256,
+  REPORT_REVIEW_CATALOG_SHA256,
   KNOWLEDGE_CATALOG_CTES,
   KNOWLEDGE_CATALOG_SHA256,
   REPORT_OBJECT_CATALOG_CTES,
   REPORT_OBJECT_CATALOG_SHA256,
+  REVIEW_REPORT_OBJECT_CATALOG_SHA256,
 } from './local-pilot-report-object-catalog.js';
 import {
   REPORT_SOURCE_COLUMNS,
@@ -95,6 +97,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0030_local_pilot_knowledge_catalog.up.sql',
   '0031_local_pilot_background_jobs.up.sql',
   '0032_local_pilot_report_uploads.up.sql',
+  '0033_local_pilot_report_review.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -3205,7 +3208,8 @@ export async function assertLocalPilotMaintenanceCatalogContract(
     | 'report-object-writes'
     | 'knowledge-catalog'
     | 'background-jobs'
-    | 'report-uploads' = 'report-uploads',
+    | 'report-uploads'
+    | 'report-review' = 'report-review',
 ): Promise<void> {
   try {
     const normalized = normalizeCoordinates(coordinates);
@@ -3709,6 +3713,15 @@ async function bindMigrationSession(
   );
   if (current.rows.length === 1 && current.rows[0]?.contract_ok === true) {
     await assertExactPilotMigrationLedger(client);
+    return;
+  }
+
+  const uploads = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'report-uploads'),
+  );
+  if (uploads.rows.length === 1 && uploads.rows[0]?.contract_ok === true) {
+    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 32));
     return;
   }
 
@@ -4628,9 +4641,11 @@ function runtimeAttestationValues(
     | 'report-object-writes'
     | 'knowledge-catalog'
     | 'background-jobs'
-    | 'report-uploads' = 'report-uploads',
+    | 'report-uploads'
+    | 'report-review' = 'report-review',
 ): readonly unknown[] {
-  const hasUploads = contractVersion === 'report-uploads';
+  const hasReview = contractVersion === 'report-review';
+  const hasUploads = hasReview || contractVersion === 'report-uploads';
   const hasJobs = hasUploads || contractVersion === 'background-jobs';
   const hasKnowledge = hasJobs || contractVersion === 'knowledge-catalog';
   const hasObjectWrites = hasKnowledge || contractVersion === 'report-object-writes';
@@ -4899,6 +4914,7 @@ function runtimeAttestationValues(
       hasKnowledge,
       hasJobs,
       hasUploads,
+      hasReview,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -5023,11 +5039,15 @@ END;
     hasRecovery,
     hasReportSourceLocations,
     hasObjectWrites,
-    REPORT_OBJECT_CATALOG_SHA256,
+    hasReview ? REVIEW_REPORT_OBJECT_CATALOG_SHA256 : REPORT_OBJECT_CATALOG_SHA256,
     hasKnowledge,
     KNOWLEDGE_CATALOG_SHA256,
     hasJobs,
-    hasUploads ? REPORT_UPLOAD_CATALOG_SHA256 : JOB_CATALOG_SHA256,
+    hasReview
+      ? REPORT_REVIEW_CATALOG_SHA256
+      : hasUploads
+        ? REPORT_UPLOAD_CATALOG_SHA256
+        : JOB_CATALOG_SHA256,
   ];
 }
 
@@ -5253,7 +5273,9 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasKnowledge = false,
   hasJobs = false,
   hasUploads = false,
+  hasReview = false,
 ): string {
+  if (hasReview) return 'cd97ba2e751ea7454213005e8a5c20f76604c4fa7d04f9ca2cec19ab0b0a954f';
   if (hasUploads) return 'fb200c246455413297d2a8c7b3f60987d7ff5bd739143634bd52c31b9704c3b5';
   if (hasJobs) return '9a392e967e5f942d85dc1817f8c5d591b0362eb0f13de83e7c37dec1d0011f62';
   if (hasKnowledge) return '618e6175d7c39240d1fa6f378dee14cedd8f47221f94f654ce1434d54460c436';

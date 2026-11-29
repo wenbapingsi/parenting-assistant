@@ -582,7 +582,7 @@ function requiredAsq3ReportDraft(
   }
 }
 
-function requiredAsq3ReportData(value: unknown): LocalPilotAsq3ReportData {
+export function requiredAsq3ReportData(value: unknown): LocalPilotAsq3ReportData {
   const report = exactAsq3RequestRecord(value, [
     'questionnaireIntervalMonths',
     'assessmentDate',

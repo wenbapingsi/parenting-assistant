@@ -56,6 +56,11 @@ async function socketIdentity(path: string) {
     throw unavailable();
 }
 
+export {
+  privateDirectory as requirePrivateReportDirectory,
+  socketIdentity as requirePrivateReportSocket,
+};
+
 async function bindingId(options: Binding) {
   if (
     !isAbsolute(options.socketPath) ||

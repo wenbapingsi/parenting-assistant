@@ -12,6 +12,14 @@ import {
   NodeAes256GcmKeyringFieldProtector,
   withPrincipalTransaction,
 } from '@parenting-assistant/db';
+import { PgBackgroundJobQueue } from '@parenting-assistant/db/background-jobs';
+import {
+  decodeReportSource,
+  encodeReportChunks,
+  reportSourceContext,
+  reportSourceFingerprint,
+} from '@parenting-assistant/db/report-source-codec';
+import { reportReviewContext } from '../packages/db/dist/report-review-context.js';
 import { LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
 import {
   issueReportUpload,
@@ -20,7 +28,18 @@ import {
   getReportUpload,
 } from '@parenting-assistant/db/report-uploads';
 
-const reportId = '00000000-0000-7000-8000-000000000739';
+const fixtures = [
+  {
+    reportId: '00000000-0000-7000-8000-000000000739',
+    documentType: 'asq3_report',
+    fields: [{ path: 'domains.communication.score', value: 50, page: 1 }],
+  },
+  {
+    reportId: '00000000-0000-7000-8000-000000000740',
+    documentType: 'child_health_exam',
+    fields: [{ path: 'measurements.heightCm', value: 88.5, page: 1 }],
+  },
+];
 const principal = { householdId: family.householdId, memberId: family.wifeMemberId };
 
 async function asMember(host, op) {
@@ -35,30 +54,38 @@ async function asMember(host, op) {
   }
 }
 
-export async function prepareTransferIntake(host, db, owner, dir, namespaceId, rejectCutoff) {
+export async function prepareTransferIntakes(host, db, owner, dir, namespaceId, rejectCutoff) {
+  const receipts = [];
+  for (const fixture of fixtures) {
+    const receipt = await prepareIntake(host, db, owner, dir, namespaceId, rejectCutoff, fixture);
+    await verifyTransferredIntake(host, db, dir, receipt);
+    receipts.push(receipt);
+  }
+  return receipts;
+}
+
+async function prepareIntake(
+  host,
+  db,
+  owner,
+  dir,
+  namespaceId,
+  rejectCutoff,
+  { reportId, documentType, fields },
+) {
   const binding = { backendId: 'host_move', namespaceId };
   const store = await LocalFsBlobStore.open(join(dir, 'originals'), binding);
   const protector = new NodeAes256GcmKeyringFieldProtector(
     parsePaf2Keyring(await readFile(join(dir, 'keys', 'paf2-keyring.json'))),
   );
   try {
-    const plain = Buffer.from('%PDF-1.4\nSynthetic transfer\n%%EOF');
+    const plain = Buffer.from('%PDF-1.4\nSynthetic ' + documentType + ' transfer\n%%EOF');
     const encoded = plain.toString('base64url'),
       operationId = randomUUID(),
       id = randomUUID();
-    const context = {
-      purpose: 'local-pilot-asq3-source-chunk:v1',
-      householdId: principal.householdId,
-      recordId: reportId,
-      fieldName: 'source:0',
-    };
+    const context = reportSourceContext(documentType, principal.householdId, reportId, 0);
     const chunk = await protector.protectString(encoded, context);
-    const header = Buffer.alloc(14);
-    header.write('PASQ1');
-    header[5] = 1;
-    header.writeUInt32BE(plain.length, 6);
-    header.writeUInt32BE(chunk.length, 10);
-    const ciphertext = Buffer.concat([header, chunk]);
+    const ciphertext = encodeReportChunks([chunk], plain.length);
     const wrappedKey = await protector.protectString('synthetic transfer key', {
       ...context,
       purpose: 'local-pilot-report-upload-key:v1',
@@ -71,7 +98,7 @@ export async function prepareTransferIntake(host, db, owner, dir, namespaceId, r
         id,
         reportId,
         operationId,
-        documentType: 'asq3_report',
+        documentType,
         mediaType: 'application/pdf',
         plainLength: plain.length,
         cipherSha256: createHash('sha256').update('synthetic staged bytes').digest('hex'),
@@ -83,10 +110,7 @@ export async function prepareTransferIntake(host, db, owner, dir, namespaceId, r
     );
     rejectCutoff();
     const stageVersion = randomUUID();
-    const sourceFingerprint = await protector.keyedFingerprint(
-      encoded,
-      'local-pilot-asq3-source-fingerprint:v1',
-    );
+    const sourceFingerprint = await reportSourceFingerprint(protector, documentType, plain);
     await asMember(host, (tx) =>
       planReportUpload(tx, id, { stageVersion, sourceFingerprint, ciphertext }),
     );
@@ -116,7 +140,45 @@ export async function prepareTransferIntake(host, db, owner, dir, namespaceId, r
       ).rows[0].ok,
       true,
     );
-    return { id, jobId: confirmed.jobId, ref, ciphertext };
+    const workers = new Pool({
+      connectionString: host.workerUrl,
+      options: '-c search_path=' + host.schema,
+    });
+    try {
+      const queue = new PgBackgroundJobQueue(workers, host.schema);
+      const lease = await queue.claim(['report_upload_parse'], 10_000, 30_000);
+      assert.equal(lease?.id, confirmed.jobId);
+      const leaseParams = [lease.id, lease.attempt, lease.leaseToken, lease.sourceVersion];
+      const binding = (
+        await owner.query('SELECT pa_review_source($1,$2,$3,$4) AS binding', leaseParams)
+      ).rows[0].binding;
+      assert.equal(binding.id, id);
+      const candidate = await protector.protectString(
+        JSON.stringify(fields),
+        reportReviewContext(
+          principal.householdId,
+          principal.memberId,
+          id,
+          binding.reviewVersion + 1,
+        ),
+      );
+      const completed = await owner.query(
+        "SELECT pa_review_complete($1,$2,$3,$4,$5,'matched',$6) AS done",
+        [...leaseParams, binding.reviewVersion, candidate],
+      );
+      assert.equal(completed.rows[0].done, true);
+      return {
+        id,
+        jobId: lease.id,
+        ref,
+        ciphertext: Buffer.from(ciphertext),
+        plain,
+        fields,
+        candidate: Buffer.from(candidate).toString('hex'),
+      };
+    } finally {
+      await workers.end();
+    }
   } finally {
     protector.dispose();
   }
@@ -129,11 +191,11 @@ export async function verifyTransferredIntake(host, db, dir, expected) {
   assert.deepEqual(
     (
       await db.query(
-        "SELECT id FROM local_pilot_jobs WHERE source_id=$1 AND kind='report_upload_parse'",
+        "SELECT id,status,attempt FROM local_pilot_jobs WHERE source_id=$1 AND kind='report_upload_parse'",
         [expected.id],
       )
     ).rows,
-    [{ id: expected.jobId }],
+    [{ id: expected.jobId, status: 'succeeded', attempt: 1 }],
   );
   const ref = {
     ...expected.ref,
@@ -144,5 +206,44 @@ export async function verifyTransferredIntake(host, db, dir, expected) {
   };
   assert.deepEqual(ref, expected.ref);
   const store = await LocalFsBlobStore.open(join(dir, 'originals'), ref);
-  assert.deepEqual(Buffer.from(await store.read(ref)), expected.ciphertext);
+  const bytes = await store.read(ref);
+  assert.deepEqual(Buffer.from(bytes), expected.ciphertext);
+  const protector = new NodeAes256GcmKeyringFieldProtector(
+    parsePaf2Keyring(await readFile(join(dir, 'keys', 'paf2-keyring.json'))),
+  );
+  try {
+    const original = await decodeReportSource(
+      protector,
+      {
+        documentType: receipt.documentType,
+        householdId: principal.householdId,
+        reportId: receipt.reportId,
+        sourceByteSize: receipt.plainLength,
+        sourceFingerprint: receipt.sourceFingerprint,
+      },
+      bytes,
+    );
+    assert.deepEqual(Buffer.from(original), expected.plain);
+    const review = (
+      await asMember(host, (tx) => tx.query('SELECT pa_review_read($1) AS review', [expected.id]))
+    ).rows[0].review;
+    assert.equal(review.outcome, 'matched');
+    assert.equal(review.candidateCiphertext, expected.candidate);
+    assert.deepEqual(
+      JSON.parse(
+        await protector.revealString(
+          Buffer.from(review.candidateCiphertext, 'hex'),
+          reportReviewContext(
+            principal.householdId,
+            principal.memberId,
+            expected.id,
+            review.reviewVersion,
+          ),
+        ),
+      ),
+      expected.fields,
+    );
+  } finally {
+    protector.dispose();
+  }
 }

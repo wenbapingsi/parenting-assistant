@@ -31,7 +31,7 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **阶段 3.1 · F6 后台任务。** 0031 迁移和独立 worker 将已确认报告的精确版本与任务关联。模拟接收方用来区分“已接收但回执丢失”和“尚未发出”；两种情况都须先核对。换机验收同时检查任务、尝试记录与停写截止点。后续 F4 原件直传、F9 推送仍需各自的业务授权与处理器。[ADR-0008](adr/0008-postgres-background-jobs.md) · [验收规格](../openspec/changes/run-recoverable-background-jobs/specs/background-jobs/spec.md)
 
-**阶段 3.2 · F4 报告原件收件与核对。** 已合并的 PR #67、#68 分别交付数据库收件与 HTTP 直传。后台任务可入队。下一步接入本地 Docling，让家长在原表单重开、修改并保存草稿。0032 已固定原件和任务的关系；加密候选、租约约束下的提交以及原件移交草稿需追加 0033，实施范围待 S4 确认。两类报告均完成草稿重开及换机验收后进入 F5。[0033 实施范围](adr/0007-object-storage-and-provider-credentials.md#0033-后台解析与草稿接管) · [收件部署与测试](runbooks/report-upload-intake.md)
+**阶段 3.2 · F4 报告原件收件与核对。** 已合并的 PR #67、#68 分别交付数据库收件与 HTTP 直传。PR #69 确认 0033。持钥服务接本地 Docling；本人可通过 HTTP 重开候选、核对并保存到已有报告库，沿用原权限下载。下一笔为既有 ASQ-3 与体检表单接入上传、重开与核对，完成 Web 验收后进入 F5。[0033 实施范围](adr/0007-object-storage-and-provider-credentials.md#0033-后台解析与草稿接管) · [收件部署与测试](runbooks/report-upload-intake.md)
 
 更新日期：2026-11-29
 

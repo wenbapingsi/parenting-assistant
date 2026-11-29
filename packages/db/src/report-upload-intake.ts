@@ -1,3 +1,7 @@
+import { ReportReviewFieldsSchema } from '@parenting-assistant/contracts';
+import { reviewedAsq3Envelope } from './local-pilot-asq3-reports.js';
+import { reviewedHealthExamEnvelope } from './local-pilot-health-exams.js';
+import { reportReviewContext } from './report-review-context.js';
 import { createUuidV7 } from './uuid-v7.js';
 import type { FieldProtector } from './field-protection.js';
 import type { PrincipalTransactionPort, PrincipalTransactionScope as Principal } from './index.js';
@@ -14,6 +18,23 @@ import {
   type UploadReceipt,
 } from './report-uploads.js';
 
+interface ReviewRow {
+  id: string;
+  reportId: string;
+  documentType: UploadReceipt['documentType'];
+  status: UploadReceipt['status'];
+  reviewVersion: number;
+  jobStatus: 'queued' | 'running' | 'succeeded' | 'failed' | 'uncertain' | null;
+  outcome: 'matched' | 'type_mismatch' | 'no_fields' | null;
+  candidateCiphertext: string | null;
+}
+
+interface ReviewedForm {
+  documentType: UploadReceipt['documentType'];
+  expectedReviewVersion: number;
+  reviewedAgainstSource: true;
+  fields: unknown;
+}
 type Form = Pick<
   IssueReportUpload,
   'operationId' | 'documentType' | 'mediaType' | 'plainLength' | 'cipherSha256' | 'iv'
@@ -125,8 +146,88 @@ export class ReportUploadIntake {
     const uploaded =
       row.status === 'issued' && Date.parse(row.ticketExpiresAt) > Date.now()
         ? Boolean(await this.#gateway.status(row))
-        : row.status === 'planned' || row.status === 'confirmed';
+        : row.status === 'planned' || row.status === 'confirmed' || row.status === 'filed';
     return { ...publicReceipt(row), uploaded };
+  }
+
+  async review(principal: Principal, id: string, signal: AbortSignal) {
+    return this.#transactions.withPrincipalTransaction(
+      principal,
+      async (tx) => {
+        const { rows } = await tx.query<{ review: ReviewRow | null }>(
+          'SELECT pa_review_read($1) AS review',
+          [id],
+        );
+        const row = rows[0]?.review;
+        if (!row) throw Object.assign(new Error('Upload not found'), { code: 'upload_missing' });
+        const {
+          reportId,
+          documentType,
+          status,
+          reviewVersion,
+          jobStatus,
+          outcome,
+          candidateCiphertext,
+        } = row;
+        const fields = candidateCiphertext
+          ? ReportReviewFieldsSchema.parse(
+              JSON.parse(
+                await this.#protector.revealString(
+                  Buffer.from(candidateCiphertext, 'hex'),
+                  reportReviewContext(principal.householdId, principal.memberId, id, reviewVersion),
+                ),
+              ),
+            )
+          : [];
+        return { id, reportId, documentType, status, reviewVersion, jobStatus, outcome, fields };
+      },
+      { signal },
+    );
+  }
+
+  async file(principal: Principal, id: string, form: ReviewedForm, signal: AbortSignal) {
+    return this.#transactions.withPrincipalTransaction(
+      principal,
+      async (tx) => {
+        const receipt = requireReceipt(await getReportUpload(tx, id));
+        if (form.documentType !== receipt.documentType)
+          throw Object.assign(new Error('Unexpected report type'), { code: 'invalid' });
+        const filename =
+          'report.' +
+          ({ 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' } as const)[
+            receipt.mediaType
+          ];
+        const encode =
+          receipt.documentType === 'asq3_report'
+            ? reviewedAsq3Envelope
+            : reviewedHealthExamEnvelope;
+        const { plaintext, context } = encode(
+          principal.householdId,
+          receipt.reportId,
+          filename,
+          form.fields,
+        );
+        const input = await this.#protector.keyedFingerprint(
+          JSON.stringify([id, form.expectedReviewVersion, form.reviewedAgainstSource, plaintext]),
+          'local-pilot-review-save:v1',
+        );
+        const encrypted = await this.#protector.protectString(plaintext, context);
+        const { rows } = await tx.query<{ review: ReviewRow | null }>(
+          'SELECT pa_review_file($1,$2,$3,$4,$5) AS review',
+          [
+            id,
+            form.expectedReviewVersion,
+            form.reviewedAgainstSource,
+            input,
+            Buffer.from(encrypted),
+          ],
+        );
+        const saved = rows[0]?.review;
+        if (!saved) return pending();
+        return { reportId: saved.reportId, documentType: saved.documentType };
+      },
+      { signal },
+    );
   }
 
   async cancel(principal: Principal, id: string, signal: AbortSignal) {

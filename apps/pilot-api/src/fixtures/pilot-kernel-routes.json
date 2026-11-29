@@ -73,6 +73,8 @@
     ["GET /pilot/v1/report-uploads"],
     ["GET /pilot/v1/report-uploads/:id"],
     ["POST /pilot/v1/report-uploads/:id/confirm"],
+    ["GET /pilot/v1/report-uploads/:id/review"],
+    ["POST /pilot/v1/report-uploads/:id/draft"],
     ["DELETE /pilot/v1/report-uploads/:id"],
     ["GET /pilot/v1/asq3-reports/ocr/status"],
     ["POST /pilot/v1/asq3-reports/ocr-preview"],
