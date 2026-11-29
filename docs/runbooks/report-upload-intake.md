@@ -11,7 +11,7 @@
 
 ## 启用
 
-先按现有报告对象运维方案配置正式原件读目录和独立 Unix writer，更新数据库到 0034。给 Web 与暂存服务设置 `PA_REPORT_UPLOAD_CONFIG`，值为同一份配置文件的绝对路径。配置父目录和暂存目录由运行用户持有，权限 0700；文件权限 0600。暂存目录独立于家庭密钥、正式原件、配置和 writer 的目录。以下为示例，主机名、命名空间和密钥需替换。
+先按现有报告对象运维方案配置正式原件读目录和独立 Unix writer，更新数据库到 0035。给 Web 与暂存服务设置 `PA_REPORT_UPLOAD_CONFIG`，值为同一份配置文件的绝对路径。配置父目录和暂存目录由运行用户持有，权限 0700；文件权限 0600。暂存目录独立于家庭密钥、正式原件、配置和 writer 的目录。以下为示例，主机名、命名空间和密钥需替换。
 
 ```json
 {
@@ -45,8 +45,20 @@
 
 ## 待核对提醒
 
-测试事务入队时，在独立报告 writer 的启动环境设置 `PA_REPORT_REVIEW_PUSH_ENQUEUE=true`，重启该 writer。默认值为 `false`。只有在报告进入待核对状态前已登记的上传人订阅才会生成任务。关闭开关后，用户仍可从原收件列表核对并保存。当前仅提供私有合成订阅夹具。手机登记和实际投递尚待接入。
+在独立报告 writer 设置 `PA_REPORT_REVIEW_PUSH_ENQUEUE=true` 才会为新进入核对的报告入队。上传人须在该报告可核对前已为本次安装登记订阅。入队和模拟消费分别默认关闭。关闭消费时，家长仍可在「我的待处理」重开收件并保存草稿。当前演练使用合成安装和无网络的 APNs 模拟器。
 
-要复验入队逻辑，在 Node.js 24.18.0 的开发环境安装项目依赖并执行 `npm run build`。将 `PA_J1_PG_BIN` 指向 PostgreSQL 17 工具目录，然后执行 `node scripts/ci-planned-host-transfer.mjs --push-subscriptions`。脚本创建临时数据库和合成安装，完成后自动清理。
+在 Node.js 24.18.0、PostgreSQL 17 环境运行下面的命令。带 `--push-subscriptions` 的演练使用临时库核查订阅、并发投递和不同回执。完整演练在两个独立实例间复验停写、还原和重启。
 
-在开发环境运行模拟投递验证，可执行 `npm exec -- vitest run apps/worker/src/mock-push.test.ts apps/worker/src/private-push-delivery.test.ts`。两组测试使用合成令牌，无需 Apple 凭据。模拟器仅在测试进程设置 `NODE_ENV=test` 和 `PA_REPORT_REVIEW_PUSH_MOCK=true` 时启用。用现有 0034 数据库运行 `node scripts/ci-planned-host-transfer.mjs` 可验证停写换机后的订阅与撤回记录，所需 PostgreSQL 17 工具目录同上。0034 的运行服务只登记提醒。
+```sh
+npm run build
+export PA_J1_PG_BIN=/path/to/pg17/bin
+node scripts/ci-planned-host-transfer.mjs --push-subscriptions
+node scripts/ci-planned-host-transfer.mjs
+```
+
+若需手工启动隔离实例，先准备本页的 writer、worker 队列账号和 `PA_REPORT_REVIEW_SOCKET`。停写并按[换机手册](planned-cloud-host-transfer.md#登记-a核对-b)保存最终转储、目录及独立截止点。本机合成演练也使用这一停写流程。
+
+1. 同时在 writer 和 worker 监督进程的私有环境设置 `NODE_ENV=test`、`PA_REPORT_REVIEW_PUSH_MOCK=true`，分别注入同一独立保管的 `PA_HOST_TRANSFER_CUTOFF`。
+2. 在 writer 设置 `PA_REPORT_REVIEW_PUSH_CUTOFF_CONFIG` 为本机转移配置的绝对路径，并设置与合成订阅一致的 `PA_REPORT_REVIEW_PUSH_ENVIRONMENT` 和 `PA_REPORT_REVIEW_PUSH_TOPIC`，例如 `sandbox` 和 `test.family.reminder`。运行 `npm run reports:writer -- serve`，等待就绪。worker 只领取该家庭、环境和应用主题的提醒，其他渠道的任务会继续排队。
+3. 保持 Web 及其他写入进程停止，用监督进程运行 `npm run worker:start -- transfer postgresql://family_worker@127.0.0.1:5432/family family_app /private/transfer/b.json`，替换为已核实的无密码目标、schema 和配置。writer 会核对自己的数据库、原件目录和密钥，监督进程会核对队列数据库。任一核验失败，保持停写并核对各组件。正常业务 `deployment` 模式只用于 F4。A 的最终截止点用于 B 首次接手。B 消费后如需重启模拟投递，先在 B 再次停写并制作新的完整转储，用 `web:host-transfer -- capture` 登记并独立保管新截止点，再用它依次重启 writer 和 worker。
+4. 结束模拟消费时停 worker，清除两个进程的 `PA_REPORT_REVIEW_PUSH_MOCK` 后按原 F4 流程启动。如需停止新增提醒，同时将 writer 的 `PA_REPORT_REVIEW_PUSH_ENQUEUE` 设为 `false`。已接受的尝试保持完成，未知结果保留待核对。

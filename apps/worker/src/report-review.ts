@@ -1,9 +1,16 @@
 import { request } from 'node:http';
+import { parsePushClaimScope, type PushClaimScope } from '@parenting-assistant/db/background-jobs';
 import { requirePrivateReportSocket } from '@parenting-assistant/db/report-object-socket';
 import { resolve, isAbsolute } from 'node:path';
 import type { JobHandler } from './worker.js';
 
-async function call(socketPath: string, path: string, signal: AbortSignal, body?: string) {
+async function call(
+  socketPath: string,
+  path: string,
+  signal: AbortSignal,
+  body?: string,
+  pushCutoffFingerprint?: string,
+) {
   return new Promise<string>((resolve, reject) => {
     const req = request(
       {
@@ -15,6 +22,7 @@ async function call(socketPath: string, path: string, signal: AbortSignal, body?
           headers: {
             'content-type': 'application/json',
             'content-length': Buffer.byteLength(body),
+            ...(pushCutoffFingerprint && { 'x-pa-push-cutoff': pushCutoffFingerprint }),
           },
         }),
       },
@@ -41,8 +49,8 @@ async function checkSocketBinding(
   socketPath: string,
   target: URL,
   schema: string,
-  reminder = false,
-): Promise<void> {
+  pushCutoffFingerprint?: string,
+) {
   if (!isAbsolute(socketPath) || resolve(socketPath) !== socketPath)
     throw new Error('REPORT_REVIEW_SOCKET_INVALID');
   await requirePrivateReportSocket(socketPath);
@@ -60,9 +68,12 @@ async function checkSocketBinding(
     '/' + String(binding.databaseName) !== target.pathname ||
     !('schemaName' in binding) ||
     binding.schemaName !== schema ||
-    (reminder && (!('reportReviewPush' in binding) || binding.reportReviewPush !== true))
+    (pushCutoffFingerprint !== undefined &&
+      (!('pushCutoffFingerprint' in binding) ||
+        binding.pushCutoffFingerprint !== pushCutoffFingerprint))
   )
     throw new Error('REPORT_REVIEW_BINDING_MISMATCH');
+  return binding;
 }
 
 export async function reportReviewHandler(
@@ -90,9 +101,14 @@ export async function reportReminderHandler(
   socketPath: string,
   target: URL,
   schema: string,
-): Promise<JobHandler> {
-  await checkSocketBinding(socketPath, target, schema, true);
+  pushCutoffFingerprint: string,
+): Promise<JobHandler & { pushClaimScope: PushClaimScope }> {
+  if (!/^[a-f0-9]{64}$/u.test(pushCutoffFingerprint))
+    throw new Error('REPORT_REVIEW_BINDING_MISMATCH');
+  const binding = await checkSocketBinding(socketPath, target, schema, pushCutoffFingerprint);
+  if (!('pushClaimScope' in binding)) throw new Error('REPORT_REVIEW_BINDING_MISMATCH');
   return {
+    pushClaimScope: parsePushClaimScope(binding.pushClaimScope),
     mode: 'external-transactional',
     async execute({ job, signal, operationId }) {
       if (!operationId) throw new Error('PUSH_INTENT_REQUIRED');
@@ -108,6 +124,7 @@ export async function reportReminderHandler(
           targetId: job.targetId,
           operationId,
         }),
+        pushCutoffFingerprint,
       );
       return job.id;
     },

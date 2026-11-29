@@ -151,6 +151,8 @@ export const REPORT_REVIEW_CATALOG_SHA256 =
   'e3084c89f3b4a6490a3780c06611da9f7823891c1d3ec24a209bb72e1da05133';
 export const PUSH_CATALOG_SHA256 =
   '9a101308b3df292b6f5517f4f0e97afa662954a12d3703985fa132f9dafee084';
+export const PUSH_DISPATCH_CATALOG_SHA256 =
+  'bd9eff997bf74830e940868c0ee634b5f63ede4b560730eac97304a4173add8a';
 export const JOB_CATALOG_CTES = `
   job_tables AS (
     SELECT t.* FROM pg_catalog.pg_class t JOIN target_schema s ON s.oid=t.relnamespace

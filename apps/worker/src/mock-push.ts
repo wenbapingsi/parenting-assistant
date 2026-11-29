@@ -42,7 +42,7 @@ export function createMockApnsSender(
   observe?: (observation: MockObservation) => void,
 ): ApnsSender | null {
   if (env['NODE_ENV'] !== 'test' || env['PA_REPORT_REVIEW_PUSH_MOCK'] !== 'true') return null;
-  return async ({ operationId }) => {
+  return async function receiveMockPush({ operationId }) {
     const response = await responseFor(operationId);
     // In this scenario the receiver accepted the request before the caller lost the reply.
     const outcome = response === 'receipt_lost' ? 'accepted' : response;

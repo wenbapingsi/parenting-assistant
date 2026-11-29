@@ -12,6 +12,9 @@ import { applyLocalPilotPurgeWatermark } from '@parenting-assistant/db/local-pil
 import { PushSubscriptions, pushTokenContext } from '@parenting-assistant/db/push-subscriptions';
 import { makeConfirmedUpload, one, seal, version7 } from './fixtures/confirmed-review-upload.mjs';
 
+import { verifyUpgradeDispatch, verifyPushDelivery } from './ci-push-delivery.mjs';
+import { assertDispatchDowngradeRefused } from './fixtures/rewind-push-subscriptions.mjs';
+
 const kind = 'report_review_push';
 const channel = { environment: 'sandbox', topic: 'test.family.reminder' };
 const hex = () => randomBytes(32).toString('hex');
@@ -81,7 +84,10 @@ async function verifyAccountRecovery(runtime, service, account, activeBinding) {
 }
 
 function reportFixture({ owner, inspect, runtime, worker, schema }, installation) {
-  const queue = new PgBackgroundJobQueue(worker, schema);
+  const queue = new PgBackgroundJobQueue(worker, schema, {
+    householdId: installation.householdId,
+    ...channel,
+  });
   const as = (op) => withPrincipalTransaction(runtime, installation, op);
   const complete = async (documentType, outcome, targets, options = {}) => {
     const ticket = await makeConfirmedUpload(owner, as, documentType);
@@ -216,7 +222,13 @@ export async function verifyRestoredSubscriptions(
   assert.equal(erased, 3);
 }
 
-export async function verifyPushSubscriptions({ schema, claims, coordinates, pool }) {
+export async function verifyPushSubscriptions({
+  schema,
+  claims,
+  coordinates,
+  pool,
+  dispatchUpgrade,
+}) {
   const owner = pool('migrator'),
     issuer = pool('issuer'),
     inspect = pool('inspect'),
@@ -229,6 +241,7 @@ export async function verifyPushSubscriptions({ schema, claims, coordinates, poo
     keys: ['sender', 'fingerprint'].map((keyId) => ({ keyId, masterKey: randomBytes(32) })),
   });
   try {
+    await dispatchUpgrade.rewind();
     const service = new PushSubscriptions(new PgTransactionPort(owner), protector, channel);
     const register = (identity, deviceToken, expectedGeneration = null) =>
       service.register(identity, { consent: true, deviceToken, expectedGeneration });
@@ -322,7 +335,7 @@ export async function verifyPushSubscriptions({ schema, claims, coordinates, poo
       ),
       { code: '22023' },
     );
-    assert.equal(await queue.claim([kind], 5000, 10000), null);
+    assert.equal(await one(worker, 'SELECT pa_job_claim($1,5000,10000) AS value', [[kind]]), null);
     assert.equal(
       await one(
         inspect,
@@ -330,6 +343,14 @@ export async function verifyPushSubscriptions({ schema, claims, coordinates, poo
         [kind],
       ),
       0,
+    );
+    await dispatchUpgrade.upgrade();
+    const upgradedReceipt = await verifyUpgradeDispatch(
+      owner,
+      protector,
+      primary.householdId,
+      queue,
+      receipts,
     );
     // Filing and cancellation cut off their queued reminders, independently of the other receipts.
     const filed = await as((tx) =>
@@ -348,8 +369,8 @@ export async function verifyPushSubscriptions({ schema, claims, coordinates, poo
     await maintenance.query('SELECT pa_upload_expire(128)');
     for (const rid of receipts.slice(0, 3))
       assert.deepEqual(
-        (await jobs(inspect, rid)).map((x) => x.status),
-        ['failed', 'failed'],
+        (await jobs(inspect, rid)).map((x) => x.status).sort(),
+        rid === upgradedReceipt ? ['failed', 'succeeded'] : ['failed', 'failed'],
       );
 
     const rotated = await register(primary, hex(), first.generation);
@@ -471,8 +492,48 @@ export async function verifyPushSubscriptions({ schema, claims, coordinates, poo
       }),
       null,
     );
+    await verifyPushDelivery({
+      owner,
+      inspect,
+      worker,
+      runtime,
+      protector,
+      service,
+      installation: foreign.installation,
+      binding: foreign.subscription,
+      reports: foreignReports,
+      downgrade: async () => {
+        const db = await owner.connect();
+        try {
+          await assertDispatchDowngradeRefused(db, schema);
+        } finally {
+          db.release();
+        }
+      },
+    });
+    const otherChannel = new PushSubscriptions(new PgTransactionPort(owner), protector, {
+      ...channel,
+      topic: 'test.other.reminder',
+    });
+    const otherGeneration = (
+      await otherChannel.register(foreign.installation, {
+        consent: true,
+        deviceToken: hex(),
+        expectedGeneration: null,
+      })
+    ).generation;
+    const isolated = await foreignReports.complete('child_health_exam', 'matched', [
+      otherGeneration,
+    ]);
+    await foreignReports.queue.recover([kind]);
+    assert.equal(await foreignReports.queue.claim([kind], 5000, 10000), null);
+    const [untouched] = await jobs(inspect, isolated);
+    assert.deepEqual(
+      [untouched.status, untouched.attempt, untouched.target_id],
+      ['queued', 0, otherGeneration],
+    );
     process.stdout.write(
-      'F9: PostgreSQL subscription consent, rotation and revocation, atomic review fan-out and purge verified. No notification was dispatched.\n',
+      'F9: historical queue upgrade, subscription authority, private Unix dispatch, mock receipts, retry fencing and ambiguous outcomes verified.\n',
     );
   } finally {
     protector.dispose();

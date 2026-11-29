@@ -168,8 +168,8 @@ async function databaseState(c, runtimeDsn) {
     requireState(!extra.rows[0].present, 'unsupported-database');
     const schema = '"' + c.schema + '"';
     const query = (sql) => db.query(sql.replaceAll('{schema}', schema));
-    const household = await query('SELECT count(*) AS count FROM {schema}.local_pilot_households');
-    requireState(household.rows[0].count === '1', 'dedicated-household');
+    const household = await query('SELECT id FROM {schema}.local_pilot_households LIMIT 2');
+    requireState(household.rows.length === 1, 'dedicated-household');
     const knowledge = await query(
       'SELECT EXISTS (TABLE {schema}.local_pilot_knowledge_catalogs) OR EXISTS (TABLE {schema}.local_pilot_knowledge_cleanup) AS elsewhere',
     );
@@ -224,10 +224,24 @@ async function databaseState(c, runtimeDsn) {
       hash.update('\n');
     }
     await db.query('COMMIT');
-    return { sha256: hash.digest('hex'), refs: new Map(refs.map((r) => [r.path, r])) };
+    return {
+      householdId: household.rows[0].id,
+      sha256: hash.digest('hex'),
+      refs: new Map(refs.map((r) => [r.path, r])),
+    };
   } finally {
     await db.end();
   }
+}
+
+function ringIdentity(keyring) {
+  return [
+    keyring.activeKeyId,
+    keyring.fingerprintKeyId,
+    [...keyring.keys]
+      .map((k) => [k.keyId, digest(k.masterKey)])
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  ];
 }
 
 export async function plannedHostCutoff(configPath, workerTarget) {
@@ -269,13 +283,17 @@ export async function plannedHostCutoff(configPath, workerTarget) {
   const secrets = await loadLocalRealTextPilotSecretFiles({ secretRoot: c.secretRoot });
   try {
     const db = await databaseState(c, secrets.databaseUrl);
-    const keyring = secrets.paf2Keyring;
+    const keyring = ringIdentity(secrets.paf2Keyring);
+    if (workerTarget?.writer) {
+      requireState(
+        workerTarget.writer.householdId === db.householdId &&
+          workerTarget.writer.reportsRoot === c.reportsRoot &&
+          JSON.stringify(ringIdentity(workerTarget.writer.keyring)) === JSON.stringify(keyring),
+        'writer-target',
+      );
+    }
     const keys = [
-      keyring.activeKeyId,
-      keyring.fingerprintKeyId,
-      [...keyring.keys]
-        .map((k) => [k.keyId, digest(k.masterKey)])
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      ...keyring,
       digest(secrets.proofSigningKey),
       digest(secrets.requestIdDerivationKey),
       digest(secrets.sessionSigningKey),
@@ -307,6 +325,7 @@ export async function verifyWorkerTransferCutoff(configPath, expected, workerTar
   requireState(cutoffPattern.test(expected ?? ''), 'cutoff-required');
   requireState(workerTarget?.databaseUrl && workerTarget.schema, 'worker-target');
   requireState((await plannedHostCutoff(configPath, workerTarget)) === expected, 'cutoff-mismatch');
+  return digest('report-reminder-binding-v1:' + expected);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

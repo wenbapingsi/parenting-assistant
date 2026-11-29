@@ -1,6 +1,7 @@
+import type { PushClaimScope } from '@parenting-assistant/db/background-jobs';
 import { once } from 'node:events';
 import { startBackgroundWorker } from './start.js';
-import { reportReviewHandler } from './report-review.js';
+import { reportReminderHandler, reportReviewHandler } from './report-review.js';
 import type { JobHandler } from './worker.js';
 
 const shutdown = new AbortController();
@@ -15,6 +16,7 @@ process.once('disconnect', stop);
 try {
   const handlers = new Map<string, JobHandler>();
   let target: unknown, schema: unknown;
+  let pushClaimScope: PushClaimScope | undefined;
   if (process.env['PA_WORKER_ENABLED'] === 'true' && process.env['PA_REPORT_REVIEW_SOCKET']) {
     if (!process.connected || !process.send) throw new Error('WORKER_AUTHORIZATION_MISSING');
     const authorization = once(process, 'message', {
@@ -22,19 +24,28 @@ try {
     });
     process.send('authorize');
     const [message] = (await authorization) as [unknown];
-    if (!Array.isArray(message) || message.length !== 2)
+    const push =
+      process.env['NODE_ENV'] === 'test' && process.env['PA_REPORT_REVIEW_PUSH_MOCK'] === 'true';
+    if (!Array.isArray(message) || message.length !== (push ? 3 : 2))
       throw new Error('WORKER_AUTHORIZATION_MISSING');
     [target, schema] = message as unknown[];
     if (typeof target !== 'string' || typeof schema !== 'string')
       throw new Error('WORKER_AUTHORIZATION_MISSING');
-    handlers.set(
-      'report_upload_parse',
-      await reportReviewHandler(process.env['PA_REPORT_REVIEW_SOCKET'], new URL(target), schema),
-    );
+    const socket = process.env['PA_REPORT_REVIEW_SOCKET'];
+    const database = new URL(target);
+    handlers.set('report_upload_parse', await reportReviewHandler(socket, database, schema));
+    if (push) {
+      const fingerprint: unknown = message[2];
+      if (typeof fingerprint !== 'string') throw new Error('WORKER_AUTHORIZATION_MISSING');
+      const handler = await reportReminderHandler(socket, database, schema, fingerprint);
+      pushClaimScope = handler.pushClaimScope;
+      handlers.set('report_review_push', handler);
+    }
   }
   const status = await startBackgroundWorker({
     env: process.env,
     handlers,
+    ...(pushClaimScope && { pushClaimScope }),
     timeoutMs: 120_000,
     signal: shutdown.signal,
     authorizeConsumption: async (binding) => {

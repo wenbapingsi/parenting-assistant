@@ -4,7 +4,7 @@ Report review now creates reminder jobs for consenting installations. The second
 
 ## What Changes
 
-Provide a test-only APNs adapter for the fixed generic alert and a private dispatch boundary. Verify that the destination can recover active addresses with the retained keys and respect invalidations at the verified cutoff. Completing the database-backed dispatch path requires an append-only migration after 0034.
+Provide a test-only APNs adapter for the fixed generic alert and a private dispatch boundary. Verify that the destination can recover active addresses with the retained keys and respect invalidations at the verified cutoff. Migration 0035 records a single dispatch start, the original lease and the outcome on each existing reminder attempt. Only the private writer can authorize a send or settle it.
 
 ## Impact
 

@@ -11,10 +11,10 @@ const route = {
 };
 
 describe('report-ready reminders', () => {
-  it('constructs a fixed lock-screen payload without forwarding other record fields', async () => {
-    const send = vi.fn<ApnsSender>().mockResolvedValue('accepted');
+  it('constructs a fixed alert despite extra record fields and preserves uncertainty on transport loss', async () => {
+    const send = vi.fn<ApnsSender>().mockRejectedValue(new Error('connection closed'));
     const source = { ...route, title: 'synthetic report', payload: { aps: { alert: 'score' } } };
-    await expect(sendReportReviewReminder(send, source)).resolves.toBe('accepted');
+    await expect(sendReportReviewReminder(send, source)).resolves.toBe('unknown');
     expect(send).toHaveBeenCalledExactlyOnceWith({
       ...route,
       payload: { aps: { alert: '有一项待办，请登录查看。' } },
@@ -31,31 +31,19 @@ describe('report-ready reminders', () => {
       expect(createMockApnsSender(env)).toBeNull();
   });
 
-  it('separates receiver evidence from lost receipts and exposes no address to observation', async () => {
-    const observe = vi.fn();
-    for (const response of [
-      'accepted',
-      'invalid_address',
-      'not_performed',
-      'receipt_lost',
-    ] as const) {
+  it.each(['accepted', 'invalid_address', 'not_performed', 'receipt_lost'] as const)(
+    'separates the receiver observation from the %s receipt and excludes its address',
+    async (response) => {
+      const observe = vi.fn();
       const send = createMockApnsSender(enabled, () => response, observe)!;
-      const operationId = randomUUID();
       const lost = response === 'receipt_lost';
-      await expect(sendReportReviewReminder(send, { ...route, operationId })).resolves.toBe(
+      await expect(sendReportReviewReminder(send, route)).resolves.toBe(
         lost ? 'unknown' : response,
       );
-      expect(observe).toHaveBeenLastCalledWith({
-        operationId,
+      expect(observe).toHaveBeenCalledExactlyOnceWith({
+        operationId: route.operationId,
         outcome: lost ? 'accepted' : response,
       });
-    }
-    expect(observe).toHaveBeenCalledTimes(4);
-  });
-
-  it('preserves uncertainty when the transport returns no receipt', async () => {
-    const send = vi.fn<ApnsSender>().mockRejectedValue(new Error('connection closed'));
-    await expect(sendReportReviewReminder(send, route)).resolves.toBe('unknown');
-    expect(send).toHaveBeenCalledOnce();
-  });
+    },
+  );
 });

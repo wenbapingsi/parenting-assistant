@@ -159,7 +159,20 @@ it('serves only lease coordinates, opens the exact object, and seals the fields 
       databaseName: 'family_test',
       schemaName: 'family_test_schema',
     };
-    const writerConfig = { ...binding, fieldProtector, householdId, store };
+    const pushCutoffFingerprint = 'e'.repeat(64);
+    const pushClaimScope = {
+      householdId,
+      environment: 'sandbox' as const,
+      topic: 'test.reminders',
+    };
+    const writerConfig = {
+      ...binding,
+      fieldProtector,
+      householdId,
+      store,
+      pushCutoffFingerprint,
+      pushClaimScope,
+    };
     const dispatch = vi.fn(async () => {});
     channel = await serveLocalReportReviewSocket(
       socketPath,
@@ -168,7 +181,11 @@ it('serves only lease coordinates, opens the exact object, and seals the fields 
       dispatch,
     );
     expect((await lstat(socketPath)).mode & 0o7777).toBe(0o600);
-    const call = (path: string, payload?: Record<string, unknown>) =>
+    const call = (
+      path: string,
+      payload?: Record<string, unknown>,
+      fingerprint = pushCutoffFingerprint,
+    ) =>
       new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
         const body = payload && JSON.stringify(payload);
         const req = request(
@@ -179,6 +196,7 @@ it('serves only lease coordinates, opens the exact object, and seals the fields 
             ...(body && {
               headers: {
                 'content-type': 'application/json',
+                'x-pa-push-cutoff': fingerprint,
                 'content-length': Buffer.byteLength(body),
               },
             }),
@@ -191,8 +209,13 @@ it('serves only lease coordinates, opens the exact object, and seals the fields 
       });
     const identity = await call('/binding');
     expect(identity.status).toBe(200);
-    expect(JSON.parse(identity.body)).toEqual({ ...binding, reportReviewPush: true });
+    expect(JSON.parse(identity.body)).toEqual({
+      ...binding,
+      pushCutoffFingerprint,
+      pushClaimScope,
+    });
     const push = { ...job, operationId: randomUUID(), targetId: randomUUID() };
+    expect((await call('/dispatch-reminder', push, 'a'.repeat(64))).status).toBe(400);
     expect((await call('/dispatch-reminder', job)).status).toBe(400);
     expect(
       (await call('/dispatch-reminder', { ...push, deviceToken: 'not accepted' })).status,

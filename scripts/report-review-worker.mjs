@@ -33,11 +33,27 @@ async function main([mode, target, schema, config, ...extra]) {
     (mode === 'transfer') !== Boolean(config)
   )
     throw new Error('worker target mismatch');
-  if (mode === 'transfer')
-    await verifyWorkerTransferCutoff(config, process.env.PA_HOST_TRANSFER_CUTOFF, {
-      databaseUrl: env.PA_WORKER_DATABASE_URL,
-      schema,
+  const push = process.env.NODE_ENV === 'test' && process.env.PA_REPORT_REVIEW_PUSH_MOCK === 'true';
+  if (push && mode !== 'transfer') throw new Error('push needs an independently verified cutoff');
+  let pushCutoffFingerprint;
+  if (mode === 'transfer') {
+    pushCutoffFingerprint = await verifyWorkerTransferCutoff(
+      config,
+      process.env.PA_HOST_TRANSFER_CUTOFF,
+      {
+        databaseUrl: env.PA_WORKER_DATABASE_URL,
+        schema,
+      },
+    ).catch(() => {
+      process.stderr.write('worker cutoff unavailable\n');
+      process.exitCode = 1;
     });
+    if (!pushCutoffFingerprint) return;
+  }
+  if (push) {
+    env.NODE_ENV = 'test';
+    env.PA_REPORT_REVIEW_PUSH_MOCK = 'true';
+  }
   const child = spawn(
     process.execPath,
     [fileURLToPath(new URL('../apps/worker/dist/index.js', import.meta.url))],
@@ -46,7 +62,7 @@ async function main([mode, target, schema, config, ...extra]) {
   const stop = () => child.kill('SIGTERM');
   child.once('message', (request) => {
     if (request === 'authorize')
-      child.send([target, schema], (err) => {
+      child.send(push ? [target, schema, pushCutoffFingerprint] : [target, schema], (err) => {
         if (err) stop();
       });
     else stop();

@@ -8,6 +8,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -15,7 +16,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, URL } from 'node:url';
 import { Client, Pool } from 'pg';
 import {
   LOCAL_REAL_TEXT_ALPHA_PRINCIPALS as family,
@@ -49,7 +50,9 @@ import {
   verifyRestoredSubscriptions,
 } from './ci-push-subscriptions.mjs';
 import { verifyPrivateConversationStream } from './ci-private-conversation-stream.mjs';
-import { uploadListener, verifyReportUploads } from './ci-report-uploads.mjs';
+import { mockEnvironment } from './ci-push-delivery.mjs';
+import { rewindForDispatch } from './fixtures/rewind-push-subscriptions.mjs';
+import { uploadListener, verifyReportUploads, processReview } from './ci-report-uploads.mjs';
 import { verifyWorkerTransferCutoff } from './planned-host-transfer.mjs';
 import { buildLocalRealTextAlphaRuntimeEnvironment } from './local-real-text-alpha.mjs';
 
@@ -153,11 +156,7 @@ async function startCluster(dir, port) {
     throw error;
   }
 }
-async function initFamily(port, name = database, principals = family) {
-  await withDb(url(port, 'postgres', name), async (db) => {
-    await db.query(`CREATE SCHEMA ${schema} AUTHORIZATION ${roles.migrator}`);
-    await db.query('REVOKE ALL ON SCHEMA public FROM PUBLIC');
-  });
+async function migrate(port, name) {
   const env = {
     PA_MANAGED_PG_HOST: '127.0.0.1',
     PA_MANAGED_PG_PORT: String(port),
@@ -170,6 +169,13 @@ async function initFamily(port, name = database, principals = family) {
     env['PA_MANAGED_PG_' + kind.toUpperCase() + '_PASSWORD'] = role + '-ci-only';
   }
   success(nodeTool('scripts/managed-pilot-postgres.mjs', [], env));
+}
+async function initFamily(port, name = database, principals = family) {
+  await withDb(url(port, 'postgres', name), async (db) => {
+    await db.query(`CREATE SCHEMA ${schema} AUTHORIZATION ${roles.migrator}`);
+    await db.query('REVOKE ALL ON SCHEMA public FROM PUBLIC');
+  });
+  await migrate(port, name);
   // Provisioning expects a pg Pool with a dedicated client for its transaction.
   const owner = new Pool({
     connectionString: url(port, roles.migrator, name),
@@ -223,7 +229,12 @@ function settings(dir, dbPort, webPort, namespaceId) {
     { node: process.versions.node, npm: '11' },
   );
 }
-async function startWriter(dir, port, namespaceId, pushEnqueue = false) {
+async function startWriter(
+  dir,
+  port,
+  namespaceId,
+  { pushEnqueue = false, pushEnv = {}, expectedError, householdId = family.householdId } = {},
+) {
   const configFile = join(dir, 'writer.json');
   const keyringFile = join(dir, 'writer-keyring.json');
   await writeFile(keyringFile, await readFile(join(dir, 'keys', 'paf2-keyring.json')), {
@@ -236,7 +247,7 @@ async function startWriter(dir, port, namespaceId, pushEnqueue = false) {
       root: join(dir, 'originals'),
       backendId: 'host_move',
       namespaceId,
-      householdId: family.householdId,
+      householdId,
       databaseName: database,
       databaseUrl: url(port, roles.migrator),
       keyringFile,
@@ -247,6 +258,7 @@ async function startWriter(dir, port, namespaceId, pushEnqueue = false) {
   return startProcess(
     ['scripts/report-object-writer.mjs', 'serve'],
     {
+      ...pushEnv,
       PA_REPORT_OBJECT_WRITER_CONFIG: configFile,
       ...(pushEnqueue ? { PA_REPORT_REVIEW_PUSH_ENQUEUE: 'true' } : {}),
       PA_REPORT_REVIEW_SOCKET: join(dir, 'review.sock'),
@@ -255,6 +267,7 @@ async function startWriter(dir, port, namespaceId, pushEnqueue = false) {
         pathToFileURL(join(process.cwd(), 'scripts/fixtures/report-review-docling.mjs')).href,
     },
     '{"status":"ready"}',
+    expectedError,
   );
 }
 function startWeb(dir, env, binding, engineError = false) {
@@ -279,8 +292,8 @@ function startWeb(dir, env, binding, engineError = false) {
     'Web UI: ' + origin,
   );
 }
-async function makeConfig(dir, port, dumpFile) {
-  const path = join(dir, 'transfer.json');
+async function makeConfig(dir, port, dumpFile, name = 'transfer.json') {
+  const path = join(dir, name);
   await writePrivate(
     path,
     JSON.stringify({
@@ -328,6 +341,11 @@ async function runner() {
         schema,
         claims,
         coordinates,
+        dispatchUpgrade: {
+          rewind: () =>
+            withDb(url(pa, roles.migrator, name), (db) => rewindForDispatch(db, schema)),
+          upgrade: () => migrate(pa, name),
+        },
         pool(role) {
           return new Pool({
             connectionString: url(pa, role === 'inspect' ? 'postgres' : roles[role], name),
@@ -464,23 +482,41 @@ async function runner() {
         seedTransferSubscriptions(service, db, family.householdId, family.wifeMemberId),
       ),
     );
-    const intakes = await withDb(url(pa), (db) =>
-      withDb(url(pa, roles.migrator), (owner) =>
-        prepareTransferIntakes(jobHost(pa), db, owner, a, namespaceId, () => {
-          const result = gate('capture', sourceConfig);
-          assert.equal(result.status, 1);
-          assert.equal(
-            result.stderr.trim(),
-            'PA_HOST_TRANSFER_FAILED upload-reconciliation-required',
-          );
+    const readyIntakes = () =>
+      withDb(url(pa), (db) =>
+        withDb(url(pa, roles.migrator), async (owner) => {
+          await owner.query("SET app.report_review_push_enqueue='on'");
+          return prepareTransferIntakes(jobHost(pa), db, owner, a, namespaceId, () => {
+            const result = gate('capture', sourceConfig);
+            assert.equal(result.status, 1);
+            assert.equal(
+              result.stderr.trim(),
+              'PA_HOST_TRANSFER_FAILED upload-reconciliation-required',
+            );
+          });
         }),
-      ),
-    );
+      );
+    const intakes = await readyIntakes();
     pg('pg_dump', ['--format=custom', '--file=' + oldDump], backupConnection(pa));
     await chmod(oldDump, 0o600);
+    const oldOriginals = join(archive, 'originals-before-intent');
+    await cp(join(a, 'originals'), oldOriginals, { recursive: true });
+    const dispatchOnA = (mode) =>
+      JSON.parse(
+        success(
+          nodeTool('scripts/ci-push-delivery.mjs', [mode, a, family.householdId, schema], {
+            PA_TEST_PUSH_OWNER: url(pa, roles.migrator),
+            PA_TEST_PUSH_WORKER: url(pa, roles.worker),
+          }),
+        ),
+      );
+    const settledOnA = dispatchOnA('--source');
+    assert.deepEqual(dispatchOnA('--restart'), settledOnA);
     const finalPush = await subscriptionsOn(pa, a, (service) =>
       changeTransferSubscriptions(service, push),
     );
+    const pendingOnB = await readyIntakes();
+    intakes.push(...pendingOnB);
     const jobs = await stopSourceAfterAcceptance(jobHost(pa), staged, acceptedOnA);
     pg('pg_dump', ['--format=custom', '--file=' + dump], backupConnection(pa));
     await chmod(dump, 0o600);
@@ -532,10 +568,10 @@ async function runner() {
         backupConnection(pb),
       );
     // Recreate only this fixture's disposable candidate database on B, never the frozen source.
-    const resetCandidate = async (file) => {
+    const resetCandidate = async () => {
       await withDb(url(pb, 'postgres', 'postgres'), (db) => db.query(`DROP DATABASE ${database}`));
       await createDatabase(pb);
-      restore(file);
+      restore();
     };
     restore();
     const config = await makeConfig(b, pb, targetDump);
@@ -571,7 +607,71 @@ async function runner() {
           ),
         );
     };
-    await resetCandidate(oldDump);
+    const pushEnv = {
+      ...mockEnvironment,
+      PA_REPORT_REVIEW_PUSH_ENVIRONMENT: 'sandbox',
+      PA_REPORT_REVIEW_PUSH_TOPIC: 'test.family.reminder',
+      PA_REPORT_REVIEW_PUSH_CUTOFF_CONFIG: config,
+      PA_HOST_TRANSFER_CUTOFF: token,
+    };
+    const readPush = () =>
+      withDb(
+        bJobs.adminUrl,
+        async (db) =>
+          (
+            await db.query(`SELECT j.id,j.source_id,j.status,j.reason,j.result_ref,a.push_outcome,
+       a.push_started_at IS NOT NULL AS started,a.evidence_ref,a.fenced_proof,a.operation_id,j.attempt
+       FROM local_pilot_jobs j LEFT JOIN local_pilot_job_attempts a ON j.id=a.job_id AND j.attempt=a.attempt
+       WHERE j.kind='report_review_push' ORDER BY j.id`)
+          ).rows,
+      );
+    const originals = (rows) =>
+      settledOnA.map((accepted) => {
+        const { source_id, attempt, ...receipt } = rows.find((job) => job.id === accepted.id);
+        assert.equal(attempt, 1);
+        assert.ok(intakes.some((intake) => intake.id === source_id));
+        return receipt;
+      });
+    const pending = (rows) =>
+      rows.filter((row) => pendingOnB.some(({ id }) => id === row.source_id));
+    // Rehearse a complete older backup, including the matching blob tree and dump.
+    await rename(join(b, 'originals'), join(b, 'originals-final'));
+    await cp(oldOriginals, join(b, 'originals'), { recursive: true });
+    await rename(targetDump, targetDump + '.final');
+    await cp(oldDump, targetDump);
+    await resetCandidate();
+    const beforeCutoff = await readPush();
+    assert.equal(beforeCutoff.length, 4);
+    assert.ok(beforeCutoff.every((j) => j.status === 'queued' && j.attempt === 0));
+    const redactedTarget = new URL(bJobs.workerUrl);
+    redactedTarget.password = '';
+    for (const cutoff of [undefined, token]) {
+      const rejected = nodeTool(
+        'scripts/report-review-worker.mjs',
+        ['transfer', redactedTarget.href, schema, config],
+        {
+          ...mockEnvironment,
+          ...(cutoff && { PA_HOST_TRANSFER_CUTOFF: cutoff }),
+          PA_WORKER_ENABLED: 'true',
+          PA_WORKER_DATABASE_URL: bJobs.workerUrl,
+          PA_WORKER_SCHEMA: schema,
+          PA_REPORT_REVIEW_SOCKET: join(b, 'review.sock'),
+          PA_WORKER_DATABASE: database,
+          PA_WORKER_ROLE: roles.worker,
+        },
+      );
+      assert.equal(rejected.status, 1);
+      assert.equal(rejected.stderr.trim(), 'worker cutoff unavailable');
+    }
+    const rejectWriter = (householdId) =>
+      startWriter(b, pb, namespaceId, {
+        pushEnqueue: true,
+        pushEnv,
+        expectedError: 'REPORT_OBJECT_WRITER_UNAVAILABLE',
+        householdId,
+      });
+    await rejectWriter();
+    assert.deepEqual(await readPush(), beforeCutoff);
     const earlier = await withDb(bJobs.adminUrl, (db) =>
       db.query('SELECT status FROM local_pilot_jobs WHERE id=$1', [jobs.ambiguous]),
     );
@@ -588,6 +688,9 @@ async function runner() {
     );
     assert.equal(acceptedOnA.length, 1);
     await withheld();
+    await rename(join(b, 'originals'), join(b, 'originals-old'));
+    await rename(join(b, 'originals-final'), join(b, 'originals'));
+    await rename(targetDump + '.final', targetDump);
     await resetCandidate();
     await subscriptionsOn(pb, b, (service, protector) =>
       withDb(url(pb), (db) => verifyRestoredSubscriptions(db, service, protector, push, finalPush)),
@@ -672,7 +775,86 @@ async function runner() {
         npm_config_user_agent: 'npm/11',
       }),
     );
-    writer = await startWriter(b, pb, namespaceId, true);
+    await rejectWriter(family.wifeMemberId);
+    const beforeConsumer = await readPush();
+    assert.deepEqual(originals(beforeConsumer), settledOnA);
+    assert.deepEqual(
+      pending(beforeConsumer).map((j) => j.status),
+      ['queued', 'queued'],
+    );
+    const coverage = join(b, 'mock-receiver-coverage');
+    const startPushWriter = (config, token) =>
+      startWriter(b, pb, namespaceId, {
+        pushEnqueue: true,
+        pushEnv: {
+          ...pushEnv,
+          PA_REPORT_REVIEW_PUSH_CUTOFF_CONFIG: config,
+          PA_HOST_TRANSFER_CUTOFF: token,
+          NODE_V8_COVERAGE: coverage,
+        },
+      });
+    const pushSupervisor = (config, token, readStatus) =>
+      processReview(
+        {
+          workerUrl: bJobs.workerUrl,
+          schema,
+          socketPath: join(b, 'review.sock'),
+          transfer: { config, token },
+        },
+        readStatus,
+      );
+    writer = await startPushWriter(config, token);
+    await pushSupervisor(config, token, async () =>
+      pending(await readPush()).some((j) => ['queued', 'running'].includes(j.status))
+        ? 'queued'
+        : 'done',
+    );
+    const afterConsumer = await readPush();
+    assert.deepEqual(originals(afterConsumer), settledOnA);
+    assert.deepEqual(
+      pending(afterConsumer).map((j) => [j.status, j.attempt, j.push_outcome]),
+      [
+        ['succeeded', 1, 'accepted'],
+        ['succeeded', 1, 'accepted'],
+      ],
+    );
+    await writer.stop();
+    writer = undefined;
+    async function receiverCounts() {
+      return Promise.all(
+        (await readdir(coverage)).sort().map(async (name) => {
+          const { result } = JSON.parse(await readFile(join(coverage, name), 'utf8'));
+          const module = result.find((r) => r.url.endsWith('/apps/worker/dist/mock-push.js'));
+          assert.ok(module, 'writer loaded the isolated receiver');
+          return (
+            module.functions.find((fn) => fn.functionName === 'receiveMockPush')?.ranges[0].count ??
+            0
+          );
+        }),
+      );
+    }
+    assert.deepEqual(await receiverCounts(), [2]);
+    const restartDump = join(b, 'restart.dump');
+    pg('pg_dump', ['--format=custom', '--file=' + restartDump], backupConnection(pb));
+    await chmod(restartDump, 0o600);
+    const restartConfig = await makeConfig(b, pb, restartDump, 'restart-transfer.json');
+    const restartCutoff = success(gate('capture', restartConfig));
+    assert.notEqual(restartCutoff, token);
+    writer = await startPushWriter(restartConfig, restartCutoff);
+    await pushSupervisor(restartConfig, restartCutoff, async () =>
+      withDb(bJobs.adminUrl, async (db) => {
+        const { rows } = await db.query(
+          "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND usename=$1 AND state='idle' AND query LIKE '%pa_job_claim%') AS polled",
+          [roles.worker],
+        );
+        return rows[0].polled ? 'done' : 'queued';
+      }),
+    );
+    assert.deepEqual(await readPush(), afterConsumer);
+    await writer.stop();
+    writer = undefined;
+    assert.deepEqual((await receiverCounts()).sort(), [0, 2]);
+    writer = await startWriter(b, pb, namespaceId, { pushEnqueue: true });
     instance = await startWeb(b, envB, finalBinding);
     if (process.env.PA_CI_REPORT_BROWSER) {
       const { verifyReportUploadBrowser } = await import('./ci-report-upload-browser.mjs');
@@ -751,5 +933,5 @@ if (
   !process.env.PA_CI_CHAT_BROWSER
 )
   process.stdout.write(
-    'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: both reports resumed review after transfer; encrypted PUT, local processing, concurrent filing, draft reopen, exact original download and cleanup verified. F9: recovered active and revoked subscriptions, authenticated the current address, and refused stale consent.\n',
+    'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: both reports resumed review after transfer; encrypted PUT, local processing, concurrent filing, draft reopen, exact original download and cleanup verified. F9: the source mock accepted two operations, one with a lost receipt. Restart and transfer preserved both outcomes. The final destination processed its two queued reminders once and refused the older backup.\n',
   );

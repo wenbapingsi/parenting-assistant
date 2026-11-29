@@ -40,17 +40,34 @@ interface PrivatePushDependencies {
 }
 
 // The sender may already have handed off a request when its caller stops waiting.
-async function awaitSenderReceipt(receipt: Promise<PushSendResult>, signal: AbortSignal) {
+async function settleSenderReceipt(
+  store: PrivatePushAttemptStore,
+  attempt: PushAttempt,
+  receipt: Promise<PushSendResult>,
+  signal: AbortSignal,
+) {
   let onAbort!: () => void;
-  const interrupted = new Promise<'unknown'>((resolve) => {
-    onAbort = () => resolve('unknown');
+  const interrupted = new Promise<null>((resolve) => {
+    onAbort = () => resolve(null);
   });
   signal.addEventListener('abort', onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  const first = await Promise.race([interrupted, receipt]).finally(() =>
+    signal.removeEventListener('abort', onAbort),
+  );
   try {
-    if (signal.aborted) onAbort();
-    return await Promise.race([interrupted, receipt]);
+    await store.settle(attempt, first ?? 'unknown');
   } finally {
-    signal.removeEventListener('abort', onAbort);
+    if (first === null) {
+      // Preserve the original receipt even if recording the interruption failed.
+      void receipt
+        .then(async (late) => {
+          if (late !== 'unknown') await store.settle(attempt, late);
+        })
+        .catch(() => {
+          // The committed start remains available for reconciliation if storage is offline.
+        });
+    }
   }
 }
 
@@ -66,7 +83,6 @@ export async function deliverPrivatePush(
     const route = await store.begin(attempt);
     if (!route) return;
 
-    let result: PushSendResult = 'not_performed';
     if (
       !signal.aborted &&
       route.generation === attempt.targetId &&
@@ -85,16 +101,16 @@ export async function deliverPrivatePush(
         !signal.aborted
       ) {
         const receipt = sendReportReviewReminder(sender, {
-          environment: channel.environment,
-          topic: channel.topic,
+          ...channel,
           operationId: attempt.operationId,
           deviceToken: token,
         });
-        result = await awaitSenderReceipt(receipt, signal);
+        await settleSenderReceipt(store, attempt, receipt, signal);
+        return;
       }
     }
     // A failed write leaves the committed start marker in place for reconciliation.
-    await store.settle(attempt, result);
+    await store.settle(attempt, 'not_performed');
   } catch {
     throw new Error('PUSH_ATTEMPT_UNAVAILABLE');
   }

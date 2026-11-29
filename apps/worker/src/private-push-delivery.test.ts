@@ -29,6 +29,16 @@ const attempt: PushAttempt = {
   sourceVersion: 2,
 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 async function fixture() {
   const abort = new AbortController();
   const keys = new NodeAes256GcmKeyringFieldProtector({
@@ -126,39 +136,55 @@ describe('private report reminder delivery', () => {
     },
   );
 
-  it.each(['accepts', 'rejects'])(
-    'stops waiting after dispatch even if the sender only %s later',
+  it.each(['accepted', 'invalid_address', 'not_performed', 'receipt_lost'] as const)(
+    'settles a late %s on the same attempt after the caller disconnected',
     async (late) => {
       const { invoke, store, sender, abort } = await fixture();
-      let complete!: () => void;
-      let dispatched!: () => void;
-      const started = new Promise<void>((resolve) => {
-        dispatched = resolve;
-      });
-      sender.mockImplementationOnce(() => {
-        dispatched();
-        return new Promise((resolve, reject) => {
-          complete =
-            late === 'accepts'
-              ? () => resolve('accepted')
-              : () => reject(new Error('late failure'));
-        });
-      });
+      const receipt = deferred<PushSendResult>();
+      sender.mockReturnValueOnce(receipt.promise);
 
       const delivery = invoke();
-      await started;
+      await vi.waitFor(() => expect(sender).toHaveBeenCalledOnce());
       abort.abort();
       await delivery;
       expect(store.settle).toHaveBeenCalledExactlyOnceWith(attempt, 'unknown');
       expect(getEventListeners(abort.signal, 'abort')).toHaveLength(0);
 
-      complete();
+      if (late === 'receipt_lost') receipt.reject(new Error('late failure'));
+      else receipt.resolve(late);
       await setImmediate();
       await invoke();
-      expect(store.settle).toHaveBeenCalledOnce();
+      if (late === 'receipt_lost') expect(store.settle).toHaveBeenCalledOnce();
+      else {
+        expect(store.settle).toHaveBeenCalledTimes(2);
+        expect(store.settle).toHaveBeenLastCalledWith(attempt, late);
+      }
       expect(sender).toHaveBeenCalledOnce();
     },
   );
+
+  it('preserves a definite receipt that arrives during a failed write of the unknown outcome', async () => {
+    const { invoke, store, sender, abort } = await fixture();
+    const receipt = deferred<PushSendResult>();
+    const persistence = deferred<void>();
+    sender.mockImplementationOnce(() => {
+      abort.abort();
+      return receipt.promise;
+    });
+    store.settle.mockReturnValueOnce(persistence.promise);
+
+    const delivery = invoke();
+    await vi.waitFor(() => expect(store.settle).toHaveBeenCalledOnce());
+    receipt.resolve('accepted');
+    await setImmediate();
+    expect(store.settle).toHaveBeenCalledExactlyOnceWith(attempt, 'unknown');
+    persistence.reject(new Error('connection lost'));
+    await expect(delivery).rejects.toThrow(/^PUSH_ATTEMPT_UNAVAILABLE$/u);
+    await setImmediate();
+    expect(store.settle).toHaveBeenCalledTimes(2);
+    expect(store.settle).toHaveBeenLastCalledWith(attempt, 'accepted');
+    expect(sender).toHaveBeenCalledOnce();
+  });
 
   it('quarantines a transport error and never retries a send when persisting its outcome fails', async () => {
     const { invoke, store, sender } = await fixture();

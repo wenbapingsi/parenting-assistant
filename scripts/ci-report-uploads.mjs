@@ -67,6 +67,11 @@ export async function processReview(worker, readStatus) {
   const target = new URL(worker.workerUrl);
   target.password = '';
   const env = {
+    ...(worker.transfer && {
+      NODE_ENV: 'test',
+      PA_REPORT_REVIEW_PUSH_MOCK: 'true',
+      PA_HOST_TRANSFER_CUTOFF: worker.transfer.token,
+    }),
     PA_WORKER_ENABLED: 'true',
     PA_WORKER_DATABASE_URL: worker.workerUrl,
     PA_WORKER_SCHEMA: worker.schema,
@@ -80,7 +85,13 @@ export async function processReview(worker, readStatus) {
   );
   const child = spawn(
     process.execPath,
-    ['scripts/report-review-worker.mjs', 'deployment', target.href, worker.schema],
+    [
+      'scripts/report-review-worker.mjs',
+      worker.transfer ? 'transfer' : 'deployment',
+      target.href,
+      worker.schema,
+      ...(worker.transfer ? [worker.transfer.config] : []),
+    ],
     { env, stdio: 'ignore' },
   );
   const exited = once(child, 'exit');

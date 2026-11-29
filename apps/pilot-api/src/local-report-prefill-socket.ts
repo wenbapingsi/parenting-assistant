@@ -1,3 +1,4 @@
+import { parsePushClaimScope, type PushClaimScope } from '@parenting-assistant/db/background-jobs';
 import { requirePrivateReportDirectory } from '@parenting-assistant/db/report-object-socket';
 import { chmod } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
@@ -51,11 +52,15 @@ export async function serveLocalReportReviewSocket(
     databasePort,
     databaseName,
     schemaName,
+    pushCutoffFingerprint,
+    pushClaimScope,
   }: Readonly<{
     databaseHost: string;
     databasePort: number;
     databaseName: string;
     schemaName: string;
+    pushCutoffFingerprint?: string;
+    pushClaimScope?: PushClaimScope;
   }>,
   processJob: (job: LocalReportReviewJob, signal: AbortSignal) => Promise<boolean>,
   dispatchReminder?: (attempt: z.infer<typeof pushAttempt>, signal: AbortSignal) => Promise<void>,
@@ -64,7 +69,8 @@ export async function serveLocalReportReviewSocket(
     !isAbsolute(path) ||
     path !== resolve(path) ||
     /\p{Cc}/u.test(path) ||
-    Buffer.byteLength(path) > 103
+    Buffer.byteLength(path) > 103 ||
+    (dispatchReminder && !/^[a-f0-9]{64}$/u.test(pushCutoffFingerprint ?? ''))
   )
     throw new Error('REPORT_REVIEW_SOCKET_INVALID');
   await requirePrivateReportDirectory(dirname(path));
@@ -76,7 +82,10 @@ export async function serveLocalReportReviewSocket(
     databasePort,
     databaseName,
     schemaName,
-    ...(dispatchReminder && { reportReviewPush: true }),
+    ...(dispatchReminder && {
+      pushCutoffFingerprint,
+      pushClaimScope: parsePushClaimScope(pushClaimScope),
+    }),
   });
   const server = createServer(
     { requestTimeout: 10_000, headersTimeout: 10_000, maxHeaderSize: 2048 },
@@ -112,7 +121,11 @@ export async function serveLocalReportReviewSocket(
             if (req.url === '/process') {
               const job = await readJob(req, reviewJob);
               if (job) status = (await processJob(job, signal)) ? 204 : 409;
-            } else if (req.url === '/dispatch-reminder' && dispatchReminder) {
+            } else if (
+              req.url === '/dispatch-reminder' &&
+              dispatchReminder &&
+              req.headers['x-pa-push-cutoff'] === pushCutoffFingerprint
+            ) {
               const attempt = await readJob(req, pushAttempt);
               if (attempt) {
                 await dispatchReminder(attempt, signal);
