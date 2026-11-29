@@ -160,6 +160,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0030_local_pilot_knowledge_catalog.up.sql',
             '0031_local_pilot_background_jobs.up.sql',
             '0032_local_pilot_report_uploads.up.sql',
+            '0033_local_pilot_report_review.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -330,6 +331,17 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               'utf8',
             );
             // Test the 0023 rollback against its exact catalog without committing the fixture rewind.
+            const reviewDown = await readFile(
+              new URL(
+                '../pilot-migrations/0033_local_pilot_report_review.down.sql',
+                import.meta.url,
+              ),
+              'utf8',
+            );
+            await owner.query(reviewDown.replace(/COMMIT;\s*$/u, ''));
+            await owner.query(
+              "DELETE FROM schema_migrations WHERE name = '0033_local_pilot_report_review.up.sql'",
+            );
             const uploadsDown = await readFile(
               new URL(
                 '../pilot-migrations/0032_local_pilot_report_uploads.down.sql',

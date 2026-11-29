@@ -6,6 +6,10 @@ export const REPORT_OBJECT_CATALOG_SHA256 =
 
 // The same PostgreSQL representation pins both deltas, including routines and ACLs.
 function catalogFacts(prefix: 'report_object' | 'knowledge' | 'job'): string {
+  // A supported down/up round trip leaves dropped PostgreSQL attribute slots.
+  // The queue catalog pins the order of visible columns across those upgrades.
+  const columnPosition =
+    prefix === 'job' ? 'row_number() OVER (PARTITION BY t.oid ORDER BY a.attnum)' : 'a.attnum';
   return `  ${prefix}_acl AS (
     SELECT 'table' AS kind, t.relname::text AS name, t.relacl AS acl, t.relowner AS owner,
            'r'::"char" AS acl_kind FROM ${prefix}_tables t
@@ -17,7 +21,8 @@ function catalogFacts(prefix: 'report_object' | 'knowledge' | 'job'): string {
       t.relowner=s.nspowner, t.relrowsecurity, t.relforcerowsecurity, t.reloptions, t.relreplident)
     FROM ${prefix}_tables t CROSS JOIN target_schema s
     UNION ALL
-    SELECT 'column', pg_catalog.jsonb_build_array(t.relname, a.attnum, a.attname,
+    SELECT 'column', pg_catalog.jsonb_build_array(t.relname,
+      ${columnPosition}, a.attname,
       pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull, a.attidentity, a.attgenerated,
       col.collname, a.attacl IS NULL, pg_catalog.pg_get_expr(v.adbin,v.adrelid))
     FROM ${prefix}_tables t JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid
@@ -72,6 +77,8 @@ function catalogFacts(prefix: 'report_object' | 'knowledge' | 'job'): string {
   )`;
 }
 
+export const REVIEW_REPORT_OBJECT_CATALOG_SHA256 =
+  'b391c021a1d1af7dabe4e0579858671c2d7c267d4eef7a61b5763c4730910468';
 export const REPORT_OBJECT_CATALOG_CTES = `
   report_object_tables AS (
     SELECT t.* FROM pg_catalog.pg_class t JOIN target_schema s ON s.oid=t.relnamespace
@@ -140,6 +147,8 @@ export const JOB_CATALOG_SHA256 =
   'd82f221aff7e91cdbd0388867c08609fc24910c6b92ea7914b524d83f31a33b4';
 export const REPORT_UPLOAD_CATALOG_SHA256 =
   'a47be53156c5b8d586658355f953046205ccb829f6ae748246a242632e555df1';
+export const REPORT_REVIEW_CATALOG_SHA256 =
+  'e3084c89f3b4a6490a3780c06611da9f7823891c1d3ec24a209bb72e1da05133';
 export const JOB_CATALOG_CTES = `
   job_tables AS (
     SELECT t.* FROM pg_catalog.pg_class t JOIN target_schema s ON s.oid=t.relnamespace
@@ -156,6 +165,7 @@ export const JOB_CATALOG_CTES = `
   job_routines AS (
     SELECT p.* FROM pg_catalog.pg_proc p JOIN target_schema s ON s.oid=p.pronamespace
     WHERE pg_catalog.starts_with(p.proname::text,'pa_job_') OR pg_catalog.starts_with(p.proname::text,'pa_upload_')
+       OR pg_catalog.starts_with(p.proname::text,'pa_review_')
   ),
   job_policies AS (
     SELECT p.*,t.relname FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class t ON t.oid=p.polrelid

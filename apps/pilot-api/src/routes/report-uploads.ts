@@ -1,3 +1,10 @@
+import { ReportReviewFieldsSchema } from '@parenting-assistant/contracts';
+import {
+  LocalPilotAsq3ReportValidationError,
+  LocalPilotHealthExamValidationError,
+} from '@parenting-assistant/db';
+import { asq3ReportDataSchema, requiredAsq3ReportData } from './asq3-reports.js';
+import { healthExamDataSchema, requiredHealthExamData } from './health-exams.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { LocalAlphaProviderAdmin } from '../local-provider-admin.js';
@@ -29,7 +36,7 @@ const receipt = z.strictObject({
   id: z.uuid(),
   reportId: z.uuid(),
   documentType: docType,
-  status: z.enum(['issued', 'planned', 'confirmed', 'cancelled', 'expired']),
+  status: z.enum(['issued', 'planned', 'confirmed', 'filed', 'cancelled', 'expired']),
   jobId: z.uuid().nullable(),
   sourceVersion: z.literal(1).nullable(),
   ticketExpiresAt: z.string(),
@@ -45,6 +52,32 @@ const upload = z.strictObject({
   }),
 });
 const identifier = z.strictObject({ id: z.uuid() });
+const reviewedForm = z
+  .strictObject({
+    documentType: docType,
+    expectedReviewVersion: z.int().positive(),
+    reviewedAgainstSource: z.literal(true),
+    fields: z.unknown(),
+  })
+  .transform((input) => ({
+    ...input,
+    fields:
+      input.documentType === 'asq3_report'
+        ? requiredAsq3ReportData(input.fields)
+        : requiredHealthExamData(input.fields),
+  }));
+
+// Use original JSON types. Coercing an unobserved tooth count from null to zero changes the report.
+function validateInput(schema: z.ZodType) {
+  return (value: unknown) => {
+    try {
+      return { value: schema.parse(value) };
+    } catch {
+      return { error: new PilotApiError(400, 'invalid_request', 'Request rejected') };
+    }
+  };
+}
+
 function json(schema: z.ZodType) {
   const out = z.toJSONSchema(schema, { target: 'draft-7' });
   delete out.$schema;
@@ -56,6 +89,11 @@ const unavailable = () =>
   new PilotApiError(503, 'pilot_unavailable', 'Report uploads are unavailable');
 function uploadError(error: unknown) {
   if (error instanceof PilotApiError) return error;
+  if (
+    error instanceof LocalPilotAsq3ReportValidationError ||
+    error instanceof LocalPilotHealthExamValidationError
+  )
+    return new PilotApiError(400, 'invalid_request', 'Reviewed fields are invalid');
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   switch (code) {
     case 'upload_missing':
@@ -112,12 +150,7 @@ export function registerReportUploads(
         body: json(form),
         response: response(receipt.extend({ upload: upload.nullable() })),
       },
-      validatorCompiler: () => (value) => {
-        const result = form.safeParse(value);
-        return result.success
-          ? { value: result.data }
-          : { error: new PilotApiError(400, 'invalid_request', 'Request rejected') };
-      },
+      validatorCompiler: () => validateInput(form),
     },
     (req, reply) =>
       run(req, reply, (service, p, signal) => {
@@ -142,6 +175,56 @@ export function registerReportUploads(
     base + '/:id/confirm',
     { bodyLimit: 256, schema: { params, response: response(receipt) } },
     (req, reply) => run(req, reply, (s, p, signal) => s.confirm(p, req.params.id, signal)),
+  );
+  app.get<{ Params: { id: string } }>(
+    base + '/:id/review',
+    {
+      schema: {
+        params,
+        response: response(
+          z.strictObject({
+            id: z.uuid(),
+            reportId: z.uuid(),
+            documentType: docType,
+            status: receipt.shape.status,
+            reviewVersion: z.int(),
+            jobStatus: z.enum(['queued', 'running', 'succeeded', 'failed', 'uncertain']).nullable(),
+            outcome: z.enum(['matched', 'type_mismatch', 'no_fields']).nullable(),
+            fields: ReportReviewFieldsSchema,
+          }),
+        ),
+      },
+    },
+    (req, reply) => run(req, reply, (s, p, signal) => s.review(p, req.params.id, signal)),
+  );
+  app.post<{ Params: { id: string }; Body: Parameters<Intake['file']>[2] }>(
+    base + '/:id/draft',
+    {
+      validatorCompiler: ({ httpPart }) =>
+        validateInput(httpPart === 'params' ? identifier : reviewedForm),
+      bodyLimit: 16384,
+      schema: {
+        params,
+        body: {
+          oneOf: [
+            ['asq3_report', asq3ReportDataSchema],
+            ['child_health_exam', healthExamDataSchema],
+          ].map(([kind, fields]) => ({
+            type: 'object',
+            additionalProperties: false,
+            required: ['documentType', 'expectedReviewVersion', 'reviewedAgainstSource', 'fields'],
+            properties: {
+              documentType: { type: 'string', const: kind },
+              expectedReviewVersion: { type: 'integer', minimum: 1 },
+              reviewedAgainstSource: { const: true },
+              fields,
+            },
+          })),
+        },
+        response: response(z.strictObject({ reportId: z.uuid(), documentType: docType })),
+      },
+    },
+    (req, reply) => run(req, reply, (s, p, signal) => s.file(p, req.params.id, req.body, signal)),
   );
   app.delete<{ Params: { id: string } }>(
     base + '/:id',

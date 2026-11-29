@@ -10,6 +10,7 @@ export interface StartWorkerOptions {
   env: NodeJS.ProcessEnv;
   handlers: ReadonlyMap<string, JobHandler>;
   signal: AbortSignal;
+  timeoutMs?: number;
   // The launcher verifies the deployment (or the independently retained final transfer cutoff)
   // with its own privileges. Missing evidence keeps consumption closed.
   authorizeConsumption?: (binding: Readonly<WorkerBinding>) => Promise<boolean>;
@@ -20,6 +21,7 @@ export async function startBackgroundWorker({
   handlers,
   signal,
   authorizeConsumption,
+  timeoutMs,
 }: StartWorkerOptions) {
   if (env['PA_WORKER_ENABLED'] !== 'true' || signal.aborted) return 'disabled';
   if (!handlers.size) return 'no_handlers';
@@ -47,7 +49,12 @@ export async function startBackgroundWorker({
     if (!(await verifyWorkerLogin(client, binding))) throw new Error('WORKER_BINDING_MISMATCH');
     if (workerSignal.aborted) return 'stopped';
     if (!(await authorizeConsumption(binding))) throw new Error('WORKER_AUTHORIZATION_DENIED');
-    await runWorker({ queue, handlers, signal: workerSignal });
+    await runWorker({
+      queue,
+      handlers,
+      signal: workerSignal,
+      ...(timeoutMs !== undefined && { timeoutMs }),
+    });
     if (stop.signal.aborted) throw new Error('WORKER_CONNECTION_LOST');
     return 'stopped';
   } finally {

@@ -1750,6 +1750,18 @@ function normalizeGetConfirmedExactInput(
   });
 }
 
+export function reviewedAsq3Envelope(
+  householdId: string,
+  reportId: string,
+  filename: string,
+  fields: unknown,
+) {
+  return {
+    plaintext: canonicalReportEnvelope({ filename, report: normalizeReport(fields) }),
+    context: reportProtectionContext(householdId, reportId),
+  };
+}
+
 function normalizeReport(value: unknown): LocalPilotAsq3ReportData {
   const candidate = exactRecord(value, [
     'assessmentDate',

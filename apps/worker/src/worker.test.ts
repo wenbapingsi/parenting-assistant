@@ -56,6 +56,14 @@ describe('background worker', () => {
     expect(execute).toHaveBeenCalledOnce();
     expect(queue.finish).toHaveBeenCalledWith(job, 'result');
   });
+  it('leaves completion to the atomic domain transaction', async () => {
+    const { options, queue, execute } = fixture('transactional');
+    await runWorkerOnce(options);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(queue.renew).toHaveBeenCalled();
+    expect(queue.intent).not.toHaveBeenCalled();
+    expect(queue.finish).not.toHaveBeenCalled();
+  });
   it('persists external intent before each first dispatch and fails without publishing a missing receipt', async () => {
     const { options, queue, execute } = fixture('external');
     execute.mockImplementation(async ({ operationId }) => {
