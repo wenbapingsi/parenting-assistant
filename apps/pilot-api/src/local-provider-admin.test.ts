@@ -11,6 +11,7 @@ import { ReadOnlyGenerationOutputSchema } from '@parenting-assistant/contracts';
 import {
   DEFAULT_QWEN_WEB_CATALOG_MODEL,
   KIMI_CHAT_COMPLETIONS_ENDPOINT,
+  MainlandOpenAICompatibleGenerationProvider,
   MINIMAX_CHAT_COMPLETIONS_ENDPOINT,
   OPENAI_SYNTHETIC_APPROVED_MODEL,
   ProviderOperationError,
@@ -902,6 +903,25 @@ describe('local Alpha provider administration', () => {
       bound.generationProvider.generateStructured(generationRequest),
     ).rejects.toMatchObject({ code: 'PROVIDER_UPSTREAM_UNAVAILABLE' });
     expect(fetcher.mock.calls[0]?.[0]).toBe(MINIMAX_CHAT_COMPLETIONS_ENDPOINT);
+  });
+
+  it('preserves the shorter conclusion-preview deadline while retaining the normal JSON budget', async () => {
+    const { admin } = await createAdmin();
+    await admin.configure(configuration('qwen'));
+    await admin.select('qwen');
+    const stopped = new Error('synthetic upstream unavailable');
+    const generate = vi
+      .spyOn(MainlandOpenAICompatibleGenerationProvider.prototype, 'generateStructured')
+      .mockRejectedValue(stopped);
+    try {
+      await expect(admin.testConclusionPreview()).rejects.toThrow(stopped);
+      await expect(admin.generateStructured(generationRequest)).rejects.toThrow(stopped);
+      expect(generate.mock.calls[0]?.[0].timeoutMs).toBe(8_000);
+      expect(generate.mock.calls[0]?.[0].onConclusionCandidate).toBeTypeOf('function');
+      expect(generate.mock.calls[1]?.[0].timeoutMs).toBe(LOCAL_ALPHA_PROVIDER_REQUEST_TIMEOUT_MS);
+    } finally {
+      generate.mockRestore();
+    }
   });
 
   it('resolves a stored binding independently of selection and across key rotation', async () => {

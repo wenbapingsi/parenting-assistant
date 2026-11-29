@@ -6317,6 +6317,117 @@ describe('local Alpha private conversation workspace', () => {
     expect(failed.body).not.toContain('synthetic private storage detail');
   });
 
+  it.each(['post_safety_rejected', 'provider_fallback'] as const)(
+    'replaces a previously shown conclusion after %s and replays only the saved text',
+    async (reason) => {
+      const { app } = await createProviderAdminHarness(
+        alphaPrincipal('wife'),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+      const credentials = credentialsFrom(await login(app));
+      vi.spyOn(LocalAlphaProviderAdmin.prototype, 'retrieve').mockResolvedValue({
+        chunks: [],
+        total: 0,
+        provider: 'synthetic',
+        scopeId: 'public',
+        latencyMs: 1,
+        correlationId: 'test',
+      });
+      const model = LOCAL_ALPHA_PROVIDER_CATALOG.qwen.defaultModel;
+      const conclusion = '先一起挑一本绘本。';
+      const unsafeDetail = '宝宝肯定是肺炎。';
+      let calls = 0;
+      const generationProvider: GenerationProvider = {
+        provider: 'qwen',
+        approvedForSensitiveData: true,
+        supportsConclusionPreview: true,
+        descriptor: {
+          provider: 'qwen',
+          model,
+          modelVersion: model,
+          region: 'cn-beijing',
+          retention: 'none',
+          approvalPolicyId: 'synthetic-probe',
+        },
+        async generateStructured(request) {
+          calls++;
+          expect(request.onConclusionCandidate).toBeTypeOf('function');
+          await request.onConclusionCandidate!(conclusion, request.signal!);
+          if (reason === 'provider_fallback')
+            throw new ProviderOperationError(
+              'PROVIDER_INVALID_OUTPUT',
+              'synthetic truncated response',
+              false,
+            );
+          return {
+            value: request.schema.parse({
+              schemaVersion: '1',
+              intent: 'consultation',
+              riskLevel: 'non_health',
+              answer: {
+                conclusion,
+                explanation: unsafeDetail,
+                actions: [],
+                observe: [],
+                escalation: null,
+              },
+            }),
+            metadata: {
+              provider: 'qwen',
+              model,
+              version: model,
+              region: 'cn-beijing',
+              retention: 'none',
+              latencyMs: 1,
+              correlationId: request.correlationId,
+            },
+          };
+        },
+      };
+      vi.spyOn(
+        LocalAlphaProviderAdmin.prototype,
+        'bindSelectedGenerationProvider',
+      ).mockResolvedValue({
+        binding: {
+          providerId: 'qwen',
+          model,
+          configurationId: '018f2b6c-7a00-8000-8000-777777777777',
+        },
+        generationProvider,
+      });
+      const input = {
+        method: 'POST' as const,
+        url: '/v1/private-conversations',
+        headers: {
+          ...providerMutationHeaders(credentials),
+          'idempotency-key': IDEMPOTENCY_KEY,
+          accept: 'text/event-stream',
+        },
+        payload: { text: '怎样让亲子共读更有趣？' },
+      };
+      const result = await app.inject(input);
+      const frames = readPrivateTurnFrames(result.body);
+      expect(frames.map((f) => f.name)).toEqual(['opened', 'preview', 'replace']);
+      expect(frames[0]!.data.mode).toBe('preview_allowed');
+      expect(frames[1]!.data).toMatchObject({ text: conclusion });
+      expect(frames[2]!.data).toMatchObject({ reason, turn: { replySource: 'provider_fallback' } });
+      expect(result.body).not.toContain(unsafeDetail);
+      expect(result.body).not.toContain('synthetic truncated response');
+      const receipt = await app.inject({ ...input, url: input.url + '/turn-receipt', payload: {} });
+      const saved = receipt.json<{ reply: string }>().reply;
+      expect(saved).toBe(frames[2]!.data.turn?.reply);
+      expect(saved).not.toContain(conclusion);
+      const replay = readPrivateTurnFrames((await app.inject(input)).body);
+      expect(replay.map((f) => f.name)).toEqual(['opened', 'final']);
+      expect(replay[1]!.data.turn?.reply).toBe(saved);
+      expect(calls).toBe(1);
+    },
+  );
+
   it('refuses explicitly disabled streams before model binding and retains wildcard JSON', async () => {
     const { app } = await createProviderAdminHarness(alphaPrincipal('wife'));
     const credentials = credentialsFrom(await login(app));

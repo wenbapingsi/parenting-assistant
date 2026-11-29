@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export async function verifyPrivateConversationStream({ request, disabled, family, dir, db }) {
@@ -55,7 +56,7 @@ export async function verifyPrivateConversationStream({ request, disabled, famil
     assert.equal(final.data.turn.conversationId, open.data.conversationId);
     return final.data.turn;
   };
-  const markers = ['concurrent', 'disconnect', 'logout'];
+  const markers = ['concurrent', 'disconnect', 'logout', 'preview'];
   const release = (label) => writeFile(join(dir, label + '.release'), '');
   async function calls(label) {
     try {
@@ -114,7 +115,96 @@ export async function verifyPrivateConversationStream({ request, disabled, famil
     }
     assert.equal(await countConversationTurns(conversationId), 0);
   }
+  async function verifyEarlyPreview() {
+    const probe = '/v1/admin/generation-providers/qwen/test';
+    const mode = { mode: 'conclusion_preview' };
+    assert.equal((await post(request, probe, wife, key(), mode)).status, 403);
+    const tested = await post(request, probe, husband, key(), mode);
+    assert.equal(tested.status, 200, 'administrator verifies the exact synthetic upstream binding');
+    const previewKey = key();
+    let bytes = '';
+    const decoder = new StringDecoder('utf8');
+    const pending = post(
+      request,
+      base,
+      wife,
+      previewKey,
+      { text: '怎样让亲子共读更有趣？' },
+      true,
+      {
+        onChunk: (chunk) => {
+          bytes += decoder.write(chunk);
+        },
+      },
+    );
+    // Register the rejection handler before waiting for the withheld tail.
+    const finished = pending.then(
+      () => {},
+      () => {},
+    );
+    try {
+      const deadline = Date.now() + 4500;
+      while (!bytes.includes('先让孩子选一页喜欢的图。') && Date.now() < deadline) await delay(15);
+      assert.match(bytes, /event: preview\ndata:/u);
+      assert.doesNotMatch(bytes, /event: (final|replace)/u);
+      assert.equal((await receipt(wife, previewKey)).status, 404, 'preview is not a stored turn');
+    } finally {
+      await release('preview');
+      await finished;
+    }
+    const sequence = frames(await pending);
+    assert.deepEqual(
+      sequence.map(({ name, data }) => [name, data.seq]),
+      [
+        ['opened', 1],
+        ['preview', 2],
+        ['final', 3],
+      ],
+    );
+    assert.equal(sequence[0].data.mode, 'preview_allowed');
+    assert.equal(sequence[1].data.text, '先让孩子选一页喜欢的图。');
+    const turn = sequence[2].data.turn;
+    assert.equal(JSON.parse((await receipt(wife, previewKey)).body).reply, turn.reply);
+    assert.equal(await calls('preview'), 1);
+    assert.equal((await request('DELETE', base + '/' + turn.conversationId, wife)).status, 200);
+    async function assertFinalOnly() {
+      const withoutProof = stored(
+        await post(request, base, wife, key(), { text: '怎样让亲子共读更有趣？' }, true),
+        'final_only',
+      );
+      assert.equal(
+        (await request('DELETE', base + '/' + withoutProof.conversationId, wife)).status,
+        200,
+      );
+      assert.equal(await calls('preview'), 1);
+    }
+    await writeFile(join(dir, 'preview.reject'), '');
+    try {
+      const rejected = await post(request, probe, husband, key(), mode);
+      assert.equal(rejected.status, 502, 'a JSON-only response cannot verify streaming');
+    } finally {
+      await rm(join(dir, 'preview.reject'), { force: true });
+    }
+    await assertFinalOnly();
+    assert.equal((await post(request, probe, husband, key(), mode)).status, 200);
+    // Re-saving a key can keep the same historical conversation binding; it must invalidate the probe.
+    const config = {
+      model: 'qwen3.7-plus',
+      apiKey: 'ci-transfer-model',
+      approvedForFamilyData: true,
+      retention: 'none',
+    };
+    const reconfigured = await request(
+      'PUT',
+      '/v1/admin/generation-providers/qwen',
+      { ...husband, 'content-length': String(Buffer.byteLength(JSON.stringify(config))) },
+      config,
+    );
+    assert.equal(reconfigured.status, 200);
+    await assertFinalOnly();
+  }
   try {
+    await verifyEarlyPreview();
     const live = await start('concurrent', id, new globalThis.AbortController(), true);
     const busy = await post(disabled, base, wife, id, text);
     assert.equal(busy.status, 409);
@@ -177,7 +267,7 @@ export async function verifyPrivateConversationStream({ request, disabled, famil
     assert.equal((await receipt(wife, revoked)).status, 401);
     await assertNotStored(active.conversationId);
     process.stdout.write(
-      'F5: real HTTPS first/continuation, committed receipt, two-process contention, replay, deletion, disconnect and revoked login verified.\n',
+      'F5: verified an early Qwen conclusion over HTTPS before upstream completion, stored recovery, configuration invalidation, first/continuation, two-process contention, deletion, disconnect and revoked login.\n',
     );
   } finally {
     for (const name of markers) {

@@ -84,6 +84,12 @@ test('published paths preserve the complete inline contract and share each repor
     assert.equal(media['x-decoded-event'].$ref, '#/components/schemas/ConversationStreamEvent');
     assert.match(media.example, /^event: opened\ndata: .*\n\n$/u);
   }
+  const events = published.components.schemas.ConversationStreamEvent.oneOf;
+  const fields = (name) =>
+    events.find((item) => item.properties.event.const === name).properties.data.properties;
+  assert.ok(fields('opened').mode.enum.includes('preview_allowed'));
+  assert.equal(fields('preview').text.type, 'string');
+  assert.ok(fields('replace').reason.enum.includes('provider_fallback'));
   const receipt = published.paths['/v1/private-conversations/turn-receipt'].post;
   assert.ok(receipt.parameters.some((param) => param.$ref?.endsWith('/IdempotencyKey')));
   assert.equal(

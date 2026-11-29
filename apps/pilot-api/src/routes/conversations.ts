@@ -13,9 +13,8 @@ import {
   type LocalRealTextAlphaAsq3ReportBinding,
   type LocalRealTextAlphaBoundGenerationProvider,
   type LocalRealTextAlphaChildResourceTarget,
-  classifyLocalRealTextAlphaChildResourceSelection,
   effectiveLocalRealTextAlphaChildResourceTarget,
-  isLocalRealTextAlphaTopicFreeContextualFollowUp,
+  matchesLocalRealTextAlphaChildResourceReplay,
 } from '@parenting-assistant/local-alpha-core';
 import type { LocalAlphaProviderAdmin } from '../local-provider-admin.js';
 import { beginLocalPilotOperation } from '../operation-signal.js';
@@ -159,11 +158,13 @@ export function registerLocalAlphaConversationWorkspaceRoutes(
             request: text,
             ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
           };
-          const onAdmitted = stream?.open.bind(stream);
           const hooks = {
             ...conversationSessionBinding(session),
             assertActive,
-            ...(onAdmitted && { onAdmitted }),
+            ...(stream && {
+              onAdmitted: stream.open.bind(stream),
+              onPreview: stream.preview.bind(stream),
+            }),
           };
           stored = first
             ? await workspace.storeFirst(
@@ -537,30 +538,15 @@ async function exactWorkspaceReplay(
   ) {
     throw new LocalPilotTurnReplayConflictError();
   }
-  const inheritsPriorTurnContext =
-    expectedChildResourceTarget === undefined &&
-    isLocalRealTextAlphaTopicFreeContextualFollowUp(requestText) &&
-    (existing.childResourceContext?.selectionOrigin === 'inherited_context' ||
-      existing.childResourceContext?.selectionOrigin === undefined);
-  if (!inheritsPriorTurnContext) {
-    const expectedSelection = classifyLocalRealTextAlphaChildResourceSelection(
+  if (
+    !matchesLocalRealTextAlphaChildResourceReplay(
+      existing,
       requestText,
       expectedChildResourceTarget,
-    );
-    const actualContext = existing.childResourceContext;
-    const actualContextMissing = actualContext === null || actualContext === undefined;
-    const actualTarget = actualContext?.target ?? null;
-    if (
-      (expectedSelection.mode === 'none' && !actualContextMissing) ||
-      (expectedSelection.mode === 'untargeted' &&
-        (actualContextMissing || actualTarget !== null)) ||
-      (expectedSelection.mode === 'exact' &&
-        (actualContextMissing ||
-          !sameConversationChildResourceTarget(expectedSelection.target, actualTarget)))
-    ) {
-      throw new LocalPilotTurnReplayConflictError();
-    }
-  }
+      expectedAsq3Report === null,
+    )
+  )
+    throw new LocalPilotTurnReplayConflictError();
   return Object.freeze({ ...existing, replayed: true as const });
 }
 
@@ -572,18 +558,6 @@ function childResourceTargetDisposition(
   return effectiveLocalRealTextAlphaChildResourceTarget(requestText, submittedTarget) === undefined
     ? 'ignored'
     : 'applied';
-}
-
-function sameConversationChildResourceTarget(
-  left: ConversationChildResourceTarget,
-  right: ConversationChildResourceTarget | null,
-): boolean {
-  return (
-    right !== null &&
-    left.kind === right.kind &&
-    left.resourceId === right.resourceId &&
-    left.version === right.version
-  );
 }
 
 function requiredConversationId(request: FastifyRequest): string {

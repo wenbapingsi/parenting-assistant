@@ -258,9 +258,12 @@ export function describeConversationStream(operation, schemas) {
   }
   schemas.ConversationStreamEvent ??= {
     oneOf: [
-      frame('opened', { mode: { type: 'string', enum: ['final_only', 'replay'] } }),
+      frame('opened', {
+        mode: { type: 'string', enum: ['preview_allowed', 'final_only', 'replay'] },
+      }),
+      frame('preview', { text: { type: 'string', minLength: 1 } }),
       frame('final', { turn }),
-      frame('replace', { turn, reason: { const: 'post_safety_rejected' } }),
+      frame('replace', { turn, reason: { enum: ['post_safety_rejected', 'provider_fallback'] } }),
       frame('error', {
         code: { enum: ['unauthenticated', 'forbidden', 'not_found'] },
         recovery: { const: 'stop' },
@@ -273,7 +276,7 @@ export function describeConversationStream(operation, schemas) {
   const data = { v: 1, seq: 1, requestId: first, conversationId: first, mode: 'final_only' };
   stream.example = 'event: opened\ndata: ' + JSON.stringify(data) + '\n\n';
   operation.description =
-    'JSON by default. Explicit Accept: text/event-stream negotiates a UTF-8 event stream when enabled. An opened frame precedes the committed final or replacement. If interrupted, use the read-only turn receipt with the original key.';
+    'JSON by default. Explicit Accept: text/event-stream negotiates a UTF-8 event stream when enabled. An opened frame declares whether checked conclusion previews may precede the committed final or replacement. If interrupted, use the read-only turn receipt with the original key.';
 }
 
 /** Add HTTP semantics enforced by hooks or handlers, outside Fastify validation/serialization. */

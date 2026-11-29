@@ -61,6 +61,8 @@ export type GenerationRequest<T> = Readonly<{
   promptTemplateVersion?: string;
   maxOutputTokens?: number;
   signal?: AbortSignal;
+  /** Only an eligible read-only caller supplies this hook. The text still needs its safety check. */
+  onConclusionCandidate?: (conclusion: string, signal: AbortSignal) => Promise<void>;
 }>;
 
 export type GenerationResult<T> = Readonly<{
@@ -72,6 +74,7 @@ export interface GenerationProvider {
   readonly provider: string;
   readonly approvedForSensitiveData: boolean;
   readonly descriptor?: GenerationProviderDescriptor | undefined;
+  readonly supportsConclusionPreview?: boolean | undefined;
   generateStructured<T>(request: GenerationRequest<T>): Promise<GenerationResult<T>>;
 }
 
@@ -146,6 +149,10 @@ export class PolicyEnforcedGenerationProvider implements GenerationProvider {
 
   get descriptor(): GenerationProviderDescriptor | undefined {
     return this.delegate.descriptor;
+  }
+
+  get supportsConclusionPreview(): boolean {
+    return this.delegate.supportsConclusionPreview === true;
   }
 
   constructor(private readonly delegate: GenerationProvider) {}

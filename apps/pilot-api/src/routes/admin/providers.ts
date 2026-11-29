@@ -11,7 +11,7 @@ import {
 } from '../../local-provider-vault.js';
 import { beginLocalPilotOperation } from '../../operation-signal.js';
 import { PilotApiError } from '../../http/errors.js';
-import { emptyBodySchema, errorResponseSchemas } from '../../http/schema.js';
+import { strictObjectSchema, errorResponseSchemas } from '../../http/schema.js';
 import {
   optionalBodyString,
   requestParameter,
@@ -151,7 +151,7 @@ export function registerLocalAlphaGenerationProviderRoutes(
     {
       schema: {
         params: providerIdParamsSchema,
-        body: emptyBodySchema,
+        body: strictObjectSchema([], { mode: { type: 'string', enum: ['conclusion_preview'] } }),
         response: { 200: providerTestResponseSchema, ...errorResponseSchemas },
       },
     },
@@ -161,8 +161,14 @@ export function registerLocalAlphaGenerationProviderRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         await requireProviderAdministrator(composition, session, operation.signal);
+        const id = requiredProviderId(request);
+        const preview = optionalBodyString(request, 'mode', 1, 32) === 'conclusion_preview';
+        if (preview && (id !== 'qwen' || !composition.conversationStreamingEnabled)) {
+          throw new PilotApiError(400, 'invalid_request', 'Preview verification unavailable');
+        }
         try {
-          await providerAdmin.test(requiredProviderId(request), operation.signal);
+          if (preview) await providerAdmin.testConclusionPreview(operation.signal);
+          else await providerAdmin.test(id, operation.signal);
         } catch (error) {
           throw mapProviderTestError(error);
         }

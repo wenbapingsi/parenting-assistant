@@ -1,4 +1,5 @@
 import {
+  LOCAL_PILOT_TURN_REPLY_MAX_BYTES,
   LocalPilotConversationBindingError,
   LocalPilotTurnAuthorityError,
   LocalPilotTurnPersistenceError,
@@ -43,6 +44,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createOpenAIAlphaConversationFromConfig } from './openai-alpha-conversation.js';
 import {
+  LOCAL_REAL_TEXT_ALPHA_OVERSIZED_REPLY,
   LOCAL_REAL_TEXT_ALPHA_RECENT_TURN_LIMIT,
   LocalRealTextAlphaAsq3ReportBindingError,
   LocalRealTextAlphaChildResourceTargetBindingError,
@@ -144,6 +146,44 @@ class ApprovedWorkspaceProvider extends ApprovedTestProvider {
     retention: 'none',
     approvalPolicyId: 'test-family-sensitive-approval-v1',
   });
+}
+
+class PreviewWorkspaceProvider extends ApprovedTestProvider {
+  override readonly provider = 'qwen';
+  readonly supportsConclusionPreview = true;
+  override readonly descriptor = {
+    provider: 'qwen',
+    model: 'qwen-fixture',
+    modelVersion: 'qwen-fixture',
+    region: 'cn-beijing',
+    retention: 'none',
+    approvalPolicyId: 'test-family-sensitive-approval-v1',
+  };
+  readonly bound = {
+    binding: {
+      providerId: 'qwen' as const,
+      configurationId: CONFIGURATION_ID,
+      model: this.descriptor.model,
+    },
+    generationProvider: this,
+  };
+
+  constructor(
+    private readonly candidate = safeDecision().answer.conclusion,
+    decision: unknown = safeDecision(),
+  ) {
+    super(false, decision);
+  }
+
+  override async generateStructured<T>(
+    request: GenerationRequest<T>,
+  ): Promise<GenerationResult<T>> {
+    await request.onConclusionCandidate?.(
+      this.candidate,
+      request.signal ?? new AbortController().signal,
+    );
+    return super.generateStructured(request);
+  }
 }
 
 class UpstreamUnavailableWorkspaceProvider extends ApprovedWorkspaceProvider {
@@ -1239,6 +1279,20 @@ describe('product-first local real-text alpha core conversation', () => {
     expect(
       LocalRealTextAlphaConversation.isBoundToKnowledgeProvider(conversation, knowledgeProvider),
     ).toBe(true);
+
+    const previewProvider = new PreviewWorkspaceProvider();
+    const onAdmitted = vi.fn(async () => {});
+    const onPreview = vi.fn(async () => {});
+    const generic = await conversation.storeFirst(
+      { principal: PRINCIPAL, requestId: SECOND_REQUEST_ID, request: '怎样让亲子共读更有趣？' },
+      previewProvider.bound,
+      undefined,
+      { onAdmitted, onPreview, assertActive: async () => {} },
+    );
+    expect(onAdmitted).toHaveBeenCalledExactlyOnceWith('final_only');
+    expect(onPreview).not.toHaveBeenCalled();
+    expect(Object.keys(previewProvider.calls[0]!.context)).toEqual(['knowledgeSources']);
+    expect(generic.reply).toContain('- 儿童发育标准 2026（匹配度 91%）');
   });
 
   it('re-runs knowledge retrieval with the verified prior topic for a pure elaboration', async () => {
@@ -4008,6 +4062,218 @@ describe('product-first local real-text alpha core conversation', () => {
     ).toBeUndefined();
   });
 
+  it('omits family facts on a generic method first turn for JSON and SSE, but preserves personalized reads', async () => {
+    const turns = new MemoryAlphaTurns();
+    const childProfiles = new MemoryAlphaChildProfiles(confirmedChildProfile(3, '合成昵称'));
+    const books = new MemoryAlphaBooks(bookAssistantContext());
+    const provider = new PreviewWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles,
+      books,
+      toys: new MemoryAlphaToys(),
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+    });
+    const first = {
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '怎样让亲子共读更有趣？',
+    };
+    await conversation.storeFirst(first, provider.bound);
+    const onPreview = vi.fn(async () => {});
+    const onAdmitted = vi.fn(async () => {});
+    const hooks = { onAdmitted, onPreview, assertActive: async () => {} };
+    const streamed = { ...first, requestId: SECOND_REQUEST_ID };
+    await conversation.storeFirst(streamed, provider.bound, undefined, hooks);
+    expect(childProfiles.calls).toHaveLength(0);
+    expect(books.calls).toHaveLength(0);
+    expect(provider.calls.map((call) => call.context)).toEqual([{}, {}]);
+    expect(provider.calls[0]).not.toHaveProperty('onConclusionCandidate');
+    expect(onAdmitted).toHaveBeenCalledExactlyOnceWith('preview_allowed');
+    expect(onPreview).toHaveBeenCalledExactlyOnceWith(
+      safeDecision().answer.conclusion,
+      expect.any(AbortSignal),
+    );
+    expect(
+      turns.turns.every(
+        (turn) => turn.childProfileVersionUsed === null && turn.childResourceContext == null,
+      ),
+    ).toBe(true);
+    await expect(
+      conversation.storeFirst(streamed, provider.bound, undefined, hooks),
+    ).resolves.toMatchObject({ replayed: true });
+    expect(onAdmitted).toHaveBeenLastCalledWith('replay');
+    await conversation.storeFirst(
+      { ...first, requestId: THIRD_REQUEST_ID, request: '合成昵称最近读了哪些绘本？' },
+      provider.bound,
+      undefined,
+      hooks,
+    );
+    expect(onAdmitted).toHaveBeenLastCalledWith('final_only');
+    expect(books.calls).toHaveLength(1);
+    expect(provider.calls.at(-1)?.context).toMatchObject({
+      confirmedChildFacts: { nickname: '合成昵称' },
+      childResourceContext: { status: 'retrieved' },
+    });
+    await conversation.storeContinuation(
+      {
+        ...first,
+        requestId: FOURTH_REQUEST_ID,
+        conversationId: SECOND_REQUEST_ID,
+        request: '如何开展亲子游戏？',
+      },
+      provider.bound,
+      undefined,
+      hooks,
+    );
+    expect(onAdmitted).toHaveBeenLastCalledWith('final_only');
+    expect(onPreview).toHaveBeenCalledTimes(1);
+
+    // Before F5 the same generic first-turn wording could have loaded the unbound book history.
+    const old = turns.turns[0]!;
+    turns.turns[0] = { ...old, childResourceContext: turns.turns[2]!.childResourceContext ?? null };
+    await expect(
+      conversation.storeFirst(first, provider.bound, undefined, hooks),
+    ).resolves.toMatchObject({ reply: old.reply, replayed: true });
+    expect(provider.calls).toHaveLength(4);
+  });
+
+  it.each([
+    ['宝宝肯定是肺炎。', 'post_safety_rejected'],
+    ['翻开书。'.repeat(200), 'presentation_limit_exceeded'],
+  ])(
+    'withholds an unsafe or overlong complete conclusion before final validation',
+    async (candidate, failure) => {
+      const provider = new PreviewWorkspaceProvider(candidate, {
+        ...safeDecision(),
+        answer: { ...safeDecision().answer, conclusion: candidate },
+      });
+      const turns = new MemoryAlphaTurns();
+      const conversation = new LocalRealTextAlphaConversation({
+        turns,
+        childProfiles: EMPTY_CHILD_PROFILES,
+        asq3Reports: EMPTY_ASQ3_REPORTS,
+        generationProvider: provider,
+      });
+      const onPreview = vi.fn(async () => {});
+      const turn = await conversation.storeFirst(
+        { principal: PRINCIPAL, requestId: REQUEST_ID, request: '怎样让亲子共读更有趣？' },
+        provider.bound,
+        undefined,
+        { onPreview, assertActive: async () => {} },
+      );
+      expect(onPreview).not.toHaveBeenCalled();
+      expect(turn).toMatchObject({
+        replySource: 'provider_fallback',
+        providerFailureCode: failure,
+      });
+      expect(turn.reply).not.toContain(candidate);
+      expect(provider.calls).toHaveLength(1);
+    },
+  );
+
+  it.each([0, 1])(
+    'stores a final-only health reply at the UTF-8 limit + %i bytes',
+    async (excess) => {
+      const conclusion = '可以把观察到的变化记下来。';
+      const prefix = conclusion + '\n\n';
+      const budget = LOCAL_PILOT_TURN_REPLY_MAX_BYTES + excess - Buffer.byteLength(prefix);
+      const explanation = '育'.repeat(Math.floor(budget / 3)) + 'a'.repeat(budget % 3);
+      const rendered = prefix + explanation;
+      expect(Buffer.byteLength(rendered)).toBe(LOCAL_PILOT_TURN_REPLY_MAX_BYTES + excess);
+      const provider = new PreviewWorkspaceProvider(conclusion, {
+        schemaVersion: '1',
+        intent: 'health_description',
+        riskLevel: 'routine',
+        answer: { conclusion, explanation, actions: [], observe: [], escalation: null },
+      });
+      const turns = new MemoryAlphaTurns();
+      const conversation = new LocalRealTextAlphaConversation({
+        turns,
+        childProfiles: EMPTY_CHILD_PROFILES,
+        asq3Reports: EMPTY_ASQ3_REPORTS,
+        generationProvider: provider,
+        healthAnswersEnabled: true,
+      });
+      const onAdmitted = vi.fn(async () => {});
+      const onPreview = vi.fn(async () => {});
+      const saved = await conversation.storeFirst(
+        { principal: PRINCIPAL, requestId: REQUEST_ID, request: '宝宝现在的发育情况如何了？' },
+        provider.bound,
+        undefined,
+        { onAdmitted, onPreview, assertActive: async () => {} },
+      );
+      expect(onAdmitted).toHaveBeenCalledExactlyOnceWith('final_only');
+      expect(onPreview).not.toHaveBeenCalled();
+      expect(provider.calls).toHaveLength(1);
+      expect(provider.calls[0]).not.toHaveProperty('onConclusionCandidate');
+      expect(saved).toMatchObject({
+        replySource: 'provider',
+        reply: excess ? LOCAL_REAL_TEXT_ALPHA_OVERSIZED_REPLY : rendered,
+      });
+      expect(turns.turns[0]?.reply).toBe(saved.reply);
+    },
+  );
+
+  it('rechecks the complete answer including sections unseen in the preview', async () => {
+    const decision = safeDecision();
+    const provider = new PreviewWorkspaceProvider(decision.answer.conclusion, {
+      ...decision,
+      answer: { ...decision.answer, explanation: '宝宝肯定是肺炎。' },
+    });
+    const turns = new MemoryAlphaTurns();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+    });
+    const onPreview = vi.fn(async () => {});
+    const turn = await conversation.storeFirst(
+      { principal: PRINCIPAL, requestId: REQUEST_ID, request: '怎样让亲子共读更有趣？' },
+      provider.bound,
+      undefined,
+      { onPreview, assertActive: async () => {} },
+    );
+    expect(onPreview).toHaveBeenCalledExactlyOnceWith(
+      decision.answer.conclusion,
+      expect.any(AbortSignal),
+    );
+    expect(turn).toMatchObject({
+      replySource: 'provider_fallback',
+      providerFailureCode: 'post_safety_rejected',
+    });
+    expect(turns.turns[0]?.reply).toBe(turn.reply);
+    expect(turn.reply).not.toContain(decision.answer.conclusion);
+    expect(provider.calls).toHaveLength(1);
+  });
+
+  it('aborts rather than saving a provider fallback when preview delivery loses authority', async () => {
+    const provider = new PreviewWorkspaceProvider();
+    const turns = new MemoryAlphaTurns();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+    });
+    await expect(
+      conversation.storeFirst(
+        { principal: PRINCIPAL, requestId: REQUEST_ID, request: '怎样让亲子共读更有趣？' },
+        provider.bound,
+        undefined,
+        {
+          assertActive: async () => {},
+          onPreview: async () => {
+            throw new LocalPilotTurnAuthorityError();
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(LocalPilotTurnAuthorityError);
+    expect(turns.turns).toHaveLength(0);
+  });
+
   it('admits a workspace turn before provider IO and rechecks authority before storing it', async () => {
     const turns = new MemoryAlphaTurns();
     const provider = new ApprovedWorkspaceProvider();
@@ -4018,7 +4284,7 @@ describe('product-first local real-text alpha core conversation', () => {
       generationProvider: provider,
     });
     const input = { principal: PRINCIPAL, requestId: REQUEST_ID, request: '今天读什么绘本？' };
-    const onAdmitted = vi.fn(async (mode: 'final_only' | 'replay') => {
+    const onAdmitted = vi.fn(async (mode: 'final_only' | 'preview_allowed' | 'replay') => {
       expect(mode).toBe('final_only');
       expect(provider.calls).toHaveLength(0);
     });

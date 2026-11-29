@@ -16,6 +16,9 @@ export class ConversationStream {
   #checking = false;
   #ended = false;
   #finishing = false;
+  #previewAllowed = false;
+  #previewing = false;
+  #previewed = false;
 
   constructor(
     readonly reply: FastifyReply,
@@ -30,7 +33,7 @@ export class ConversationStream {
     return this.#seq > 0;
   }
 
-  async open(mode: 'final_only' | 'replay') {
+  async open(mode: 'preview_allowed' | 'final_only' | 'replay') {
     if (this.opened) throw new Error('Conversation stream already open');
     await this.assertActive();
     this.signal.throwIfAborted();
@@ -40,6 +43,7 @@ export class ConversationStream {
       .header('x-accel-buffering', 'no')
       .header('cache-control', 'no-store')
       .send(this.#body);
+    this.#previewAllowed = mode === 'preview_allowed';
     this.writeEvent('opened', { mode });
     this.transportSignal.addEventListener('abort', this.abortBody, { once: true });
     this.#heartbeat = setInterval(() => {
@@ -71,13 +75,15 @@ export class ConversationStream {
   }
 
   private async tick() {
-    if (this.#finishing || this.#ended || this.#checking || this.signal.aborted) return;
+    if (this.#finishing || this.#ended || this.#checking || this.#previewing || this.signal.aborted)
+      return;
     this.#checking = true;
     try {
       await this.assertActive();
       if (
         !this.#finishing &&
         !this.#ended &&
+        !this.#previewing &&
         !this.signal.aborted &&
         !this.#body.writableNeedDrain &&
         !this.reply.raw.writableNeedDrain
@@ -94,9 +100,43 @@ export class ConversationStream {
     }
   }
 
-  private async drain() {
+  private async drain(signal = this.signal) {
     for (const writer of [this.#body, this.reply.raw]) {
-      if (writer.writableNeedDrain) await once(writer, 'drain', { signal: this.signal });
+      if (writer.writableNeedDrain) await once(writer, 'drain', { signal });
+    }
+  }
+
+  async preview(text: string, candidateSignal: AbortSignal) {
+    // This adapter can present one complete conclusion. Never enqueue additional copies
+    // behind a slow reader, and never accept candidates on final-only or replay streams.
+    if (
+      !this.#previewAllowed ||
+      this.#finishing ||
+      this.#ended ||
+      this.#previewing ||
+      this.#previewed
+    )
+      return;
+    this.#previewing = true;
+    try {
+      const signal = AbortSignal.any([this.signal, candidateSignal]);
+      signal.throwIfAborted();
+      await this.drain(signal);
+      await this.assertActive();
+      signal.throwIfAborted();
+      if (this.#finishing || this.#ended) return;
+      this.writeEvent('preview', { text });
+      this.#previewed = true;
+    } catch (error) {
+      // Upstream timeout may still yield a committed local fallback.
+      if (candidateSignal.aborted) return;
+      if (!this.signal.aborted) {
+        this.fail(error);
+        this.#cancel.abort(error);
+      }
+      throw error;
+    } finally {
+      this.#previewing = false;
     }
   }
 
@@ -111,6 +151,8 @@ export class ConversationStream {
     if (this.#ended) return;
     if (!turn.replayed && turn.providerFailureCode === 'post_safety_rejected') {
       this.writeEvent('replace', { turn, reason: 'post_safety_rejected' });
+    } else if (this.#previewed && turn.replySource === 'provider_fallback') {
+      this.writeEvent('replace', { turn, reason: 'provider_fallback' });
     } else {
       this.writeEvent('final', { turn });
     }
