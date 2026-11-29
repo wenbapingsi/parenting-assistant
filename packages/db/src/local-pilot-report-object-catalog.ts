@@ -45,7 +45,9 @@ function catalogFacts(prefix: 'report_object' | 'knowledge' | 'job'): string {
     UNION ALL
     SELECT 'acl', pg_catalog.jsonb_build_array(a.kind, a.name, acl.grantor=a.owner,
       CASE WHEN acl.grantee=a.owner THEN 'owner' WHEN acl.grantee=role.oid THEN 'runtime'
-           WHEN acl.grantee=0 THEN 'public' ELSE 'other' END,
+           WHEN acl.grantee=0 THEN 'public'
+           ${prefix === 'job' ? "WHEN acl.grantee=(SELECT oid FROM maintenance_role) THEN 'maintenance'" : ''}
+           ELSE 'other' END,
       acl.privilege_type, acl.is_grantable)
     FROM ${prefix}_acl a CROSS JOIN runtime_role role
     CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(a.acl,pg_catalog.acldefault(a.acl_kind,a.owner))) acl
@@ -136,10 +138,12 @@ export const KNOWLEDGE_CATALOG_CTES = `
 
 export const JOB_CATALOG_SHA256 =
   'd82f221aff7e91cdbd0388867c08609fc24910c6b92ea7914b524d83f31a33b4';
+export const REPORT_UPLOAD_CATALOG_SHA256 =
+  'a47be53156c5b8d586658355f953046205ccb829f6ae748246a242632e555df1';
 export const JOB_CATALOG_CTES = `
   job_tables AS (
     SELECT t.* FROM pg_catalog.pg_class t JOIN target_schema s ON s.oid=t.relnamespace
-    WHERE t.relname IN ('local_pilot_jobs','local_pilot_job_attempts')
+    WHERE t.relname IN ('local_pilot_jobs','local_pilot_job_attempts','local_pilot_report_uploads','local_pilot_report_upload_cleanup')
   ),
   job_relations AS (
     SELECT oid FROM job_tables UNION ALL
@@ -151,12 +155,12 @@ export const JOB_CATALOG_CTES = `
   ),
   job_routines AS (
     SELECT p.* FROM pg_catalog.pg_proc p JOIN target_schema s ON s.oid=p.pronamespace
-    WHERE pg_catalog.starts_with(p.proname::text,'pa_job_')
+    WHERE pg_catalog.starts_with(p.proname::text,'pa_job_') OR pg_catalog.starts_with(p.proname::text,'pa_upload_')
   ),
   job_policies AS (
     SELECT p.*,t.relname FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class t ON t.oid=p.polrelid
     JOIN target_schema s ON s.oid=t.relnamespace
-    WHERE t.oid IN (SELECT oid FROM job_tables) OR p.polname IN ('job_source_select','job_source_lock')
+    WHERE t.oid IN (SELECT oid FROM job_tables) OR p.polname IN ('job_source_select','job_source_lock','upload_writer_select','upload_writer_lock')
   ),
   job_triggers AS (
     SELECT g.*,t.relname FROM pg_catalog.pg_trigger g JOIN job_tables t ON t.oid=g.tgrelid
