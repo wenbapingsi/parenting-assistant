@@ -23,14 +23,19 @@ describe('local real-text Alpha HTTPS browser shell', () => {
 
     expect(document.statusCode).toBe(200);
     expect(document.headers['content-type']).toBe('text/html; charset=utf-8');
-    expect(document.body.length).toBeGreaterThan(0);
+    expect(document.body).toContain('<meta name="conversation-stream-enabled" content="false" />');
+    expect(document.body).toContain('<script src="/conversation-transport.js" defer></script>');
     expect(stylesheet.statusCode).toBe(200);
     expect(stylesheet.headers['content-type']).toBe('text/css; charset=utf-8');
     expect(stylesheet.body.length).toBeGreaterThan(0);
     expect(script.statusCode).toBe(200);
     expect(script.headers['content-type']).toBe('text/javascript; charset=utf-8');
     expect(script.body.length).toBeGreaterThan(0);
-    for (const path of ['/report-upload.js', '/report-review-form.js']) {
+    for (const path of [
+      '/report-upload.js',
+      '/report-review-form.js',
+      '/conversation-transport.js',
+    ]) {
       expect((await app.inject({ method: 'GET', url: path })).headers['content-type']).toBe(
         'text/javascript; charset=utf-8',
       );
@@ -40,6 +45,7 @@ describe('local real-text Alpha HTTPS browser shell', () => {
       '/v1/app.js',
       '/v1/report-upload.js',
       '/v1/report-review-form.js',
+      '/v1/conversation-transport.js',
       '/v1/assets/styles.css',
       '/v1/',
     ]) {
@@ -56,8 +62,12 @@ describe('local real-text Alpha HTTPS browser shell', () => {
       const app = Fastify({ logger: false });
       try {
         await app.register(helmet);
-        await registerLocalPilotRealTextAlphaWeb(app, origin);
+        await registerLocalPilotRealTextAlphaWeb(app, origin, true);
         const res = await app.inject('/');
+        expect(res.body).toContain('<meta name="conversation-stream-enabled" content="true" />');
+        const transport = await app.inject('/conversation-transport.js');
+        expect(transport.statusCode).toBe(200);
+        expect(transport.headers['cache-control']).toContain('no-store');
         const policy = res.headers['content-security-policy'];
         expect(policy).toMatch(/script-src 'self'/u);
         expect(res.body).toContain(

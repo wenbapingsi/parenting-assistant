@@ -121,3 +121,28 @@ jobs:
             -e PA_J1_PG_BIN=/usr/lib/postgresql/17/bin \
             --entrypoint /usr/local/bin/node "$(docker inspect --format '{{.Image}}' "$SERVICE_ID")" \
             scripts/ci-planned-host-transfer.mjs
+
+  chat-browser:
+    name: Private chat / Chrome and PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.18.0
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build --workspace @parenting-assistant/pilot-api --workspace @parenting-assistant/worker
+      - name: Locate Chrome and provision PostgreSQL 17 tools
+        run: |
+          if [ ! -x /usr/lib/postgresql/17/bin/initdb ]; then
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y --no-install-recommends postgresql-17
+          fi
+          echo "PA_CI_CHAT_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          google-chrome --version
+      - name: Exercise the Web chat through an isolated HTTPS proxy
+        env:
+          PA_J1_PG_BIN: /usr/lib/postgresql/17/bin
+        run: node scripts/ci-planned-host-transfer.mjs

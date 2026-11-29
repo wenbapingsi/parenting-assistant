@@ -154,6 +154,7 @@ export async function buildLocalPilotRealTextAlphaHttpsApp(
     await registerLocalPilotRealTextAlphaWeb(
       app,
       options.runtimeDatabase.reportUploads?.publicOrigin,
+      options.conversationStreamingEnabled === true,
     );
     return app;
   } catch (error) {

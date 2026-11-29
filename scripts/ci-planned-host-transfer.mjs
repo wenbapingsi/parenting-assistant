@@ -354,6 +354,21 @@ async function runner() {
     });
     try {
       const streamRequest = clientFor(streamPort, ca);
+      if (process.env.PA_CI_CHAT_BROWSER) {
+        const { verifyChatBrowser } = await import('./ci-chat-browser.mjs');
+        await withDb(url(pa), async (db) =>
+          verifyChatBrowser({
+            binary: process.env.PA_CI_CHAT_BROWSER,
+            dir: a,
+            ca,
+            streamPort,
+            jsonPort: portA,
+            family: await sessions(streamRequest),
+            db,
+          }),
+        );
+        return;
+      }
       await withDb(url(pa), async (db) =>
         verifyPrivateConversationStream({
           db,
@@ -659,7 +674,7 @@ async function runner() {
 }
 
 await runner();
-if (!process.env.PA_CI_REPORT_BROWSER)
+if (!process.env.PA_CI_REPORT_BROWSER && !process.env.PA_CI_CHAT_BROWSER)
   process.stdout.write(
     'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: both reports resumed review after transfer; encrypted PUT, local processing, concurrent filing, draft reopen, exact original download and cleanup verified.\n',
   );

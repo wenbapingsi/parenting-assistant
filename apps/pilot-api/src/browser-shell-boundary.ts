@@ -4,6 +4,7 @@ export const LOCAL_REAL_TEXT_ALPHA_WEB_PATHS = Object.freeze({
   script: '/app.js',
   uploadScript: '/report-upload.js',
   reviewScript: '/report-review-form.js',
+  conversationScript: '/conversation-transport.js',
 });
 
 export type LocalRealTextAlphaWebResource = keyof typeof LOCAL_REAL_TEXT_ALPHA_WEB_PATHS;
