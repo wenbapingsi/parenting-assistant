@@ -49,6 +49,13 @@ test('plaintext requires an explicit loopback test and credentials cannot alias 
   assert.equal((await readManagedPilotSettings(local)).ssl, false);
   for (const invalid of [
     { ...local, PA_MANAGED_PG_TLS: 'disable' },
+    { ...local, PA_MANAGED_PG_WORKER_ROLE: 'pilot_worker' },
+    { ...local, PA_MANAGED_PG_WORKER_PASSWORD: 'test-worker-only' },
+    {
+      ...local,
+      PA_MANAGED_PG_WORKER_ROLE: local.PA_MANAGED_PG_RUNTIME_ROLE,
+      PA_MANAGED_PG_WORKER_PASSWORD: 'test-worker-only',
+    },
     { ...local, PA_MANAGED_PG_ISSUER_ROLE: local.PA_MANAGED_PG_MIGRATOR_ROLE },
     { ...local, PA_MANAGED_PG_RUNTIME_PASSWORD: '' },
     { ...local, PA_MANAGED_PG_SCHEMA: 'public' },

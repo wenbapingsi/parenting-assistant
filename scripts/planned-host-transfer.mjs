@@ -214,7 +214,7 @@ async function databaseState(c, runtimeDsn) {
   }
 }
 
-export async function plannedHostCutoff(configPath) {
+export async function plannedHostCutoff(configPath, workerTarget) {
   await privateRoot(dirname(configPath));
   const c = await stableFile(configPath, async (h, s) => {
     requireState((s.mode & 0o077n) === 0n && s.size < 16384n, 'private-config');
@@ -236,6 +236,18 @@ export async function plannedHostCutoff(configPath) {
       identifier.test(c.schema),
     'configuration',
   );
+  if (workerTarget) {
+    const worker = new URL(workerTarget.databaseUrl);
+    const inspected = new URL(c.databaseUrl);
+    requireState(
+      worker.protocol === inspected.protocol &&
+        worker.host === inspected.host &&
+        worker.pathname === inspected.pathname &&
+        worker.search === inspected.search &&
+        workerTarget.schema === c.schema,
+      'worker-target',
+    );
+  }
   const origin = new URL(c.publicOrigin);
   requireState(origin.protocol === 'https:' && origin.origin === c.publicOrigin, 'origin');
   const secrets = await loadLocalRealTextPilotSecretFiles({ secretRoot: c.secretRoot });
@@ -271,6 +283,14 @@ export async function plannedHostCutoff(configPath) {
   } finally {
     secrets.dispose();
   }
+}
+
+// Run in the transfer supervisor while writers are stopped. The restricted worker never
+// receives database inspection credentials, the secret bundle or an independently stored cutoff.
+export async function verifyWorkerTransferCutoff(configPath, expected, workerTarget) {
+  requireState(cutoffPattern.test(expected ?? ''), 'cutoff-required');
+  requireState(workerTarget?.databaseUrl && workerTarget.schema, 'worker-target');
+  requireState((await plannedHostCutoff(configPath, workerTarget)) === expected, 'cutoff-mismatch');
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

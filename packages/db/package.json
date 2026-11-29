@@ -8,6 +8,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./background-jobs": {
+      "types": "./dist/background-jobs.d.ts",
+      "default": "./dist/background-jobs.js"
+    },
     "./blob-store": {
       "types": "./dist/ciphertext-blob-store.d.ts",
       "default": "./dist/ciphertext-blob-store.js"

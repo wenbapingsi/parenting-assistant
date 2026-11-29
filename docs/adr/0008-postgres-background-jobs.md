@@ -1,12 +1,12 @@
 # ADR-0008 可恢复的后台任务
 
-2026-11-29 · 阶段 3.1（F6）· 提案，待用户审核。
+2026-11-29 · 阶段 3.1（F6）· 设计已于 2026-11-29 随 PR #64 批准。
 
 ## 目标与本次交付边界
 
 以后家长提交一份需要后台处理的资料，即使服务重启，也应能查到原任务的结果。供应商可能已经处理、但服务没收到回执时，操作人应看到“待核对”，避免重复发送资料或扣费。
 
-F6 首批拟交付 PostgreSQL 队列和独立进程 `apps/worker`。验收通过仓储接口提交、按原权限查询一项合成资料任务，用模拟接收方观察调用次数。生产处理器按任务类型显式注册，合成处理器只在测试中装配。G1 继续使用请求内的临时 OCR 预览；F4 将来在确认直传原件的业务事务中入队，F9 推送另行接入。本批不改变 Web 表单、报告保存方式或客户端接口。[G1 预览契约](../../openspec/changes/accept-client-ocr-preview/specs/client-ocr-preview/spec.md) · [后续直传设计](0007-object-storage-and-provider-credentials.md#后续直传阶段-3)
+F6 首批交付 PostgreSQL 队列和独立进程 `apps/worker`。验收通过仓储接口提交、按原权限查询一项合成资料任务，用模拟接收方观察调用次数。生产处理器按任务类型显式注册，合成处理器只在测试中装配。G1 继续使用请求内的临时 OCR 预览；F4 将来在确认直传原件的业务事务中入队，F9 推送另行接入。本批不改变 Web 表单、报告保存方式或客户端接口。[G1 预览契约](../../openspec/changes/accept-client-ocr-preview/specs/client-ocr-preview/spec.md) · [后续直传设计](0007-object-storage-and-provider-credentials.md#后续直传阶段-3)
 
 ## 存什么，由谁处理
 

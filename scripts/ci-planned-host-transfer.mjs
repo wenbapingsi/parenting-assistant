@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -28,6 +29,15 @@ import {
   writeOnRestoredHost,
   verifyRestoredKnowledge,
 } from './ci-host-transfer-business.mjs';
+import {
+  checkDeletedSource,
+  checkRevokedMember,
+  prepareSourceJobs,
+  stopSourceAfterAcceptance,
+  checkTransferredJobs,
+  verifyDestinationResults,
+} from './ci-background-jobs.mjs';
+import { verifyWorkerTransferCutoff } from './planned-host-transfer.mjs';
 import { buildLocalRealTextAlphaRuntimeEnvironment } from './local-real-text-alpha.mjs';
 
 const pgBin = process.env.PA_J1_PG_BIN;
@@ -46,7 +56,7 @@ for (const name of ['pg_ctl', 'initdb', 'pg_dump', 'pg_restore'])
 const database = 'family_ci',
   schema = 'family_alpha';
 const roles = Object.fromEntries(
-  ['runtime', 'issuer', 'maintenance', 'migrator'].map((key) => [key, 'ci_' + key]),
+  ['runtime', 'issuer', 'maintenance', 'migrator', 'worker'].map((key) => [key, 'ci_' + key]),
 );
 const coordinates = {
   schemaName: schema,
@@ -85,7 +95,7 @@ async function createDatabase(port) {
     await db.query(`CREATE DATABASE ${database} OWNER ${roles.migrator} TEMPLATE template0`);
     await db.query(`REVOKE ALL ON DATABASE ${database} FROM PUBLIC`);
     await db.query(
-      `GRANT CONNECT ON DATABASE ${database} TO ${roles.runtime},${roles.issuer},${roles.maintenance}`,
+      `GRANT CONNECT ON DATABASE ${database} TO ${roles.runtime},${roles.issuer},${roles.maintenance},${roles.worker}`,
     );
   });
 }
@@ -327,6 +337,14 @@ async function runner() {
       return { request, wife, husband };
     }
     const expected = await seedHost(await sessions(requestA, claims));
+    const jobHost = (p) => ({
+      schema,
+      runtimeUrl: url(p, roles.runtime),
+      workerUrl: url(p, roles.worker),
+      adminUrl: url(p),
+    });
+    const acceptedOnA = [];
+    const staged = await prepareSourceJobs(jobHost(pa), expected.reports);
     ingress.withhold();
     const withheld = () =>
       assert.rejects(requestA('GET', '/v1/auth/login-options'), (error) =>
@@ -351,6 +369,10 @@ async function runner() {
       PGUSER: 'postgres',
       PGPASSWORD: adminPassword,
     });
+    const oldDump = join(archive, 'before-external-intent.dump');
+    pg('pg_dump', ['--format=custom', '--file=' + oldDump], backupConnection(pa));
+    await chmod(oldDump, 0o600);
+    const jobs = await stopSourceAfterAcceptance(jobHost(pa), staged, acceptedOnA);
     pg('pg_dump', ['--format=custom', '--file=' + dump], backupConnection(pa));
     await chmod(dump, 0o600);
     const token = success(gate('capture', await makeConfig(a, pa, dump)));
@@ -394,17 +416,17 @@ async function runner() {
     await rm(join(b, 'keys', 'database-url'));
     await writePrivate(join(b, 'keys', 'database-url'), url(pb, roles.runtime));
     const targetDump = join(b, 'source.dump');
-    const restore = () =>
+    const restore = (file = targetDump) =>
       pg(
         'pg_restore',
-        ['--exit-on-error', '--single-transaction', '--dbname=' + database, targetDump],
+        ['--exit-on-error', '--single-transaction', '--dbname=' + database, file],
         backupConnection(pb),
       );
     // Recreate only this fixture's disposable candidate database on B, never the frozen source.
-    const resetCandidate = async () => {
+    const resetCandidate = async (file) => {
       await withDb(url(pb, 'postgres', 'postgres'), (db) => db.query(`DROP DATABASE ${database}`));
       await createDatabase(pb);
-      restore();
+      restore(file);
     };
     restore();
     const config = await makeConfig(b, pb, targetDump);
@@ -415,6 +437,45 @@ async function runner() {
       assert.equal(denied.stderr.trim(), 'PA_HOST_TRANSFER_FAILED ' + reason);
       await withheld();
     };
+    const bJobs = jobHost(pb);
+    // Only the private supervisor inspects the backup and keys. Its child inherits just its
+    // restricted B login and a list of synthetic work expected during this rehearsal.
+    const prepareConsumer = async (
+      checkpoint,
+      target = { databaseUrl: bJobs.workerUrl, schema },
+    ) => {
+      await verifyWorkerTransferCutoff(config, checkpoint, target);
+      return (ids) =>
+        JSON.parse(
+          success(
+            nodeTool(
+              'scripts/fixtures/host-transfer-worker.mjs',
+              [database, schema, roles.worker, ...ids],
+              {
+                PA_WORKER_ENABLED: 'true',
+                PA_WORKER_DATABASE: database,
+                PA_WORKER_ROLE: roles.worker,
+                PA_WORKER_DATABASE_URL: bJobs.workerUrl,
+                PA_WORKER_SCHEMA: schema,
+              },
+            ),
+          ),
+        );
+    };
+    await resetCandidate(oldDump);
+    const earlier = await withDb(bJobs.adminUrl, (db) =>
+      db.query('SELECT status FROM local_pilot_jobs WHERE id=$1', [jobs.ambiguous]),
+    );
+    assert.equal(earlier.rows[0].status, 'queued');
+    await assert.rejects(prepareConsumer(undefined), /cutoff-required/u);
+    await assert.rejects(prepareConsumer(token), /cutoff-mismatch/u);
+    await assert.rejects(
+      prepareConsumer(token, { databaseUrl: jobHost(pa).workerUrl, schema }),
+      /worker-target/u,
+    );
+    assert.equal(acceptedOnA.length, 1);
+    await withheld();
+    await resetCandidate();
     const missing = join(b, 'originals');
     await rename(missing, missing + '-saved');
     await mkdir(missing, { mode: 0o700 });
@@ -464,6 +525,7 @@ async function runner() {
     // database in this private fixture and re-restore the frozen artifact before another attempt.
     await resetCandidate();
     assert.equal(success(gate('verify', config, token)), 'verified');
+    const startConsumer = await prepareConsumer(token);
     const finalBinding = success(
       nodeTool('scripts/web-redeployment.mjs', ['capture'], {
         ...envB,
@@ -474,8 +536,27 @@ async function runner() {
     instance = await startWeb(b, envB, finalBinding);
     await verifyRestoredHost({ ...(await sessions(privateB)), expected });
     await withheld();
+    const created = await checkTransferredJobs(bJobs, jobs);
+    assert.deepEqual(startConsumer([jobs.queued, created]).sort(), [jobs.queued, created].sort());
+    await verifyDestinationResults(bJobs, jobs, created, acceptedOnA);
     ingress.admit(portB);
-    await writeOnRestoredHost({ ...(await sessions(clientFor(ingress.port, caB))), expected });
+    const resumedFamily = await sessions(clientFor(ingress.port, caB));
+    await writeOnRestoredHost({ ...resumedFamily, expected });
+    const health = expected.reports[1];
+    await checkDeletedSource(bJobs, health, async () => {
+      const deletion = { expectedVersion: health.version, confirmPermanentDeletion: true };
+      const removed = await resumedFamily.request(
+        'DELETE',
+        '/v1/health-exams/' + health.id,
+        {
+          ...resumedFamily.wife,
+          'content-length': String(Buffer.byteLength(JSON.stringify(deletion))),
+        },
+        deletion,
+      );
+      assert.equal(removed.status, 200, 'synthetic report removed during worker processing');
+    });
+    await checkRevokedMember(bJobs, jobs.report);
   } finally {
     const services = await Promise.allSettled([ingress?.close(), instance?.stop(), writer?.stop()]);
     const clusters = await Promise.allSettled([stopA, stopB].map(async (stop) => stop?.()));
@@ -489,5 +570,5 @@ async function runner() {
 
 await runner();
 process.stdout.write(
-  'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. All four incomplete recoveries withheld ingress; post-cutover write reopened on B.\n',
+  'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved.\n',
 );

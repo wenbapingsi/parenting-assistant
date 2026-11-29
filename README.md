@@ -238,6 +238,7 @@ item 与逐成员 read marker，纳入家庭 RLS、stop-use/purge 和 exact migr
 apps/
   pilot-api/        家庭 API、本地 HTTPS 入口和网页管理界面
   local-ops/        只读的 pilot:preflight 预检命令
+  worker/           独立的 PostgreSQL 后台任务进程，按已登记的任务类型领取
   web/              管理中心占位目录；尚无可运行 Web package
 
 packages/
@@ -252,6 +253,8 @@ packages/
   observability/    隐私安全日志 allowlist
   testkit/          合成测试标识、语音/报告/冲突/私聊语料与 fixture
 ```
+
+首次接入后台任务或安排 A → B 换机时，先核对 worker 的专用登录、处理器及停写截止点。[后台任务配置](docs/runbooks/managed-postgres-migrations.md#后台任务账号与进程)
 
 ## 本地环境
 

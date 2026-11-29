@@ -1,3 +1,4 @@
+import { WORKER_ROLE_CTES } from './local-pilot-worker-catalog.js';
 import {
   PRIVATE_REVIEW_COLUMNS,
   PRIVATE_REVIEW_CONSTRAINTS,
@@ -31,6 +32,8 @@ import {
   WEB_POLICIES,
 } from './local-pilot-account-catalog.js';
 import {
+  JOB_CATALOG_CTES,
+  JOB_CATALOG_SHA256,
   KNOWLEDGE_CATALOG_CTES,
   KNOWLEDGE_CATALOG_SHA256,
   REPORT_OBJECT_CATALOG_CTES,
@@ -89,6 +92,7 @@ const PILOT_CONTRACT_MIGRATIONS = Object.freeze([
   '0028_local_pilot_report_source_locations.up.sql',
   '0029_local_pilot_report_object_writes.up.sql',
   '0030_local_pilot_knowledge_catalog.up.sql',
+  '0031_local_pilot_background_jobs.up.sql',
 ] as const);
 const UNSAFE_CONNECTION = new Error('Local pilot database connection is unsafe');
 const PROVISIONING_LOCK = 'parenting-assistant.local-pilot-provisioning.v1';
@@ -3195,7 +3199,7 @@ export async function assertLocalPilotIssuerContract(
 export async function assertLocalPilotMaintenanceCatalogContract(
   database: Queryable,
   coordinates: LocalPilotDatabaseCoordinates,
-  contract: 'report-object-writes' | 'knowledge-catalog' = 'knowledge-catalog',
+  contract: 'report-object-writes' | 'knowledge-catalog' | 'background-jobs' = 'background-jobs',
 ): Promise<void> {
   try {
     const normalized = normalizeCoordinates(coordinates);
@@ -3702,6 +3706,15 @@ async function bindMigrationSession(
     return;
   }
 
+  const knowledge = await client.query<{ contract_ok: boolean }>(
+    runtimeAttestationSql(),
+    runtimeAttestationValues(coordinates, false, 'knowledge-catalog'),
+  );
+  if (knowledge.rows.length === 1 && knowledge.rows[0]?.contract_ok === true) {
+    await assertExactPilotMigrationLedgerNames(client, PILOT_CONTRACT_MIGRATIONS.slice(0, 30));
+    return;
+  }
+
   const objectWritesV29 = await client.query<{ contract_ok: boolean }>(
     runtimeAttestationSql(),
     runtimeAttestationValues(coordinates, false, 'report-object-writes'),
@@ -4026,7 +4039,8 @@ function migrationBootstrapAttestationSql(): string {
             SELECT database.*
             FROM pg_catalog.pg_database AS database
             WHERE database.datname = pg_catalog.current_database()
-          )
+          ),
+          ${WORKER_ROLE_CTES}
           SELECT
             pg_catalog.current_setting('search_path') = pg_catalog.quote_ident($1)
               AND pg_catalog.current_schemas(false)::text[] = ARRAY[$1]::text[]
@@ -4069,7 +4083,7 @@ function migrationBootstrapAttestationSql(): string {
                       )
               )
               AS migration_role_ok,
-            runtime.rolcanlogin
+            (SELECT ok FROM worker_boundary) AND runtime.rolcanlogin
               AND runtime.oid <> migration.oid
               AND runtime.oid <> issuer.oid
               AND runtime.oid <> schema.nspowner
@@ -4123,7 +4137,7 @@ function migrationBootstrapAttestationSql(): string {
                         maintenance.oid,
                         schema.nspowner,
                         database.datdba
-                      )
+                      ) AND privilege.grantee NOT IN (SELECT oid FROM worker_role)
               )
               AND NOT EXISTS (
                 SELECT 1
@@ -4597,9 +4611,11 @@ function runtimeAttestationValues(
     | 'web-recovery'
     | 'report-source-locations'
     | 'report-object-writes'
-    | 'knowledge-catalog' = 'knowledge-catalog',
+    | 'knowledge-catalog'
+    | 'background-jobs' = 'background-jobs',
 ): readonly unknown[] {
-  const hasKnowledge = contractVersion === 'knowledge-catalog';
+  const hasJobs = contractVersion === 'background-jobs';
+  const hasKnowledge = hasJobs || contractVersion === 'knowledge-catalog';
   const hasObjectWrites = hasKnowledge || contractVersion === 'report-object-writes';
   const hasReportSourceLocations = contractVersion === 'report-source-locations' || hasObjectWrites;
   const hasRecovery = contractVersion === 'web-recovery' || hasReportSourceLocations;
@@ -4864,6 +4880,7 @@ function runtimeAttestationValues(
       hasReportSourceLocations,
       hasObjectWrites,
       hasKnowledge,
+      hasJobs,
     ),
     expectedRejectPurgeReceiptMutationBody(),
     hasProfiles,
@@ -4991,6 +5008,8 @@ END;
     REPORT_OBJECT_CATALOG_SHA256,
     hasKnowledge,
     KNOWLEDGE_CATALOG_SHA256,
+    hasJobs,
+    JOB_CATALOG_SHA256,
   ];
 }
 
@@ -5214,7 +5233,9 @@ function expectedApplyPurgeWatermarkFunctionBodySha256(
   hasReportSourceLocations = false,
   hasObjectWrites = false,
   hasKnowledge = false,
+  hasJobs = false,
 ): string {
+  if (hasJobs) return '9a392e967e5f942d85dc1817f8c5d591b0362eb0f13de83e7c37dec1d0011f62';
   if (hasKnowledge) return '618e6175d7c39240d1fa6f378dee14cedd8f47221f94f654ce1434d54460c436';
   if (hasObjectWrites) return 'ddd3d340685107e8edf245d3969598c590a07e63b7ae9fc674a774d74d16ac91';
   if (hasReportSourceLocations)
@@ -6254,6 +6275,8 @@ function runtimeAttestationSql(): string {
             FROM pg_catalog.pg_roles AS owner
             WHERE owner.oid = (SELECT schema.nspowner FROM target_schema AS schema)
           ),
+          ${WORKER_ROLE_CTES},
+          ${JOB_CATALOG_CTES},
           ${REPORT_OBJECT_CATALOG_CTES},
           ${KNOWLEDGE_CATALOG_CTES},
           child_resource_relations(name) AS (
@@ -6334,6 +6357,8 @@ function runtimeAttestationSql(): string {
           SELECT (
             (NOT $82::boolean OR (SELECT sha256 FROM report_object_catalog) = $83::text)
             AND (NOT $84::boolean OR (SELECT sha256 FROM knowledge_catalog) = $85::text)
+            AND (NOT $86::boolean OR (SELECT sha256 FROM job_catalog) = $87::text)
+            AND (SELECT ok FROM worker_boundary)
             AND role.rolcanlogin
             AND issuer.rolcanlogin
             AND maintenance.rolcanlogin
@@ -6578,6 +6603,7 @@ function runtimeAttestationSql(): string {
               WHERE relation.relnamespace = schema.oid
                 AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_relations))
                 AND (NOT $84::boolean OR relation.oid NOT IN (SELECT oid FROM knowledge_relations))
+                AND (NOT $86::boolean OR relation.oid NOT IN (SELECT oid FROM job_relations))
             )
             AND (
               SELECT count(*) = CASE WHEN $81::boolean THEN 50 WHEN $79::boolean THEN 48 WHEN $74::boolean THEN 46 WHEN $73::boolean THEN 44 WHEN $65::boolean THEN 42 WHEN $59::boolean THEN 36 WHEN $54::boolean THEN 34 WHEN $40::boolean THEN 20 WHEN $32::boolean THEN 18 WHEN $25::boolean THEN 16 WHEN $22::boolean THEN 14 WHEN $17::boolean THEN 12 ELSE 10 END
@@ -6635,6 +6661,7 @@ function runtimeAttestationSql(): string {
               FROM pg_catalog.pg_type AS type_row
               WHERE type_row.typnamespace = schema.oid
                 AND (NOT $84::boolean OR type_row.oid NOT IN (SELECT oid FROM knowledge_types))
+                AND (NOT $86::boolean OR type_row.oid NOT IN (SELECT oid FROM job_types))
                 AND (NOT $82::boolean OR type_row.typname NOT IN
                   ('local_pilot_report_object_writes','_local_pilot_report_object_writes',
                    'local_pilot_report_object_cleanup','_local_pilot_report_object_cleanup',
@@ -6845,6 +6872,7 @@ function runtimeAttestationSql(): string {
                 AND relation.relkind = 'r'
                 AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_tables))
                 AND (NOT $84::boolean OR relation.oid NOT IN (SELECT oid FROM knowledge_tables))
+                AND (NOT $86::boolean OR relation.oid NOT IN (SELECT oid FROM job_tables))
                 AND attribute.attnum > 0
                 AND NOT attribute.attisdropped
             )
@@ -6869,6 +6897,7 @@ function runtimeAttestationSql(): string {
               WHERE relation.relnamespace = schema.oid
                 AND (NOT $82::boolean OR relation.oid NOT IN (SELECT oid FROM report_object_tables))
                 AND (NOT $84::boolean OR relation.oid NOT IN (SELECT oid FROM knowledge_tables))
+                AND (NOT $86::boolean OR relation.oid NOT IN (SELECT oid FROM job_tables))
             )
             AND (
               SELECT COALESCE(
@@ -6905,6 +6934,7 @@ function runtimeAttestationSql(): string {
               WHERE table_relation.relnamespace = schema.oid
                 AND (NOT $82::boolean OR table_relation.oid NOT IN (SELECT oid FROM report_object_tables))
                 AND (NOT $84::boolean OR table_relation.oid NOT IN (SELECT oid FROM knowledge_tables))
+                AND (NOT $86::boolean OR table_relation.oid NOT IN (SELECT oid FROM job_tables))
             )
             AND (
               SELECT count(*) = CASE WHEN $81::boolean THEN 24 WHEN $79::boolean THEN 23 WHEN $74::boolean THEN 22 WHEN $73::boolean THEN 21 WHEN $65::boolean THEN 20 WHEN $59::boolean THEN 17 WHEN $54::boolean THEN 16 WHEN $40::boolean THEN 9 WHEN $32::boolean THEN 8 WHEN $25::boolean THEN 7 WHEN $22::boolean THEN 6 WHEN $17::boolean THEN 5 ELSE 4 END
@@ -7401,6 +7431,7 @@ function runtimeAttestationSql(): string {
               WHERE routine.pronamespace = schema.oid
                 AND (NOT $82::boolean OR routine.oid NOT IN (SELECT oid FROM report_object_new_routines))
                 AND (NOT $84::boolean OR routine.oid NOT IN (SELECT oid FROM knowledge_routines))
+                AND (NOT $86::boolean OR routine.oid NOT IN (SELECT oid FROM job_routines))
             )
             AND (
               (
@@ -7561,6 +7592,7 @@ function runtimeAttestationSql(): string {
                   WHERE relation.relnamespace = schema.oid AND NOT trigger.tgisinternal
                     AND (NOT $82::boolean OR trigger.oid NOT IN (SELECT oid FROM report_object_triggers))
                     AND (NOT $84::boolean OR trigger.oid NOT IN (SELECT oid FROM knowledge_triggers))
+                AND (NOT $86::boolean OR trigger.oid NOT IN (SELECT oid FROM job_triggers))
                 )
               )
             )
@@ -8742,6 +8774,7 @@ function runtimeAttestationSql(): string {
               WHERE relation.relnamespace = schema.oid
                 AND (NOT $82::boolean OR policy.oid NOT IN (SELECT oid FROM report_object_policies))
                 AND (NOT $84::boolean OR policy.oid NOT IN (SELECT oid FROM knowledge_policies))
+                AND (NOT $86::boolean OR policy.oid NOT IN (SELECT oid FROM job_policies))
             )
             AND (
               SELECT count(*) = CASE WHEN $69::boolean THEN 26 WHEN $65::boolean THEN 27 WHEN $59::boolean THEN 24 WHEN $54::boolean THEN 22 WHEN $52::boolean THEN 8 WHEN $40::boolean THEN 7 WHEN $32::boolean THEN 6 WHEN $25::boolean THEN 4 ELSE 3 END
@@ -9060,6 +9093,7 @@ function runtimeAttestationSql(): string {
               CROSS JOIN LATERAL pg_catalog.aclexplode(routine.proacl) AS privilege
               WHERE routine.pronamespace = schema.oid
                 AND privilege.grantee <> routine.proowner
+                AND (NOT $86::boolean OR routine.oid NOT IN (SELECT oid FROM job_routines))
             )
             AND (
               SELECT count(*) = CASE WHEN $22::boolean THEN 3 ELSE 2 END
@@ -9070,6 +9104,7 @@ function runtimeAttestationSql(): string {
                      AND bool_and(NOT privilege.is_grantable)
               FROM pg_catalog.aclexplode(schema.nspacl) AS privilege
               WHERE privilege.grantee <> schema.nspowner
+                AND privilege.grantee NOT IN (SELECT oid FROM worker_role)
             )
             AND (
               SELECT count(*) = 1
@@ -9103,7 +9138,7 @@ function runtimeAttestationSql(): string {
                       maintenance.oid,
                       schema.nspowner,
                       database.datdba
-                    )
+                    ) AND privilege.grantee NOT IN (SELECT oid FROM worker_role)
             )
             AND NOT EXISTS (
               SELECT 1
