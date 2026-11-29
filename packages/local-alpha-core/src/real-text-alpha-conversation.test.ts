@@ -1,4 +1,5 @@
 import {
+  LOCAL_PILOT_TURN_REPLY_MAX_BYTES,
   LocalPilotConversationBindingError,
   LocalPilotTurnAuthorityError,
   LocalPilotTurnPersistenceError,
@@ -43,6 +44,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createOpenAIAlphaConversationFromConfig } from './openai-alpha-conversation.js';
 import {
+  LOCAL_REAL_TEXT_ALPHA_OVERSIZED_REPLY,
   LOCAL_REAL_TEXT_ALPHA_RECENT_TURN_LIMIT,
   LocalRealTextAlphaAsq3ReportBindingError,
   LocalRealTextAlphaChildResourceTargetBindingError,
@@ -4168,6 +4170,49 @@ describe('product-first local real-text alpha core conversation', () => {
       });
       expect(turn.reply).not.toContain(candidate);
       expect(provider.calls).toHaveLength(1);
+    },
+  );
+
+  it.each([0, 1])(
+    'stores a final-only health reply at the UTF-8 limit + %i bytes',
+    async (excess) => {
+      const conclusion = '可以把观察到的变化记下来。';
+      const prefix = conclusion + '\n\n';
+      const budget = LOCAL_PILOT_TURN_REPLY_MAX_BYTES + excess - Buffer.byteLength(prefix);
+      const explanation = '育'.repeat(Math.floor(budget / 3)) + 'a'.repeat(budget % 3);
+      const rendered = prefix + explanation;
+      expect(Buffer.byteLength(rendered)).toBe(LOCAL_PILOT_TURN_REPLY_MAX_BYTES + excess);
+      const provider = new PreviewWorkspaceProvider(conclusion, {
+        schemaVersion: '1',
+        intent: 'health_description',
+        riskLevel: 'routine',
+        answer: { conclusion, explanation, actions: [], observe: [], escalation: null },
+      });
+      const turns = new MemoryAlphaTurns();
+      const conversation = new LocalRealTextAlphaConversation({
+        turns,
+        childProfiles: EMPTY_CHILD_PROFILES,
+        asq3Reports: EMPTY_ASQ3_REPORTS,
+        generationProvider: provider,
+        healthAnswersEnabled: true,
+      });
+      const onAdmitted = vi.fn(async () => {});
+      const onPreview = vi.fn(async () => {});
+      const saved = await conversation.storeFirst(
+        { principal: PRINCIPAL, requestId: REQUEST_ID, request: '宝宝现在的发育情况如何了？' },
+        provider.bound,
+        undefined,
+        { onAdmitted, onPreview, assertActive: async () => {} },
+      );
+      expect(onAdmitted).toHaveBeenCalledExactlyOnceWith('final_only');
+      expect(onPreview).not.toHaveBeenCalled();
+      expect(provider.calls).toHaveLength(1);
+      expect(provider.calls[0]).not.toHaveProperty('onConclusionCandidate');
+      expect(saved).toMatchObject({
+        replySource: 'provider',
+        reply: excess ? LOCAL_REAL_TEXT_ALPHA_OVERSIZED_REPLY : rendered,
+      });
+      expect(turns.turns[0]?.reply).toBe(saved.reply);
     },
   );
 
