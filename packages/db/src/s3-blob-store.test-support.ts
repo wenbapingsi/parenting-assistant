@@ -7,6 +7,11 @@ export class MemoryVersionedS3Client implements S3BlobClient {
   readonly #objects = new Map<string, Map<string, Buffer | null>>();
   versioning: 'Enabled' | 'Suspended' | undefined = 'Enabled';
   failAfterNextPut = false;
+  hasPendingPut = false;
+
+  async writesDrained() {
+    return !this.hasPendingPut;
+  }
 
   async getBucketVersioning() {
     return this.versioning;

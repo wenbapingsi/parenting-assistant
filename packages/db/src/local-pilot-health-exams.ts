@@ -2,6 +2,7 @@ import { UnixReportObjectWriter } from './report-object-socket.js';
 import { PgReportObjectWriter, type ReportObjectWriteRequest } from './report-object-writes.js';
 import {
   decodeReportSource,
+  encodeReportChunks,
   reportSourceContext,
   reportSourceFingerprint,
 } from './report-source-codec.js';
@@ -28,15 +29,11 @@ const MAX_VERSION = 2_147_483_647;
 const PAYLOAD_CIPHERTEXT_MAX_BYTES = 32 * 1024;
 const SOURCE_CHUNK_BYTES = 512 * 1024;
 const SOURCE_CHUNK_CIPHERTEXT_MAX_BYTES = 700_000;
-const SOURCE_CONTAINER_MAX_BYTES = 12 * 1024 * 1024;
 const PAF2_MAGIC = Buffer.from('PAF2', 'ascii');
 const PAF2_MINIMUM_BYTES = 4 + 1 + 1 + 12 + 16;
 const PAF2_KEY_ID_MAX_BYTES = 31;
 const PAF2_KEY_ID_PATTERN = /^[a-z][a-z0-9_-]{0,30}$/u;
 // The physical compatibility table predates generic documents and constrains this container magic.
-const SOURCE_MAGIC = Buffer.from('PASQ1', 'ascii');
-const SOURCE_HEADER_BYTES = SOURCE_MAGIC.byteLength + 1 + 4;
-const SOURCE_LENGTH_BYTES = 4;
 const PAYLOAD_PROTECTION_PURPOSE = 'local-pilot-health-exam:v1';
 
 export type LocalPilotHealthExamStatus = 'draft' | 'confirmed' | 'superseded';
@@ -1103,7 +1100,7 @@ export class PgLocalPilotHealthExamRepository {
         );
         offset = end;
       }
-      const container = encodeSource(chunks, bytes.byteLength);
+      const container = encodeReportChunks(chunks, bytes.byteLength);
       return this.#objectWriter
         ? await this.#objectWriter.stage(transaction, input, container)
         : container;
@@ -1693,32 +1690,6 @@ function matchesMediaSignature(bytes: Uint8Array, mediaType: LocalPilotHealthExa
   return source
     .subarray(0, 8)
     .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-}
-
-function encodeSource(chunks: readonly Uint8Array[], sourceByteSize: number) {
-  if (
-    chunks.length < 1 ||
-    chunks.length > 16 ||
-    chunks.length !== Math.ceil(sourceByteSize / SOURCE_CHUNK_BYTES)
-  ) {
-    throw new LocalPilotHealthExamPersistenceError();
-  }
-  const byteLength =
-    SOURCE_HEADER_BYTES +
-    chunks.reduce((total, chunk) => total + SOURCE_LENGTH_BYTES + chunk.byteLength, 0);
-  if (byteLength > SOURCE_CONTAINER_MAX_BYTES) throw new LocalPilotHealthExamPersistenceError();
-  const container = Buffer.allocUnsafe(byteLength);
-  SOURCE_MAGIC.copy(container, 0);
-  container[SOURCE_MAGIC.byteLength] = chunks.length;
-  container.writeUInt32BE(sourceByteSize, SOURCE_MAGIC.byteLength + 1);
-  let offset = SOURCE_HEADER_BYTES;
-  for (const chunk of chunks) {
-    container.writeUInt32BE(chunk.byteLength, offset);
-    offset += SOURCE_LENGTH_BYTES;
-    Buffer.from(chunk).copy(container, offset);
-    offset += chunk.byteLength;
-  }
-  return new Uint8Array(container);
 }
 
 function validPaf2(value: unknown, maximumBytes: number) {

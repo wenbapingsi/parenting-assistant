@@ -177,6 +177,7 @@ export async function reclaimRetiredReportObject(pool: Pool, store: BlobStore): 
 
 /** Trusted, household-bound adapter. Its separate, fixed-schema pool must never be used for member requests. */
 export class PgReportObjectWriter {
+  #publishing = 0;
   readonly #pool: Pool;
   readonly #household: string;
   readonly #store: BlobStore;
@@ -281,6 +282,97 @@ export class PgReportObjectWriter {
         await this.#store.read(ref);
       }
       return row.source_ciphertext;
+    });
+  }
+
+  get binding() {
+    return this.#store.binding;
+  }
+
+  async publishUpload(id: string): Promise<BlobReference> {
+    this.#publishing++;
+    try {
+      return await withJournalTransaction(this.#pool, async (client) => {
+        const { rows } = await client.query<{
+          item:
+            | null
+            | (ReportSourceIdentity & {
+                plainLength: number;
+                backendId: string;
+                namespaceId: string;
+                finalKey: string;
+                plannedCiphertext: string;
+                finalVersion: string | null;
+                finalLength: number;
+                finalSha256: string;
+              });
+        }>('SELECT pa_upload_publishable($1::uuid) AS item', [id]);
+        const row = rows[0]?.item;
+        if (
+          !row ||
+          row.householdId !== this.#household ||
+          row.backendId !== this.binding.backendId ||
+          row.namespaceId !== this.binding.namespaceId
+        )
+          throw new BlobStoreError('conflict');
+        const draft = {
+          ...this.binding,
+          key: row.finalKey,
+          format: 'PASQ1' as const,
+          byteLength: row.finalLength,
+          sha256: row.finalSha256,
+        };
+        if (row.finalVersion) {
+          const ref = { ...draft, version: row.finalVersion };
+          await this.#store.read(ref);
+          return ref;
+        }
+        const bytes = Buffer.from(row.plannedCiphertext, 'hex');
+        // Verify the encrypted plan in the final report context before touching the original store.
+        (
+          await decodeReportSource(
+            this.#protector,
+            { ...row, sourceByteSize: row.plainLength },
+            bytes,
+          )
+        ).fill(0);
+        const ref = await this.#store.put(draft, bytes);
+        const saved = await client.query<{ ok: boolean }>(
+          'SELECT pa_upload_published($1::uuid,$2::text) AS ok',
+          [id, ref.version],
+        );
+        if (saved.rows[0]?.ok !== true) throw new BlobStoreError('conflict');
+        return ref;
+      });
+    } finally {
+      this.#publishing--;
+    }
+  }
+
+  async retireUpload(key: string): Promise<boolean> {
+    if (this.#publishing) return false;
+    return withJournalTransaction(this.#pool, async (client) => {
+      const { rows } = await client.query<StoredCoordinates>(
+        `SELECT * FROM local_pilot_report_upload_cleanup WHERE object_key=$1 AND scope='final'
+          AND backend_id=$2 AND namespace_id=$3 AND due_at<=clock_timestamp() FOR UPDATE`,
+        [key, this.binding.backendId, this.binding.namespaceId],
+      );
+      if (!rows[0] || this.#publishing) return false;
+      const live = await client.query(
+        'SELECT 1 FROM local_pilot_report_blob_sources WHERE backend_id=$1 AND namespace_id=$2 AND object_key=$3',
+        [this.binding.backendId, this.binding.namespaceId, key],
+      );
+      if (live.rowCount !== 0) throw new BlobStoreError('conflict');
+      await this.#store.discardInterruptedWrite(key);
+      const expected = reference(rows[0]);
+      const ref = rows[0].object_version ? expected : await this.#store.reconcile(expected);
+      if (ref) await this.#store.remove(ref);
+      if (await this.#store.reconcile(expected)) throw new BlobStoreError('integrity');
+      const done = await client.query<{ ok: boolean }>(
+        'SELECT pa_upload_cleanup_done($1::uuid,$2::text) AS ok',
+        [key, ref?.version ?? null],
+      );
+      return done.rows[0]?.ok === true;
     });
   }
 

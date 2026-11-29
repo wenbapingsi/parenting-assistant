@@ -7,6 +7,7 @@ import { registerLocalAlphaAsq3ReportRoutes } from './asq3-reports.js';
 import { registerLocalAlphaBookRoutes } from './books.js';
 import { registerLocalAlphaChildGrowthJournalRoutes } from './child-growth-journals.js';
 import { registerLocalAlphaChildProfileRoutes } from './child-profile.js';
+import { registerReportUploads } from './report-uploads.js';
 import { registerClientOcrPreviewRoute } from './client-ocr-preview.js';
 import { registerLocalAlphaHealthExamRoutes } from './health-exams.js';
 import { registerAdminPrivateReview } from './admin/private-review.js';
@@ -83,6 +84,7 @@ export function registerPilotV1Routes(
     registerLocalAlphaChildProfileRoutes(app, composition);
     registerLocalAlphaChildGrowthJournalRoutes(app, composition);
     registerClientOcrPreviewRoute(app, composition);
+    registerReportUploads(app, composition, providerAdmin);
     registerLocalAlphaAsq3ReportRoutes(
       app,
       composition,

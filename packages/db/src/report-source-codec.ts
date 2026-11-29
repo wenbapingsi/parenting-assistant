@@ -54,6 +54,28 @@ export function reportSourceFingerprint(
   return protector.keyedFingerprint(encoded, PURPOSES[type].fingerprint);
 }
 
+export function encodeReportChunks(chunks: readonly Uint8Array[], sourceSize: number): Uint8Array {
+  if (
+    !Number.isSafeInteger(sourceSize) ||
+    sourceSize < 1 ||
+    sourceSize > MAX_SOURCE_BYTES ||
+    chunks.length !== Math.ceil(sourceSize / CHUNK_BYTES) ||
+    HEADER_BYTES + chunks.reduce((n, c) => n + 4 + c.length, 0) > MAX_CONTAINER_BYTES
+  )
+    throw new FieldProtectionIntegrityError();
+  const header = Buffer.alloc(HEADER_BYTES);
+  MAGIC.copy(header);
+  header[MAGIC.length] = chunks.length;
+  header.writeUInt32BE(sourceSize, MAGIC.length + 1);
+  const frames: Uint8Array[] = [header];
+  for (const chunk of chunks) {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(chunk.length);
+    frames.push(length, chunk);
+  }
+  return new Uint8Array(Buffer.concat(frames));
+}
+
 function parseChunks(ciphertext: Uint8Array, sourceSize: number): Buffer[] {
   if (
     !(ciphertext instanceof Uint8Array) ||

@@ -14,6 +14,7 @@ import {
   type LocalRealTextPilotSecretFiles,
   type RuntimeConfig,
 } from '@parenting-assistant/config';
+import { readReportUploadSettings } from '@parenting-assistant/config/report-upload-settings';
 import { buildPilotDatabaseConnectionOptions } from '@parenting-assistant/db';
 import { createUnixKnowledgeWebReader } from './knowledge-web-read-socket.js';
 import { openLocalAlphaKnowledgeSourceCatalog } from './local-knowledge-source-catalog.js';
@@ -152,12 +153,27 @@ async function databaseDigest(config: RuntimeConfig, databaseUrl: string) {
 
 async function reportDigest(config: RuntimeConfig) {
   const storage = parseReportBlobReadDeployment(config);
+  const uploads = config.PA_REPORT_UPLOAD_CONFIG
+    ? await readReportUploadSettings(config.PA_REPORT_UPLOAD_CONFIG)
+    : undefined;
+  if (uploads && (!storage?.socketPath || uploads.namespaceId !== storage.namespaceId))
+    throw new Error();
   if (!storage) return digest('postgres-inline');
   return digest([
     storage.backendId,
     storage.namespaceId,
     Boolean(storage.socketPath),
     await privateDirectory(storage.root),
+    ...(uploads
+      ? [
+          [
+            uploads.webOrigin,
+            uploads.publicOrigin,
+            await privateDirectory(uploads.root),
+            keyProof(uploads.signingKey, 'upload-gateway'),
+          ],
+        ]
+      : []),
   ]);
 }
 

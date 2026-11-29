@@ -11,7 +11,10 @@ import {
   PgReportObjectWriter,
   assertReportWriterCatalog,
 } from '@parenting-assistant/db/report-object-writes';
-import { serveReportObjectSocket } from '@parenting-assistant/db/report-object-socket';
+import {
+  UnixReportObjectWriter,
+  serveReportObjectSocket,
+} from '@parenting-assistant/db/report-object-socket';
 
 function reject() {
   throw new Error('REPORT_OBJECT_WRITER_UNAVAILABLE');
@@ -53,10 +56,71 @@ async function readPrivate(path) {
   }
 }
 
+async function reclaimUploads(pool, binding, configPath) {
+  const { readReportUploadSettings, separateUploadRoot } =
+    await import('@parenting-assistant/config/report-upload-settings');
+  const { ReportUploadGateway } = await import('@parenting-assistant/db/report-upload-transport');
+  const settings = await readReportUploadSettings(process.env.PA_REPORT_UPLOAD_CONFIG);
+  separateUploadRoot(settings.root, [binding.root, binding.socketPath, configPath]);
+  if (settings.namespaceId !== binding.namespaceId) reject();
+  let gateway;
+  try {
+    gateway = await ReportUploadGateway.open(settings);
+  } finally {
+    settings.signingKey.fill(0);
+  }
+  const {
+    rows: [{ expired }],
+  } = await pool.query('SELECT pa_upload_expire(64) AS expired');
+  const { rows } = await pool.query('SELECT * FROM pa_upload_cleanup_due($1,$2,64)', [
+    binding.backendId,
+    binding.namespaceId,
+  ]);
+  let processed = 0,
+    failed = 0,
+    writer;
+  for (const row of rows) {
+    try {
+      if (row.scope === 'stage') {
+        const receipt = await gateway.reclaim(
+          {
+            stageKey: row.object_key,
+            ticketExpiresAt: row.due_at.toISOString(),
+            plainLength: row.ciphertext_byte_length - 16,
+            cipherSha256: row.ciphertext_sha256,
+          },
+          row.object_version ?? undefined,
+        );
+        if (
+          receipt &&
+          (
+            await pool.query('SELECT pa_upload_cleanup_done($1::uuid,$2::text) AS ok', [
+              row.object_key,
+              receipt.version,
+            ])
+          ).rows[0]?.ok === true
+        )
+          processed++;
+      } else if (row.scope === 'final') {
+        writer ??= await UnixReportObjectWriter.connect(binding);
+        if (await writer.retireUpload(row.object_key)) processed++;
+      }
+    } catch {
+      failed++; // The object stays in the ledger until exact-version retirement succeeds.
+    }
+  }
+  if (failed) process.exitCode = 1;
+  return { expired, processed, deferred: rows.length - processed, failed };
+}
+
 async function run([command, ...args], configPath) {
   if (
-    !['serve', 'reclaim-one', 'abandon-write', 'restore-original'].includes(command) ||
-    (['serve', 'reclaim-one'].includes(command) ? args.length !== 0 : args.length !== 1) ||
+    !['serve', 'reclaim-uploads', 'reclaim-one', 'abandon-write', 'restore-original'].includes(
+      command,
+    ) ||
+    (['serve', 'reclaim-uploads', 'reclaim-one'].includes(command)
+      ? args.length !== 0
+      : args.length !== 1) ||
     (args.length && !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(args[0]))
   )
     reject();
@@ -190,22 +254,22 @@ async function run([command, ...args], configPath) {
       journalPool: pool,
       fieldProtector,
     });
-    if (command === 'serve') {
-      channel = await serveReportObjectSocket(
-        {
-          socketPath,
-          root,
-          backendId,
-          namespaceId,
-          householdId,
-          databaseName,
-          schemaName,
-          databaseHost,
-          databasePort,
-          fieldProtector,
-        },
-        writer,
-      );
+    const binding = {
+      socketPath,
+      root,
+      backendId,
+      namespaceId,
+      householdId,
+      databaseName,
+      schemaName,
+      databaseHost,
+      databasePort,
+      fieldProtector,
+    };
+    if (command === 'reclaim-uploads') {
+      process.stdout.write(JSON.stringify(await reclaimUploads(pool, binding, configPath)) + '\n');
+    } else if (command === 'serve') {
+      channel = await serveReportObjectSocket(binding, writer);
       await new Promise((resolve) => {
         process.once('SIGINT', resolve);
         process.once('SIGTERM', resolve);

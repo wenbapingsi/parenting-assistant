@@ -82,6 +82,19 @@ describe('private local ciphertext object storage', () => {
     expect(await readFile(file)).toEqual(bytes);
   });
 
+  it('clears only the retired key’s interrupted writes after the publisher has drained', async () => {
+    const key = randomUUID();
+    const pending = join(root, `.pending-${binding.namespaceId}.${key}.${randomUUID()}`);
+    const other = join(root, `.pending-${binding.namespaceId}.${randomUUID()}.${randomUUID()}`);
+    for (const dir of [pending, other]) {
+      await mkdir(dir, { mode: 0o700 });
+      await writeFile(join(dir, randomUUID()), Buffer.from('incomplete'), { mode: 0o600 });
+    }
+    await store.discardInterruptedWrite(key);
+    await store.discardInterruptedWrite(key);
+    expect(await readdir(root)).toEqual([other.slice(root.length + 1)]);
+  });
+
   it('keeps a re-created key intact when old readers and cleanup retry their exact version', async () => {
     const peer = await LocalFsBlobStore.open(root, binding);
     const draft = store.prepare('PAF2', bytes);

@@ -201,6 +201,22 @@ export abstract class BlobStore {
     return { version: stored.version, ciphertext: bytes };
   }
 
+  /** Remote conditional PUTs do not create local intermediate files. */
+  discardInterruptedWrite(key: string): Promise<void> {
+    return UUID_V4.test(key) ? Promise.resolve() : Promise.reject(new BlobStoreError('invalid'));
+  }
+
+  /** Separate, explicitly configured staging namespace for single-file AEAD envelopes. */
+  protected uploadBackend() {
+    return {
+      discardInterrupted: (key: string) => backendCall(() => this.discardInterruptedWrite(key)),
+      create: (key: string, bytes: Uint8Array) => backendCall(() => this.createObject(key, bytes)),
+      load: (key: string, version: string | undefined, length: number) =>
+        backendCall(() => this.loadObject(key, version, length)),
+      remove: (key: string, version: string) => backendCall(() => this.removeObject(key, version)),
+    };
+  }
+
   /** Undefined indicates a conditional-create collision, never permission to overwrite. */
   protected abstract createObject(key: string, ciphertext: Uint8Array): Promise<string | undefined>;
   protected abstract loadObject(

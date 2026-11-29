@@ -3,7 +3,7 @@ import { chmod, lstat, realpath } from 'node:fs/promises';
 import { createServer, request, type IncomingMessage } from 'node:http';
 import { dirname, isAbsolute, resolve, sep } from 'node:path';
 import { OPAQUE_ID_PATTERN } from '@parenting-assistant/contracts';
-import { BlobStoreError } from './blob-store.js';
+import { BlobStoreError, isBlobVersion, type BlobReference } from './blob-store.js';
 import type { FieldProtector } from './field-protection.js';
 import type { Queryable } from './index.js';
 import {
@@ -226,6 +226,35 @@ export class UnixReportObjectWriter {
     }
   }
 
+  get binding() {
+    return { backendId: this.#options.backendId, namespaceId: this.#options.namespaceId };
+  }
+
+  async publishUpload(id: string): Promise<BlobReference> {
+    if (!uuid.test(id)) throw invalid();
+    const reply = await this.#call('/publish-upload', id, Buffer.alloc(0));
+    const ref = JSON.parse(reply.toString('utf8')) as BlobReference;
+    if (
+      !ref ||
+      !isBlobVersion(ref.version) ||
+      !uuid.test(ref.key) ||
+      ref.format !== 'PASQ1' ||
+      !Number.isSafeInteger(ref.byteLength) ||
+      ref.byteLength < 1 ||
+      ref.byteLength > MAX_BODY ||
+      !/^[a-f0-9]{64}$/u.test(ref.sha256) ||
+      ref.backendId !== this.#options.backendId ||
+      ref.namespaceId !== this.#options.namespaceId
+    )
+      throw unavailable();
+    return ref;
+  }
+
+  async retireUpload(key: string): Promise<boolean> {
+    if (!uuid.test(key)) throw invalid();
+    return (await this.#call('/retire-upload', key, Buffer.alloc(0))).toString() === '1';
+  }
+
   async stage(
     transaction: Queryable,
     input: ReportObjectWriteRequest,
@@ -245,10 +274,11 @@ export class UnixReportObjectWriter {
   }
 }
 
-/** A private same-user channel with two messages: readiness and ciphertext staging. */
+/** A private same-user channel for authorized writes and readiness. */
 export async function serveReportObjectSocket(
   options: Binding,
-  writer: Pick<PgReportObjectWriter, 'reserve'>,
+  writer: Pick<PgReportObjectWriter, 'reserve'> &
+    Partial<Pick<PgReportObjectWriter, 'publishUpload' | 'retireUpload'>>,
 ) {
   const binding = await bindingId(options);
   const active = new Set<Promise<void>>();
@@ -261,13 +291,16 @@ export async function serveReportObjectSocket(
             meta = req.headers['x-report-meta'];
           if (
             req.method !== 'POST' ||
-            (path !== '/ready' && path !== '/stage') ||
+            (path !== '/ready' &&
+              path !== '/stage' &&
+              path !== '/publish-upload' &&
+              path !== '/retire-upload') ||
             typeof meta !== 'string' ||
             meta.length > 2048 ||
             active.size >= 4
           )
             throw invalid();
-          const body = await readBody(req, path === '/ready' ? 0 : MAX_BODY);
+          const body = await readBody(req, path === '/stage' ? MAX_BODY : 0);
           if (
             !match(
               await mac(options.fieldProtector, binding, path, meta, body),
@@ -279,6 +312,12 @@ export async function serveReportObjectSocket(
           if (path === '/ready') {
             if (!uuid.test(meta)) throw invalid();
             content = Buffer.alloc(0);
+          } else if (path === '/retire-upload') {
+            if (!uuid.test(meta) || !writer.retireUpload) throw invalid();
+            content = Buffer.from((await writer.retireUpload(meta)) ? '1' : '0');
+          } else if (path === '/publish-upload') {
+            if (!uuid.test(meta) || !writer.publishUpload) throw invalid();
+            content = Buffer.from(JSON.stringify(await writer.publishUpload(meta)));
           } else {
             const intent = parseIntent(meta, options);
             content = await writer.reserve(intent, body);
