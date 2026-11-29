@@ -1,5 +1,4 @@
 import helmet from '@fastify/helmet';
-import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance } from 'fastify';
 
 import { parseWebAuthDeployment } from '@parenting-assistant/config/web-auth-deployment';
@@ -25,7 +24,7 @@ import { rewritePilotApiUrl } from './http/api-path.js';
 import { PilotApiError, mapError } from './http/errors.js';
 import { createRequestLoggingOptions, recordRequestError } from './http/request-logging.js';
 import { requireExactTransportBoundary } from './http/transport.js';
-import { webRateLimitKey } from './http/session.js';
+import { registerWebRateLimit } from './http/shared-rate-limit.js';
 import { exactPlainDataRecord } from './http/request.js';
 
 import type {
@@ -236,13 +235,7 @@ async function registerLocalPilotApp(
   });
   try {
     await app.register(helmet, { global: true });
-    await app.register(rateLimit, {
-      global: true,
-      max: 60,
-      timeWindow: '1 minute',
-      keyGenerator: webRateLimitKey,
-      errorResponseBuilder: () => new PilotApiError(429, 'rate_limited', 'Request rejected'),
-    });
+    await registerWebRateLimit(app, composition.webRateLimitCounter);
   } catch (error) {
     try {
       await app.close();
@@ -326,6 +319,7 @@ function validComposition(
     'runtimeDatabase',
     'webAuthDeployment',
     'conversationStreamingEnabled',
+    'webRateLimitCounter',
   ]);
   if (
     !Object.hasOwn(candidate, 'audience') ||
@@ -344,6 +338,10 @@ function validComposition(
     }
     webAuthDeployment = parseWebAuthDeployment(site['origin'], site['rpId']);
     if (!webAuthDeployment) throw new TypeError('Invalid configured Web origin');
+  }
+  const counter = options.webRateLimitCounter;
+  if (counter !== undefined && typeof counter?.consume !== 'function') {
+    throw new TypeError('Invalid Web rate limit counter');
   }
   const streaming = candidate['conversationStreamingEnabled'];
   if (streaming !== undefined && typeof streaming !== 'boolean')
@@ -375,6 +373,7 @@ function validComposition(
     requestIdDeriver,
     runtimeDatabase,
     ...(webAuthDeployment && { webAuthDeployment }),
+    ...(counter && { webRateLimitCounter: counter }),
     conversationStreamingEnabled: streaming === true,
     turns,
   });

@@ -1949,6 +1949,10 @@ export PA_DB_ISSUER_ROLE=family_issuer PA_DB_MAINTENANCE_ROLE=family_maintenance
 export PA_TRUSTED_PROXIES=127.0.0.1 PA_LOG_LEVEL=info
 ```
 
+多个 Web 实例服务同一公开域名时，在每个实例设置 `PA_WEB_RATE_LIMIT_STORE=postgres`，使用相同的 `PA_PUBLIC_ORIGIN`、数据库/schema 和 PAF2 指纹密钥。先将数据库升级至 0036。省略该配置或使用 `memory` 时，每个进程各自计数。切换模式时先停止接收流量并等待原有的 60 秒窗口结束，再统一启用所选模式。
+
+共享模式下，两个实例合计最多允许同一限流键在 60 秒内通过 60 个请求。第 61 个返回 HTTP 429，`Retry-After` 给出剩余秒数。重启一个实例会沿用现有窗口。若计数操作失败，业务请求返回 503；`/healthz` 和 `/readyz` 分别用于检查进程和数据库。停写换机时先完成截止点核验，再放行业务请求。
+
 本例适用于单跳、同机且只运行受信任进程的测试环境。反向代理在对外的 9443 端口终止 TLS，从 `127.0.0.1` 连接后端。在上面 Nginx 示例的 `location` 中，将上游改为 `proxy_pass https://127.0.0.1:8445;`，并加入 `proxy_set_header X-Forwarded-For $remote_addr;`，用实际客户端地址覆盖传入的同名头。
 
 信任按对端 IP 判断，同机其他能从该地址连接后端的进程也会被信任。若代理独立部署，填写应用实际看到的代理源 IP，并限制后端端口只接受代理连接。多个代理地址以逗号分隔。Host 和 Origin 继续按公开来源核对，正式 DNS 入口使用通行密钥。也可以通过原有的 `PA_WEB_AUTH_ORIGIN` 和 `PA_WEB_AUTH_RP_ID` 设置同一域名。

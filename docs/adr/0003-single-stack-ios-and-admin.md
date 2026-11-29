@@ -49,3 +49,5 @@ B1/B3 将监听地址、浏览器来源、运行数据库坐标、日志级别�
 Web 管理后台的 localhost 入口通过 WebAuthn 在既有成员账号上登记通行密钥，成员数据继续由同一套家庭权限和私聊范围约束。[账号与设备设计](0005-accounts-devices-and-authentication.md)
 
 后台私聊人工查阅复用已登记的管理员职责。专用数据库入口核验成员与家庭并记录访问，后台在内存中解密本页候选并匹配关键词。普通对话仓储仍按本人行级权限读取；查阅结果只返回操作页面。[ADR-0004](0004-member-roles-and-permissions.md#管理员人工查阅与模型检索)
+
+阶段 3.5 的 B5 设计允许同一公开来源的多个 Web 进程使用 PostgreSQL 共享现有限流窗口。应用复用 PAF2 的带密钥指纹接口，以独立用途计算来源与限流键的摘要，数据库只需保存摘要、计数及到期时间。本地单进程保留现有默认设置。验收范围见 [B5 规格](../../openspec/changes/share-web-rate-limit/specs/server-deployment/spec.md)。

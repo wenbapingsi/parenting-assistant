@@ -77,6 +77,7 @@ describe('standalone local-pilot database primitives', () => {
       '0033_local_pilot_report_review.up.sql',
       '0034_local_pilot_push_subscriptions.up.sql',
       '0035_local_pilot_push_dispatch.up.sql',
+      '0036_local_pilot_web_rate_limit.up.sql',
     ]);
 
     expect(connect).toHaveBeenCalledOnce();
@@ -323,6 +324,8 @@ describe('standalone local-pilot database primitives', () => {
         expect.stringMatching(/^[a-f0-9]{64}$/u),
         true,
         expect.stringMatching(/^[a-f0-9]{64}$/u),
+        true,
+        expect.stringMatching(/^[a-f0-9]{64}$/u),
       ],
     );
     const attestationCall = passing.query.mock.calls[0] as unknown as readonly [
@@ -529,6 +532,7 @@ describe('standalone local-pilot database primitives', () => {
       '0033_local_pilot_report_review.up.sql',
       '0034_local_pilot_push_subscriptions.up.sql',
       '0035_local_pilot_push_dispatch.up.sql',
+      '0036_local_pilot_web_rate_limit.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('pg_advisory_lock');
   });
@@ -573,6 +577,7 @@ describe('standalone local-pilot database primitives', () => {
       '0033_local_pilot_report_review.up.sql',
       '0034_local_pilot_push_subscriptions.up.sql',
       '0035_local_pilot_push_dispatch.up.sql',
+      '0036_local_pilot_web_rate_limit.up.sql',
     ]);
     expect(client.commands[2]?.text).toContain('AS contract_ok');
     expect(client.commands[3]?.text).toContain('AS ledger_ok');
@@ -582,20 +587,21 @@ describe('standalone local-pilot database primitives', () => {
   it('admits only the exact stop-use predecessor plus its two-row ledger for an upgrade bind', async () => {
     const client = new RecordingMigrationClient();
     client.emptySchema = false;
-    // v35 through v3 are refused before the exact v2 contract is recognized.
-    client.installedContractResults.push(...Array.from({ length: 33 }, () => false), true);
+    // v36 through v3 are refused before the exact v2 contract is recognized.
+    client.installedContractResults.push(...Array.from({ length: 34 }, () => false), true);
 
     await expect(
       provisionLocalPilotHousehold(providerFor(client), COORDINATES, PROVISIONING),
     ).resolves.toEqual({ state: 'created', ...PROVISIONING });
 
     const catalogCalls = client.commands.filter(({ text }) => text.includes('AS contract_ok'));
-    // 0035, 0034, 0033, 0032 and 0031 each pin their exact report and queue contracts.
-    expect(catalogCalls[0]?.values?.[86]).not.toEqual(catalogCalls[1]?.values?.[86]);
-    expect(catalogCalls[1]?.values?.[86]).not.toEqual(catalogCalls[2]?.values?.[86]);
-    expect(catalogCalls[2]?.values?.[86]).not.toEqual(catalogCalls[3]?.values?.[86]);
-    expect(catalogCalls[3]?.values?.[86]).not.toEqual(catalogCalls[4]?.values?.[86]);
-    const predecessors = catalogCalls.slice(4);
+    // Only 0036 has the counter catalog. Each preceding job generation has a distinct contract.
+    expect(catalogCalls[0]?.values?.[87]).toBe(true);
+    expect(catalogCalls[1]?.values?.[87]).toBe(false);
+    for (let index = 1; index < 5; index++) {
+      expect(catalogCalls[index]?.values?.[86]).not.toEqual(catalogCalls[index + 1]?.values?.[86]);
+    }
+    const predecessors = catalogCalls.slice(5);
     // Each prior schema drops exactly the most recent capability.
     const recentCapabilities = [66, 68, 70, 72, 73, 76, 77, 78, 79, 80, 81, 83, 85];
     for (let step = 0; step <= recentCapabilities.length; step++) {

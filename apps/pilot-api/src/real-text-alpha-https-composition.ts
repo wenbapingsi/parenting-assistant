@@ -33,6 +33,7 @@ import {
   SameHostRedeploymentError,
   verifySameHostRedeploymentBinding,
 } from './same-host-redeployment.js';
+import { createWebRateLimitCounter } from './http/shared-rate-limit.js';
 import { createPilotFieldProtector } from './field-protector-composition.js';
 import { DbBackedLocalPilotProofConsumer, HmacLocalPilotLoginProofCodec } from './login-proof.js';
 import {
@@ -222,6 +223,13 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
         audience: developmentAudience,
         ...(webAuthDeployment && { webAuthDeployment }),
         ...(server.conversationStreamingEnabled && { conversationStreamingEnabled: true }),
+        ...(server.webRateLimitStore === 'postgres' && {
+          webRateLimitCounter: createWebRateLimitCounter(
+            server.publicOrigin,
+            fieldProtector,
+            runtimeDatabase.consumeWebRateLimit.bind(runtimeDatabase),
+          ),
+        }),
         proofConsumer,
         sessionCodec,
         requestIdDeriver,

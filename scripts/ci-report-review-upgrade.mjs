@@ -71,7 +71,7 @@ export async function verifyReportReviewUpgrade({ owner, pool, schema, roles, up
       [householdId, primary, other],
     );
     const legacy = await make('asq3_report');
-    assert.equal((await upgrade()).applied, 3);
+    assert.equal((await upgrade()).applied, 4);
     for (const ticket of [legacy, await make('child_health_exam')]) {
       const lease = await claim(ticket);
       const exact = await source(lease);

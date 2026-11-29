@@ -17,6 +17,7 @@ describe('Alpha server deployment', () => {
     PA_DB_MAINTENANCE_ROLE: 'ci_maintenance',
     PA_LOG_LEVEL: 'warn',
     PA_CONVERSATION_STREAM_ENABLED: 'true',
+    PA_WEB_RATE_LIMIT_STORE: 'postgres',
   };
 
   it('retains the existing listener, database names, access summary level and local sign-in', () => {
@@ -34,6 +35,7 @@ describe('Alpha server deployment', () => {
       trustedProxies: [],
       logLevel: 'info',
       conversationStreamingEnabled: false,
+      webRateLimitStore: 'memory',
     });
     expect(parseServerConfig({ PA_LISTEN_PORT: '8443' }).publicOrigin).toBe(
       'https://127.0.0.1:8443',
@@ -57,6 +59,7 @@ describe('Alpha server deployment', () => {
       trustedProxies: ['192.0.2.17', '2001:db8:1::/64'],
       logLevel: 'warn',
       conversationStreamingEnabled: true,
+      webRateLimitStore: 'postgres',
     });
     expect(
       parseServerConfig({
@@ -91,6 +94,8 @@ describe('Alpha server deployment', () => {
       { PA_TRUSTED_PROXIES: '::1/129' },
       { PA_LOG_LEVEL: 'verbose' },
       { PA_CONVERSATION_STREAM_ENABLED: 'on' },
+      { PA_WEB_RATE_LIMIT_STORE: '' },
+      { PA_WEB_RATE_LIMIT_STORE: 'shared' },
       { PA_DATABASE_URL: database.replace('?sslmode=verify-full', '?sslmode=disable') },
       { PA_DATABASE_URL: database + '&host=other.example.test' },
       { PA_DATABASE_URL: 'invalid' },

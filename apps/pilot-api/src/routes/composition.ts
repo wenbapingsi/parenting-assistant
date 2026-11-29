@@ -1,3 +1,4 @@
+import type { WebRateLimitCounter } from '../http/shared-rate-limit.js';
 import type { WebAuthDeployment } from '@parenting-assistant/config/web-auth-deployment';
 import type {
   LocalPilotRuntimeDatabaseBundle,
@@ -22,6 +23,7 @@ export type BuildLocalPilotAppOptions = Readonly<{
   audience: string;
   webAuthDeployment?: WebAuthDeployment;
   conversationStreamingEnabled?: boolean;
+  webRateLimitCounter?: WebRateLimitCounter;
   proofConsumer: DbBackedLocalPilotProofConsumer;
   sessionCodec: HmacLocalPilotSessionCodec;
   requestIdDeriver: LocalPilotRequestIdDeriver;

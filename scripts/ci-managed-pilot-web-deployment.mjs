@@ -101,8 +101,7 @@ async function request(transport, options) {
   });
 }
 
-export async function verifyWebDeployment({ database, schema, roles, port }) {
-  const root = await mkdtemp(join(await realpath(tmpdir()), 'pa-web-config-'));
+export async function prepareWebDeployment(root, { database, schema, roles, port }, publicOrigin) {
   const bundle = join(root, 'bundle');
   const databaseUrl =
     'postgresql://' +
@@ -113,28 +112,34 @@ export async function verifyWebDeployment({ database, schema, roles, port }) {
     port +
     '/' +
     database;
+  const ca = await prepareSyntheticBundle(bundle, databaseUrl);
+  const environment = {
+    PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: bundle,
+    PA_LISTEN_HOST: '127.0.0.1',
+    PA_PUBLIC_ORIGIN: publicOrigin,
+    PA_DATABASE_URL: databaseUrl,
+    PA_DB_HOST: '127.0.0.1',
+    PA_DB_PORT: String(port),
+    PA_DB_NAME: database,
+    PA_DB_SCHEMA: schema,
+    PA_DB_RUNTIME_ROLE: roles.RUNTIME,
+    PA_DB_ISSUER_ROLE: roles.ISSUER,
+    PA_DB_MAINTENANCE_ROLE: roles.MAINTENANCE,
+    PA_LOG_LEVEL: 'silent',
+  };
+  return { ca, environment, databaseUrl };
+}
+
+export async function verifyWebDeployment(target) {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'pa-web-config-'));
   const servers = [];
   let service;
   try {
-    const ca = await prepareSyntheticBundle(bundle, databaseUrl);
+    const { ca, environment, databaseUrl } = await prepareWebDeployment(root, target, origin);
     const reserve = http.createServer();
     const backendPort = await listen(reserve, '127.0.0.1');
     await close(reserve);
-    const environment = {
-      PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT: bundle,
-      PA_LISTEN_HOST: '127.0.0.1',
-      PA_LISTEN_PORT: String(backendPort),
-      PA_PUBLIC_ORIGIN: origin,
-      PA_DATABASE_URL: databaseUrl,
-      PA_DB_HOST: '127.0.0.1',
-      PA_DB_PORT: String(port),
-      PA_DB_NAME: database,
-      PA_DB_SCHEMA: schema,
-      PA_DB_RUNTIME_ROLE: roles.RUNTIME,
-      PA_DB_ISSUER_ROLE: roles.ISSUER,
-      PA_DB_MAINTENANCE_ROLE: roles.MAINTENANCE,
-      PA_LOG_LEVEL: 'silent',
-    };
+    environment.PA_LISTEN_PORT = String(backendPort);
     const start = (trusted) =>
       startLocalPilotRealTextAlphaHttpsService({
         config: loadConfig(

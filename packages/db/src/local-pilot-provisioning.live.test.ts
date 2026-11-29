@@ -163,6 +163,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0033_local_pilot_report_review.up.sql',
             '0034_local_pilot_push_subscriptions.up.sql',
             '0035_local_pilot_push_dispatch.up.sql',
+            '0036_local_pilot_web_rate_limit.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -333,6 +334,17 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               'utf8',
             );
             // Test the 0023 rollback against its exact catalog without committing the fixture rewind.
+            const limitDown = await readFile(
+              new URL(
+                '../pilot-migrations/0036_local_pilot_web_rate_limit.down.sql',
+                import.meta.url,
+              ),
+              'utf8',
+            );
+            await owner.query(limitDown.replace(/COMMIT;\s*$/u, ''));
+            await owner.query(
+              "DELETE FROM schema_migrations WHERE name = '0036_local_pilot_web_rate_limit.up.sql'",
+            );
             const dispatchDown = await readFile(
               new URL(
                 '../pilot-migrations/0035_local_pilot_push_dispatch.down.sql',
@@ -340,7 +352,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
               ),
               'utf8',
             );
-            await owner.query(dispatchDown.replace(/COMMIT;\s*$/u, ''));
+            await owner.query(dispatchDown.replace(/^BEGIN;|COMMIT;\s*$/gu, ''));
             await owner.query(
               "DELETE FROM schema_migrations WHERE name = '0035_local_pilot_push_dispatch.up.sql'",
             );

@@ -485,3 +485,7 @@ therefore remain `pending`, and preflight remains `ready: false`, `runnable: fal
 `acceptsFamilyData: false`.
 
 Manual family-administrator conversation review reads bounded pages of existing encrypted messages. Search terms, decrypted excerpts, feedback and diagnostics are transient to the review request and page. Migration 0026 stores the household and actor identifiers, optional target and conversation identifiers, action, database access outcome and timestamp for auditing. The recorded outcome describes the database access decision. A later revocation may still block the HTTP response. Stopped or absent households do not acquire new review audit rows. The household purge covers existing audit rows. Existing retention rules for the original conversations still apply.
+
+## Shared Web request counters
+
+When PostgreSQL rate limiting is enabled, each row contains only a purpose-specific keyed digest, a count and the database expiry of its 60-second window. The digest covers the deployment origin and the existing client or member limit key. Expired rows no longer constrain requests. Subsequent traffic removes expired rows in bounded batches, so an idle database can retain expired digests until traffic resumes. Full database backups include these rows and follow the backup retention policy. On a planned transfer, verify the stopped snapshot before admitting requests that can write counters.

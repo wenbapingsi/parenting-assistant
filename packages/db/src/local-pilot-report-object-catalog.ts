@@ -5,7 +5,7 @@ export const REPORT_OBJECT_CATALOG_SHA256 =
   'b561fdf3da2a43716c1b35c8d537d9cda6ed8e224c1eaa43dbca3e4441535bda';
 
 // The same PostgreSQL representation pins both deltas, including routines and ACLs.
-function catalogFacts(prefix: 'report_object' | 'knowledge' | 'job'): string {
+function catalogFacts(prefix: 'report_object' | 'knowledge' | 'job' | 'rate_limit'): string {
   // A supported down/up round trip leaves dropped PostgreSQL attribute slots.
   // The queue catalog pins the order of visible columns across those upgrades.
   const columnPosition =
@@ -182,3 +182,32 @@ export const JOB_CATALOG_CTES = `
     WHERE NOT g.tgisinternal AND (t.oid IN (SELECT oid FROM job_tables) OR g.tgfoid IN (SELECT oid FROM job_routines))
   ),
   ${catalogFacts('job')}`;
+
+export const WEB_RATE_LIMIT_CATALOG_SHA256 =
+  '61efa3dcf01ff37e151dbfab24099de3356e6306db6587abfb8532dd0493206c';
+
+export const WEB_RATE_LIMIT_CATALOG_CTES = `
+  rate_limit_tables AS (
+    SELECT t.* FROM pg_catalog.pg_class t JOIN target_schema s ON s.oid=t.relnamespace
+    WHERE t.relname='local_pilot_web_rate_limits'
+  ),
+  rate_limit_relations AS (
+    SELECT oid FROM rate_limit_tables UNION ALL
+    SELECT i.indexrelid FROM pg_catalog.pg_index i JOIN rate_limit_tables t ON t.oid=i.indrelid
+  ),
+  rate_limit_types AS (
+    SELECT reltype AS oid FROM rate_limit_tables UNION ALL
+    SELECT y.typarray FROM pg_catalog.pg_type y JOIN rate_limit_tables t ON t.reltype=y.oid
+  ),
+  rate_limit_routines AS (
+    SELECT p.* FROM pg_catalog.pg_proc p JOIN target_schema s ON s.oid=p.pronamespace
+    WHERE p.proname='pa_web_rate_limit_consume'
+  ),
+  rate_limit_policies AS (
+    SELECT p.*, t.relname FROM pg_catalog.pg_policy p JOIN rate_limit_tables t ON t.oid=p.polrelid
+  ),
+  rate_limit_triggers AS (
+    SELECT g.*, t.relname FROM pg_catalog.pg_trigger g JOIN rate_limit_tables t ON t.oid=g.tgrelid
+    WHERE NOT g.tgisinternal
+  ),
+  ${catalogFacts('rate_limit')}`;

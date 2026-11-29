@@ -13,6 +13,7 @@ import { verifyBackgroundUpgrade } from './ci-background-upgrade.mjs';
 import { verifyPrivateReview } from './ci-managed-pilot-private-review.mjs';
 import { verifyWebAccountRecovery } from './ci-managed-pilot-web-recovery.mjs';
 import { verifyWebDeployment } from './ci-managed-pilot-web-deployment.mjs';
+import { verifyWebRateLimit } from './ci-web-rate-limit.mjs';
 import { verifySameHostRedeployment } from './ci-managed-pilot-redeployment.mjs';
 import { verifyWebPasskeys } from './ci-managed-pilot-web-passkeys.mjs';
 import { verifyAccountClaims } from './ci-managed-pilot-account-claims.mjs';
@@ -26,7 +27,7 @@ const port = process.env.PA_J1_PG_PORT;
 assert.match(port ?? '', /^[1-9][0-9]{0,4}$/u);
 assert.ok(Number(port) <= 65535);
 const database = 'j1h_pilot';
-const latestVersion = 35;
+const latestVersion = 36;
 const schema = 'j1h_schema';
 const roles = {
   MIGRATOR: 'j1h_migrator',
@@ -207,6 +208,7 @@ try {
 
   migrateFrom(0);
   await verifyWebDeployment({ database, schema, roles, port });
+  await verifyWebRateLimit({ database, schema, roles, port, owner, upgrade: runCli });
   const ledger = 'SELECT name, checksum, applied_at FROM schema_migrations ORDER BY name';
   const first = (await owner.query(ledger)).rows;
   assert.equal(first.length, latestVersion);
@@ -597,7 +599,7 @@ async function rewindFixtureTo(migrator, currentLedger, targetVersion) {
 async function revertFixtureMigration(migrator, name, inTransaction = false) {
   assert.match(
     name,
-    /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35)_[a-z_]+\.up\.sql$/u,
+    /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36)_[a-z_]+\.up\.sql$/u,
   );
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
