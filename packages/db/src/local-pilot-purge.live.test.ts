@@ -416,6 +416,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0028_local_pilot_report_source_locations.up.sql',
             '0029_local_pilot_report_object_writes.up.sql',
             '0030_local_pilot_knowledge_catalog.up.sql',
+            '0031_local_pilot_background_jobs.up.sql',
           ]);
         } finally {
           await migrationPool.end();
@@ -925,6 +926,7 @@ async function withPilotDatabase(
         '0028_local_pilot_report_source_locations.up.sql',
         '0029_local_pilot_report_object_writes.up.sql',
         '0030_local_pilot_knowledge_catalog.up.sql',
+        '0031_local_pilot_background_jobs.up.sql',
       ]);
     } finally {
       await migrationPool.end();

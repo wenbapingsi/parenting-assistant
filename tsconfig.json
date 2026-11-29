@@ -12,6 +12,7 @@
     { "path": "packages/local-alpha-core" },
     { "path": "packages/testkit" },
     { "path": "apps/local-ops" },
-    { "path": "apps/pilot-api" }
+    { "path": "apps/pilot-api" },
+    { "path": "apps/worker" }
   ]
 }

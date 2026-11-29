@@ -20,7 +20,9 @@ function invalidConfiguration() {
 }
 
 export function readManagedPilotSettings(env) {
-  return readSettings(env, accounts);
+  const includeWorker =
+    env.PA_MANAGED_PG_WORKER_ROLE !== undefined || env.PA_MANAGED_PG_WORKER_PASSWORD !== undefined;
+  return readSettings(env, includeWorker ? [...accounts, 'worker'] : accounts);
 }
 
 export function readManagedPilotIssuerSettings(env) {
@@ -114,7 +116,7 @@ async function run(args, env) {
   let stage = 'connections';
   let connectionLost = false;
   try {
-    for (const account of accounts) {
+    for (const account of Object.keys(users)) {
       stage = 'authenticate-' + account;
       const pool = new Pool({
         ...users[account],
@@ -129,6 +131,12 @@ async function run(args, env) {
             "SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident($1), false)",
             [schemaName],
           );
+          if (account === 'migrator' && users.worker) {
+            await client.query(
+              "SELECT pg_catalog.set_config('app.local_pilot_worker_role',$1,false)",
+              [users.worker.user],
+            );
+          }
           // Recheck every replacement connection. Fresh service roles can
           // authenticate before migration 0001 grants them schema usage.
           if (!(await verifyLogin(client, database, users[account].user, schemaName, false))) {
@@ -144,7 +152,7 @@ async function run(args, env) {
         connectionLost = true;
       });
       pools[account] = pool;
-      // Authenticate all four credentials before opening the migration transaction.
+      // Authenticate all configured credentials before opening the migration transaction.
       const client = await pool.connect();
       client.release();
     }
@@ -156,6 +164,47 @@ async function run(args, env) {
 
     stage = 'migrate';
     const applied = await db.applyLocalPilotSqlMigrations(pools.migrator, coordinates);
+    if (users.worker) {
+      stage = 'handoff-worker';
+      // Also supports opting in after a four-role installation. The catalog preflight
+      // above attests the allowed routines and rejects stray or partial grants.
+      const owner = await pools.migrator.connect();
+      try {
+        await owner.query('BEGIN');
+        const routines = await owner.query(
+          `SELECT p.oid::regprocedure::text AS signature FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace s ON s.oid=p.pronamespace
+            WHERE s.nspname=$1 AND p.proname=ANY($2::text[]) ORDER BY p.proname`,
+          [
+            schemaName,
+            [
+              'pa_job_claim',
+              'pa_job_recover',
+              'pa_job_renew',
+              'pa_job_intent',
+              'pa_job_finish',
+              'pa_job_fail',
+              'pa_job_reconcile',
+            ],
+          ],
+        );
+        if (routines.rowCount !== 7)
+          throw new CommandFailure(stage, 'MANAGED_PILOT_CATALOG_INVALID');
+        await owner.query(`GRANT USAGE ON SCHEMA "${schemaName}" TO "${users.worker.user}"`);
+        for (const { signature } of routines.rows) {
+          await owner.query(`GRANT EXECUTE ON FUNCTION ${signature} TO "${users.worker.user}"`);
+        }
+        await owner.query('COMMIT');
+      } catch (error) {
+        await owner.query('ROLLBACK');
+        throw error;
+      } finally {
+        owner.release();
+      }
+      if (!(await verifyLogin(pools.worker, database, users.worker.user, schemaName, true))) {
+        throw new CommandFailure(stage, 'MANAGED_PILOT_LOGIN_MISMATCH');
+      }
+    }
     stage = 'verify-ledger';
     // The installed-state preflight also verifies the ledger's names, order
     // and on-disk checksums using the same contract as the migration runner.
@@ -164,7 +213,7 @@ async function run(args, env) {
       `SELECT count(*)::integer AS committed FROM "${schemaName}".schema_migrations`,
     );
     const committed = ledger.rows[0].committed;
-    if (committed !== 30) throw new CommandFailure(stage, 'MANAGED_PILOT_LEDGER_INVALID');
+    if (committed !== 31) throw new CommandFailure(stage, 'MANAGED_PILOT_LEDGER_INVALID');
 
     stage = 'verify-runtime';
     await db.assertLocalPilotRuntimeContract(pools.runtime, coordinates);

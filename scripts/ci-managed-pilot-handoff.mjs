@@ -8,6 +8,7 @@ import {
   rewindAccountFixture,
   verifyRevocationPreservesBindings,
 } from './ci-managed-pilot-account-bindings.mjs';
+import { verifyBackgroundUpgrade } from './ci-background-upgrade.mjs';
 import { verifyPrivateReview } from './ci-managed-pilot-private-review.mjs';
 import { verifyWebAccountRecovery } from './ci-managed-pilot-web-recovery.mjs';
 import { verifyWebDeployment } from './ci-managed-pilot-web-deployment.mjs';
@@ -24,7 +25,7 @@ const port = process.env.PA_J1_PG_PORT;
 assert.match(port ?? '', /^[1-9][0-9]{0,4}$/u);
 assert.ok(Number(port) <= 65535);
 const database = 'j1h_pilot';
-const latestVersion = 30;
+const latestVersion = 31;
 const schema = 'j1h_schema';
 const roles = {
   MIGRATOR: 'j1h_migrator',
@@ -124,6 +125,29 @@ try {
   assert.deepEqual(runCli({ preflight: true }), { status: 'ok', mode: 'preflight' });
   assert.equal(await ledgerExists(owner), false);
 
+  const jobsTarget = 'j1h_jobs';
+  const workerHandoff = { target: jobsTarget, logins: { ...roles, WORKER: 'j1h_worker' } };
+  assert.equal(runCli({ target: jobsTarget }).applied, latestVersion);
+  const jobsOwner = client(roles.MIGRATOR, jobsTarget);
+  await jobsOwner.connect();
+  try {
+    await jobsOwner.query('GRANT CONNECT ON DATABASE j1h_jobs TO j1h_worker');
+    assert.equal(runCli(workerHandoff).applied, 0);
+    await jobsOwner.query('GRANT SELECT ON local_pilot_jobs TO j1h_worker');
+    runCli({ ...workerHandoff, preflight: true, rejection: 'MANAGED_PILOT_ROLE_OR_ACL_INVALID' });
+    await jobsOwner.query('REVOKE SELECT ON local_pilot_jobs FROM j1h_worker');
+    assert.equal(runCli(workerHandoff).applied, 0);
+    await verifyBackgroundUpgrade({
+      owner: jobsOwner,
+      pool: (role) => new Pool(connectionOptions(role, jobsTarget)),
+      schema,
+      roles: workerHandoff.logins,
+      upgrade: () => runCli(workerHandoff),
+    });
+  } finally {
+    await jobsOwner.end();
+  }
+
   const wrong = 'j1h_wrong_owner';
   runCli({ target: wrong, rejection: 'MANAGED_PILOT_OWNER_OR_MEMBERSHIP_INVALID' });
   const wrongOwner = client(roles.MIGRATOR, wrong);
@@ -212,6 +236,9 @@ try {
   await owner.query('GRANT SELECT ON local_pilot_knowledge_versions TO j1h_runtime');
   runCli({ preflight: true, rejection: 'MANAGED_PILOT_CATALOG_INVALID' });
   await owner.query('REVOKE SELECT ON local_pilot_knowledge_versions FROM j1h_runtime');
+  await rewindFixtureTo(owner, first, 30);
+  migrateFrom(30);
+  assert.deepEqual((await owner.query(ledger)).rows.slice(0, 30), first.slice(0, 30));
   await rewindFixtureTo(owner, first, 29);
   migrateFrom(29);
   assert.deepEqual((await owner.query(ledger)).rows.slice(0, 29), first.slice(0, 29));
@@ -550,7 +577,7 @@ async function rewindFixtureTo(migrator, currentLedger, targetVersion) {
 }
 
 async function revertFixtureMigration(migrator, name, inTransaction = false) {
-  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30)_[a-z_]+\.up\.sql$/u);
+  assert.match(name, /^00(?:18|19|20|21|22|23|24|25|26|27|28|29|30|31)_[a-z_]+\.up\.sql$/u);
   const file = name.replace('.up.sql', '.down.sql');
   const down = await readFile(
     new URL('../packages/db/pilot-migrations/' + file, import.meta.url),

@@ -256,7 +256,18 @@ export async function verifyKnowledgeCatalog({ owner, peer, schema, roles, port,
       [schema, roles.RUNTIME, roles.ISSUER, roles.MAINTENANCE],
     );
     try {
-      await assert.rejects(owner.query(down), {
+      const jobsDown = await readFile(
+        new URL(
+          '../packages/db/pilot-migrations/0031_local_pilot_background_jobs.down.sql',
+          import.meta.url,
+        ),
+        'utf8',
+      );
+      await owner.query(jobsDown.replace(/COMMIT;\s*$/u, ''));
+      await owner.query(
+        "DELETE FROM schema_migrations WHERE name='0031_local_pilot_background_jobs.up.sql'",
+      );
+      await assert.rejects(owner.query(down.replace(/^BEGIN;/u, '')), {
         code: '55000',
         message: /preserve knowledge catalogs/u,
       });

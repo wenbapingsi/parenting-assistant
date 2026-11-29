@@ -4,7 +4,7 @@ SELECT format(
   'CREATE ROLE %I LOGIN PASSWORD %L NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION',
   role_name, role_name || '-ci-only'
 )
-FROM (VALUES ('j1h_migrator'), ('j1h_runtime'), ('j1h_issuer'), ('j1h_maintenance'),
+FROM (VALUES ('j1h_migrator'), ('j1h_worker'), ('j1h_runtime'), ('j1h_issuer'), ('j1h_maintenance'),
              ('j1h_linked_runtime'), ('j1h_linked_issuer')) AS roles(role_name)
 \gexec
 
@@ -56,5 +56,13 @@ CREATE DATABASE j1h_redeploy_empty OWNER j1h_migrator TEMPLATE template0;
 REVOKE ALL ON DATABASE j1h_redeploy_empty FROM PUBLIC;
 GRANT CONNECT ON DATABASE j1h_redeploy_empty TO j1h_runtime, j1h_issuer, j1h_maintenance;
 \connect j1h_redeploy_empty
+CREATE SCHEMA j1h_schema AUTHORIZATION j1h_migrator;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+
+-- Exercise enabling the worker on an installation previously run with four logins.
+CREATE DATABASE j1h_jobs OWNER j1h_migrator TEMPLATE template0;
+REVOKE ALL ON DATABASE j1h_jobs FROM PUBLIC;
+GRANT CONNECT ON DATABASE j1h_jobs TO j1h_runtime, j1h_issuer, j1h_maintenance;
+\connect j1h_jobs
 CREATE SCHEMA j1h_schema AUTHORIZATION j1h_migrator;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;

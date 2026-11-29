@@ -80,12 +80,13 @@ function exact(obj, keys) {
   );
 }
 function validateBinding(c) {
-  exact(c.roles, roleKeys);
+  const expected = Object.hasOwn(c.roles ?? {}, 'worker') ? [...roleKeys, 'worker'] : roleKeys;
+  exact(c.roles, expected);
   requireThat(
     schemaIdent(c.database) &&
       schemaIdent(c.schema) &&
       Object.values(c.roles).every(schemaIdent) &&
-      new Set(Object.values(c.roles)).size === 4 &&
+      new Set(Object.values(c.roles)).size === expected.length &&
       uuid7.test(c.householdId) &&
       uuid4.test(c.namespaceId) &&
       typeof c.backendId === 'string' &&
@@ -243,27 +244,31 @@ async function publishRecord(root, name, data) {
 async function inventory(db, c, requireKnowledgeEmpty = true) {
   // Determine the catalog generation using only pg_catalog before reading any application relation.
   const {
-    rows: [{ legacy }],
+    rows: [{ generation }],
   } = await db.query(
-    "SELECT pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_knowledge_catalogs',$1::text)) IS NULL AS legacy",
+    "SELECT CASE WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_jobs',$1::text)) IS NOT NULL THEN 31 WHEN pg_catalog.to_regclass(pg_catalog.format('%I.local_pilot_knowledge_catalogs',$1::text)) IS NOT NULL THEN 30 ELSE 29 END AS generation",
     [c.schema],
   );
   await assertReportWriterCatalog(
     db,
     coordinates(c),
-    legacy ? 'report-object-writes' : 'knowledge-catalog',
+    {
+      29: 'report-object-writes',
+      30: 'knowledge-catalog',
+      31: 'background-jobs',
+    }[generation],
   );
   const names = (await readdir(migrations)).filter((n) => n.endsWith('.up.sql')).sort();
-  requireThat(names.length === 30, 'schema-version');
+  requireThat(names.length === 31, 'schema-version');
   const expected = await Promise.all(
-    names.slice(0, legacy ? 29 : 30).map(async (name) => ({
+    names.slice(0, generation).map(async (name) => ({
       name,
       checksum: hash(await readFile(new URL(name, migrations))),
     })),
   );
   const ledger = (await db.query('SELECT name,checksum FROM schema_migrations ORDER BY name')).rows;
   requireThat(JSON.stringify(ledger) === JSON.stringify(expected), 'schema-version');
-  if (!legacy && requireKnowledgeEmpty) {
+  if (generation >= 30 && requireKnowledgeEmpty) {
     // pg_dump includes this database, but a report archive carries only the report object namespace.
     // A catalog covers every registered version and original. Check the cleanup journal explicitly.
     const { rows } = await db.query(`SELECT NOT EXISTS(SELECT FROM local_pilot_knowledge_catalogs)
@@ -305,7 +310,20 @@ async function inventory(db, c, requireKnowledgeEmpty = true) {
       [Object.values(c.roles)],
     )
   ).rows;
-  requireThat(roles.length === 4, 'database-roles');
+  requireThat(roles.length === Object.keys(c.roles).length, 'database-roles');
+  if (generation === 31) {
+    const { rows: grants } = await db.query(
+      `SELECT pg_get_userbyid(a.grantee) AS worker FROM pg_database d
+        CROSS JOIN LATERAL aclexplode(d.datacl) a WHERE d.datname=current_database()
+        AND NOT pg_get_userbyid(a.grantee)=ANY($1::text[])`,
+      [[c.roles.migrator, c.roles.runtime, c.roles.issuer, c.roles.maintenance]],
+    );
+    requireThat(
+      grants.length === (c.roles.worker ? 1 : 0) &&
+        (!c.roles.worker || grants[0].worker === c.roles.worker),
+      'database-roles',
+    );
+  }
   const records = (
     await db.query(`
     SELECT household_id,backend_id,namespace_id,object_key,object_version,ciphertext_byte_length,ciphertext_sha256,'required' AS need
@@ -492,7 +510,7 @@ async function readManifest(c) {
 }
 function sameBinding(a, b) {
   return bindingKeys.every((k) =>
-    k === 'roles' ? roleKeys.every((r) => a.roles[r] === b.roles[r]) : a[k] === b[k],
+    k === 'roles' ? [...roleKeys, 'worker'].every((r) => a.roles[r] === b.roles[r]) : a[k] === b[k],
   );
 }
 async function checkpoint(c) {
@@ -754,13 +772,10 @@ async function restore(c, assess = false) {
         const verified = await copyObjects(m.binding, dbRefs, objects);
         requireThat(JSON.stringify(verified) === JSON.stringify(copied), 'restored-binding');
         // Only this new, private-socket quarantine can be migrated. The source and archive stay intact.
-        if (
-          (
-            await restored.query(
-              "SELECT to_regclass('local_pilot_knowledge_catalogs') IS NULL AS legacy",
-            )
-          ).rows[0].legacy
-        ) {
+        const {
+          rows: [{ previous }],
+        } = await restored.query('SELECT count(*)::int AS previous FROM schema_migrations');
+        if (previous < 31) {
           const migrator = new Pool({
             host: socket,
             port: dbOptions.port,
@@ -773,7 +788,13 @@ async function restore(c, assess = false) {
           try {
             const applied = await applyLocalPilotSqlMigrations(migrator, coordinates(m.binding));
             requireThat(
-              applied.length === 1 && applied[0] === '0030_local_pilot_knowledge_catalog.up.sql',
+              JSON.stringify(applied) ===
+                JSON.stringify(
+                  [
+                    '0030_local_pilot_knowledge_catalog.up.sql',
+                    '0031_local_pilot_background_jobs.up.sql',
+                  ].slice(previous - 29),
+                ),
               'schema-version',
             );
           } finally {

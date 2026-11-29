@@ -357,6 +357,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0028_local_pilot_report_source_locations.up.sql',
             '0029_local_pilot_report_object_writes.up.sql',
             '0030_local_pilot_knowledge_catalog.up.sql',
+            '0031_local_pilot_background_jobs.up.sql',
           ]);
           expect(migrationPool.totalCount).toBe(0);
         } finally {
@@ -412,7 +413,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
         expect(installedPurgeFunction.rows).toEqual([
           {
             definition_is_present: true,
-            normalized_sha256: '618e6175d7c39240d1fa6f378dee14cedd8f47221f94f654ce1434d54460c436',
+            normalized_sha256: '9a392e967e5f942d85dc1817f8c5d591b0362eb0f13de83e7c37dec1d0011f62',
           },
         ]);
         const installedState = await readInstalledMigrationState(migrator, schemaName);
@@ -1580,6 +1581,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0028_local_pilot_report_source_locations.up.sql',
             '0029_local_pilot_report_object_writes.up.sql',
             '0030_local_pilot_knowledge_catalog.up.sql',
+            '0031_local_pilot_background_jobs.up.sql',
           ]);
           await expect(
             applyLocalPilotSqlMigrations(upgradeFrom18Pool, coordinates),
@@ -1642,6 +1644,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0028_local_pilot_report_source_locations.up.sql',
             '0029_local_pilot_report_object_writes.up.sql',
             '0030_local_pilot_knowledge_catalog.up.sql',
+            '0031_local_pilot_background_jobs.up.sql',
           ]);
         } finally {
           await upgradeFrom17Pool.end();
@@ -1811,6 +1814,7 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             '0028_local_pilot_report_source_locations.up.sql',
             '0029_local_pilot_report_object_writes.up.sql',
             '0030_local_pilot_knowledge_catalog.up.sql',
+            '0031_local_pilot_background_jobs.up.sql',
           ]);
         } finally {
           await restoreCurrentPool.end();

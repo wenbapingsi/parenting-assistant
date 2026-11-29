@@ -1,0 +1,14 @@
+{
+  "name": "@parenting-assistant/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty false",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@parenting-assistant/db": "0.1.0"
+  }
+}

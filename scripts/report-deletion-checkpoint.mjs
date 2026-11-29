@@ -187,7 +187,7 @@ async function verifyCaptureBoundary(db, b) {
   );
   requireEvidence(rows[0]?.ok === true);
   const { rows: catalog } = await db.query(
-    "SELECT to_regclass('local_pilot_knowledge_catalogs') IS NULL AS legacy",
+    "SELECT CASE WHEN to_regclass('local_pilot_jobs') IS NOT NULL THEN 'background-jobs' WHEN to_regclass('local_pilot_knowledge_catalogs') IS NOT NULL THEN 'knowledge-catalog' ELSE 'report-object-writes' END AS contract",
   );
   await assertReportWriterCatalog(
     db,
@@ -197,7 +197,7 @@ async function verifyCaptureBoundary(db, b) {
       issuerRole: b.roles.issuer,
       maintenanceRole: b.roles.maintenance,
     },
-    catalog[0].legacy ? 'report-object-writes' : 'knowledge-catalog',
+    catalog[0].contract,
   );
 }
 

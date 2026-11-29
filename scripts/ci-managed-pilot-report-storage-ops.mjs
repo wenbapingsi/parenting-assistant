@@ -139,7 +139,7 @@ async function inspectQuarantine({ pgBin, output, database, schema, expectedIds,
     try {
       assert.equal(
         (await db.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n,
-        30,
+        31,
       );
       const reports = await db.query('SELECT id FROM local_pilot_asq3_reports ORDER BY id');
       assert.deepEqual(
@@ -260,7 +260,7 @@ export async function verifyPairedReportBackup({
   } finally {
     upgradeFrom(29);
   }
-  assert.equal(await ledgerSize(), 30);
+  assert.equal(await ledgerSize(), 31);
   assert.equal(receipt.status, 'created');
   assert.match(receipt.sha256, /^[0-9a-f]{64}$/u);
   const baseline = { bundle: output, expectedSha256: receipt.sha256 };

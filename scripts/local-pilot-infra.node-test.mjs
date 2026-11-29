@@ -64,9 +64,9 @@ const postgresqlHostInputs = [
   },
   {
     path: 'infra/local-pilot/start-postgresql.sh',
-    bytes: 7_163,
+    bytes: 7_294,
     mode: 0o644,
-    sha256: '63d8b6ce5b95cc5bd30ebc223c12ccee8201c07b37b0f2d125a679ae84eacd45',
+    sha256: '3ecf36942ae3bf921116b8492c5259b3b6645f06f75dc16794feeb377061e0fe',
   },
 ];
 

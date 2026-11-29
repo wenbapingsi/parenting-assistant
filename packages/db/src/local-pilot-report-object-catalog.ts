@@ -5,7 +5,7 @@ export const REPORT_OBJECT_CATALOG_SHA256 =
   'b561fdf3da2a43716c1b35c8d537d9cda6ed8e224c1eaa43dbca3e4441535bda';
 
 // The same PostgreSQL representation pins both deltas, including routines and ACLs.
-function catalogFacts(prefix: 'report_object' | 'knowledge'): string {
+function catalogFacts(prefix: 'report_object' | 'knowledge' | 'job'): string {
   return `  ${prefix}_acl AS (
     SELECT 'table' AS kind, t.relname::text AS name, t.relacl AS acl, t.relowner AS owner,
            'r'::"char" AS acl_kind FROM ${prefix}_tables t
@@ -49,12 +49,13 @@ function catalogFacts(prefix: 'report_object' | 'knowledge'): string {
       acl.privilege_type, acl.is_grantable)
     FROM ${prefix}_acl a CROSS JOIN runtime_role role
     CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(a.acl,pg_catalog.acldefault(a.acl_kind,a.owner))) acl
+    ${prefix === 'job' ? 'WHERE acl.grantee NOT IN (SELECT oid FROM worker_role)' : ''}
     UNION ALL
     SELECT 'policy', pg_catalog.jsonb_build_array(p.relname,p.polname,p.polpermissive,p.polcmd,
       p.polroles=ARRAY[s.nspowner]::oid[],
-      pg_catalog.replace(pg_catalog.pg_get_expr(p.polqual,p.polrelid),pg_catalog.quote_literal(owner.rolname),'<owner>'),
+      pg_catalog.replace(pg_catalog.replace(pg_catalog.replace(pg_catalog.pg_get_expr(p.polqual,p.polrelid),pg_catalog.quote_literal(owner.rolname),'<owner>'),pg_catalog.quote_literal(role.rolname),'<runtime>'),s.nspname||'.','<schema>.'),
       pg_catalog.replace(pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid),pg_catalog.quote_literal(owner.rolname),'<owner>'))
-    FROM ${prefix}_policies p CROSS JOIN target_schema s CROSS JOIN owner_role owner
+    FROM ${prefix}_policies p CROSS JOIN target_schema s CROSS JOIN owner_role owner CROSS JOIN runtime_role role
     UNION ALL
     SELECT 'trigger', pg_catalog.jsonb_build_array(g.relname,g.tgname,g.tgenabled,
       pg_catalog.pg_get_triggerdef(g.oid,true))
@@ -132,3 +133,33 @@ export const KNOWLEDGE_CATALOG_CTES = `
     WHERE NOT g.tgisinternal
   ),
   ${catalogFacts('knowledge')}`;
+
+export const JOB_CATALOG_SHA256 =
+  'd82f221aff7e91cdbd0388867c08609fc24910c6b92ea7914b524d83f31a33b4';
+export const JOB_CATALOG_CTES = `
+  job_tables AS (
+    SELECT t.* FROM pg_catalog.pg_class t JOIN target_schema s ON s.oid=t.relnamespace
+    WHERE t.relname IN ('local_pilot_jobs','local_pilot_job_attempts')
+  ),
+  job_relations AS (
+    SELECT oid FROM job_tables UNION ALL
+    SELECT i.indexrelid FROM pg_catalog.pg_index i JOIN job_tables t ON t.oid=i.indrelid
+  ),
+  job_types AS (
+    SELECT reltype AS oid FROM job_tables UNION ALL
+    SELECT y.typarray FROM pg_catalog.pg_type y JOIN job_tables t ON t.reltype=y.oid
+  ),
+  job_routines AS (
+    SELECT p.* FROM pg_catalog.pg_proc p JOIN target_schema s ON s.oid=p.pronamespace
+    WHERE pg_catalog.starts_with(p.proname::text,'pa_job_')
+  ),
+  job_policies AS (
+    SELECT p.*,t.relname FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class t ON t.oid=p.polrelid
+    JOIN target_schema s ON s.oid=t.relnamespace
+    WHERE t.oid IN (SELECT oid FROM job_tables) OR p.polname IN ('job_source_select','job_source_lock')
+  ),
+  job_triggers AS (
+    SELECT g.*,t.relname FROM pg_catalog.pg_trigger g JOIN job_tables t ON t.oid=g.tgrelid
+    WHERE NOT g.tgisinternal
+  ),
+  ${catalogFacts('job')}`;
