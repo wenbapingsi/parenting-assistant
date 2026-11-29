@@ -31,6 +31,8 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **阶段 3.1 · F6 后台任务。** 0031 迁移和独立 worker 将已确认报告的精确版本与任务关联。模拟接收方用来区分“已接收但回执丢失”和“尚未发出”；两种情况都须先核对。换机验收同时检查任务、尝试记录与停写截止点。后续 F4 原件直传、F9 推送仍需各自的业务授权与处理器。[ADR-0008](adr/0008-postgres-background-jobs.md) · [验收规格](../openspec/changes/run-recoverable-background-jobs/specs/background-jobs/spec.md)
 
+**阶段 3.2 · F4 报告原件直传（设计待审）。** F6 已随 PR #65 合并。F4 拟在 ASQ-3 和体检表单增加“上传并后台预填”，由提交人重开候选、核对后保存草稿。本次评审 0032 的收件/入队事务、照护者本次文件的权限以及 24 小时候选保留。实施验收分两笔，先在隔离环境走通直传到任务，再完成解析到草稿及换机恢复。[F4 设计和验收](adr/0007-object-storage-and-provider-credentials.md#后续直传阶段-3)
+
 更新日期：2026-11-29
 
 本地 Alpha 已成为唯一产品后端。下文 M0 和 P1 的微信渠道、worker、队列与旧数据库条目保留为历史交付记录，对应实现可在 `pre-unification` 标签查阅。现行后端和后续开发顺序见 [ADR-0003](adr/0003-single-stack-ios-and-admin.md)。
