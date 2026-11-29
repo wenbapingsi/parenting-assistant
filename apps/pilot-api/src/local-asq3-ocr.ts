@@ -220,7 +220,7 @@ export function mapLocalAsq3OcrResult(value: unknown): LocalAsq3OcrMapping {
   };
 
   for (const domain of LOCAL_ASQ3_DOMAIN_KEYS) {
-    const candidates = domainCandidates(evidence, domain);
+    const candidates = asq3DomainCandidates(evidence, domain);
     suggestions.domains[domain] = Object.freeze({
       score: resolveCandidate(candidates.scores, confidenceThreshold),
       result: resolveCandidate(candidates.results, confidenceThreshold),
@@ -624,8 +624,8 @@ function canonicalCalendarDate(
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-function domainCandidates(
-  evidence: readonly LocalAsq3OcrEvidenceLine[],
+export function asq3DomainCandidates(
+  evidence: readonly Pick<LocalAsq3OcrEvidenceLine, 'text' | 'confidence' | 'page'>[],
   domain: LocalPilotAsq3Domain,
 ): Readonly<{
   scores: readonly LocatedValue<number>[];
@@ -709,7 +709,7 @@ function boundedScore(value: string | undefined): number | undefined {
 
 function located<T extends string | number>(
   value: T,
-  evidence: LocalAsq3OcrEvidenceLine,
+  evidence: Pick<LocalAsq3OcrEvidenceLine, 'confidence' | 'page'>,
 ): LocatedValue<T> {
   return Object.freeze({ value, confidence: evidence.confidence, page: evidence.page });
 }

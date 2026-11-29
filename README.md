@@ -42,12 +42,12 @@ E1.1B1 另为新记录增加独立加密成长日志：每条记录拥有自己�
 原始来源与幂等重放状态分别展示，普通
 对话支持固定赞踩原因、撤回反馈和单对话活动数据库行删除；旧 turn 只会成为来源未知、可查看/删除但
 不可继续的 legacy singleton。宝宝资料区还提供独立的 ASQ-3 评测页签：每次评测可附带一份不超过
-8 MiB 的 PDF、JPG 或 PNG 原件，支持本地预览、草稿修订，以及用户明确点击后由 macOS Vision 给出
+8 MiB 的 PDF、JPG 或 PNG 原件，支持本地预览、草稿修订，以及用户明确点击后由显式启用的开发机 macOS Vision 给出
 OCR 文字，再由当前已选择并批准的生成模型判断 `ASQ-3 / 未知`、匹配非标准评估项名称并给出临时字段
 建议。为保留表格行列关系，还可独立选择本机 Docling，把 PDF/JPG/PNG 规范化为含版面与表格的
-`RawDocument v1` 后进入同一套规则/语义预填；原件不离开本机，解析失败只回退基础本地 OCR。也可复用
+`RawDocument v1` 后进入同一套规则/语义预填；原件留在本机。解析失败时，已启用 Vision 的开发机可回退一次，其余环境可继续手填。也可复用
 已配置批准的 Qwen 条目，在独立选择文档解析器并逐次
-同意原件外发后交给固定的 Qwen3.5-OCR；其选择不跟随聊天模型，失败时只回退本机几何感知 OCR，不会改投另一家
+同意原件外发后交给固定的 Qwen3.5-OCR；其选择不跟随聊天模型，失败时仅在已启用 Vision 的开发机上回退本机几何感知 OCR，不会改投另一家
 云服务或自动调用聊天模型。代码注册表只会把已验证的 `asq3_report` 路由到既有 ASQ-3 草稿表单；模型不能写数据库，录入人仍
 须对照原件核对阶段、日期、五领域分数和报告区间，识别不会自动保存、评分或确认。
 任一监护人确认后，报告进入按评测日期排列的阶段 × 五领域成长矩阵。同一阶段复测保留为独立报告。新对话
@@ -163,7 +163,7 @@ provider-neutral `RawDocument v1` 与本地 `docling-serve` adapter 现在已接
 预填路由：丈夫/admin 可在表单中选择 `docling_local`；一次明确识别把 PDF/JPG/PNG 交给固定
 `127.0.0.1:5002` sidecar，随后由 app-internal 瞬态 bridge 把有序文字/表格 evidence 投影到既有
 ASQ mapper，并可在逐次同意识别文字外发后由当前所选模型做近义字段匹配。预填仍只覆盖空字段，
-不会自动保存；Docling 不可用、超时或输出无效时仅回退一次基础本地 OCR，不会把原件改发 Qwen 或
+不会自动保存；Docling 不可用、超时或输出无效时仅在已启用 Vision 的开发机上回退一次基础本地 OCR，不会把原件改发 Qwen 或
 另一家云服务。sidecar 使用固定 Docling Serve CPU `v1.32.0` 镜像 digest、loopback 发布、专用 bridge、
 只读/tmpfs 和无产品凭证的独立 Compose；`alpha:docling:up` 会在启动后强制运行内存合成 PNG canary。
 2026-09-11 已在真实 pinned sidecar 上通过该非个人 canary：provider version `1.10.0`，2590-byte PNG
@@ -282,11 +282,11 @@ npm ci
 对话正文误认为当前结构化资料；“基础资料”页签不支持 PDF、图片或 OCR。独立的“ASQ-3 评测”页签
 默认先显示已保存报告，通过“导入 / 新增报告”才打开录入表单；每份报告可保存一份 PDF、JPG 或 PNG
 原件和人工核对的结构化结果，支持预览、
-草稿原位修订、默认本地 OCR 加所选模型的语义分类/字段匹配、同阶段复测、监护人确认/停用、原件下载和
+草稿原位修订、已配置的文件解析器与已授权模型的语义分类/字段匹配、同阶段复测、监护人确认/停用、原件下载和
 已确认报告成长矩阵；
 本地 Alpha 每个家庭最多保留 256 份报告（包括已放弃或停用的历史）。OCR 不自动保存、判断报告区间
 或确认；语义模型也只返回建议，代码只允许路由到既有 ASQ-3 草稿表单。选择基础本地 OCR 或
-`docling_local` 时原件仍留在本机；Docling 会先保留版面/表格证据，失败时回退基础本地 OCR。
+`docling_local` 时原件仍留在本机；Docling 会先保留版面/表格证据，失败时仅在已启用 Vision 的开发机上回退基础本地 OCR。
 但点击智能识别并逐次同意后，有界 OCR 文字会发送给当前所选云模型；云 OCR 必须另行选择/批准且只接受
 图片。也可复用已批准的 Qwen 配置、独立选择 `qwen_ocr`，在每次原件外发确认后让 Qwen3.5-OCR
 直接解析一张不超过产品保守 7 MiB 上限的 JPG/PNG，或一份不超过现有 8 MiB 报告上限的 PDF；失败请求只回退本机 OCR/手工录入，不会
@@ -390,6 +390,8 @@ sidecar 运行后再启动 `alpha:web`，由丈夫/admin
 
 客户端可按方法和路径查找请求与返回字段。运行下方生成命令即可得到 `openapi/openapi.json` 和 `openapi/client.d.ts`。也可以在对应提交的 GitHub Actions 运行页下载 `versioned-api-contract`。
 
+客户端在设备上识别报告后，可把文字及版面提交给 `POST /v1/documents/client-ocr-preview`，预览 ASQ-3 或体检字段。服务端默认接受客户端 OCR。需要从 Web 上传原件做识别时，可配置 Docling 或获批的云解析器，也可在 macOS 开发机显式启用 Vision。[合成请求示例](docs/runbooks/local-real-text-alpha.md#用客户端-ocr-结果预览报告)
+
 下面的类型对应 `GET /v1/auth/session` 成功返回的 JSON 对象。
 
 ```ts
@@ -448,7 +450,7 @@ Docling 只在 exact loopback Alpha 的 ASQ-3 和健康体检预览路由中显�
 - 确定性安全分流和边界提示之外的普通健康回答
 - 主动消息与提醒
 - 语音和 ASR
-- 通用 OCR/资料入库（本地 Alpha 仅开放 ASQ-3 与 `child-health-exam/v1` 的显式识别和人工核对后保存；默认 OCR 在本机；语义匹配可逐次同意发送
+- 通用 OCR/资料入库（本地 Alpha 仅开放 ASQ-3 与 `child-health-exam/v1` 的显式识别和人工核对后保存；默认接受客户端识别结果；语义匹配可逐次同意发送
   有界 OCR 文字；独立选择的 Qwen3.5-OCR 只在逐次同意后接收一张受限 JPG/PNG 或 PDF 原件；
   Docling 可在本机把受限 PDF/JPG/PNG 转为 RawDocument 并辅助两种已注册 schema 的预填；本地 Alpha
   已支持 `child-health-exam/v1` 人工核对后加密保存，但不表示通用资料入库或默认/生产体检入库已开放）

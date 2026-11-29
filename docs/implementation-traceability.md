@@ -25,7 +25,9 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **F1 共享业务结构。** ASQ-3、体检和宝宝档案的多个操作通过 OpenAPI 引用共享响应定义。验收时逐项展开每个操作的引用，与生成器直接从注册路由取得的契约对照，并编译客户端类型示例。[共享结构规格](../openspec/changes/reuse-versioned-api-schemas/specs/versioned-api-contract/spec.md)
 
-**下一笔验收。** F1 还需确认将完整的机器生成文件直接提交到仓库的方式，随后按 Execution Brief 进入 G1，服务端接收客户端提供的 OCR 文本及版面，接入现有 RawDocument v1 预填流程。
+**G1 客户端 OCR。** 客户端可提交 RawDocument v1 预览 ASQ-3 和体检字段。HTTP 回归使用合成报告检查五个领域分数、身高体重与单位、证据和缺失字段，并读回列表核对预览未建档。服务端 Web 默认接受客户端 OCR，macOS Vision 仅供显式开启的开发环境使用。[验收规格](../openspec/changes/accept-client-ocr-preview/specs/client-ocr-preview/spec.md) · [接入示例](runbooks/local-real-text-alpha.md#用客户端-ocr-结果预览报告)
+
+**后续对照。** 合并 G1 后按原计划复核阶段 2 的剩余项，包括已后移的移动认证、D3 后续切换及 F1 生成物交付方式。下一项独立基础能力是 F6 后台任务队列，先评审 ADR-0008。
 
 更新日期：2026-11-29
 

@@ -39,10 +39,7 @@ import { createUnixKnowledgeWebReader } from './knowledge-web-read-socket.js';
 import { openLocalAlphaKnowledgeSourceCatalog } from './local-knowledge-source-catalog.js';
 import { openLocalAlphaProviderVault } from './local-provider-vault.js';
 import { buildLocalPilotRealTextAlphaHttpsApp } from './real-text-alpha-app.js';
-import {
-  createLocalRealTextAlphaLocalOcrProvider,
-  createLocalRealTextAlphaOcrProvider,
-} from './local-ocr-provider.js';
+import { createLocalRealTextAlphaOcrProvider } from './local-ocr-provider.js';
 import { HmacLocalPilotRequestIdDeriver } from './request-id-deriver.js';
 import { HmacLocalPilotSessionCodec } from './session-codec.js';
 import {
@@ -168,6 +165,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
     proofConsumer = new DbBackedLocalPilotProofConsumer({ codec: proofCodec, runtimeDatabase });
     if (!DbBackedLocalPilotProofConsumer.isRuntimeInstance(proofConsumer)) fail();
 
+    const ocrProvider = createLocalRealTextAlphaOcrProvider(options.config);
     const providerComposition =
       options.config.GENERATION_PROVIDER === 'local_admin'
         ? await createProviderAdminConversation(
@@ -177,6 +175,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
             options.config.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED,
             parseKnowledgeWebReadDeployment(options.config),
             options.config.PA_REDEPLOYMENT_BINDING !== undefined,
+            ocrProvider?.capabilities.execution ?? null,
           )
         : Object.freeze({
             conversation: createOpenAIAlphaConversationFromConfig({
@@ -192,11 +191,8 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
             providerAdmin: undefined,
           });
     providerAdmin = providerComposition.providerAdmin;
-    const ocrProvider = createLocalRealTextAlphaOcrProvider(options.config);
     const localOcrFallbackProvider =
-      ocrProvider.capabilities.execution === 'local'
-        ? ocrProvider
-        : createLocalRealTextAlphaLocalOcrProvider();
+      ocrProvider?.capabilities.execution === 'local' ? ocrProvider : undefined;
     const app = await buildLocalPilotRealTextAlphaHttpsApp(
       host,
       {
@@ -322,6 +318,7 @@ async function createProviderAdminConversation(
   healthAnswersEnabled: boolean,
   binding: ReturnType<typeof parseKnowledgeWebReadDeployment>,
   existingOnly: boolean,
+  baseOcrExecution: 'local' | 'cloud' | null,
 ): Promise<
   Readonly<{
     conversation: LocalRealTextAlphaConversation;
@@ -339,7 +336,7 @@ async function createProviderAdminConversation(
         { root: knowledgeCatalogRoot },
         existingOnly,
       );
-    providerAdmin = new LocalAlphaProviderAdmin(vault, knowledgeCatalog, reader);
+    providerAdmin = new LocalAlphaProviderAdmin(vault, knowledgeCatalog, reader, baseOcrExecution);
     const conversation = new LocalRealTextAlphaConversation({
       turns: runtimeDatabase.turns,
       childProfiles: runtimeDatabase.childProfiles,

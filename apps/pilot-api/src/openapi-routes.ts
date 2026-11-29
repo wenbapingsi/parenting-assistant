@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { MacOsVisionOcrProvider } from '@parenting-assistant/providers';
+import { MACOS_VISION_OCR_CAPABILITIES } from '@parenting-assistant/providers';
 import Fastify, { type FastifySchema, type HTTPMethods } from 'fastify';
 
 import type { LocalAlphaProviderAdmin } from './local-provider-admin.js';
@@ -82,7 +82,12 @@ async function capture(
         profile === 'alpha' && { providerAdmin: {} as LocalAlphaProviderAdmin }),
       ...(disabled !== 'ocr' &&
         profile === 'alpha' && {
-          ocrProvider: new MacOsVisionOcrProvider({ client: { recognizeText: unavailable } }),
+          ocrProvider: {
+            provider: 'contract-ocr',
+            approvedForSensitiveData: false,
+            capabilities: MACOS_VISION_OCR_CAPABILITIES,
+            recognize: unavailable,
+          },
         }),
     });
     return registrations;

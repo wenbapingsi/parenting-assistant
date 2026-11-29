@@ -35,6 +35,8 @@ import {
   LOCAL_PILOT_ASQ3_UPLOAD_BODY_LIMIT,
   exactAsq3RequestRecord,
   mapAsq3OcrError,
+  mapDocumentParserFailure,
+  type DocumentParserFailureCode,
   LOCAL_PILOT_ASQ3_BASE64_MAX_LENGTH,
   LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES,
   asq3SourceMimeTypeSchema,
@@ -89,7 +91,7 @@ export function registerLocalAlphaDocumentIntakeRoutes(
         }
 
         if (preview.parser === 'docling_local') {
-          let failureCode: string | null = null;
+          let failureCode: DocumentParserFailureCode | null = null;
           if (rawDocumentProvider === undefined) {
             failureCode = 'PROVIDER_CONFIGURATION_INVALID';
           } else {
@@ -312,7 +314,7 @@ async function executeFallbackDocumentIntakePreview(
     localOcrProvider?: OcrProvider;
     source: LocalDocumentIntakePreviewSource;
     selectedParser: LocalAlphaDocumentParser;
-    failureCode: string | null;
+    failureCode: DocumentParserFailureCode | null;
     targetDocumentType: LocalDocumentIntakeTarget;
     generationProvider?: LocalAlphaProviderAdmin;
     semanticAnalysisConsent: boolean;
@@ -321,6 +323,12 @@ async function executeFallbackDocumentIntakePreview(
   }>,
 ): Promise<Readonly<Record<string, unknown>>> {
   if (input.localOcrProvider === undefined) {
+    if (input.failureCode !== null)
+      throw mapDocumentParserFailure(
+        input.failureCode,
+        input.source.mimeType,
+        input.selectedParser === 'qwen_ocr' ? 'cloud' : 'local',
+      );
     throw new PilotApiError(503, 'ocr_local_unavailable', 'Local OCR is unavailable');
   }
   const result = await input.localOcrProvider.recognize({
@@ -371,7 +379,7 @@ function publicDocumentIntakePreview(
 
 function qwenDocumentIntakePreflightFailure(
   preview: ReturnType<typeof requiredDocumentIntakePreview>,
-): string | null {
+): DocumentParserFailureCode | null {
   const maximum =
     preview.source.mimeType === 'application/pdf'
       ? Math.min(LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES, MAX_QWEN_DOCUMENT_INLINE_PDF_BYTES)
@@ -536,10 +544,8 @@ const documentIntakeFieldResponseSchema = strictObjectSchema(
   },
 );
 
-const documentIntakePreviewResponseSchema = strictObjectSchema(
+export const documentIntakeResultSchema = strictObjectSchema(
   [
-    'provider',
-    'documentParsing',
     'intakeVersion',
     'registryVersion',
     'stages',
@@ -553,18 +559,6 @@ const documentIntakePreviewResponseSchema = strictObjectSchema(
     'fields',
   ],
   {
-    provider: asq3OcrProviderResponseSchema,
-    documentParsing: strictObjectSchema(
-      ['selectedParser', 'appliedParser', 'status', 'failureCode'],
-      {
-        selectedParser: documentParserIdSchema,
-        appliedParser: documentParserIdSchema,
-        status: { type: 'string', enum: ['applied', 'fallback'] },
-        failureCode: {
-          anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'null' }],
-        },
-      },
-    ),
     intakeVersion: { type: 'string', const: LOCAL_DOCUMENT_INTAKE_VERSION },
     registryVersion: { type: 'string', const: 'local-business-schema-registry-v1' },
     stages: {
@@ -638,5 +632,24 @@ const documentIntakePreviewResponseSchema = strictObjectSchema(
       items: { type: 'string', maxLength: 128 },
     },
     fields: { type: 'array', maxItems: 12, items: documentIntakeFieldResponseSchema },
+  },
+);
+
+const documentIntakePreviewResponseSchema = strictObjectSchema(
+  ['provider', 'documentParsing', ...documentIntakeResultSchema.required],
+  {
+    provider: asq3OcrProviderResponseSchema,
+    documentParsing: strictObjectSchema(
+      ['selectedParser', 'appliedParser', 'status', 'failureCode'],
+      {
+        selectedParser: documentParserIdSchema,
+        appliedParser: documentParserIdSchema,
+        status: { type: 'string', enum: ['applied', 'fallback'] },
+        failureCode: {
+          anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'null' }],
+        },
+      },
+    ),
+    ...documentIntakeResultSchema.properties,
   },
 );

@@ -364,6 +364,35 @@ describe('local quality diagnostics', () => {
     }
   });
 
+  it.each([
+    { execution: 'local', available: false, readiness: 'not_applicable' },
+    { execution: 'cloud', available: true, readiness: 'not_observed' },
+  ] as const)(
+    'reflects the configured base OCR ($execution, available=$available)',
+    ({ execution, available, readiness }) => {
+      const state = stateWithSelectedParser('local_pipeline');
+      const result = buildLocalAlphaQualitySnapshot({
+        runtime: runtimeState('ready'),
+        providerState: {
+          ...state,
+          documentParsers: state.documentParsers.map((parser) =>
+            parser.id === 'local_pipeline'
+              ? { ...parser, execution, available, sourceLeavesDevice: execution === 'cloud' }
+              : parser,
+          ),
+        },
+        knowledge: { engineId: 'anythingllm', configured: false },
+      });
+      expect(result.documentParsing).toMatchObject({
+        parserId: 'local_pipeline',
+        availability: available ? 'available' : 'unavailable',
+        runtimeReadiness: readiness,
+        execution,
+        rawSourceLeavesDevice: execution === 'cloud',
+      });
+    },
+  );
+
   it('separates parser availability from runtime readiness and rejects contradictory tuples', () => {
     const docling = buildLocalAlphaQualitySnapshot({
       runtime: runtimeState('unavailable'),

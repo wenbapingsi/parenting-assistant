@@ -35,7 +35,7 @@ describe('local real-text Alpha browser assets', () => {
     const script = await asset('app.js');
     const bytes = Buffer.byteLength(script, 'utf8');
 
-    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(924 * 1_024);
+    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(928 * 1_024);
     expect(bytes).toBeLessThanOrEqual(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES);
     expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES - bytes).toBeLessThan(64 * 1_024);
   });
@@ -1802,6 +1802,255 @@ describe('local real-text Alpha browser assets', () => {
     expect(styles).toContain('.document-intake__field');
   });
 
+  it('plans only configured file parsers when there is no base OCR adapter', async () => {
+    const script = await asset('app.js');
+    const functions = [
+      sourceSection(script, 'function isRecord(', 'function createElement('),
+      sourceSection(script, 'function safeProviderText(', 'function legacyDocumentParserSettings('),
+      sourceSection(script, 'function hasAsciiControlCharacter(', 'function validProofFile('),
+      sourceSection(
+        script,
+        'function normalizedAsqSourceMimeType(',
+        'function validAsqSourceFile(',
+      ),
+      sourceSection(
+        script,
+        'function unavailableAsqSemanticStatus(',
+        'function parseAsqOcrCandidate(',
+      ),
+      sourceSection(script, 'function asqCapabilitiesSupport(', 'function updateAsqOcrGuidance('),
+      sourceSection(
+        script,
+        'function updateAsqControlAvailability(',
+        'async function loadAsqReports(',
+      ),
+    ];
+    const clientState: Record<string, unknown> = {
+      authenticated: true,
+      asqCanEdit: true,
+      asqLoadState: 'ready',
+      asqOcrStatusState: 'ready',
+      asqBusy: false,
+      asqOcrBusy: false,
+      busy: false,
+    };
+    const file = { type: 'application/pdf', size: 100 };
+    const analyze = { disabled: false };
+    const save = { disabled: true };
+    const { decode, plan, updateButtons } = new Script(
+      functions.join('\n') +
+        '\n({ decode: asqOcrStatusFromPayload, plan: asqDocumentParsingPlan, updateButtons: updateAsqControlAvailability })',
+    ).runInNewContext({
+      ASQ_SOURCE_MIME_TYPES: new Set(['application/pdf', 'image/jpeg', 'image/png']),
+      DOCUMENT_PARSER_IDS: new Set(['local_pipeline', 'docling_local', 'qwen_ocr']),
+      PROVIDER_MODEL_MAX_LENGTH: 128,
+      clientState,
+      validAsqSourceFile: () => true,
+      currentAsqOcrSourceFile: () => file,
+      elements: {
+        asqSourceFile: {},
+        asqStage: {},
+        asqAssessmentDate: {},
+        asqDomains: {},
+        asqNotes: {},
+        asqReviewedAgainstSource: {},
+        asqSaveButton: save,
+        asqResetButton: {},
+        asqCorrectionParentButton: {},
+        asqOcrButton: analyze,
+        asqReloadButton: {},
+        asqReportList: { querySelectorAll: () => [] },
+      },
+    }) as {
+      decode: (input: object) => object | undefined;
+      plan: (status: object, file: object) => unknown;
+      updateButtons: () => void;
+    };
+    const noBase = { provider: null, capabilities: null };
+    const local = {
+      selectedParser: 'local_pipeline',
+      available: false,
+      label: '基础 OCR 未启用',
+      providerId: null,
+      model: null,
+      execution: 'local',
+      sourceLeavesDevice: false,
+      supportedMimeTypes: [],
+      maxInputBytes: 0,
+      fallbackParser: null,
+    };
+    function expectAnalyzeAvailable(status: object | undefined, available: boolean) {
+      clientState['asqOcrProvider'] = status;
+      updateButtons();
+      expect(analyze.disabled).toBe(!available);
+      expect(save.disabled).toBe(false);
+    }
+    const localStatus = decode({ ...noBase, documentParsing: local });
+    expect(localStatus).toMatchObject({ mode: null, documentParsing: { available: false } });
+    expect(plan(localStatus!, file)).toBeUndefined();
+    expectAnalyzeAvailable(localStatus, false);
+    expect(decode(noBase)).toBeUndefined();
+    for (const [id, providerId, model, execution] of [
+      ['docling_local', 'docling', 'docling-standard-pipeline', 'local'],
+      ['qwen_ocr', 'qwen', 'qwen3.5-ocr', 'cloud'],
+    ]) {
+      const parser = {
+        ...local,
+        selectedParser: id,
+        available: true,
+        label: providerId,
+        providerId,
+        model,
+        execution,
+        sourceLeavesDevice: execution === 'cloud',
+        supportedMimeTypes: ['application/pdf'],
+        maxInputBytes: 1024,
+      };
+      const status = decode({ ...noBase, documentParsing: parser });
+      expect(status).toMatchObject({
+        mode: null,
+        documentParsing: { selectedParser: id, available: true },
+      });
+      expectAnalyzeAvailable(status, true);
+      expect(plan(status!, file)).toMatchObject({
+        expectedParser: id,
+        sourceLeavesDevice: execution === 'cloud',
+        plannedFallback: false,
+      });
+      expect(plan(status!, { ...file, size: 2048 })).toBeUndefined();
+      const unavailable = decode({ ...noBase, documentParsing: { ...parser, available: false } });
+      expect(unavailable).toBeDefined();
+      expect(plan(unavailable!, file)).toBeUndefined();
+      expectAnalyzeAvailable(unavailable, false);
+      expect(
+        decode({ ...noBase, documentParsing: { ...parser, fallbackParser: 'local_pipeline' } }),
+      ).toBeUndefined();
+    }
+  });
+
+  it('enables unified intake only for independent parsers or an available local base parser', async () => {
+    const script = await asset('app.js');
+    const analyze = { disabled: false };
+    const fileInput = { disabled: true };
+    let parser = { id: 'local_pipeline', available: true, execution: 'local', label: 'OCR' };
+    const render = new Script(
+      sourceSection(
+        script,
+        'function supportsDocumentFileIntake(',
+        'function updateDocumentIntakeFile(',
+      ) + '\nupdateDocumentIntakeAvailability',
+    ).runInNewContext({
+      setText: () => undefined,
+      selectedDocumentParser: () => parser,
+      validAsqSourceFile: () => true,
+      clientState: { authenticated: true, documentIntakeFile: { type: 'application/pdf' } },
+      elements: {
+        documentIntakeParser: {},
+        documentIntakeFile: fileInput,
+        documentIntakeTarget: {},
+        documentIntakeAnalyze: analyze,
+        documentIntakeOpenTarget: {},
+        documentIntakeExportFeedback: {},
+      },
+    }) as () => void;
+    for (const [id, available, execution, expected] of [
+      ['local_pipeline', false, 'local', false],
+      ['local_pipeline', true, 'local', true],
+      ['local_pipeline', true, 'cloud', false],
+      ['docling_local', true, 'local', true],
+      ['qwen_ocr', true, 'cloud', true],
+      ['qwen_ocr', false, 'cloud', false],
+    ] as const) {
+      parser = { id, available, execution, label: id };
+      render();
+      expect(analyze.disabled).toBe(!expected);
+      expect(fileInput.disabled).toBe(false);
+    }
+  });
+
+  it.each([false, true])(
+    'keeps health manual entry enabled with independent Docling available=%s',
+    async (docling) => {
+      const script = await asset('app.js');
+      const options = [
+        { value: 'local_pipeline', disabled: false },
+        { value: 'docling_local', disabled: false },
+      ];
+      const parserSelect = { value: 'local_pipeline', options };
+      const analyze = { disabled: false };
+      const save = { disabled: true };
+      const statusText = { textContent: '' };
+      const scriptParts = [
+        sourceSection(script, 'function isRecord(', 'function createElement('),
+        sourceSection(
+          script,
+          'function healthExamStatusFromPayload(',
+          'function healthExamCandidateFromPayload(',
+        ),
+        sourceSection(
+          script,
+          'function updateHealthExamControlAvailability(',
+          'function clearHealthExamSuggestions(',
+        ),
+        sourceSection(
+          script,
+          'async function loadHealthExamStatus(',
+          'function updateHealthExamSelectedFile(',
+        ),
+        'loadHealthExamStatus();',
+      ];
+      await new Script(scriptParts.join('\n')).runInNewContext({
+        clientState: {
+          authenticated: true,
+          healthExamCanEdit: true,
+          healthExamLoadState: 'ready',
+          healthExamStatusGeneration: 0,
+        },
+        HEALTH_EXAM_PARSER_IDS: new Set(options.map(({ value }) => value)),
+        ASQ_SOURCE_MIME_TYPES: new Set(['application/pdf']),
+        healthExamControls: {},
+        validAsqSourceFile: () => true,
+        requestJson: () =>
+          Promise.resolve({
+            schemaId: 'child-health-exam/v1',
+            registryVersion: 'local-business-schema-registry-v1',
+            persistenceAvailable: true,
+            maxInputBytes: 1024,
+            supportedMimeTypes: ['application/pdf'],
+            parsers: [
+              { id: 'local_pipeline', label: '基础 OCR', available: false },
+              { id: 'docling_local', label: 'Docling', available: docling },
+            ],
+            semanticAnalysis: {
+              available: false,
+              recognizedTextLeavesDevice: false,
+              selectedProvider: null,
+            },
+          }),
+        elements: {
+          healthExamSourceFile: { files: [{ size: 100, type: 'application/pdf' }] },
+          healthExamParserSelect: parserSelect,
+          healthExamAnalyzeButton: analyze,
+          healthExamSaveButton: save,
+          healthExamFormStatus: {},
+          healthExamReportList: { querySelectorAll: () => [] },
+          healthExamAnalysisEngine: {},
+          healthExamAccessState: statusText,
+          healthExamProcessingStatus: {},
+          healthExamReviewedAgainstSource: {},
+          healthExamResetButton: {},
+          healthExamCorrectionParentButton: {},
+          healthExamReloadButton: {},
+        },
+      });
+      expect(options.map(({ disabled }) => disabled)).toEqual([true, !docling]);
+      expect(parserSelect.value).toBe(docling ? 'docling_local' : '');
+      expect(analyze.disabled).toBe(!docling);
+      expect(save.disabled).toBe(false);
+      expect(statusText.textContent).toBe(docling ? '解析与保存可用' : '可手工录入并保存');
+    },
+  );
+
   it('supports reviewed ASQ-3 reports, transient OCR suggestions and a longitudinal matrix', async () => {
     const [html, script, styles] = await Promise.all([
       asset('index.html'),
@@ -2134,7 +2383,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('这份 PDF 原件直接发送');
     expect(script).toContain('识别出的有界文字发送给');
     expect(script).toContain('分析原报告的近义评估项并匹配 ASQ-3 字段');
-    expect(script).toContain('全部结果只用于预填，不会自动保存');
+    expect(script).toContain('结果用于表单预填，核对后可保存');
     expect(script).toContain('正在等待 Qwen3.5-OCR 原生解析 PDF，随后由当前所选模型做近义字段匹配');
     expect(script).toContain('正在等待本地 Docling 提取版面、表格与文字');
     expect(script).toContain('已自动回退基础本地 OCR');

@@ -7,7 +7,10 @@ import {
 import { LocalRawDocumentAnalysisError } from '../local-raw-document-analysis.js';
 import { strictObjectSchema } from '../http/schema.js';
 
-import { LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES } from './document-input.js';
+import {
+  type DocumentParserFailureCode,
+  LOCAL_PILOT_ASQ3_SOURCE_MAX_BYTES,
+} from './document-input.js';
 
 export const LOCAL_PILOT_ASQ3_OCR_SOURCE_MIME_TYPES = Object.freeze([
   'application/pdf',
@@ -15,11 +18,11 @@ export const LOCAL_PILOT_ASQ3_OCR_SOURCE_MIME_TYPES = Object.freeze([
   'image/png',
 ] as const satisfies readonly OcrMimeType[]);
 
-export function documentParserFailureCode(error: unknown): string {
+export function documentParserFailureCode(error: unknown): DocumentParserFailureCode {
   return error instanceof ProviderOperationError ? error.code : 'PROVIDER_FAILURE_UNKNOWN';
 }
 
-export function rawDocumentParserFailureCode(error: unknown): string {
+export function rawDocumentParserFailureCode(error: unknown): DocumentParserFailureCode {
   if (error instanceof ProviderOperationError) return error.code;
   if (error instanceof LocalRawDocumentAnalysisError) return 'PROVIDER_INVALID_OUTPUT';
   return 'PROVIDER_FAILURE_UNKNOWN';

@@ -5,7 +5,7 @@ import { assertLocalRealTextAlphaConfiguration, loadConfig } from '@parenting-as
 import { createLocalRealTextAlphaOcrProvider } from './local-ocr-provider.js';
 
 describe('local real-text Alpha OCR composition', () => {
-  it('builds the on-device provider selected by the default managed Alpha profile', () => {
+  it('constructs Vision only on an explicitly selected development Mac', () => {
     const config = loadConfig({
       NODE_ENV: 'development',
       PORT: '3444',
@@ -23,10 +23,21 @@ describe('local real-text Alpha OCR composition', () => {
     });
     assertLocalRealTextAlphaConfiguration(config);
 
-    const provider = createLocalRealTextAlphaOcrProvider(config);
+    const provider = createLocalRealTextAlphaOcrProvider(config, 'darwin');
 
-    expect(provider.provider).toBe('macos-vision-ocr');
-    expect(provider.capabilities).toMatchObject({
+    expect(
+      createLocalRealTextAlphaOcrProvider({ ...config, OCR_PROVIDER: 'client' }, 'linux'),
+    ).toBeUndefined();
+    expect(() => createLocalRealTextAlphaOcrProvider(config, 'linux')).toThrow(/development Mac/u);
+    expect(() =>
+      createLocalRealTextAlphaOcrProvider(
+        // @ts-expect-error Exercise the runtime check even if startup validation was bypassed.
+        { ...config, NODE_ENV: 'production' },
+        'darwin',
+      ),
+    ).toThrow(/development Mac/u);
+    expect(provider?.provider).toBe('macos-vision-ocr');
+    expect(provider?.capabilities).toMatchObject({
       execution: 'local',
       supportedMimeTypes: ['image/jpeg', 'image/png', 'application/pdf'],
       maxPages: 20,
@@ -58,10 +69,10 @@ describe('local real-text Alpha OCR composition', () => {
     });
     assertLocalRealTextAlphaConfiguration(config);
 
-    const provider = createLocalRealTextAlphaOcrProvider(config);
+    const provider = createLocalRealTextAlphaOcrProvider(config, 'linux');
 
-    expect(provider.provider).toBe('aliyun-ocr');
-    expect(provider.capabilities).toMatchObject({
+    expect(provider?.provider).toBe('aliyun-ocr');
+    expect(provider?.capabilities).toMatchObject({
       execution: 'cloud',
       supportedMimeTypes: ['image/jpeg', 'image/png', 'image/bmp'],
       maxPages: 1,

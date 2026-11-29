@@ -11,14 +11,58 @@ import {
 
 import {
   LOCAL_RAW_DOCUMENT_ANALYSIS_VERSION,
+  LocalRawDocumentAnalysisError,
   analyzeLocalRawDocumentAsq3,
   localRawDocumentEvidenceLines,
   mapRawDocumentToLocalAsq3,
+  projectClientOcrDocument,
   projectRawDocumentToTransientOcrResult,
 } from './local-raw-document-analysis.js';
+import { localAsq3OcrEvidenceLines } from './local-asq3-ocr.js';
 import { analyzeLocalHealthExamRawDocument } from './local-health-exam-understanding.js';
 
 describe('local RawDocument analysis bridge', () => {
+  it('bounds the combined text of expanded table rows across the document', () => {
+    const table = (id: string) =>
+      tableElement(id, 600, [
+        {
+          ...tableCell({
+            id: id + '-cell',
+            row: 0,
+            column: 0,
+            text: 'a'.repeat(1000),
+            bbox: [0, 0, 1, 1],
+          }),
+          rowSpan: 600,
+        },
+      ]);
+    const document = rawDocument({ text: '', elements: [table('first'), table('second')] });
+    expect(() => projectClientOcrDocument(document, 'bounded-table')).toThrow(
+      LocalRawDocumentAnalysisError,
+    );
+  });
+
+  it('keeps unlocated client text alongside the located part of a document', () => {
+    const document = rawDocument({
+      text: '儿童健康检查记录\n体重 12.4 kg',
+      elements: [
+        textElement('title', 'title', '儿童健康检查记录', [0.1, 0.1, 0.5, 0.2]),
+        textElement('height', 'key_value', '身高 86.5 cm', [0.1, 0.2, 0.5, 0.3]),
+      ],
+    });
+    const projection = projectClientOcrDocument(document, 'mixed-client-test');
+    expect(projection.text.split('\n')).toEqual([
+      '儿童健康检查记录',
+      '身高 86.5 cm',
+      '体重 12.4 kg',
+    ]);
+    expect(localAsq3OcrEvidenceLines(projection).map(({ text, page }) => [text, page])).toEqual([
+      ['儿童健康检查记录', 1],
+      ['身高 86.5 cm', 1],
+      ['体重 12.4 kg', null],
+    ]);
+  });
+
   it('keeps all five ASQ-3 score cells associated with their declared rows', async () => {
     const source = asq3RawDocumentResult();
     const evidence = localRawDocumentEvidenceLines(source.document);

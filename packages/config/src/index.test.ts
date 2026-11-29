@@ -403,7 +403,10 @@ describe('runtime config', () => {
     expect(config.OPENAI_API_KEY).toBeUndefined();
   });
 
-  it('defaults Alpha OCR to local and accepts only an explicitly approved Aliyun switch', () => {
+  it('accepts client OCR by default, explicit local OCR or an explicitly approved Aliyun switch', () => {
+    const client = localRealTextAlphaConfig({ OCR_PROVIDER: undefined });
+    expect(client.OCR_PROVIDER).toBe('client');
+    expect(() => assertLocalRealTextAlphaConfiguration(client)).not.toThrow();
     const local = localRealTextAlphaConfig();
     expect(local).toMatchObject({ OCR_ENABLED: true, OCR_PROVIDER: 'local' });
     expect(() => assertLocalRealTextAlphaConfiguration(local)).not.toThrow();

@@ -311,7 +311,7 @@ test('runtime environment enables browser provider setup and removes injected cr
   assert.equal(environment.GENERATION_PROVIDER_RETENTION, 'unreviewed');
   assert.equal(environment.GENERATION_PROVIDER_APPROVED_FOR_FAMILY_DATA, 'false');
   assert.equal(environment.OCR_ENABLED, 'true');
-  assert.equal(environment.OCR_PROVIDER, 'local');
+  assert.equal(environment.OCR_PROVIDER, 'client');
   assert.equal(environment.PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER, undefined);
   assert.equal(environment.ALIBABA_CLOUD_ACCESS_KEY_ID, undefined);
   assert.equal(environment.ALIBABA_CLOUD_ACCESS_KEY_SECRET, undefined);
@@ -339,6 +339,26 @@ test('runtime environment enables browser provider setup and removes injected cr
   ]) {
     assert.equal(environment[name], undefined);
   }
+});
+
+test('selects Vision only for an explicit local development request', () => {
+  const operator = operatorEnvironment({
+    PA_LOCAL_REAL_TEXT_ALPHA_OCR_PROVIDER: 'local',
+    NODE_ENV: 'development',
+  });
+  const selectLocal = () =>
+    buildLocalRealTextAlphaRuntimeEnvironment(operator, DATABASE_URL, VERSIONS);
+  if (process.platform === 'darwin') assert.equal(selectLocal().OCR_PROVIDER, 'local');
+  else assert.throws(selectLocal, { code: 'ALPHA_OCR_PROVIDER_INVALID' });
+  assert.throws(
+    () =>
+      buildLocalRealTextAlphaRuntimeEnvironment(
+        { ...operator, NODE_ENV: 'production' },
+        DATABASE_URL,
+        VERSIONS,
+      ),
+    { code: 'ALPHA_OCR_PROVIDER_INVALID' },
+  );
 });
 
 test('runtime environment admits only an explicitly selected and approved cloud OCR setup', () => {
@@ -511,7 +531,7 @@ test('doctor validates secret custody, configuration, database and port without 
   assert.equal(started, false);
   assert.deepEqual(calls, ['versions', 'load-secrets', 'tls', 'configuration', 'database', 'port']);
   assert.match(output.value(), /productionReady=false/u);
-  assert.match(output.value(), /OCR 使用本机 macOS Vision/u);
+  assert.match(output.value(), /接受客户端 OCR 结果/u);
   assert.match(output.value(), /实验性普通健康回答已开启/u);
   for (const secret of [OPENAI_KEY, DATABASE_URL, 'runtime-password', SECRET_ROOT]) {
     assert.doesNotMatch(output.value(), new RegExp(escapeRegExp(secret), 'u'));
@@ -537,7 +557,7 @@ test('web starts only after the same doctor and passes the normalized environmen
   assert.equal(startedEnvironment.OPENAI_API_KEY, undefined);
   assert.equal(startedEnvironment.GENERATION_PROVIDER, 'local_admin');
   assert.equal(startedEnvironment.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN, 'true');
-  assert.equal(startedEnvironment.OCR_PROVIDER, 'local');
+  assert.equal(startedEnvironment.OCR_PROVIDER, 'client');
   assert.equal(startedEnvironment.DATABASE_URL, DATABASE_URL);
   assert.match(output.value(), /Web UI：https:\/\/127\.0\.0\.1:3444/u);
   assert.match(output.value(), /本地快速登录已启用/u);

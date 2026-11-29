@@ -190,13 +190,22 @@ const snapshotDocumentParsingSchema = strictSemanticObjectSchema(
   },
   [
     semanticVariant({
-      availability: { type: 'string', const: 'available' },
+      availability: { type: 'string', enum: ['available', 'unavailable'] },
       runtimeReadiness: { type: 'string', const: 'not_applicable' },
       parserId: { type: 'string', const: 'local_pipeline' },
       providerId: { type: 'null' },
       model: { type: 'null' },
       execution: { type: 'string', const: 'local' },
       rawSourceLeavesDevice: { type: 'boolean', const: false },
+    }),
+    semanticVariant({
+      availability: { type: 'string', const: 'available' },
+      runtimeReadiness: { type: 'string', const: 'not_observed' },
+      parserId: { type: 'string', const: 'local_pipeline' },
+      providerId: { type: 'null' },
+      model: { type: 'null' },
+      execution: { type: 'string', const: 'cloud' },
+      rawSourceLeavesDevice: { type: 'boolean', const: true },
     }),
     semanticVariant({
       availability: { type: 'string', const: 'available' },
@@ -698,11 +707,11 @@ export function buildLocalAlphaQualitySnapshot(input: {
     ? ('available' as const)
     : ('unavailable' as const);
   const documentRuntimeReadiness =
-    selectedParser.id === 'local_pipeline'
-      ? ('not_applicable' as const)
-      : selectedParser.id === 'docling_local'
-        ? doclingRuntimeStates[0]!.status
-        : ('not_observed' as const);
+    selectedParser.id === 'docling_local'
+      ? doclingRuntimeStates[0]!.status
+      : selectedParser.execution === 'cloud'
+        ? ('not_observed' as const)
+        : ('not_applicable' as const);
 
   return Object.freeze({
     schemaVersion: '1' as const,
@@ -1034,11 +1043,10 @@ function assertDocumentParserTuple(
 ): void {
   const consistent =
     parser.id === 'local_pipeline'
-      ? parser.available &&
-        parser.providerId === null &&
+      ? parser.providerId === null &&
         parser.model === null &&
-        parser.execution === 'local' &&
-        !parser.sourceLeavesDevice
+        ((parser.execution === 'local' && !parser.sourceLeavesDevice) ||
+          (parser.execution === 'cloud' && parser.available && parser.sourceLeavesDevice))
       : parser.id === 'docling_local'
         ? parser.available &&
           parser.providerId === 'docling' &&

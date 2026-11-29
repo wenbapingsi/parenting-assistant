@@ -144,6 +144,13 @@ test('the same offline export covers the kernels and type-checks representative 
     sample,
     `
     import type { components, paths } from './client.js';
+    type ClientOcr = paths['/v1/documents/client-ocr-preview']['post'];
+    type PreviewInput = ClientOcr['requestBody']['content']['application/json'];
+    type PreviewResult = ClientOcr['responses'][200]['content']['application/json'];
+    export const readPage = (input: PreviewInput): number => input.document.pages[0].number;
+    export const evidenceSource = (result: PreviewResult): 'client_ocr' => result.source;
+    // @ts-expect-error Only registered preview targets and auto are allowed.
+    export const unknownTarget: PreviewInput['targetDocumentType'] = 'arbitrary_report';
     type Session = paths['/v1/auth/session']['get']['responses'][200]['content']['application/json'];
     type Asq = paths['/v1/asq3-reports']['post']['responses'][201]['content']['application/json'];
     type Exam = paths['/v1/health-exams/{id}/confirm']['post']['responses'][200]['content']['application/json'];
