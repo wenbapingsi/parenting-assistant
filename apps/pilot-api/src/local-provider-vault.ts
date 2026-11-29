@@ -4,6 +4,7 @@ import type { BigIntStats } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, rename, unlink } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { TextDecoder } from 'node:util';
+import { isSidecarOrigin } from '@parenting-assistant/config/sidecar-endpoints';
 
 export const LOCAL_ALPHA_PROVIDER_VAULT_ERROR_CODE = 'LOCAL_ALPHA_PROVIDER_VAULT_INVALID' as const;
 export const LOCAL_ALPHA_PROVIDER_VAULT_BASENAME = 'generation-providers.json' as const;
@@ -1106,16 +1107,12 @@ function assertKnowledgeCoordinates(
   endpoint: string,
   targetId: string,
 ): void {
+  if (!isSidecarOrigin(endpoint)) invalid();
   if (id === 'anythingllm') {
-    if (
-      endpoint !== 'http://127.0.0.1:3001' ||
-      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(targetId)
-    ) {
-      invalid();
-    }
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(targetId)) invalid();
     return;
   }
-  if (endpoint !== 'http://127.0.0.1:9380' || !/^[0-9a-f]{32}$/u.test(targetId)) invalid();
+  if (!/^[0-9a-f]{32}$/u.test(targetId)) invalid();
 }
 
 function parseProviderRecord(

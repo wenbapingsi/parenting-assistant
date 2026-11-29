@@ -1,6 +1,7 @@
 import {
   allowsKnowledgeEngineTarget,
   knowledgeDocumentAliases,
+  knowledgeBindingOrigin,
   listKnowledgeVersions,
   readKnowledgeSourceMaterial,
   resolveKnowledgeDocument,
@@ -28,11 +29,11 @@ export function createKnowledgeReadView(
     list: () => listKnowledgeVersions(catalog),
     catalogRevision: () => catalog.catalogRevision,
     governanceEnabled: () => catalog.governanceEnabled,
-    allowsKnowledgeEngineTarget: (engine, target) =>
-      allowsKnowledgeEngineTarget(catalog, engine, target),
+    allowsKnowledgeEngineTarget: (engine, target, origin) =>
+      allowsKnowledgeEngineTarget(catalog, engine, target, origin),
     sourceMaterial: (id) => readKnowledgeSourceMaterial(catalog, id, readOriginal),
-    resolvePublishedDocument: (name, workspace) =>
-      resolveKnowledgeDocument(catalog, name, workspace),
+    resolvePublishedDocument: (name, workspace, origin) =>
+      resolveKnowledgeDocument(catalog, name, workspace, origin),
   };
 }
 
@@ -47,6 +48,7 @@ type CitationProbe = Readonly<{
   field: string;
   documentName: string;
   workspaceSlug: string;
+  origin: string;
 }>;
 
 // Probe aliases present on either side, including old publications, pending attempts and drafts.
@@ -70,6 +72,7 @@ export function* knowledgeCitationProbes(
   const seen = new Set<string>();
   for (const source of sources) {
     const { versionId } = source;
+    const origin = knowledgeBindingOrigin(source.engine ?? source.publishAttempt ?? {});
     const home = source.engine?.workspaceSlug ?? source.publishAttempt?.workspaceSlug ?? first;
     const targets = new Map([
       [home, ''],
@@ -81,10 +84,10 @@ export function* knowledgeCitationProbes(
     for (const [workspaceSlug, prefix] of targets) {
       for (const [kind, documentName] of Object.entries(aliases)) {
         const field = 'citation.' + prefix + kind;
-        const key = JSON.stringify([versionId, field, documentName, workspaceSlug]);
+        const key = JSON.stringify([versionId, field, documentName, workspaceSlug, origin]);
         if (seen.has(key)) continue;
         seen.add(key);
-        yield { versionId, field, documentName, workspaceSlug };
+        yield { versionId, field, documentName, workspaceSlug, origin };
       }
     }
   }

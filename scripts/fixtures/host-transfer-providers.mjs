@@ -154,7 +154,16 @@ globalThis.fetch = async (url, init) => {
       choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(answer) } }],
     });
   }
-  assert.equal(origin, 'http://127.0.0.1:3001');
+  if (pathname === '/api/ping' || pathname === '/ready') {
+    assert.equal(
+      origin,
+      pathname === '/ready' ? 'http://127.0.0.1:25982' : 'http://127.0.0.1:23001',
+    );
+    assert.equal(init.method, 'GET');
+    assert.equal(bearer, null);
+    return globalThis.Response.json({ status: 'ready' });
+  }
+  assert.equal(origin, 'http://127.0.0.1:23001');
   assert.equal(bearer, 'Bearer ci-transfer-knowledge');
   const route = init.method + ' ' + pathname;
   if (route === 'GET /api/v1/workspaces') {

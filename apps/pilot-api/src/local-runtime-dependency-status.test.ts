@@ -1,3 +1,6 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { parseSidecarEndpoints } from '@parenting-assistant/config/sidecar-endpoints';
 import { describe, expect, it, vi } from 'vitest';
 
 import { probeLocalRuntimeDependencies } from './local-runtime-dependency-status.js';
@@ -51,6 +54,37 @@ describe('local runtime dependency status', () => {
         },
       ],
     });
+  });
+
+  it('fetches fixed readiness paths on the configured local listeners', async () => {
+    const paths: string[] = [];
+    const start = async (id: string) => {
+      const server = createServer((request, response) => {
+        paths.push(id + ' ' + request.method + ' ' + request.url);
+        response.writeHead(204).end();
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      return server;
+    };
+    await using knowledge = await start('knowledge');
+    await using ocr = await start('ocr');
+    const origin = (server: typeof ocr) => {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+      return 'http://127.0.0.1:' + address.port;
+    };
+    const sidecarEndpoints = parseSidecarEndpoints({
+      PA_DOCLING_ORIGIN: origin(ocr),
+      PA_ANYTHINGLLM_ORIGIN: origin(knowledge),
+    });
+
+    const { services } = await probeLocalRuntimeDependencies({ sidecarEndpoints });
+    expect(paths.sort()).toEqual(['knowledge GET /api/ping', 'ocr GET /ready']);
+    expect(services.slice(1).map(({ endpoint, status }) => [endpoint, status])).toEqual([
+      [origin(knowledge), 'ready'],
+      [origin(ocr), 'ready'],
+    ]);
   });
 
   it('maps rejected and non-success probes to unavailable without exposing details', async () => {

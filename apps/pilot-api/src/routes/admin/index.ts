@@ -17,7 +17,7 @@ export function registerLocalAlphaProviderAdminRoutes(
   rawDocumentProvider?: RawDocumentProvider,
 ): void {
   const workspace = requireConversationWorkspace(composition.turns);
-  registerLocalAlphaRuntimeStatusRoutes(app, composition);
+  registerLocalAlphaRuntimeStatusRoutes(app, composition, providerAdmin.sidecarEndpoints);
   registerLocalAlphaQualityRoutes(app, composition, providerAdmin, workspace);
   registerLocalAlphaGenerationProviderRoutes(app, composition, providerAdmin);
   registerLocalAlphaCatalogRoutes(app, composition, providerAdmin);

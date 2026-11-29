@@ -38,7 +38,7 @@ export type LocalReportReviewService = Readonly<{
   householdId: string;
   store: BlobStore;
   fieldProtector: FieldProtector;
-  provider?: DoclingRawDocumentProvider;
+  provider: DoclingRawDocumentProvider;
 }>;
 
 /** No row or a stale completion returns false. Operational failures propagate to the worker. */

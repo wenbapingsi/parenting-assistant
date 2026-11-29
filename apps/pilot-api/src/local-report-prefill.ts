@@ -1,7 +1,7 @@
 import type { ReportReviewField } from '@parenting-assistant/contracts';
-import {
+import type {
   DoclingRawDocumentProvider,
-  type RawDocumentMimeType,
+  RawDocumentMimeType,
 } from '@parenting-assistant/providers';
 import { analyzeLocalRawDocumentIntake } from './local-document-intake.js';
 import {
@@ -26,7 +26,7 @@ export type LocalReportPrefill = Readonly<{
 /** Runs inside the key-holding service. The caller owns the decrypted source buffer. */
 export async function parseLocalReportPrefill(
   input: LocalReportPrefillInput,
-  provider = new DoclingRawDocumentProvider(),
+  provider: DoclingRawDocumentProvider,
 ): Promise<LocalReportPrefill> {
   const { bytes, mimeType, correlationId, signal } = input;
   signal.throwIfAborted();

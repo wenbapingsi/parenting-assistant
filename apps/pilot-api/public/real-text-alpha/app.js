@@ -177,13 +177,11 @@ const QUALITY_DIAGNOSTIC_OUTCOMES = new Set([
 const knowledgeEnginePresentations = Object.freeze({
   anythingllm: Object.freeze({
     label: 'AnythingLLM',
-    endpoint: 'http://127.0.0.1:3001',
     targetLabel: 'Workspace Slug',
     targetPlaceholder: '例如 parenting-standards',
   }),
   ragflow: Object.freeze({
     label: 'RAGFlow',
-    endpoint: 'http://127.0.0.1:9380',
     targetLabel: 'Dataset ID',
     targetPlaceholder: '32 位小写十六进制 Dataset ID',
   }),
@@ -1280,6 +1278,7 @@ const clientState = {
   knowledgeConfigured: false,
   knowledgeConfiguredEngineId: null,
   knowledgeEngineId: 'anythingllm',
+  knowledgeEndpoints: null,
   knowledgeLoadState: 'idle',
   knowledgeRequestGeneration: 0,
   knowledgeSourceBusy: false,
@@ -1329,6 +1328,7 @@ const clientState = {
   reviewInboxRequestGeneration: 0,
   runtimeDependencyBusy: false,
   runtimeDependencyLoadState: 'idle',
+  runtimeEndpoints: null,
   runtimeDependencyRequestGeneration: 0,
   documentParsers: Object.freeze([]),
   documentIntakeAbortController: undefined,
@@ -1663,7 +1663,7 @@ function errorMessage(status, code) {
   if (code === 'knowledge_source_target_invalid')
     return '发布目标不可用；请核对 AnythingLLM Workspace Slug（不是工作区显示名称），保存后先运行合成连接测试。';
   if (code === 'knowledge_source_target_in_use')
-    return '当前 AnythingLLM Workspace 已绑定产品管理的知识资料；请先安全撤回相关资料，再切换目标。';
+    return '已有知识资料绑定了原来的 AnythingLLM 服务地址和工作区。请恢复原地址及工作区后重试。';
   if (code === 'knowledge_source_version_conflict')
     return '这份知识资料已被其他操作更新；请刷新目录后再操作。';
   if (code === 'knowledge_source_action_invalid')
@@ -12493,17 +12493,14 @@ async function handleProviderTest(providerId, button, preview = false) {
 const runtimeDependencyPresentations = Object.freeze({
   alpha_web: Object.freeze({
     label: 'Alpha Web',
-    endpoint: globalThis.location.origin,
     optional: false,
   }),
   anythingllm: Object.freeze({
     label: 'AnythingLLM',
-    endpoint: 'http://127.0.0.1:3001',
     optional: true,
   }),
   docling: Object.freeze({
     label: 'Docling',
-    endpoint: 'http://127.0.0.1:5002',
     optional: true,
   }),
 });
@@ -13689,6 +13686,22 @@ async function loadQualityDiagnosticSnapshot(announce = false) {
   }
 }
 
+function isLoopbackServiceOrigin(value) {
+  if (typeof value !== 'string' || value.length > 64) return false;
+  try {
+    const url = new globalThis.URL(value);
+    return (
+      url.origin === value &&
+      url.protocol === 'http:' &&
+      (url.hostname === '127.0.0.1' || url.hostname === '[::1]') &&
+      url.port !== '' &&
+      url.port !== '0'
+    );
+  } catch {
+    return false;
+  }
+}
+
 function runtimeDependencyStatusFromPayload(payload) {
   if (
     !isRecord(payload) ||
@@ -13711,7 +13724,9 @@ function runtimeDependencyStatusFromPayload(payload) {
       presentation === undefined ||
       seen.has(value.id) ||
       value.label !== presentation.label ||
-      value.endpoint !== presentation.endpoint ||
+      (value.id === 'alpha_web'
+        ? value.endpoint !== globalThis.location.origin
+        : !isLoopbackServiceOrigin(value.endpoint)) ||
       value.optional !== presentation.optional ||
       !['ready', 'unavailable'].includes(value.status)
     ) {
@@ -13741,7 +13756,10 @@ function runtimeDependencyStatusFromQualitySnapshot(snapshot) {
           id: service.id,
           label: presentation.label,
           status: service.status,
-          endpoint: presentation.endpoint,
+          endpoint:
+            service.id === 'alpha_web'
+              ? globalThis.location.origin
+              : clientState.runtimeEndpoints?.[service.id],
           optional: service.optional,
         });
       }),
@@ -13770,7 +13788,7 @@ function renderRuntimeDependencyStatus(status) {
         undefined,
         `${service.status === 'ready' ? '已就绪' : '不可用'} · ${
           service.optional ? '可选能力' : '核心服务'
-        } · ${service.endpoint}`,
+        }${service.endpoint ? ' · ' + service.endpoint : ''}`,
       ),
     );
     card.append(copy);
@@ -13791,6 +13809,7 @@ function clearRuntimeDependencyStatus() {
   clientState.runtimeDependencyRequestGeneration += 1;
   clientState.runtimeDependencyBusy = false;
   clientState.runtimeDependencyLoadState = 'idle';
+  clientState.runtimeEndpoints = null;
   elements.runtimeDependencySection.setAttribute('aria-busy', 'false');
   setText(elements.runtimeDependencyState, '等待登录');
   elements.runtimeDependencyState.className = 'connection-state';
@@ -13799,7 +13818,7 @@ function clearRuntimeDependencyStatus() {
   card.firstElementChild?.setAttribute('aria-hidden', 'true');
   const copy = createElement('div');
   copy.append(createElement('strong', undefined, '运行状态尚未载入'));
-  copy.append(createElement('small', undefined, '登录后会检查固定本机端点。'));
+  copy.append(createElement('small', undefined, '登录后会检查此部署使用的本机服务。'));
   card.append(copy);
   elements.runtimeDependencyList.replaceChildren(card);
   updateRuntimeDependencyAvailability();
@@ -13835,6 +13854,9 @@ async function loadRuntimeDependencyStatus(announce = false) {
       throw new AlphaRequestError(500, 'invalid_response', '本地组件状态响应缺少必要字段。');
     }
     clientState.runtimeDependencyLoadState = 'ready';
+    clientState.runtimeEndpoints = Object.fromEntries(
+      status.services.map((service) => [service.id, service.endpoint]),
+    );
     renderRuntimeDependencyStatus(status);
     const readyCount = status.services.filter(({ status: value }) => value === 'ready').length;
     finishQualityDiagnosticRun(runId, {
@@ -13885,7 +13907,7 @@ function knowledgeSettingsFromPayload(payload) {
     payload.label !== presentation.label ||
     typeof payload.configured !== 'boolean' ||
     typeof payload.canManage !== 'boolean' ||
-    payload.endpoint !== presentation.endpoint ||
+    !isLoopbackServiceOrigin(payload.endpoint) ||
     payload.targetLabel !== presentation.targetLabel ||
     payload.persistence !== 'local_private_file' ||
     payload.usage !== 'conversation_and_preview' ||
@@ -13896,7 +13918,7 @@ function knowledgeSettingsFromPayload(payload) {
   ) {
     return undefined;
   }
-  const catalogIds = new Set();
+  const endpoints = new Map();
   for (const value of payload.engines) {
     const catalogPresentation = isRecord(value)
       ? knowledgeEnginePresentations[stringValue(value.id)]
@@ -13905,15 +13927,17 @@ function knowledgeSettingsFromPayload(payload) {
       !isRecord(value) ||
       catalogPresentation === undefined ||
       value.label !== catalogPresentation.label ||
-      value.endpoint !== catalogPresentation.endpoint ||
+      !isLoopbackServiceOrigin(value.endpoint) ||
       value.targetLabel !== catalogPresentation.targetLabel ||
-      catalogIds.has(value.id)
+      endpoints.has(value.id)
     ) {
       return undefined;
     }
-    catalogIds.add(value.id);
+    endpoints.set(value.id, value.endpoint);
   }
+  if (endpoints.get(payload.engineId) !== payload.endpoint) return undefined;
   return Object.freeze({
+    endpoints: Object.freeze(Object.fromEntries(endpoints)),
     engineId: payload.engineId,
     label: payload.label,
     configured: payload.configured,
@@ -13934,7 +13958,7 @@ function applyKnowledgeEnginePresentation(engineId) {
   if (presentation === undefined) return false;
   clientState.knowledgeEngineId = engineId;
   elements.knowledgeEngine.value = engineId;
-  setText(elements.knowledgeEndpoint, presentation.endpoint);
+  setText(elements.knowledgeEndpoint, clientState.knowledgeEndpoints?.[engineId] ?? '—');
   setText(elements.knowledgeTargetLabel, presentation.targetLabel);
   elements.knowledgeTargetId.placeholder = presentation.targetPlaceholder;
   elements.knowledgeTargetId.maxLength = engineId === 'anythingllm' ? 63 : 32;
@@ -13999,6 +14023,7 @@ function clearKnowledgeSettings() {
   clientState.knowledgeConfiguredEngineId = null;
   clientState.knowledgeTargetId = null;
   clientState.knowledgeLoadState = 'idle';
+  clientState.knowledgeEndpoints = null;
   applyKnowledgeEnginePresentation('anythingllm');
   elements.knowledgeApiKey.value = '';
   elements.knowledgeTargetId.value = '';
@@ -15237,6 +15262,7 @@ async function downloadKnowledgeSource(source) {
 }
 
 function applyKnowledgeSettings(settings) {
+  clientState.knowledgeEndpoints = settings.endpoints;
   clientState.knowledgeCanManage = settings.canManage;
   clientState.knowledgeConfigured = settings.configured;
   clientState.knowledgeConfiguredEngineId = settings.configured ? settings.engineId : null;

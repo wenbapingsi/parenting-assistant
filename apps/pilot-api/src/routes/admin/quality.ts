@@ -45,7 +45,10 @@ export function registerLocalAlphaQualityRoutes(
       try {
         const session = requireSession(request, composition.sessionCodec);
         await requireActiveAlphaMember(composition, session, operation.signal);
-        const runtime = await probeLocalRuntimeDependencies({ signal: operation.signal });
+        const runtime = await probeLocalRuntimeDependencies({
+          sidecarEndpoints: providerAdmin.sidecarEndpoints,
+          signal: operation.signal,
+        });
         operation.signal.throwIfAborted();
         const providerState = providerAdmin.publicState(false);
         const knowledge = providerAdmin.publicKnowledgeState(false);

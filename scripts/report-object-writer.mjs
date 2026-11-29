@@ -5,6 +5,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve, sep } from 'node:path';
 import { Pool } from 'pg';
 import { parsePaf2Keyring } from '@parenting-assistant/config';
+import { parseSidecarEndpoints } from '@parenting-assistant/config/sidecar-endpoints';
 import { NodeAes256GcmKeyringFieldProtector } from '@parenting-assistant/db';
 import { LocalFsBlobStore } from '@parenting-assistant/db/blob-store';
 import {
@@ -307,6 +308,11 @@ async function run([command, ...args], configPath) {
           reviewSocket.startsWith(root + sep)
         )
           reject();
+        const { DoclingRawDocumentProvider } = await import('@parenting-assistant/providers');
+        const endpoints = parseSidecarEndpoints(process.env);
+        const provider = new DoclingRawDocumentProvider({
+          endpoint: endpoints.docling + '/v1/convert/file',
+        });
         const { serveLocalReportReviewSocket } =
           await import('../apps/pilot-api/dist/local-report-prefill-socket.js');
         const { processLocalReportReview } =
@@ -335,7 +341,11 @@ async function run([command, ...args], configPath) {
             ...(pushChannel && { pushClaimScope: { householdId, ...pushChannel } }),
           },
           (job, signal) =>
-            processLocalReportReview({ pool, householdId, store, fieldProtector }, job, signal),
+            processLocalReportReview(
+              { pool, householdId, store, fieldProtector, provider },
+              job,
+              signal,
+            ),
           dispatch,
         );
       }

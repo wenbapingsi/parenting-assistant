@@ -1,6 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { beginLocalPilotOperation } from '../../operation-signal.js';
-import { probeLocalRuntimeDependencies } from '../../local-runtime-dependency-status.js';
+import {
+  probeLocalRuntimeDependencies,
+  type SidecarEndpoints,
+} from '../../local-runtime-dependency-status.js';
 import { errorResponseSchemas, strictObjectSchema } from '../../http/schema.js';
 import { requireSession } from '../../http/session.js';
 
@@ -10,6 +13,7 @@ import { requireActiveAlphaMember } from '../member-access.js';
 export function registerLocalAlphaRuntimeStatusRoutes(
   app: FastifyInstance,
   composition: ValidLocalPilotAppComposition,
+  sidecarEndpoints: SidecarEndpoints,
 ): void {
   app.get(
     '/pilot/v1/admin/local-runtime-status',
@@ -24,6 +28,7 @@ export function registerLocalAlphaRuntimeStatusRoutes(
         const session = requireSession(request, composition.sessionCodec);
         await requireActiveAlphaMember(composition, session, operation.signal);
         return await probeLocalRuntimeDependencies({
+          sidecarEndpoints,
           webOrigin: 'https://' + request.raw.headers.host,
           signal: operation.signal,
         });

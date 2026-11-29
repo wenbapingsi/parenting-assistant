@@ -1,23 +1,16 @@
 import { Buffer } from 'node:buffer';
-import { spawn } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath, URL } from 'node:url';
 import { deflateSync } from 'node:zlib';
 
-const DOCLING_SERVE_ENDPOINT = 'http://127.0.0.1:5002/v1/convert/file';
-const DOCLING_READY_ENDPOINT = new URL('/ready', DOCLING_SERVE_ENDPOINT).toString();
+import { parseSidecarEndpoints } from '../packages/config/src/sidecar-endpoints.ts';
+import { runLocalSidecarCompose } from './local-sidecar-compose.mjs';
+
 const MAX_DOCLING_INPUT_BYTES = 20 * 1_024 * 1_024;
 const DOCLING_DOCTOR_TIMEOUT_MS = 5_000;
 const DOCLING_CANARY_TIMEOUT_MS = 120_000;
-const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
-const DOCLING_COMPOSE_FILE = resolve(
-  REPOSITORY_ROOT,
-  'infra/compose/docker-compose.local-docling.yml',
-);
-const DOCLING_COMPOSE_PROJECT = 'parenting-assistant-local-docling-v1';
 const DOCLING_START_WAIT_SECONDS = '600';
 
 const CANARY_FONT = Object.freeze({
@@ -52,7 +45,7 @@ export class LocalDoclingCommandError extends Error {
 }
 
 /**
- * Operates only the fixed loopback Docling sidecar. `inspect` intentionally emits
+ * Operates the dedicated loopback Docling sidecar. `inspect` intentionally emits
  * content-free counts rather than recognized text or table values. `up` runs the
  * in-memory synthetic PNG canary before reporting that the sidecar is ready.
  */
@@ -61,19 +54,22 @@ export async function runLocalDoclingCommand(
   arguments_ = [],
   dependencies = defaultDependencies(),
   output = process.stdout,
+  environment = process.env,
 ) {
+  const origin = parseSidecarEndpoints(command === 'down' ? {} : environment).docling;
   if (command === 'up') {
     if (arguments_.length !== 0) invalidUsage();
     await runCompose(
       dependencies.runCompose,
+      origin,
       ['up', '--detach', '--wait', '--wait-timeout', DOCLING_START_WAIT_SECONDS, 'docling'],
       'LOCAL_DOCLING_START_FAILED',
       'Docling Serve 启动失败；请确认 Docker Desktop 已启动且镜像可下载。',
     );
-    await checkReady(dependencies.fetch);
-    const result = await runSyntheticCanary(dependencies.createProvider);
+    await checkReady(dependencies.fetch, origin);
+    const result = await runSyntheticCanary(dependencies.createProvider, origin);
     output.write(
-      `${JSON.stringify({ ...result, sidecar: 'started', endpoint: '127.0.0.1:5002' }, null, 2)}\n`,
+      `${JSON.stringify({ ...result, sidecar: 'started', endpoint: new URL(origin).host }, null, 2)}\n`,
     );
     return 0;
   }
@@ -81,6 +77,7 @@ export async function runLocalDoclingCommand(
     if (arguments_.length !== 0) invalidUsage();
     await runCompose(
       dependencies.runCompose,
+      origin,
       ['down', '--remove-orphans'],
       'LOCAL_DOCLING_STOP_FAILED',
       'Docling Serve 停止失败；请确认 Docker Desktop 可用。',
@@ -90,14 +87,14 @@ export async function runLocalDoclingCommand(
   }
   if (command === 'doctor') {
     if (arguments_.length !== 0) invalidUsage();
-    await checkReady(dependencies.fetch);
-    output.write('Docling Serve 已就绪：固定本地地址 127.0.0.1:5002。\n');
+    await checkReady(dependencies.fetch, origin);
+    output.write(`Docling Serve 已就绪：${origin}。\n`);
     return 0;
   }
   if (command === 'canary') {
     if (arguments_.length !== 0) invalidUsage();
-    await checkReady(dependencies.fetch);
-    const result = await runSyntheticCanary(dependencies.createProvider);
+    await checkReady(dependencies.fetch, origin);
+    const result = await runSyntheticCanary(dependencies.createProvider, origin);
     output.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   }
@@ -124,7 +121,7 @@ export async function runLocalDoclingCommand(
   }
 
   try {
-    const provider = await dependencies.createProvider();
+    const provider = await dependencies.createProvider(`${origin}/v1/convert/file`);
     const result = await provider.parse({
       source: {
         kind: mimeType === 'application/pdf' ? 'inline_pdf' : 'inline_image',
@@ -153,55 +150,28 @@ function defaultDependencies() {
     fetch: globalThis.fetch,
     readFile,
     stat,
-    createProvider: async () => {
+    createProvider: async (endpoint) => {
       const { DoclingRawDocumentProvider } = await import('@parenting-assistant/providers');
-      return new DoclingRawDocumentProvider();
+      return new DoclingRawDocumentProvider({ endpoint });
     },
-    runCompose: runDoclingCompose,
+    runCompose: (args, origin) => runLocalSidecarCompose('docling', args, origin),
   });
 }
 
-async function runCompose(runCompose_, arguments_, code, message) {
+async function runCompose(runCompose_, origin, arguments_, code, message) {
   try {
-    await runCompose_(arguments_);
+    await runCompose_(arguments_, origin);
   } catch {
     throw new LocalDoclingCommandError(code, message);
   }
 }
 
-async function runDoclingCompose(arguments_) {
-  await runProcess('docker', [
-    'compose',
-    '--project-name',
-    DOCLING_COMPOSE_PROJECT,
-    '--file',
-    DOCLING_COMPOSE_FILE,
-    ...arguments_,
-  ]);
-}
-
-async function runProcess(command, arguments_) {
-  await new Promise((resolve_, reject) => {
-    const child = spawn(command, arguments_, {
-      cwd: REPOSITORY_ROOT,
-      env: process.env,
-      shell: false,
-      stdio: 'inherit',
-    });
-    child.once('error', reject);
-    child.once('exit', (code, signal) => {
-      if (code === 0 && signal === null) resolve_();
-      else reject(new Error('Local Docling process failed'));
-    });
-  });
-}
-
-async function checkReady(fetch_) {
+async function checkReady(fetch_, origin) {
   const controller = new globalThis.AbortController();
   const timer = setTimeout(() => controller.abort(), DOCLING_DOCTOR_TIMEOUT_MS);
   let response;
   try {
-    response = await fetch_(DOCLING_READY_ENDPOINT, {
+    response = await fetch_(`${origin}/ready`, {
       method: 'GET',
       headers: Object.freeze({ accept: 'application/json' }),
       cache: 'no-store',
@@ -213,7 +183,7 @@ async function checkReady(fetch_) {
   } catch {
     throw new LocalDoclingCommandError(
       'LOCAL_DOCLING_UNAVAILABLE',
-      'Docling Serve 未就绪；请确认固定本地 sidecar 已启动并完成模型加载。',
+      'Docling Serve 未就绪；请确认所配置的本地 sidecar 已启动并完成模型加载。',
     );
   } finally {
     clearTimeout(timer);
@@ -221,10 +191,10 @@ async function checkReady(fetch_) {
   }
 }
 
-async function runSyntheticCanary(createProvider) {
+async function runSyntheticCanary(createProvider, origin) {
   const bytes = createSyntheticCanaryPng();
   try {
-    const provider = await createProvider();
+    const provider = await createProvider(`${origin}/v1/convert/file`);
     const result = await provider.parse({
       source: {
         kind: 'inline_image',

@@ -1,7 +1,11 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ReportSourceBlobReader } from '@parenting-assistant/db/blob-store';
+import type { RawDocumentProvider } from '@parenting-assistant/providers';
+import { syntheticDoclingReport } from './test-support/report-review-docling.js';
 import type { WebRateLimitCounter } from './http/shared-rate-limit.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -205,8 +209,11 @@ const compositionMocks = vi.hoisted(() => {
       _conversation: TestConversation,
       providerAdmin?: TestProviderAdmin,
       _quickLoginEnabled?: boolean,
+      _ocrProvider?: unknown,
+      _localOcrFallbackProvider?: unknown,
+      _rawDocumentProvider?: RawDocumentProvider,
     ) => {
-      void _quickLoginEnabled;
+      void _rawDocumentProvider;
       let closed = false;
       const close = vi.fn(async () => {
         if (closed) return;
@@ -376,6 +383,44 @@ describe('exact local real-text Alpha HTTPS composition', () => {
     expect(compositionMocks.openCatalog).toHaveBeenCalledTimes(1);
     expect(compositionMocks.createReader).toHaveBeenCalledTimes(1);
     await file.close();
+  });
+
+  it('sends Web report and knowledge PDF parsing to the configured Docling listener', async () => {
+    const requests: string[] = [];
+    const body = await syntheticDoclingReport(['ASQ-3 20月龄信息汇总', '沟通 50 高于界值']).text();
+    await using docling = createServer((request, response) => {
+      requests.push(request.method + ' ' + request.url);
+      request.resume();
+      response.writeHead(200, { 'content-type': 'application/json' }).end(body);
+    });
+    docling.listen(0, '127.0.0.1');
+    await once(docling, 'listening');
+    const address = docling.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+    const config = managedConfig({ PA_DOCLING_ORIGIN: 'http://127.0.0.1:' + address.port });
+    const app = await buildExactLocalPilotRealTextAlphaHttpsApp({
+      config,
+      secrets: fakeSecrets(config.DATABASE_URL),
+    });
+    try {
+      const provider = compositionMocks.buildApp.mock.calls[0]?.[7];
+      expect(provider).toBeDefined();
+      const parsed = await provider?.parse({
+        source: {
+          kind: 'inline_pdf',
+          mimeType: 'application/pdf',
+          bytes: new TextEncoder().encode('%PDF-1.7\nsynthetic\n%%EOF'),
+        },
+        correlationId: 'web-docling-test',
+        classification: 'family_sensitive',
+        signal: new AbortController().signal,
+        timeoutMs: 2_000,
+      });
+      expect(parsed?.document.elements).toHaveLength(2);
+      expect(requests).toEqual(['POST /v1/convert/file']);
+    } finally {
+      await app.close();
+    }
   });
 
   it('passes the configured browser origin to the HTTPS kernel and keeps its physical listener separate', async () => {

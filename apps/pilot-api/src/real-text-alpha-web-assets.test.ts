@@ -3554,7 +3554,7 @@ describe('local real-text Alpha browser assets', () => {
     }
     expect(html).toContain('AnythingLLM（ARM64 默认）');
     expect(html).toContain('RAGFlow（高级）');
-    expect(html).toContain('<code id="knowledge-endpoint">http://127.0.0.1:3001</code>');
+    expect(html).toContain('<code id="knowledge-endpoint">—</code>');
     expect(html).toContain('C2 会在需要模型回答的会话中检索最多 4 个有界片段');
     expect(html).toContain('在回复末尾列出实际召回的资料');
     expect(html).toContain('宝宝报告原件不会写入知识引擎');

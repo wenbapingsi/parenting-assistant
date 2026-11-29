@@ -17,6 +17,7 @@ import {
   LocalAlphaKnowledgeSourceCatalogError,
   MAX_CATALOG_BYTES,
   prepareKnowledgePublication,
+  knowledgeBindingOrigin,
   publicationMaterialForPending,
   publicationPreflightFor,
 } from './local-knowledge-source-catalog.js';
@@ -308,7 +309,11 @@ export function createUnixKnowledgeWebReader(options: KnowledgeWebReadBinding) {
       );
       if (preflight.workspaceSlug !== null) {
         const row = catalog.sources.find((item) => item.versionId === input.versionId)!;
-        if (preflight.workspaceSlug !== input.workspaceSlug) unavailable();
+        if (
+          preflight.workspaceSlug !== input.workspaceSlug ||
+          knowledgeBindingOrigin(preflight) !== knowledgeBindingOrigin(input)
+        )
+          unavailable();
         // Reconciliation reads the stored remote identity. It never sends original bytes.
         return publicationMaterialForPending(row, new Uint8Array());
       }
@@ -337,6 +342,7 @@ export function createUnixKnowledgeWebReader(options: KnowledgeWebReadBinding) {
         row.status !== 'published' ||
         row.syncState !== 'indexed' ||
         row.engine?.workspaceSlug !== input.workspaceSlug ||
+        knowledgeBindingOrigin(row.engine) !== knowledgeBindingOrigin(input) ||
         row.engine.documentLocation !== input.documentLocation ||
         row.engine.documentName !== input.documentName ||
         row.engine.managedTitle !== input.managedTitle

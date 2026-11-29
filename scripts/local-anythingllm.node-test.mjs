@@ -38,21 +38,24 @@ test('up prepares state, starts only the dedicated service, and checks loopback 
     [],
     dependencies({
       ensureState: async () => void (prepared = true),
-      runCompose: async (arguments_) => void calls.push(arguments_),
+      runCompose: async (args, origin) => void calls.push([args, origin]),
       fetch: async (url, init) => {
         readyRequest = { url, init };
         return new globalThis.Response('{}', { status: 200 });
       },
     }),
     output.output,
+    { PA_ANYTHINGLLM_ORIGIN: 'http://[::1]:6301' },
   );
 
   assert.equal(prepared, true);
-  assert.deepEqual(calls, [['up', '--detach', '--wait', '--wait-timeout', '300', 'anythingllm']]);
-  assert.equal(readyRequest.url, 'http://127.0.0.1:3001/api/ping');
+  assert.deepEqual(calls, [
+    [['up', '--detach', '--wait', '--wait-timeout', '300', 'anythingllm'], 'http://[::1]:6301'],
+  ]);
+  assert.equal(readyRequest.url, 'http://[::1]:6301/api/ping');
   assert.equal(readyRequest.init.method, 'GET');
   assert.equal(readyRequest.init.redirect, 'error');
-  assert.match(output.value(), /http:\/\/127\.0\.0\.1:3001/u);
+  assert.ok(output.value().includes('http://[::1]:6301'));
 });
 
 test('down preserves local data and never requests volume deletion', async () => {

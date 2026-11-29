@@ -37,15 +37,18 @@ export const knowledgeEngineTargetBodySchema = strictObjectSchema(
   },
 );
 
+const knowledgeEndpointResponseSchema = {
+  type: 'string',
+  format: 'uri',
+  pattern: '^http://(?:127\\.0\\.0\\.1|\\[::1\\]):[1-9][0-9]{0,4}$',
+};
+
 const knowledgeEngineCatalogEntryResponseSchema = strictObjectSchema(
   ['id', 'label', 'endpoint', 'targetLabel'],
   {
     id: { type: 'string', enum: ['anythingllm', 'ragflow'] },
     label: { type: 'string', enum: ['AnythingLLM', 'RAGFlow'] },
-    endpoint: {
-      type: 'string',
-      enum: ['http://127.0.0.1:3001', 'http://127.0.0.1:9380'],
-    },
+    endpoint: knowledgeEndpointResponseSchema,
     targetLabel: { type: 'string', enum: ['Workspace Slug', 'Dataset ID'] },
   },
 );
@@ -68,10 +71,7 @@ export const knowledgeEngineStateResponseSchema = strictObjectSchema(
     label: { type: 'string', enum: ['AnythingLLM', 'RAGFlow'] },
     configured: { type: 'boolean' },
     canManage: { type: 'boolean' },
-    endpoint: {
-      type: 'string',
-      enum: ['http://127.0.0.1:3001', 'http://127.0.0.1:9380'],
-    },
+    endpoint: knowledgeEndpointResponseSchema,
     targetId: { anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'null' }] },
     targetLabel: { type: 'string', enum: ['Workspace Slug', 'Dataset ID'] },
     engines: {

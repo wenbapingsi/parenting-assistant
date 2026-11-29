@@ -212,6 +212,9 @@ function settings(dir, dbPort, webPort, namespaceId) {
       PA_LISTEN_HOST: '127.0.0.1',
       PA_LISTEN_PORT: String(webPort),
       PA_PUBLIC_ORIGIN: origin,
+      PA_ANYTHINGLLM_ORIGIN: 'http://127.0.0.1:23001',
+      PA_DOCLING_ORIGIN: 'http://127.0.0.1:25982',
+      PA_RAGFLOW_ORIGIN: 'http://[::1]:29380',
       PA_DB_HOST: '127.0.0.1',
       PA_DB_PORT: String(dbPort),
       PA_DB_NAME: database,
@@ -260,6 +263,7 @@ async function startWriter(
     {
       ...pushEnv,
       PA_REPORT_OBJECT_WRITER_CONFIG: configFile,
+      PA_DOCLING_ORIGIN: 'http://127.0.0.1:25982',
       ...(pushEnqueue ? { PA_REPORT_REVIEW_PUSH_ENQUEUE: 'true' } : {}),
       PA_REPORT_REVIEW_SOCKET: join(dir, 'review.sock'),
       NODE_OPTIONS:

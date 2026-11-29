@@ -1,6 +1,11 @@
 import { TextDecoder, TextEncoder } from 'node:util';
 
 import { z } from 'zod';
+import {
+  DEFAULT_SIDECAR_ENDPOINTS,
+  parseSidecarEndpoints,
+  type SidecarEndpoints,
+} from '@parenting-assistant/config/sidecar-endpoints';
 import { ReadOnlyGenerationOutputSchema } from '@parenting-assistant/contracts';
 import type { createKnowledgeReadView } from './knowledge-catalog-read-view.js';
 
@@ -17,7 +22,6 @@ import {
   QWEN_WEB_TOY_CATALOG_PROVIDER_ID,
   QwenWebBookEnrichmentProvider,
   QwenWebToyCatalogLookupProvider,
-  DEFAULT_ANYTHINGLLM_ENDPOINT,
   DOCLING_RAW_DOCUMENT_MODEL,
   KIMI_CHAT_COMPLETIONS_ENDPOINT,
   LOCAL_ALPHA_MAINLAND_PROVIDER_ADMIN_APPROVAL_ID,
@@ -37,7 +41,6 @@ import {
   QWEN_RESOURCE_PHOTO_UNDERSTANDING_REGION,
   RESOURCE_PHOTO_MIME_TYPES,
   QwenResourcePhotoUnderstandingProvider,
-  DEFAULT_RAGFLOW_ENDPOINT,
   RagflowKnowledgeProvider,
   LOCAL_ALPHA_QWEN_DOCUMENT_ADMIN_APPROVAL_ID,
   QwenDocumentParsingProvider,
@@ -59,6 +62,8 @@ import {
 } from '@parenting-assistant/providers';
 
 import {
+  knowledgeBindingOrigin,
+  type LocalAlphaKnowledgeEngineBinding,
   type CreateLocalAlphaKnowledgeSourceDraftInput,
   type LocalAlphaKnowledgeSourceCatalog,
   LocalAlphaKnowledgeSourceCatalogError,
@@ -94,8 +99,8 @@ export const LOCAL_ALPHA_MINIMAX_MAX_OUTPUT_TOKENS = 4_096 as const;
 export const LOCAL_ALPHA_KIMI_MAX_OUTPUT_TOKENS = 4_096 as const;
 export const LOCAL_ALPHA_QWEN_OCR_MODEL = 'qwen3.5-ocr' as const;
 export const LOCAL_ALPHA_DOCLING_MODEL = DOCLING_RAW_DOCUMENT_MODEL;
-export const LOCAL_ALPHA_ANYTHINGLLM_ENDPOINT = DEFAULT_ANYTHINGLLM_ENDPOINT;
-export const LOCAL_ALPHA_RAGFLOW_ENDPOINT = DEFAULT_RAGFLOW_ENDPOINT;
+export const LOCAL_ALPHA_ANYTHINGLLM_ENDPOINT = DEFAULT_SIDECAR_ENDPOINTS.anythingllm;
+export const LOCAL_ALPHA_RAGFLOW_ENDPOINT = DEFAULT_SIDECAR_ENDPOINTS.ragflow;
 export const LOCAL_ALPHA_KNOWLEDGE_REQUEST_TIMEOUT_MS = 15_000 as const;
 export const LOCAL_ALPHA_KNOWLEDGE_PUBLISH_TIMEOUT_MS = 120_000 as const;
 export const LOCAL_ALPHA_KNOWLEDGE_LIFECYCLE_TIMEOUT_MS = 120_000 as const;
@@ -214,22 +219,26 @@ type KnowledgeEngineCatalogEntry = Readonly<{
   targetLabel: string;
 }>;
 
-export const LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG: Readonly<
-  Record<LocalAlphaKnowledgeEngine, KnowledgeEngineCatalogEntry>
-> = Object.freeze({
-  anythingllm: Object.freeze({
-    id: 'anythingllm',
-    label: 'AnythingLLM',
-    endpoint: LOCAL_ALPHA_ANYTHINGLLM_ENDPOINT,
-    targetLabel: 'Workspace Slug',
-  }),
-  ragflow: Object.freeze({
-    id: 'ragflow',
-    label: 'RAGFlow',
-    endpoint: LOCAL_ALPHA_RAGFLOW_ENDPOINT,
-    targetLabel: 'Dataset ID',
-  }),
-});
+function createKnowledgeEngineCatalog(
+  endpoints: SidecarEndpoints,
+): Readonly<Record<LocalAlphaKnowledgeEngine, KnowledgeEngineCatalogEntry>> {
+  return Object.freeze({
+    anythingllm: Object.freeze({
+      id: 'anythingllm',
+      label: 'AnythingLLM',
+      endpoint: endpoints.anythingllm,
+      targetLabel: 'Workspace Slug',
+    }),
+    ragflow: Object.freeze({
+      id: 'ragflow',
+      label: 'RAGFlow',
+      endpoint: endpoints.ragflow,
+      targetLabel: 'Dataset ID',
+    }),
+  });
+}
+export const LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG =
+  createKnowledgeEngineCatalog(DEFAULT_SIDECAR_ENDPOINTS);
 
 export type LocalAlphaKnowledgeEnginePublicState = Readonly<{
   engineId: LocalAlphaKnowledgeEngine;
@@ -384,6 +393,8 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     retention: 'none',
     approvalPolicyId: LOCAL_ALPHA_MAINLAND_PROVIDER_ADMIN_APPROVAL_ID,
   });
+  readonly sidecarEndpoints: SidecarEndpoints;
+  readonly #engineCatalog: Readonly<Record<LocalAlphaKnowledgeEngine, KnowledgeEngineCatalogEntry>>;
   readonly #vault: LocalAlphaProviderVault;
   readonly #knowledgeCatalog: LocalAlphaKnowledgeSourceCatalog | undefined;
   readonly #knowledgeReader: LocalKnowledgeReadPort | undefined;
@@ -398,6 +409,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     knowledgeCatalog?: LocalAlphaKnowledgeSourceCatalog,
     knowledgeReader?: LocalKnowledgeReadPort,
     baseOcrExecution: 'local' | 'cloud' | null = null,
+    sidecarEndpoints: SidecarEndpoints = DEFAULT_SIDECAR_ENDPOINTS,
   ) {
     if (!isVault(vault)) throw new TypeError('Local provider administration is invalid');
     if (knowledgeCatalog !== undefined && !isKnowledgeCatalog(knowledgeCatalog)) {
@@ -409,6 +421,12 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     ) {
       throw new TypeError('Local knowledge reader is invalid');
     }
+    this.sidecarEndpoints = parseSidecarEndpoints({
+      PA_DOCLING_ORIGIN: sidecarEndpoints.docling,
+      PA_ANYTHINGLLM_ORIGIN: sidecarEndpoints.anythingllm,
+      PA_RAGFLOW_ORIGIN: sidecarEndpoints.ragflow,
+    });
+    this.#engineCatalog = createKnowledgeEngineCatalog(this.sidecarEndpoints);
     this.#baseOcrExecution = baseOcrExecution;
     this.#knowledgeReader = knowledgeReader;
     this.#vault = vault;
@@ -574,19 +592,19 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   publicKnowledgeState(canManage: boolean): LocalAlphaKnowledgeEnginePublicState {
     this.#assertActive();
     if (typeof canManage !== 'boolean') throw new TypeError('Management state is invalid');
-    const engineId = this.#snapshot.knowledgeEngine?.id ?? LOCAL_ALPHA_DEFAULT_KNOWLEDGE_ENGINE;
-    const catalog = LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG[engineId];
+    const stored = this.#snapshot.knowledgeEngine;
+    const engineId = stored?.id ?? LOCAL_ALPHA_DEFAULT_KNOWLEDGE_ENGINE;
+    const catalog = this.#engineCatalog[engineId];
+    const configured = stored?.endpoint === catalog.endpoint;
     return Object.freeze({
       engineId,
       label: catalog.label,
-      configured: this.#snapshot.knowledgeEngine !== undefined,
+      configured,
       canManage,
       endpoint: catalog.endpoint,
-      targetId: this.#snapshot.knowledgeEngine?.targetId ?? null,
+      targetId: configured ? stored.targetId : null,
       targetLabel: catalog.targetLabel,
-      engines: Object.freeze(
-        LOCAL_ALPHA_KNOWLEDGE_ENGINES.map((id) => LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG[id]),
-      ),
+      engines: Object.freeze(LOCAL_ALPHA_KNOWLEDGE_ENGINES.map((id) => this.#engineCatalog[id])),
       persistence: 'local_private_file' as const,
       usage: 'conversation_and_preview' as const,
     });
@@ -640,19 +658,22 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
         versionId,
         expectedRevision,
       });
-      let credential: LocalAlphaKnowledgeEngineCredential;
-      try {
-        credential = this.#vault.loadKnowledgeEngine();
-      } catch {
-        return invalidConfiguration();
-      }
+      const credential = this.#loadBoundKnowledgeCredential();
       let material:
         Awaited<ReturnType<LocalAlphaKnowledgeSourceCatalog['beginPublication']>> | undefined;
       let keyBytes: Uint8Array | undefined;
       try {
-        if (credential.id !== 'anythingllm') return invalidConfiguration();
+        const workspaceSlug = credential.targetId;
+        if (
+          credential.id !== 'anythingllm' ||
+          (preflight.workspaceSlug !== null &&
+            (preflight.workspaceSlug !== workspaceSlug ||
+              knowledgeBindingOrigin(preflight) !== credential.endpoint))
+        ) {
+          return invalidConfiguration();
+        }
+        await this.#assertKnowledgeTargetCompatible(credential.id, workspaceSlug, signal);
         keyBytes = credential.copyApiKey();
-        const workspaceSlug = preflight.workspaceSlug ?? credential.targetId;
         const manager = new AnythingLlmKnowledgeDocumentManager({
           apiKey: UTF8.decode(keyBytes),
           endpoint: credential.endpoint,
@@ -663,6 +684,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           ...(signal === undefined ? {} : { signal }),
         });
         material = await catalog.beginPublication({
+          origin: credential.endpoint,
           versionId,
           expectedRevision,
           workspaceSlug,
@@ -693,6 +715,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
           throw error;
         }
         return await catalog.completePublication({
+          origin: credential.endpoint,
           versionId: material.version.versionId,
           expectedRevision: material.version.recordRevision,
           workspaceSlug: material.workspaceSlug,
@@ -849,7 +872,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
         let uploaded: Awaited<ReturnType<AnythingLlmKnowledgeDocumentManager['uploadAndEmbed']>>;
         try {
           uploaded = await this.#withAnythingLlmDocumentManager(
-            material.engine.workspaceSlug,
+            material.engine,
             async (manager) =>
               await manager.uploadAndEmbed({
                 bytes: material.bytes,
@@ -881,6 +904,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
         }
         try {
           return await catalog.completeRebuild({
+            origin: knowledgeBindingOrigin(material.engine),
             versionId,
             expectedRevision,
             workspaceSlug: material.engine.workspaceSlug,
@@ -1336,21 +1360,18 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
         throw new TypeError('Managed knowledge document identity is not exact');
       }
       if (inspection.status === 'present') {
-        await this.#withAnythingLlmDocumentManager(
-          material.engine.workspaceSlug,
-          async (manager) => {
-            const input = {
-              location: material.engine.documentLocation,
-              name: material.engine.documentName,
-              title: material.engine.managedTitle,
-              fileName: managedKnowledgeSourceFileName(material.version),
-              timeoutMs: LOCAL_ALPHA_KNOWLEDGE_LIFECYCLE_TIMEOUT_MS,
-              ...(signal === undefined ? {} : { signal }),
-            };
-            await manager.detachManagedDocument(input);
-            await manager.permanentlyDeleteManagedDocument(input);
-          },
-        );
+        await this.#withAnythingLlmDocumentManager(material.engine, async (manager) => {
+          const input = {
+            location: material.engine.documentLocation,
+            name: material.engine.documentName,
+            title: material.engine.managedTitle,
+            fileName: managedKnowledgeSourceFileName(material.version),
+            timeoutMs: LOCAL_ALPHA_KNOWLEDGE_LIFECYCLE_TIMEOUT_MS,
+            ...(signal === undefined ? {} : { signal }),
+          };
+          await manager.detachManagedDocument(input);
+          await manager.permanentlyDeleteManagedDocument(input);
+        });
       }
       return await this.#knowledgeCatalog!.completeWithdrawal({
         versionId: material.version.versionId,
@@ -1375,7 +1396,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     signal?: AbortSignal,
   ): Promise<AnythingLlmManagedDocumentInspection> {
     return await this.#withAnythingLlmDocumentManager(
-      material.engine.workspaceSlug,
+      material.engine,
       async (manager) =>
         await manager.inspectManagedDocument({
           location: material.engine.documentLocation,
@@ -1400,23 +1421,23 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   }
 
   async #withAnythingLlmDocumentManager<T>(
-    workspaceSlug: string,
+    binding: LocalAlphaKnowledgeEngineBinding,
     operation: (manager: AnythingLlmKnowledgeDocumentManager) => Promise<T>,
   ): Promise<T> {
-    let credential: LocalAlphaKnowledgeEngineCredential;
-    try {
-      credential = this.#vault.loadKnowledgeEngine();
-    } catch {
-      return invalidConfiguration();
-    }
+    const credential = this.#loadBoundKnowledgeCredential();
     let keyBytes: Uint8Array | undefined;
     try {
-      if (credential.id !== 'anythingllm') return invalidConfiguration();
+      if (
+        credential.id !== 'anythingllm' ||
+        credential.endpoint !== knowledgeBindingOrigin(binding) ||
+        credential.targetId !== binding.workspaceSlug
+      )
+        return invalidConfiguration();
       keyBytes = credential.copyApiKey();
       const manager = new AnythingLlmKnowledgeDocumentManager({
         apiKey: UTF8.decode(keyBytes),
         endpoint: credential.endpoint,
-        workspaceSlug,
+        workspaceSlug: binding.workspaceSlug,
       });
       return await operation(manager);
     } finally {
@@ -1447,12 +1468,15 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   }
 
   async #assertKnowledgeTargetCompatible(
-    engineId: string,
+    engineId: LocalAlphaKnowledgeEngine,
     targetId: string,
     signal?: AbortSignal,
   ): Promise<void> {
     const catalog = await this.#readKnowledgeView(signal);
-    if (catalog?.allowsKnowledgeEngineTarget(engineId, targetId) === false) {
+    if (
+      catalog?.allowsKnowledgeEngineTarget(engineId, targetId, this.sidecarEndpoints[engineId]) ===
+      false
+    ) {
       throw new LocalAlphaKnowledgeTargetInUseError();
     }
   }
@@ -1465,7 +1489,12 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     if (catalog === undefined || !catalog.governanceEnabled()) return result;
     const chunks = result.chunks
       .flatMap((chunk) => {
-        const source = catalog.resolvePublishedDocument(chunk.documentName, result.scopeId);
+        if (result.provider !== 'anythingllm') return [];
+        const source = catalog.resolvePublishedDocument(
+          chunk.documentName,
+          result.scopeId,
+          this.sidecarEndpoints.anythingllm,
+        );
         if (source === undefined) return [];
         return [
           Object.freeze({
@@ -1533,12 +1562,11 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
         knowledgeEngine = Object.freeze({
           id: input.knowledgeReplacement.engineId,
           apiKey,
-          endpoint:
-            LOCAL_ALPHA_KNOWLEDGE_ENGINE_CATALOG[input.knowledgeReplacement.engineId].endpoint,
+          endpoint: this.sidecarEndpoints[input.knowledgeReplacement.engineId],
           targetId: input.knowledgeReplacement.targetId,
         });
       } else if (input.knowledgeTargetReplacement !== undefined) {
-        knowledgeCredential = this.#vault.loadKnowledgeEngine();
+        knowledgeCredential = this.#loadBoundKnowledgeCredential();
         if (knowledgeCredential.id !== input.knowledgeTargetReplacement.engineId) {
           return invalidConfiguration();
         }
@@ -1590,15 +1618,24 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     }
   }
 
-  async #knowledgeProvider(signal?: AbortSignal): Promise<KnowledgeRetrievalProvider> {
-    await waitForMutationBarrier(this.#mutation, signal);
-    this.#assertActive();
+  #loadBoundKnowledgeCredential(): LocalAlphaKnowledgeEngineCredential {
     let credential: LocalAlphaKnowledgeEngineCredential;
     try {
       credential = this.#vault.loadKnowledgeEngine();
     } catch {
       return invalidConfiguration();
     }
+    if (credential.endpoint !== this.sidecarEndpoints[credential.id]) {
+      credential.dispose();
+      return invalidConfiguration();
+    }
+    return credential;
+  }
+
+  async #knowledgeProvider(signal?: AbortSignal): Promise<KnowledgeRetrievalProvider> {
+    await waitForMutationBarrier(this.#mutation, signal);
+    this.#assertActive();
+    const credential = this.#loadBoundKnowledgeCredential();
     let keyBytes: Uint8Array | undefined;
     try {
       keyBytes = credential.copyApiKey();

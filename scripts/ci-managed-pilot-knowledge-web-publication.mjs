@@ -20,6 +20,7 @@ export async function verifyKnowledgeWebPublication({
     JSON.stringify({ ...config, socketPath, access: 'publish' }),
   );
   const env = {
+    PA_ANYTHINGLLM_ORIGIN: 'http://[::1]:23021',
     PA_KNOWLEDGE_READ_MODE: 'postgres-publish-test',
     PA_KNOWLEDGE_READ_SOCKET: socketPath,
     PA_KNOWLEDGE_READ_CATALOG_ID: config.catalogId,
@@ -39,7 +40,11 @@ export async function verifyKnowledgeWebPublication({
     hits = [];
   globalThis.fetch = async (url, init) => {
     const target = new URL(url);
-    assert.equal(target.origin, 'http://127.0.0.1:3001');
+    assert.equal(target.origin, env.PA_ANYTHINGLLM_ORIGIN);
+    assert.equal(
+      new globalThis.Headers(init.headers).get('authorization'),
+      'Bearer ci-alternate-key',
+    );
     const request = init.method + ' ' + target.pathname;
     if (request === 'GET /api/v1/workspaces')
       return globalThis.Response.json({ workspaces: [{ slug: workspace }] });
@@ -84,6 +89,7 @@ export async function verifyKnowledgeWebPublication({
       JSON.parse(init.body.get('metadata')).title,
     );
     assert.equal(row.metadata.publishAttempt.workspaceSlug, workspace);
+    assert.equal(row.metadata.publishAttempt.origin, env.PA_ANYTHINGLLM_ORIGIN);
     uploads++;
     const name = raw.name + '-fixture.json';
     const document = {
@@ -97,9 +103,9 @@ export async function verifyKnowledgeWebPublication({
     return globalThis.Response.json({ success: true, documents: [document] });
   };
 
-  async function open() {
+  async function open(knowledgeOrigin = env.PA_ANYTHINGLLM_ORIGIN) {
     stop = await startReader(path);
-    web = await openWeb(env);
+    web = await openWeb({ ...env, PA_ANYTHINGLLM_ORIGIN: knowledgeOrigin });
     admin = await web.login(family.husbandMemberId);
     member = await web.login(family.wifeMemberId);
   }
@@ -141,6 +147,19 @@ export async function verifyKnowledgeWebPublication({
   };
   try {
     await open();
+    const settingsPath = '/v1/admin/knowledge-engine';
+    const credential = {
+      engineId: 'anythingllm',
+      apiKey: 'ci-alternate-key',
+      targetId: workspace,
+      approvedForLocalKnowledge: true,
+    };
+    const settings = await req('GET', settingsPath, admin);
+    assert.equal(settings.statusCode, 200);
+    assert.equal(settings.json().configured, false);
+    assert.equal(settings.json().endpoint, env.PA_ANYTHINGLLM_ORIGIN);
+    const saved = await req('PUT', settingsPath, admin, credential);
+    assert.equal(saved.statusCode, 200, saved.body);
     const draft = await create('j1-guide', 'v1');
     const noCsrf = { ...admin };
     delete noCsrf['x-csrf-token'];
@@ -185,6 +204,7 @@ export async function verifyKnowledgeWebPublication({
       admin: web.admin,
       member,
       expectedVersionId: draft.versionId,
+      knowledgeOrigin: env.PA_ANYTHINGLLM_ORIGIN,
       workspace,
     });
     // Listing a document without a matching workspace attachment cannot complete it.
@@ -195,6 +215,11 @@ export async function verifyKnowledgeWebPublication({
     assert.equal(reconciled.statusCode, 200, reconciled.body);
     assert.equal((await read(interrupted.versionId)).status, 'published');
     assert.equal(uploads, 2);
+    await close();
+    await open('http://127.0.0.1:23022');
+    const wrongInstance = await req('PUT', settingsPath, admin, credential);
+    assert.equal(wrongInstance.statusCode, 409, wrongInstance.body);
+    assert.equal((await req('GET', settingsPath, admin)).json().configured, false);
     assert.deepEqual(mutations, ['POST /api/v1/document/upload', 'POST /api/v1/document/upload']);
     process.stdout.write(
       'D3: Web publication persisted before upload, refused replacement, reconciled a lost receipt without another upload, and cited only the exact published version in an authenticated conversation after restart.\n',

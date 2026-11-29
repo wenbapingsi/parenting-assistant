@@ -27,6 +27,7 @@ import {
   createOpenAIAlphaConversationFromConfig,
   LocalRealTextAlphaConversation,
 } from '@parenting-assistant/local-alpha-core';
+import type { SidecarEndpoints } from '@parenting-assistant/config/sidecar-endpoints';
 import { DoclingRawDocumentProvider } from '@parenting-assistant/providers';
 
 import {
@@ -200,6 +201,7 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
             parseKnowledgeWebReadDeployment(options.config),
             options.config.PA_REDEPLOYMENT_BINDING !== undefined,
             ocrProvider?.capabilities.execution ?? null,
+            server.sidecarEndpoints,
           )
         : Object.freeze({
             conversation: createOpenAIAlphaConversationFromConfig({
@@ -240,7 +242,9 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
       options.config.PA_LOCAL_REAL_TEXT_ALPHA_QUICK_LOGIN,
       ocrProvider,
       localOcrFallbackProvider,
-      new DoclingRawDocumentProvider(),
+      new DoclingRawDocumentProvider({
+        endpoint: server.sidecarEndpoints.docling + '/v1/convert/file',
+      }),
       options.config.PA_LOCAL_REAL_TEXT_ALPHA_HEALTH_ANSWERS_ENABLED,
     );
 
@@ -351,6 +355,7 @@ async function createProviderAdminConversation(
   binding: ReturnType<typeof parseKnowledgeWebReadDeployment>,
   existingOnly: boolean,
   baseOcrExecution: 'local' | 'cloud' | null,
+  sidecarEndpoints: SidecarEndpoints,
 ): Promise<
   Readonly<{
     conversation: LocalRealTextAlphaConversation;
@@ -368,7 +373,13 @@ async function createProviderAdminConversation(
         { root: knowledgeCatalogRoot },
         existingOnly,
       );
-    providerAdmin = new LocalAlphaProviderAdmin(vault, knowledgeCatalog, reader, baseOcrExecution);
+    providerAdmin = new LocalAlphaProviderAdmin(
+      vault,
+      knowledgeCatalog,
+      reader,
+      baseOcrExecution,
+      sidecarEndpoints,
+    );
     const conversation = new LocalRealTextAlphaConversation({
       turns: runtimeDatabase.turns,
       childProfiles: runtimeDatabase.childProfiles,

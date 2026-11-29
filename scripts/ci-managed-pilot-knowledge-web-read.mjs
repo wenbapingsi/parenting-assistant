@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, URL } from 'node:url';
 import { Pool } from 'pg';
+import { parseSidecarEndpoints } from '@parenting-assistant/config/sidecar-endpoints';
 import {
   LOCAL_REAL_TEXT_ALPHA_PRINCIPALS as family,
   parseKnowledgeWebReadDeployment,
@@ -198,12 +199,13 @@ export async function verifyKnowledgeWebRead({
     const codec = new HmacLocalPilotLoginProofCodec({ signingKey: proofKey });
     const proofConsumer = new DbBackedLocalPilotProofConsumer({ codec, runtimeDatabase });
     const vault = await openLocalAlphaProviderVault({ root: vaultRoot });
-    const admin = !selected
-      ? new LocalAlphaProviderAdmin(
-          vault,
-          await openLocalAlphaKnowledgeSourceCatalog({ root: fileRoot }),
-        )
-      : new LocalAlphaProviderAdmin(vault, undefined, createUnixKnowledgeWebReader(selected));
+    const admin = new LocalAlphaProviderAdmin(
+      vault,
+      selected ? undefined : await openLocalAlphaKnowledgeSourceCatalog({ root: fileRoot }),
+      selected ? createUnixKnowledgeWebReader(selected) : undefined,
+      null,
+      parseSidecarEndpoints(environment),
+    );
     const conversation = new LocalRealTextAlphaConversation({
       turns: runtimeDatabase.turns,
       childProfiles: runtimeDatabase.childProfiles,
