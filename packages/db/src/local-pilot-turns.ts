@@ -1,5 +1,10 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { QueryResult, QueryResultRow } from 'pg';
+import {
+  LocalPilotConversationCapacityError,
+  type LocalPilotConversationExecutionInput,
+  type PgConversationExecutions,
+} from './local-pilot-conversation-execution.js';
 
 import { OPAQUE_ID_PATTERN } from '@parenting-assistant/contracts';
 
@@ -511,8 +516,10 @@ export class PgLocalPilotTurnRepository {
   readonly #transactions: LocalPilotPrincipalTransactionPort;
   readonly #protector: FieldProtector;
   readonly #replyPolicy: LocalPilotTurnReplyPolicy;
+  readonly #executions: PgConversationExecutions | undefined;
 
-  constructor(options: PgLocalPilotTurnRepositoryOptions) {
+  constructor(options: PgLocalPilotTurnRepositoryOptions, executions?: PgConversationExecutions) {
+    this.#executions = executions;
     const candidate = strictOptionsRecord(options);
     if (!(candidate.transactionPort instanceof LocalPilotPrincipalTransactionPort)) {
       throw new LocalPilotTurnPersistenceError();
@@ -521,6 +528,28 @@ export class PgLocalPilotTurnRepository {
     this.#transactions = candidate.transactionPort;
     this.#protector = candidate.fieldProtector;
     this.#replyPolicy = validReplyPolicy(candidate.replyPolicy);
+  }
+
+  async withConversationExecution<T>(
+    input: LocalPilotConversationExecutionInput,
+    operation: (signal: AbortSignal) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    if (!this.#executions) throw new LocalPilotConversationCapacityError();
+    const { requestId, webSessionDigest } = input;
+    if (webSessionDigest !== undefined && !FINGERPRINT_PATTERN.test(webSessionDigest)) {
+      throw new LocalPilotTurnValidationError();
+    }
+    return this.#executions.run(
+      {
+        principal: validPrincipal(input.principal),
+        conversationId: validUuid(input.conversationId),
+        ...(requestId !== undefined && { requestId: validUuid(requestId) }),
+        ...(webSessionDigest !== undefined && { webSessionDigest }),
+      },
+      operation,
+      signal,
+    );
   }
 
   async getConversation(
@@ -793,7 +822,10 @@ export class PgLocalPilotTurnRepository {
     signal?: AbortSignal,
   ): Promise<boolean> {
     const normalized = normalizeGetConversationInput(input);
-    return this.#transactions.withPrincipalTransaction(
+    const transactions =
+      this.#executions?.finalTransactions(normalized.principal, normalized.conversationId) ??
+      this.#transactions;
+    return transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
         if (!(await lockActiveAuthority(transaction, normalized.principal))) return false;
@@ -856,7 +888,13 @@ export class PgLocalPilotTurnRepository {
     signal?: AbortSignal,
   ): Promise<StoredLocalPilotTurn> {
     const normalized = normalizeStoreResolvedInput(input);
-    return this.#transactions.withPrincipalTransaction(
+    const transactions =
+      this.#executions?.finalTransactions(
+        normalized.principal,
+        normalized.conversation?.conversationId ?? normalized.requestId,
+        normalized.requestId,
+      ) ?? this.#transactions;
+    return transactions.withPrincipalTransaction(
       normalized.principal,
       async (transaction) => {
         if (!(await lockActiveAuthority(transaction, normalized.principal))) {

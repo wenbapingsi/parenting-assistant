@@ -1,6 +1,12 @@
 import { randomBytes } from 'node:crypto';
 
 import { Client, Pool } from 'pg';
+import { webPasskeyCommand } from './local-pilot-web-session-lock.js';
+import {
+  PgConversationExecutions,
+  LocalPilotConversationBusyError,
+  LocalPilotConversationCapacityError,
+} from './local-pilot-conversation-execution.js';
 import { describe, expect, it } from 'vitest';
 
 import type { FieldProtectionContext, FieldProtector, Queryable } from './index.js';
@@ -819,6 +825,198 @@ describe.skipIf(liveDatabaseUrl === undefined)(
             [stored.turnId],
           ),
         ).rejects.toMatchObject({ code: '23514' });
+        // Two independently bounded runtimes connected to the same family database.
+        let beforeCommit: (() => Promise<void>) | undefined;
+        const pools = ['f5_first', 'f5_second'].map(
+          (application_name) =>
+            new PgConversationExecutions(() => {
+              const pool = new Pool({ connectionString: runtimeUrl, application_name, max: 4 });
+              // Pause an actual COMMIT after the business write and final session SELECT.
+              if (application_name === 'f5_second')
+                pool.on('connect', (client) => {
+                  client.query = new Proxy(client.query.bind(client), {
+                    apply(method, self: Client, args: unknown[]): unknown {
+                      if (args[0] === 'COMMIT' && beforeCommit) {
+                        const pause = beforeCommit;
+                        beforeCommit = undefined;
+                        return pause().then(() => Reflect.apply(method, self, args) as unknown);
+                      }
+                      return Reflect.apply(method, self, args) as unknown;
+                    },
+                  });
+                });
+              return pool;
+            }, coordinates),
+        );
+        const [serviceA, serviceB] = pools.map(
+          (execution) =>
+            new PgLocalPilotTurnRepository(
+              {
+                transactionPort: principalTransactions,
+                fieldProtector: initialProtector,
+                replyPolicy: fixedReplyPolicy(REPLY),
+              },
+              execution,
+            ),
+        ) as [PgLocalPilotTurnRepository, PgLocalPilotTurnRepository];
+        const id = '00000000-0000-7000-8000-000000000fe5';
+        const other = '00000000-0000-7000-8000-000000000fe6';
+        const target = { principal: wifePrincipal, conversationId: id };
+        const first = { ...target, requestId: id };
+        const turn = {
+          principal: wifePrincipal,
+          requestId: id,
+          request: REQUEST,
+          reply: REPLY,
+          newConversation: {
+            conversationId: id,
+            providerId: 'qwen' as const,
+            providerConfigurationId: PROVIDER_CONFIGURATION,
+            model: 'qwen-plus',
+          },
+          replySource: 'local_policy' as const,
+        };
+        const started = testLatch();
+        const resume = testLatch();
+        const staleFinished = testLatch();
+        try {
+          const releaseCapacity = testLatch();
+          const slots = Array.from({ length: 4 }, (_, i) => {
+            const entered = testLatch();
+            const holding = serviceA.withConversationExecution(
+              {
+                ...target,
+                conversationId: '00000000-0000-7000-8000-000000000fa' + i,
+              },
+              async () => {
+                entered.resolve();
+                await releaseCapacity.promise;
+              },
+            );
+            return { entered, holding };
+          });
+          try {
+            await Promise.all(
+              slots.map(({ entered, holding }) => Promise.race([entered.promise, holding])),
+            );
+            await expect(
+              serviceA.withConversationExecution(first, async () => {
+                throw new Error('capacity must be checked before provider execution');
+              }),
+            ).rejects.toBeInstanceOf(LocalPilotConversationCapacityError);
+          } finally {
+            releaseCapacity.resolve();
+            await Promise.all(slots.map(({ holding }) => holding));
+          }
+          const stale = serviceA.withConversationExecution(first, async () => {
+            started.resolve();
+            await resume.promise; // Deliberately ignore cancellation like a slow upstream.
+            try {
+              await expect(serviceA.storeResolved(turn)).rejects.toThrow();
+            } finally {
+              staleFinished.resolve();
+            }
+          });
+          await Promise.race([started.promise, stale]);
+          const compete = () => {
+            throw new Error('competing provider was invoked');
+          };
+          await expect(
+            serviceB.withConversationExecution({ ...first, conversationId: other }, compete),
+          ).rejects.toBeInstanceOf(LocalPilotConversationBusyError);
+          await expect(
+            serviceB.withConversationExecution({ ...first, requestId: other }, compete),
+          ).rejects.toBeInstanceOf(LocalPilotConversationBusyError);
+          await expect(serviceB.withConversationExecution(target, compete)).rejects.toBeInstanceOf(
+            LocalPilotConversationBusyError,
+          );
+          const { rows: locked } = await fixtureAdmin.query<{ pid: number; state: string }>(
+            "SELECT pid,state FROM pg_stat_activity WHERE application_name='f5_first' AND datname=current_database()",
+          );
+          expect(locked).toHaveLength(1);
+          expect(locked[0]?.state).toBe('idle');
+          const lost = expect(stale).rejects.toBeInstanceOf(LocalPilotConversationCapacityError);
+          await fixtureAdmin.query('SELECT pg_terminate_backend($1, 2000)', [locked[0]!.pid]);
+          await lost;
+          resume.resolve();
+          await staleFinished.promise;
+          expect(
+            await serviceB.findExact({ principal: wifePrincipal, requestId: id }),
+          ).toBeUndefined();
+          const digest = 'c'.repeat(64);
+          const session = { ...first, webSessionDigest: digest };
+          const issueSession = () =>
+            fixtureAdmin!.query(
+              `UPDATE local_pilot_accounts SET status='active', credential_id='f5_ci_id',
+               credential_key='f5_ci_key', credential_counter=1, recovery_digest=decode(repeat('ce',32),'hex'),
+               device_sessions=jsonb_build_object($1::text,clock_timestamp()+interval '30 minutes')
+               WHERE household_id=$2 AND member_id=$3`,
+              [digest, HOUSEHOLD, WIFE],
+            );
+          expect((await issueSession()).rowCount).toBe(1);
+          const revoker = new Client({
+            connectionString: runtimeUrl,
+            application_name: 'f5_revoker',
+          });
+          await revoker.connect();
+          const logout = () =>
+            revoker.query<{ result: unknown }>(webPasskeyCommand(schemaName, 'logout'), [
+              'logout',
+              JSON.stringify({ session: digest }),
+            ]);
+          const save = () =>
+            serviceB.withConversationExecution(session, (signal) =>
+              serviceB.storeResolved(turn, signal),
+            );
+          const resumeCommit = testLatch();
+          try {
+            // Logout owns the write lock first. The waiting commit must see the revoked session.
+            await revoker.query('BEGIN');
+            expect((await logout()).rows[0]?.result).toBeTruthy();
+            const refused = expect(save()).rejects.toBeInstanceOf(LocalPilotTurnAuthorityError);
+            try {
+              await expectBlockedByRepositoryLock(fixtureAdmin, 'f5_second');
+            } finally {
+              await revoker.query('COMMIT');
+            }
+            await refused;
+            expect(
+              await serviceA.findExact({ principal: wifePrincipal, requestId: id }),
+            ).toBeUndefined();
+
+            // The final session check succeeds first. Logout now has to wait until COMMIT.
+            await issueSession();
+            const reached = testLatch();
+            beforeCommit = () => {
+              reached.resolve();
+              return resumeCommit.promise;
+            };
+            const saving = save();
+            await Promise.race([reached.promise, saving]);
+            const loggingOut = logout();
+            try {
+              await expectBlockedByRepositoryLock(fixtureAdmin, 'f5_revoker');
+            } finally {
+              resumeCommit.resolve();
+            }
+            expect((await saving).reply).toBe(REPLY);
+            expect((await loggingOut).rows[0]?.result).toBeTruthy();
+          } finally {
+            resumeCommit.resolve();
+            await revoker.end();
+          }
+          expect(
+            await serviceA.withConversationExecution(target, (signal) =>
+              serviceA.deleteConversation(target, signal),
+            ),
+          ).toBe(true);
+          expect(
+            await serviceB.findExact({ principal: wifePrincipal, requestId: id }),
+          ).toBeUndefined();
+        } finally {
+          resume.resolve();
+          await Promise.all(pools.map((pool) => pool.close()));
+        }
         expect(runtimePool.totalCount).toBe(0);
       } finally {
         pause?.release();
@@ -1057,6 +1255,14 @@ function databaseUrlWithSearchPath(
 
 function sqlLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
+}
+
+function testLatch() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { resolve, promise };
 }
 
 function validatedLocalLiveDatabaseUrl(value: string): LocalLiveDatabaseUrl {

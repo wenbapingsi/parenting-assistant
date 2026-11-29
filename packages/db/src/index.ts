@@ -442,6 +442,15 @@ async function withTransactionUsingConnectionDisposition<T>(
     throw error;
   }
 
+  return await finishAcquiredTransaction(client, operation, cancellation, connectionDisposition);
+}
+
+async function finishAcquiredTransaction<T>(
+  client: PoolClient,
+  operation: (client: Queryable) => Promise<T>,
+  cancellation: TransactionCancellation,
+  connectionDisposition: 'reuse' | 'destroy',
+): Promise<T> {
   cancellation.attach(client);
   let releaseError: Error | undefined;
   try {
@@ -598,17 +607,45 @@ async function withPrincipalTransactionUsingConnectionDisposition<T>(
   const scope = validatedPrincipalTransactionScope(principal);
   return withTransactionUsingConnectionDisposition(
     pool,
-    async (transaction) => {
-      await setHouseholdScopeInTransaction(transaction, scope.householdId);
-      await transaction.query(`SELECT set_config('app.member_id', $1, true)`, [scope.memberId]);
-      // A scope query may settle in the same turn as cancellation. Recheck
-      // before invoking principal business code so the losing race branch
-      // cannot enter the callback.
-      options.signal?.throwIfAborted();
-      return operation(transaction);
-    },
+    scopedOperation(scope, operation, options),
     options.signal,
     connectionDisposition,
+  );
+}
+
+function scopedOperation<T>(
+  scope: PrincipalTransactionScope,
+  operation: (client: Queryable) => Promise<T>,
+  options: PrincipalTransactionOptions,
+) {
+  return async (transaction: Queryable): Promise<T> => {
+    await setHouseholdScopeInTransaction(transaction, scope.householdId);
+    await transaction.query(`SELECT set_config('app.member_id', $1, true)`, [scope.memberId]);
+    options.signal?.throwIfAborted();
+    return operation(transaction);
+  };
+}
+
+/** Consumes this already locked, one-shot physical session, even when the operation fails. */
+export function finishLockedPrincipalTransaction<T>(
+  pool: Pool,
+  client: PoolClient,
+  scope: PrincipalTransactionScope,
+  operation: (tx: Queryable) => Promise<T>,
+  options: PrincipalTransactionOptions,
+): Promise<T> {
+  let valid: PrincipalTransactionScope;
+  try {
+    valid = validatedPrincipalTransactionScope(scope);
+  } catch (error) {
+    client.release(true);
+    throw error;
+  }
+  return finishAcquiredTransaction(
+    client,
+    scopedOperation(valid, operation, options),
+    new TransactionCancellation(pool, options.signal),
+    'destroy',
   );
 }
 
@@ -972,6 +1009,11 @@ export * from './local-pilot-database.js';
 export * from './local-pilot-deletion.js';
 export * from './local-pilot-proofs.js';
 export * from './local-pilot-turns.js';
+export {
+  LocalPilotConversationBusyError,
+  LocalPilotConversationCapacityError,
+  type LocalPilotConversationExecutionInput,
+} from './local-pilot-conversation-execution.js';
 export * from './local-pilot-runtime.js';
 
 export {

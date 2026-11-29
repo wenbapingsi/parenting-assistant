@@ -12,6 +12,8 @@ it('publishes a closed, immutable set of pilot API error codes for clients', () 
   expect(PILOT_API_ERROR_CODES).toEqual(
     expect.arrayContaining([
       'unauthenticated',
+      'turn_in_progress',
+      'conversation_stream_unavailable',
       'report_lineage_conflict',
       'knowledge_source_remote_ambiguous',
       'FST_ERR_BAD_URL',

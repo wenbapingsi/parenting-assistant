@@ -88,6 +88,7 @@ const preSession = new Set([
 const headerKeyCreates = new Set([
   '/v1/private-turns',
   '/v1/private-conversations',
+  '/v1/private-conversations/turn-receipt',
   '/v1/private-conversations/{conversationId}/turns',
   '/v1/household/deletion-requests',
   '/v1/asq3-reports',
@@ -233,6 +234,46 @@ function passkeyResponses(purpose, stage) {
     responses[error] = { $ref: '#/components/responses/PilotError' };
   }
   return responses;
+}
+
+// SSE's event name is a framing field; only data is JSON on the wire.
+export function describeConversationStream(operation, schemas) {
+  const success = operation.responses[200]?.content;
+  const stream = success?.['text/event-stream'];
+  if (!stream) return;
+  const turn = success['application/json'].schema;
+  const id = { type: 'string', format: 'uuid' };
+  const coordinates = {
+    v: { const: 1 },
+    seq: { type: 'integer', minimum: 1 },
+    requestId: id,
+    conversationId: id,
+  };
+  function frame(name, fields) {
+    const data = { ...coordinates, ...fields };
+    return strictObjectSchema(['event', 'data'], {
+      event: { type: 'string', const: name },
+      data: strictObjectSchema(Object.keys(data), data),
+    });
+  }
+  schemas.ConversationStreamEvent ??= {
+    oneOf: [
+      frame('opened', { mode: { type: 'string', enum: ['final_only', 'replay'] } }),
+      frame('final', { turn }),
+      frame('replace', { turn, reason: { const: 'post_safety_rejected' } }),
+      frame('error', {
+        code: { enum: ['unauthenticated', 'forbidden', 'not_found'] },
+        recovery: { const: 'stop' },
+      }),
+      frame('error', { code: { const: 'pilot_unavailable' }, recovery: { const: 'lookup' } }),
+    ],
+  };
+  stream['x-decoded-event'] = { $ref: '#/components/schemas/ConversationStreamEvent' };
+  const first = '00000000-0000-7000-8000-000000000001';
+  const data = { v: 1, seq: 1, requestId: first, conversationId: first, mode: 'final_only' };
+  stream.example = 'event: opened\ndata: ' + JSON.stringify(data) + '\n\n';
+  operation.description =
+    'JSON by default. Explicit Accept: text/event-stream negotiates a UTF-8 event stream when enabled. An opened frame precedes the committed final or replacement. If interrupted, use the read-only turn receipt with the original key.';
 }
 
 /** Add HTTP semantics enforced by hooks or handlers, outside Fastify validation/serialization. */

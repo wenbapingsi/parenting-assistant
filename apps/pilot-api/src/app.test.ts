@@ -6122,6 +6122,224 @@ describe('local Alpha toy and book routes', () => {
 });
 
 describe('local Alpha private conversation workspace', () => {
+  it('negotiates final-only turns, exact replay and read-only receipts across both API prefixes', async () => {
+    const owner = alphaPrincipal('wife');
+    const repository = new MemoryTurns();
+    const { app } = await createProviderAdminHarness(
+      owner,
+      undefined,
+      undefined,
+      undefined,
+      repository,
+      true,
+    );
+    const provider = approvedAlphaProvider();
+    const binding = {
+      binding: {
+        providerId: 'openai' as const,
+        configurationId: '018f2b6c-7a00-8000-8000-777777777777',
+        model: 'alpha-test-model',
+      },
+      generationProvider: provider.provider,
+    };
+    const bind = vi
+      .spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider')
+      .mockResolvedValue(binding);
+    const rebind = vi
+      .spyOn(LocalAlphaProviderAdmin.prototype, 'bindGenerationProvider')
+      .mockResolvedValue(binding);
+    const credentials = credentialsFrom(await login(app));
+    const headers = {
+      ...providerMutationHeaders(credentials),
+      'idempotency-key': IDEMPOTENCY_KEY,
+      accept: 'text/event-stream',
+    };
+    const base = '/v1/private-conversations';
+    const receipt = base + '/turn-receipt';
+    const submit = {
+      method: 'POST' as const,
+      url: base,
+      headers,
+      payload: { text: '孩子不愿意收玩具，怎么沟通？' },
+    };
+    expect(
+      (await app.inject({ method: 'POST', url: receipt, headers, payload: {} })).statusCode,
+    ).toBe(404);
+    const created = await app.inject(submit);
+    expect(created.statusCode).toBe(200);
+    expect(created.headers['content-type']).toContain('text/event-stream');
+    expect(created.headers['cache-control']).toBe('no-store');
+    expect(created.headers['x-accel-buffering']).toBe('no');
+    expect(created.headers.vary).toContain('Accept');
+    const frames = readPrivateTurnFrames(created.body);
+    expect(frames.map((f) => f.name)).toEqual(['opened', 'final']);
+    expect(frames[0]!.data).toMatchObject({ v: 1, seq: 1, mode: 'final_only' });
+    const id = frames[0]!.data.conversationId;
+    expect(frames[1]!.data).toMatchObject({
+      v: 1,
+      seq: 2,
+      conversationId: id,
+      requestId: id,
+      turn: { conversationId: id, requestId: id, replayed: false, replySource: 'provider' },
+    });
+    const replay = readPrivateTurnFrames(
+      (await app.inject({ ...submit, url: '/pilot' + base })).body,
+    );
+    expect(replay[0]!.data.mode).toBe('replay');
+    expect(replay[1]!.data.turn?.replayed).toBe(true);
+    const found = await app.inject({ method: 'POST', url: receipt, headers, payload: {} });
+    expect(found.json()).toMatchObject({
+      conversationId: id,
+      requestId: id,
+      reply: frames[1]!.data.turn?.reply,
+      replayed: true,
+    });
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(bind.mock.calls[0]?.[0]).toBeInstanceOf(AbortSignal);
+    expect(provider.calls).toHaveLength(1);
+    const different = await app.inject({ ...submit, payload: { text: '换个问题' } });
+    expect(different.statusCode).toBe(409);
+    expect(different.headers['content-type']).toContain('application/json');
+    const nextHeaders = {
+      ...headers,
+      'idempotency-key': Buffer.alloc(32, 123).toString('base64url'),
+    };
+    const continued = await app.inject({
+      ...submit,
+      url: '/pilot' + base + '/' + id + '/turns',
+      headers: nextHeaders,
+    });
+    expect(rebind.mock.calls[0]?.[1]).toBeInstanceOf(AbortSignal);
+    const next = readPrivateTurnFrames(continued.body);
+    expect(next[1]?.data.turn?.requestId).not.toBe(id);
+    const nextReceipt = await app.inject({
+      method: 'POST',
+      url: receipt,
+      headers: nextHeaders,
+      payload: { conversationId: id },
+    });
+    expect(nextReceipt.json()).toMatchObject({
+      conversationId: id,
+      requestId: next[1]?.data.requestId,
+      replayed: true,
+    });
+    expect(
+      (await app.inject({ method: 'POST', url: receipt, headers: nextHeaders, payload: {} }))
+        .statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: receipt,
+          headers: { ...headers, 'x-csrf-token': 'wrong' },
+          payload: {},
+        })
+      ).statusCode,
+    ).toBe(403);
+    const other = await createProviderAdminHarness(
+      alphaPrincipal('husband'),
+      undefined,
+      undefined,
+      undefined,
+      repository,
+      true,
+    );
+    const otherCredentials = credentialsFrom(await login(other.app));
+    const denied = await other.app.inject({
+      method: 'POST',
+      url: receipt,
+      headers: { ...providerMutationHeaders(otherCredentials), 'idempotency-key': IDEMPOTENCY_KEY },
+      payload: {},
+    });
+    expect(denied.statusCode).toBe(404);
+    expect(provider.calls).toHaveLength(2);
+  });
+
+  it('publishes only a committed safety replacement and a recoverable error on failed storage', async () => {
+    const repository = new MemoryTurns();
+    const { app } = await createProviderAdminHarness(
+      alphaPrincipal('wife'),
+      undefined,
+      undefined,
+      undefined,
+      repository,
+      true,
+    );
+    const credentials = credentialsFrom(await login(app));
+    const provider = approvedAlphaProvider('宝宝肯定是肺炎。');
+    vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider').mockResolvedValue(
+      {
+        binding: {
+          providerId: 'openai',
+          configurationId: '018f2b6c-7a00-8000-8000-777777777777',
+          model: 'alpha-test-model',
+        },
+        generationProvider: provider.provider,
+      },
+    );
+    const headers = {
+      ...providerMutationHeaders(credentials),
+      'idempotency-key': IDEMPOTENCY_KEY,
+      accept: 'text/event-stream',
+    };
+    const input = {
+      method: 'POST' as const,
+      url: '/v1/private-conversations',
+      headers,
+      payload: { text: '孩子不愿意收玩具，怎么沟通？' },
+    };
+    const replaced = await app.inject(input);
+    const frames = readPrivateTurnFrames(replaced.body);
+    expect(frames.map((f) => f.name)).toEqual(['opened', 'replace']);
+    expect(frames[1]!.data).toMatchObject({
+      reason: 'post_safety_rejected',
+      turn: { replySource: 'provider_fallback' },
+    });
+    expect(replaced.body).not.toContain('宝宝肯定是肺炎');
+    const receipt = await app.inject({ ...input, url: input.url + '/turn-receipt', payload: {} });
+    expect(receipt.json<{ reply: string }>().reply).toBe(frames[1]!.data.turn?.reply);
+    expect(readPrivateTurnFrames((await app.inject(input)).body).map((f) => f.name)).toEqual([
+      'opened',
+      'final',
+    ]);
+    vi.spyOn(repository, 'storeResolved').mockRejectedValueOnce(
+      new Error('synthetic private storage detail'),
+    );
+    const failed = await app.inject({
+      ...input,
+      headers: { ...headers, 'idempotency-key': Buffer.alloc(32, 124).toString('base64url') },
+    });
+    expect(failed.statusCode).toBe(200);
+    const failedFrames = readPrivateTurnFrames(failed.body);
+    expect(failedFrames.map((f) => f.name)).toEqual(['opened', 'error']);
+    expect(failedFrames[1]!.data).toMatchObject({ code: 'pilot_unavailable', recovery: 'lookup' });
+    expect(failed.body).not.toContain('synthetic private storage detail');
+  });
+
+  it('refuses explicitly disabled streams before model binding and retains wildcard JSON', async () => {
+    const { app } = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(app));
+    const bind = vi.spyOn(LocalAlphaProviderAdmin.prototype, 'bindSelectedGenerationProvider');
+    const headers = { ...providerMutationHeaders(credentials), 'idempotency-key': IDEMPOTENCY_KEY };
+    const input = {
+      method: 'POST' as const,
+      url: '/v1/private-conversations',
+      headers,
+      payload: { text: '家长如何准备讲故事？' },
+    };
+    const refused = await app.inject({
+      ...input,
+      headers: { ...headers, accept: 'text/event-stream' },
+    });
+    expect(refused.statusCode).toBe(406);
+    expect(refused.json<{ code: string }>().code).toBe('conversation_stream_unavailable');
+    expect(bind).not.toHaveBeenCalled();
+    const ordinary = await app.inject({ ...input, headers: { ...headers, accept: '*/*' } });
+    expect(ordinary.headers['content-type']).toContain('application/json');
+    expect(bind).toHaveBeenCalledOnce();
+  });
+
   it('creates, restores, continues, rates, and physically deletes one provider-bound conversation', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
     const credentials = credentialsFrom(await login(harness.app));
@@ -12913,12 +13131,32 @@ async function createOcrHarness(ocrProvider: OcrProvider) {
   return { app, asq3Reports };
 }
 
+function readPrivateTurnFrames(body: string) {
+  return body
+    .trim()
+    .split('\n\n')
+    .filter((chunk) => chunk.startsWith('event: '))
+    .map((chunk) => {
+      const [event, data] = chunk.split('\n');
+      return {
+        name: event!.slice('event: '.length),
+        data: JSON.parse(data!.slice('data: '.length)) as {
+          requestId: string;
+          conversationId: string;
+          mode?: string;
+          turn?: { requestId: string; reply: string; replayed: boolean };
+        },
+      };
+    });
+}
+
 async function createProviderAdminHarness(
   principal: LocalPilotPrincipal,
   profiles = new MemoryChildProfiles(),
   ocrProvider?: OcrProvider,
   rawDocumentProvider?: RawDocumentProvider,
   repository = new MemoryTurns(),
+  conversationStreamingEnabled = false,
 ) {
   const temporaryRoot = await realpath(await mkdtemp(join(tmpdir(), 'pa-provider-admin-routes-')));
   const asq3Reports = new MemoryAsq3Reports();
@@ -12957,6 +13195,7 @@ async function createProviderAdminHarness(
     const app = await buildLocalPilotRealTextAlphaApp(
       {
         audience: AUDIENCE,
+        ...(conversationStreamingEnabled && { conversationStreamingEnabled }),
         proofConsumer: proof.consumer,
         sessionCodec,
         requestIdDeriver: requestIdDeriver(),
@@ -13030,7 +13269,7 @@ function fetchInputUrl(input: Parameters<typeof fetch>[0]): string {
   return input instanceof URL ? input.href : input.url;
 }
 
-function approvedAlphaProvider() {
+function approvedAlphaProvider(conclusion = '可以先共情，再给一个很小的收纳选择。') {
   const calls: Array<
     Readonly<{
       classification: string;
@@ -13063,7 +13302,7 @@ function approvedAlphaProvider() {
           intent: 'consultation',
           riskLevel: 'non_health',
           answer: {
-            conclusion: '可以先共情，再给一个很小的收纳选择。',
+            conclusion,
             explanation: '把任务缩小并给孩子有限选择，通常比反复催促更容易开始。',
             actions: ['先一起收三件玩具', '让孩子选择先收积木还是绘本'],
             observe: [],

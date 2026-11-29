@@ -4008,6 +4008,112 @@ describe('product-first local real-text alpha core conversation', () => {
     ).toBeUndefined();
   });
 
+  it('admits a workspace turn before provider IO and rechecks authority before storing it', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+    });
+    const input = { principal: PRINCIPAL, requestId: REQUEST_ID, request: '今天读什么绘本？' };
+    const onAdmitted = vi.fn(async (mode: 'final_only' | 'replay') => {
+      expect(mode).toBe('final_only');
+      expect(provider.calls).toHaveLength(0);
+    });
+    const assertActive = vi.fn(async () => {
+      if (provider.calls.length) throw new LocalPilotTurnAuthorityError();
+    });
+    await expect(
+      conversation.storeFirst(input, boundWorkspaceProvider(provider), undefined, {
+        onAdmitted,
+        assertActive,
+      }),
+    ).rejects.toBeInstanceOf(LocalPilotTurnAuthorityError);
+    expect(onAdmitted).toHaveBeenCalledOnce();
+    expect(assertActive).toHaveBeenCalledTimes(2);
+    expect(provider.calls).toHaveLength(1);
+    expect(turns.turns).toHaveLength(0);
+  });
+
+  it('stops before the model if the session was revoked during knowledge retrieval', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    let authorized = true;
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+      knowledgeProvider: {
+        approvedForSensitiveData: true,
+        provider: 'anythingllm',
+        async retrieve({ correlationId }) {
+          authorized = false;
+          return {
+            provider: 'anythingllm',
+            scopeId: 'test',
+            total: 0,
+            chunks: [],
+            latencyMs: 1,
+            correlationId,
+          };
+        },
+      },
+    });
+    const onAdmitted = vi.fn(async () => {});
+    await expect(
+      conversation.storeFirst(
+        { principal: PRINCIPAL, requestId: REQUEST_ID, request: '亲子阅读怎么做？' },
+        boundWorkspaceProvider(provider),
+        undefined,
+        {
+          onAdmitted,
+          assertActive: async () => {
+            if (!authorized) throw new LocalPilotTurnAuthorityError();
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(LocalPilotTurnAuthorityError);
+    expect(onAdmitted).toHaveBeenCalledOnce();
+    expect(provider.calls).toHaveLength(0);
+    expect(turns.turns).toHaveLength(0);
+  });
+
+  it('keeps rejected admission out of provider fallback and announces exact replay without generating', async () => {
+    const turns = new MemoryAlphaTurns();
+    const provider = new ApprovedWorkspaceProvider();
+    const bound = boundWorkspaceProvider(provider);
+    const conversation = new LocalRealTextAlphaConversation({
+      turns,
+      childProfiles: EMPTY_CHILD_PROFILES,
+      asq3Reports: EMPTY_ASQ3_REPORTS,
+      generationProvider: provider,
+    });
+    const input = {
+      principal: PRINCIPAL,
+      requestId: REQUEST_ID,
+      request: '今天如何安排亲子游戏？',
+    };
+    const assertActive = vi.fn(async () => {});
+    const failAdmission = vi.fn(async () => {
+      throw new Error('admission interrupted');
+    });
+    await expect(
+      conversation.storeFirst(input, bound, undefined, { assertActive, onAdmitted: failAdmission }),
+    ).rejects.toThrow('admission interrupted');
+    expect(provider.calls).toHaveLength(0);
+    expect(turns.turns).toHaveLength(0);
+    const first = await conversation.storeFirst(input, bound);
+    const replay = vi.fn(async () => {});
+    await expect(
+      conversation.storeFirst(input, bound, undefined, { assertActive, onAdmitted: replay }),
+    ).resolves.toMatchObject({ ...first, replayed: true });
+    expect(replay).toHaveBeenCalledExactlyOnceWith('replay');
+    expect(provider.calls).toHaveLength(1);
+  });
+
   it('serializes continuation provider work before deleting the same conversation', async () => {
     const turns = new MemoryAlphaTurns();
     const provider = new ApprovedWorkspaceProvider();

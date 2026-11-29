@@ -915,6 +915,7 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
     signal?: AbortSignal,
   ): Promise<BoundLocalAlphaGenerationProvider> {
     await waitForMutationBarrier(this.#mutation, signal);
+    if (signal?.aborted) throw providerOperationAborted();
     this.#assertActive();
     let credential: LocalAlphaProviderCredential;
     try {
@@ -928,9 +929,11 @@ export class LocalAlphaProviderAdmin implements GenerationProvider, KnowledgeRet
   /** Resolves a stored conversation binding without consulting current selection. */
   async bindGenerationProvider(
     expectedBinding: LocalAlphaProviderBinding,
+    signal?: AbortSignal,
   ): Promise<BoundLocalAlphaGenerationProvider> {
     const expected = validBinding(expectedBinding);
-    await this.#mutation;
+    await waitForMutationBarrier(this.#mutation, signal);
+    if (signal?.aborted) throw providerOperationAborted();
     this.#assertActive();
     let credential: LocalAlphaProviderCredential;
     try {

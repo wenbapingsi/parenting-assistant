@@ -1,6 +1,7 @@
 // Web subprocess preload for the synthetic two-host rehearsal. Every allowed request is handled locally.
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { URL } from 'node:url';
 import { LOCAL_ALPHA_PROVIDER_CATALOG } from '../../apps/pilot-api/dist/local-provider-admin.js';
@@ -32,6 +33,27 @@ globalThis.fetch = async (url, init) => {
       source = JSON.parse(message.content).context?.knowledgeSources?.[0];
     } catch {
       // The admin connection test can use a different prompt than a conversation.
+    }
+    // Only these three synthetic inputs wait for an explicit release from the HTTPS test.
+    if (message.content.includes('ci-f5-')) {
+      const input = JSON.parse(message.content).userInput;
+      const probe = ['concurrent', 'disconnect', 'logout'].find(
+        (name) => input === 'ci-f5-' + name,
+      );
+      if (probe) {
+        await appendFile(join(folder, probe + '.called'), '1');
+        const deadline = Date.now() + 6000;
+        for (;;) {
+          init.signal?.throwIfAborted();
+          try {
+            await readFile(join(folder, probe + '.release'));
+            break;
+          } catch (error) {
+            if (error.code !== 'ENOENT' || Date.now() >= deadline) throw error;
+          }
+          await delay(15);
+        }
+      }
     }
     const answer = {
       schemaVersion: '1',

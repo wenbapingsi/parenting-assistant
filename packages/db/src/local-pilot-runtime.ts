@@ -1,3 +1,8 @@
+import {
+  PgConversationExecutions,
+  CONVERSATION_EXECUTION_CAPACITY,
+} from './local-pilot-conversation-execution.js';
+import { webPasskeyCommand } from './local-pilot-web-session-lock.js';
 import { PgLocalPilotPrivateReviewRepository } from './local-pilot-private-review.js';
 import { isIPv4 } from 'node:net';
 import { checkServerIdentity } from 'node:tls';
@@ -135,6 +140,7 @@ export class LocalPilotRuntimeDatabaseError extends Error {
 }
 
 type RuntimeCore = {
+  readonly conversationExecutions: PgConversationExecutions;
   pool: Pool | undefined;
   readonly pendingConnects: Set<Promise<PoolClient>>;
   readonly proofClients: Set<OneShotRuntimeClient>;
@@ -243,17 +249,14 @@ export class LocalPilotRuntimeDatabaseBundle {
     const state = activeBundleState(this);
     const deadline = AbortSignal.timeout(5_000);
     const schema = stateCoordinates(state).schemaName;
-    const routine = ['recovery', 'recover', 'replacement', 'replaceRecovery'].includes(action)
-      ? 'pa_local_pilot_web_recovery'
-      : 'pa_local_pilot_web_passkey';
     let client: OneShotRuntimeClient | undefined;
     try {
       client = await connectRuntimeClient(state.provider, deadline);
       const result = await raceRuntimeOperation(
-        client.query<{ result: unknown }>(
-          `SELECT "${schema}".${routine}($1::text,$2::jsonb) AS result`,
-          [action, JSON.stringify(args)],
-        ),
+        client.query<{ result: unknown }>(webPasskeyCommand(schema, action), [
+          action,
+          JSON.stringify(args),
+        ]),
         deadline,
         () => client?.destroy(ABORTED_RUNTIME_CONNECTION),
       );
@@ -353,6 +356,15 @@ export async function createLocalPilotRuntimeDatabaseBundle(
     const normalized = normalizeBundleOptions(options);
     const pool = new Pool(runtimePoolConfig(normalized));
     core = {
+      conversationExecutions: new PgConversationExecutions(
+        () =>
+          new Pool({
+            ...runtimePoolConfig(normalized),
+            max: CONVERSATION_EXECUTION_CAPACITY,
+            maxLifetimeSeconds: 0,
+          }),
+        normalized.coordinates,
+      ),
       pool,
       pendingConnects: new Set(),
       proofClients: new Set(),
@@ -372,11 +384,14 @@ export async function createLocalPilotRuntimeDatabaseBundle(
       isolatedTransactions,
       normalized.coordinates,
     );
-    const turns = new PgLocalPilotTurnRepository({
-      transactionPort: transactions,
-      fieldProtector: normalized.fieldProtector,
-      replyPolicy: bindReplyPolicy(normalized.replyPolicy),
-    });
+    const turns = new PgLocalPilotTurnRepository(
+      {
+        transactionPort: transactions,
+        fieldProtector: normalized.fieldProtector,
+        replyPolicy: bindReplyPolicy(normalized.replyPolicy),
+      },
+      core.conversationExecutions,
+    );
     const childProfiles = new PgLocalPilotChildProfileRepository({
       transactionPort: transactions,
       fieldProtector: normalized.fieldProtector,
@@ -657,7 +672,7 @@ async function disposeRuntimeCore(core: RuntimeCore): Promise<void> {
   if (pool === undefined) return;
   try {
     const pending = [...core.pendingConnects];
-    const ending = pool.end();
+    const ending = Promise.all([pool.end(), core.conversationExecutions.close()]);
     await Promise.all([ending, Promise.allSettled(pending)]);
   } catch {
     throw new LocalPilotRuntimeDatabaseError();
@@ -673,7 +688,7 @@ async function closeFailedPool(core: RuntimeCore): Promise<void> {
   if (pool === undefined) return;
   try {
     const pending = [...core.pendingConnects];
-    const ending = pool.end();
+    const ending = Promise.all([pool.end(), core.conversationExecutions.close()]);
     await Promise.allSettled([ending, ...pending]);
   } catch {
     // Construction already fails with one redacted runtime error.

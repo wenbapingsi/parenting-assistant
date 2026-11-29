@@ -30,6 +30,7 @@ import {
   type ListLocalPilotConversationTurnsInput,
   type ListLocalPilotConversationsInput,
   type ListRecentLocalPilotTurnsInput,
+  type PgLocalPilotTurnRepository,
   type LocalPilotAsq3Report,
   type LocalPilotChildGrowthJournal,
   type LocalPilotChildGrowthJournalAssistantContext,
@@ -72,6 +73,7 @@ export const LOCAL_REAL_TEXT_ALPHA_OVERSIZED_REPLY =
  * PostgreSQL transaction.
  */
 export interface LocalRealTextAlphaTurnStore {
+  withConversationExecution?: PgLocalPilotTurnRepository['withConversationExecution'];
   hasActiveAuthority(principal: LocalPilotTurnPrincipal, signal?: AbortSignal): Promise<boolean>;
   findExact(
     input: FindExactLocalPilotTurnInput,
@@ -234,6 +236,13 @@ export type LocalRealTextAlphaBoundGenerationProvider = Readonly<{
   generationProvider: GenerationProvider;
 }>;
 
+export type LocalRealTextAlphaTurnHooks = Readonly<{
+  /** Digest of the origin-bound Passkey session, for the final transaction only. */
+  webSessionDigest?: string;
+  assertActive: () => Promise<void>;
+  onAdmitted?: (mode: 'final_only' | 'replay') => Promise<void>;
+}>;
+
 export type StoreLocalRealTextAlphaContinuationInput = StoreLocalPilotTurnInput &
   Readonly<{
     conversationId: string;
@@ -348,10 +357,8 @@ export class LocalRealTextAlphaChildResourceTargetBindingError extends Error {
 /**
  * Authenticated private-turn orchestration for the first non-health alpha.
  *
- * A repeated request first reuses an existing encrypted turn. Concurrent first
- * submissions may both call the provider, but only one encrypted result wins.
- * Eliminating that residual duplicate-cost window belongs to the later durable
- * generation state machine, not this product-learning slice.
+ * The isolated-turn and workspace APIs use the same member-scoped request IDs.
+ * Serialize their writes before contacting a provider, then reuse any committed turn.
  */
 export class LocalRealTextAlphaConversation {
   readonly #brand = true;
@@ -368,6 +375,22 @@ export class LocalRealTextAlphaConversation {
   ): Promise<StoredLocalRealTextAlphaTurn> {
     const normalized = normalizeInput(input);
     const state = activeState(this);
+    return executeWorkspaceOperation(
+      state,
+      normalized.principal,
+      normalized.requestId,
+      normalized.requestId,
+      undefined,
+      signal,
+      (executionSignal) => this.#storeIsolatedTurn(state, normalized, executionSignal),
+    );
+  }
+
+  async #storeIsolatedTurn(
+    state: ConversationState,
+    normalized: StoreLocalPilotTurnInput,
+    signal?: AbortSignal,
+  ): Promise<StoredLocalRealTextAlphaTurn> {
     signal?.throwIfAborted();
 
     const existing = await state.turns.findExact(
@@ -483,22 +506,28 @@ export class LocalRealTextAlphaConversation {
     input: StoreLocalRealTextAlphaFirstInput,
     boundProvider: LocalRealTextAlphaBoundGenerationProvider,
     signal?: AbortSignal,
+    hooks?: LocalRealTextAlphaTurnHooks,
   ): Promise<StoredLocalRealTextAlphaTurn> {
     const normalized = normalizeInput(input);
     const bound = normalizeBoundProvider(boundProvider);
     const asq3Report = normalizeOptionalAsq3ReportBinding(input);
     const childResourceTarget = normalizeOptionalChildResourceTarget(input);
-    return await storeWorkspaceTurn(
-      activeState(this),
-      normalized,
-      Object.freeze({
-        kind: 'new' as const,
-        conversationId: normalized.requestId,
-        ...bound,
-        ...(asq3Report === undefined ? {} : { asq3Report }),
-        ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
-      }),
+    const state = activeState(this);
+    const target = Object.freeze({
+      kind: 'new' as const,
+      conversationId: normalized.requestId,
+      ...bound,
+      ...(asq3Report === undefined ? {} : { asq3Report }),
+      ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
+    });
+    return await executeWorkspaceOperation(
+      state,
+      normalized.principal,
+      normalized.requestId,
+      normalized.requestId,
+      hooks,
       signal,
+      (executionSignal) => storeWorkspaceTurn(state, normalized, target, executionSignal, hooks),
     );
   }
 
@@ -507,6 +536,7 @@ export class LocalRealTextAlphaConversation {
     input: StoreLocalRealTextAlphaContinuationInput,
     boundProvider: LocalRealTextAlphaBoundGenerationProvider,
     signal?: AbortSignal,
+    hooks?: LocalRealTextAlphaTurnHooks,
   ): Promise<StoredLocalRealTextAlphaTurn> {
     const normalized = normalizeInput(input);
     if (Object.prototype.hasOwnProperty.call(input, 'asq3Report')) {
@@ -516,12 +546,14 @@ export class LocalRealTextAlphaConversation {
     const childResourceTarget = normalizeOptionalChildResourceTarget(input);
     const bound = normalizeBoundProvider(boundProvider);
     const state = activeState(this);
-    return await serializeConversationOperation(
+    return await executeWorkspaceOperation(
       state,
       normalized.principal,
       conversationId,
+      normalized.requestId,
+      hooks,
       signal,
-      async () => {
+      async (signal) => {
         const store = workspaceTurnStore(state.turns);
         signal?.throwIfAborted();
         const conversation = await store.getConversation(
@@ -556,6 +588,7 @@ export class LocalRealTextAlphaConversation {
             ...(childResourceTarget === undefined ? {} : { childResourceTarget }),
           }),
           signal,
+          hooks,
         );
       },
     );
@@ -617,15 +650,22 @@ export class LocalRealTextAlphaConversation {
   async deleteConversation(
     input: DeleteLocalPilotConversationInput,
     signal?: AbortSignal,
+    hooks?: LocalRealTextAlphaTurnHooks,
   ): Promise<boolean> {
     const conversationId = validConversationId(input.conversationId);
     const state = activeState(this);
-    return await serializeConversationOperation(
+    return await executeWorkspaceOperation(
       state,
       input.principal,
       conversationId,
+      undefined,
+      hooks,
       signal,
-      async () => await workspaceTurnStore(state.turns).deleteConversation(input, signal),
+      async (signal) => {
+        await hooks?.assertActive();
+        signal?.throwIfAborted();
+        return await workspaceTurnStore(state.turns).deleteConversation(input, signal);
+      },
     );
   }
 
@@ -748,6 +788,7 @@ async function storeWorkspaceTurn(
   normalized: StoreLocalPilotTurnInput,
   target: WorkspaceStoreTarget,
   signal?: AbortSignal,
+  hooks?: LocalRealTextAlphaTurnHooks,
 ): Promise<StoredLocalRealTextAlphaTurn> {
   const store = workspaceTurnStore(state.turns);
   const conversationId =
@@ -787,6 +828,9 @@ async function storeWorkspaceTurn(
     ) {
       throw new LocalPilotTurnReplayConflictError();
     }
+    await hooks?.assertActive();
+    signal?.throwIfAborted();
+    await hooks?.onAdmitted?.('replay');
     return storedWorkspaceResult(Object.freeze({ ...existing, replayed: true }));
   }
 
@@ -986,6 +1030,16 @@ async function storeWorkspaceTurn(
     ),
   });
 
+  // Local policy answers never need an upstream call. Admit those after the successful
+  // local decision; for provider paths admit only after the same input safety checks.
+  let admitted = false;
+  const admit = async () => {
+    await hooks?.assertActive();
+    signal?.throwIfAborted();
+    if (!admitted) await hooks?.onAdmitted?.('final_only');
+    signal?.throwIfAborted();
+    admitted = true;
+  };
   const result = await orchestrateAssist(
     {
       request: AssistRequestSchema.parse({
@@ -1000,6 +1054,7 @@ async function storeWorkspaceTurn(
     },
     {
       generationProvider: target.generationProvider,
+      ...(hooks === undefined ? {} : { beforeProvider: admit }),
       ...(state.knowledgeProvider === undefined
         ? {}
         : { knowledgeProvider: state.knowledgeProvider }),
@@ -1086,6 +1141,11 @@ async function storeWorkspaceTurn(
       ? { providerFailureCode: result.providerFailureCode }
       : {}),
   } as const;
+  if (hooks) {
+    if (admitted) await hooks.assertActive();
+    else await admit();
+    signal?.throwIfAborted();
+  }
   const stored = await store.storeResolved(
     target.kind === 'new'
       ? {
@@ -2130,6 +2190,35 @@ function elaborationHealthExamSourceUnavailable(
     previous !== null &&
     previous.usedForGeneration &&
     current === undefined
+  );
+}
+
+function executeWorkspaceOperation<T>(
+  state: ConversationState,
+  principal: LocalPilotTurnPrincipal,
+  conversationId: string,
+  requestId: string | undefined,
+  hooks: LocalRealTextAlphaTurnHooks | undefined,
+  signal: AbortSignal | undefined,
+  operation: (signal?: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (state.turns.withConversationExecution) {
+    return state.turns.withConversationExecution(
+      {
+        principal,
+        conversationId,
+        ...(requestId === undefined ? {} : { requestId }),
+        ...(hooks?.webSessionDigest === undefined
+          ? {}
+          : { webSessionDigest: hooks.webSessionDigest }),
+      },
+      operation,
+      signal,
+    );
+  }
+  // In-memory workspace ports retain their local queue. Production uses PostgreSQL.
+  return serializeConversationOperation(state, principal, conversationId, signal, () =>
+    operation(signal),
   );
 }
 

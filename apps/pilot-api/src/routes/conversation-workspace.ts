@@ -12,6 +12,7 @@ import {
 import type {
   LocalRealTextAlphaBoundGenerationProvider,
   LocalRealTextAlphaConversationDetail,
+  LocalRealTextAlphaTurnHooks,
   StoreLocalRealTextAlphaFirstInput,
   StoreLocalRealTextAlphaContinuationInput,
   StoredLocalRealTextAlphaTurn,
@@ -27,11 +28,13 @@ export interface LocalPilotConversationWorkspacePort extends LocalPilotTurnRepos
     input: StoreLocalRealTextAlphaFirstInput,
     boundProvider: LocalRealTextAlphaBoundGenerationProvider,
     signal?: AbortSignal,
+    hooks?: LocalRealTextAlphaTurnHooks,
   ): Promise<StoredLocalRealTextAlphaTurn>;
   storeContinuation(
     input: StoreLocalRealTextAlphaContinuationInput,
     boundProvider: LocalRealTextAlphaBoundGenerationProvider,
     signal?: AbortSignal,
+    hooks?: LocalRealTextAlphaTurnHooks,
   ): Promise<StoredLocalRealTextAlphaTurn>;
   listConversations(
     input: ListLocalPilotConversationsInput,
@@ -56,6 +59,7 @@ export interface LocalPilotConversationWorkspacePort extends LocalPilotTurnRepos
   deleteConversation(
     input: DeleteLocalPilotConversationInput,
     signal?: AbortSignal,
+    hooks?: Pick<LocalRealTextAlphaTurnHooks, 'webSessionDigest' | 'assertActive'>,
   ): Promise<boolean>;
 }
 

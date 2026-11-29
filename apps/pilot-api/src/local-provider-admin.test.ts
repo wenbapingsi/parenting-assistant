@@ -563,6 +563,15 @@ describe('local Alpha provider administration', () => {
 
     const controllers = [new AbortController(), new AbortController(), new AbortController()];
     const reads = [
+      admin.bindSelectedGenerationProvider(controllers[0]!.signal),
+      admin.bindGenerationProvider(
+        {
+          providerId: 'minimax',
+          configurationId: '018f2b6c-7a00-8000-8000-777777777777',
+          model: LOCAL_ALPHA_PROVIDER_CATALOG.minimax.defaultModel,
+        },
+        controllers[0]!.signal,
+      ),
       admin.lookupToyCatalog({
         query: { name: 'Synthetic toy', locale: 'zh-CN', region: 'CN' },
         limit: 1,

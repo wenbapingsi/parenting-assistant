@@ -21,6 +21,7 @@ export interface LocalPilotTurnRepositoryPort {
 export type BuildLocalPilotAppOptions = Readonly<{
   audience: string;
   webAuthDeployment?: WebAuthDeployment;
+  conversationStreamingEnabled?: boolean;
   proofConsumer: DbBackedLocalPilotProofConsumer;
   sessionCodec: HmacLocalPilotSessionCodec;
   requestIdDeriver: LocalPilotRequestIdDeriver;

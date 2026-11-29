@@ -13,7 +13,12 @@ import ts from 'typescript';
 import { errorResponseSchemas } from '../apps/pilot-api/dist/http/schema.js';
 import { collectOpenApiRoutes } from '../apps/pilot-api/dist/openapi-routes.js';
 import { createBusinessSchemaRegistry } from './openapi-business-schemas.mjs';
-import { applyHttpContract, httpComponents, transportDescription } from './openapi-http.mjs';
+import {
+  applyHttpContract,
+  describeConversationStream,
+  httpComponents,
+  transportDescription,
+} from './openapi-http.mjs';
 
 const version = '3.1.0';
 const errorResponseRef = { $ref: '#/components/responses/PilotError' };
@@ -141,6 +146,7 @@ export async function buildDocument(routes, definitions = new Map()) {
         }
       }
       applyHttpContract(operation, method, path);
+      describeConversationStream(operation, document.components.schemas);
       if (!Object.keys(operation.responses).some((code) => /^2[0-9]{2}$/u.test(code))) {
         throw new Error('Missing success response: ' + method + ' ' + path);
       }

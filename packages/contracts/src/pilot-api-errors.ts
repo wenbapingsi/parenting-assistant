@@ -24,6 +24,7 @@ export const PILOT_API_ERROR_CODES = Object.freeze([
   'conflict',
   'conversation_provider_unavailable',
   'conversation_read_only',
+  'conversation_stream_unavailable',
   'forbidden',
   'generation_provider_not_selected',
   'health_exam_capacity_reached',
@@ -78,6 +79,7 @@ export const PILOT_API_ERROR_CODES = Object.freeze([
   'resource_referenced',
   'review_inbox_unavailable',
   'toy_version_conflict',
+  'turn_in_progress',
   'unauthenticated',
 ] as const);
 

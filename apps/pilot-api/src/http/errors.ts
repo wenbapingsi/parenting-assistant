@@ -52,6 +52,8 @@ import {
   LocalPilotTurnValidationError,
   LocalPilotConversationBindingError,
   LocalPilotConversationReplayConflictError,
+  LocalPilotConversationBusyError,
+  LocalPilotConversationCapacityError,
 } from '@parenting-assistant/db';
 import {
   LocalRealTextAlphaAsq3ReportBindingError,
@@ -63,7 +65,7 @@ export { isPilotApiErrorCode as isLoggablePilotErrorCode };
 
 export class PilotApiError extends Error {
   constructor(
-    readonly statusCode: 400 | 401 | 403 | 404 | 409 | 429 | 502 | 503 | 504,
+    readonly statusCode: 400 | 401 | 403 | 404 | 406 | 409 | 429 | 502 | 503 | 504,
     readonly code: PilotApiErrorCode,
     readonly safeMessage: string,
   ) {
@@ -73,7 +75,7 @@ export class PilotApiError extends Error {
 }
 
 export function mapError(error: unknown): Readonly<{
-  statusCode: 400 | 401 | 403 | 404 | 409 | 429 | 500 | 502 | 503 | 504;
+  statusCode: 400 | 401 | 403 | 404 | 406 | 409 | 429 | 500 | 502 | 503 | 504;
   payload: Readonly<{ code: PilotApiErrorCode; message: string }>;
 }> {
   if (error instanceof PilotApiError) {
@@ -82,6 +84,18 @@ export function mapError(error: unknown): Readonly<{
       payload: isPilotApiErrorCode(error.code)
         ? { code: error.code, message: error.safeMessage }
         : { code: 'internal_error', message: 'Request failed' },
+    };
+  }
+  if (error instanceof LocalPilotConversationBusyError) {
+    return {
+      statusCode: 409,
+      payload: { code: 'turn_in_progress', message: 'Conversation is busy' },
+    };
+  }
+  if (error instanceof LocalPilotConversationCapacityError) {
+    return {
+      statusCode: 503,
+      payload: { code: 'pilot_unavailable', message: 'Pilot is unavailable' },
     };
   }
   if (error instanceof LocalPilotGovernanceError) {
