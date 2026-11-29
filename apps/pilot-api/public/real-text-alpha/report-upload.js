@@ -217,6 +217,10 @@ globalThis.createReportUploadClient = function createReportUploadClient({
     available,
     upload,
     resume,
+    ownsReceipt(documentType, file, id) {
+      const attempt = uploads.get(documentType);
+      return Boolean(attempt?.id && attempt.id === id && attempt.file === file);
+    },
     list: async (signal) => (await api('GET', base, withSession(signal))).items,
     get: (id, signal) => api('GET', idPath(id), withSession(signal)),
     review: (id, signal) => api('GET', idPath(id) + '/review', withSession(signal)),

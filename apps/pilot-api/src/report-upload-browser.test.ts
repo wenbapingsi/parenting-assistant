@@ -8,6 +8,7 @@ const script = new Script(
 );
 const gateway = 'https://upload.example.test';
 const receiptId = '00000000-0000-7000-8000-000000000031';
+const otherReceiptId = '00000000-0000-7000-8000-000000000032';
 const base = '/pilot/v1/report-uploads';
 const example = new File(['%PDF-1.4\nSynthetic report'], 'private-name.pdf', {
   type: 'application/pdf',
@@ -41,6 +42,8 @@ type Put = (
 interface Client {
   upload(file: File, type: string): Promise<{ status: string }>;
   resume(id: string): Promise<{ status: string }>;
+  cancel(id: string): Promise<{ status: string }>;
+  ownsReceipt(type: string, file: File, id: string): boolean;
   reset(): void;
 }
 function client(requestJson: Api, fetch: Put): Client {
@@ -134,11 +137,43 @@ describe('browser report upload transport', () => {
     });
     const c = client(api, put);
     await expect(c.upload(example, 'asq3_report')).rejects.toThrow('issue receipt lost');
+    expect(c.ownsReceipt('asq3_report', example, receiptId)).toBe(false);
+
     await expect(c.upload(example, 'asq3_report')).rejects.toThrow('confirmation receipt lost');
+    const sameNameAndBytes = new File([example], example.name, { type: example.type });
+    expect(c.ownsReceipt('asq3_report', example, receiptId)).toBe(true);
+    expect(c.ownsReceipt('asq3_report', sameNameAndBytes, receiptId)).toBe(false);
+    expect(c.ownsReceipt('asq3_report', example, otherReceiptId)).toBe(false);
+    expect(c.ownsReceipt('child_health_exam', example, receiptId)).toBe(false);
     await expect(c.upload(example, 'asq3_report')).resolves.toMatchObject({ status: 'confirmed' });
+    c.reset();
+    expect(c.ownsReceipt('asq3_report', example, receiptId)).toBe(false);
     expect(forms).toHaveLength(2);
     expect(forms[0]).toEqual(forms[1]);
     expect(put).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the outstanding file binding until cancellation of its own receipt succeeds', async () => {
+    let failCancellation = true;
+    const c = client(
+      async (url, options) => {
+        if (url === base) return issued(JSON.parse(options.body!) as Form);
+        if (options.method === 'DELETE') {
+          if (url.endsWith(receiptId) && failCancellation) throw new Error('cancel failed');
+          return { status: 'cancelled' };
+        }
+        throw new Error('confirm receipt lost');
+      },
+      async () => ({ status: 201 }),
+    );
+    await expect(c.upload(example, 'asq3_report')).rejects.toThrow('confirm receipt lost');
+    await c.cancel(otherReceiptId);
+    expect(c.ownsReceipt('asq3_report', example, receiptId)).toBe(true);
+    await expect(c.cancel(receiptId)).rejects.toThrow('cancel failed');
+    expect(c.ownsReceipt('asq3_report', example, receiptId)).toBe(true);
+    failCancellation = false;
+    await c.cancel(receiptId);
+    expect(c.ownsReceipt('asq3_report', example, receiptId)).toBe(false);
   });
 
   it('can resume after reopening without possessing the file or a signed URL', async () => {

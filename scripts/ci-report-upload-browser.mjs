@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -39,6 +39,7 @@ async function browser({ binary, dir, port, ca }, test) {
   let next = 0,
     input = '';
   const pending = new Map();
+  const events = new EventEmitter();
   const errors = [];
   child.stdio[4].setEncoding('utf8').on('data', (part) => {
     input += part;
@@ -56,6 +57,7 @@ async function browser({ binary, dir, port, ca }, test) {
         errors.push(event.params.exceptionDetails.text);
       if (event.method === 'Network.loadingFailed')
         errors.push(event.params.blockedReason || event.params.errorText);
+      if (event.method) events.emit(event.method, event.params);
       const reply = pending.get(event.id);
       if (!reply) continue;
       pending.delete(event.id);
@@ -161,7 +163,29 @@ async function browser({ binary, dir, port, ca }, test) {
         'restore session',
       );
     };
-    await test({ send, evaluate, wait, node, click, change, file, login });
+    const dropConfirmResponse = async (clickUpload) => {
+      await send('Fetch.enable', {
+        patterns: [
+          { urlPattern: origin + '/pilot/v1/report-uploads/*/confirm', requestStage: 'Response' },
+        ],
+      });
+      try {
+        const pending = once(events, 'Fetch.requestPaused', {
+          signal: globalThis.AbortSignal.timeout(20_000),
+        });
+        await clickUpload();
+        const [response] = await pending;
+        assert.equal(response.request.method, 'POST');
+        assert.ok(response.responseStatusCode >= 200 && response.responseStatusCode < 300);
+        await send('Fetch.failRequest', {
+          requestId: response.requestId,
+          errorReason: 'ConnectionClosed',
+        });
+      } finally {
+        await send('Fetch.disable');
+      }
+    };
+    await test({ send, evaluate, wait, node, click, change, file, login, dropConfirmResponse });
   } finally {
     child.kill('SIGTERM');
     await exited;
@@ -178,7 +202,8 @@ export async function verifyReportUploadBrowser(context) {
     ).status,
     200,
   );
-  await browser(context, async ({ login, send, evaluate, wait, node, click, change, file }) => {
+  await browser(context, async (ui) => {
+    const { login, send, evaluate, wait, node, click, change, file, dropConfirmResponse } = ui;
     await login(family.wife, 'asq');
     await click('#asq-import-view-tab');
     assert.equal(
@@ -240,9 +265,23 @@ export async function verifyReportUploadBrowser(context) {
       } else await go('child/' + route);
       await click(tab);
       await file(report('source-file'), path);
-      await click(report('background-upload'));
+      const lostConfirm = asq && outcome === 'matched';
       const status = node(report('background-status')) + '.textContent';
-      await wait(status + '.includes("正在等待解析")', 'confirmed receipt, ' + kind);
+      const submit = () => click(report('background-upload'));
+      if (lostConfirm) {
+        await change('#asq-notes', '模拟回执丢失前的手工备注');
+        await change(field, manual);
+        await change(field, '');
+        await dropConfirmResponse(submit);
+        await wait(
+          status + '.includes("后台上传未完成")',
+          'server confirmation succeeded but response was lost',
+        );
+        await click(report('background-refresh'));
+      } else {
+        await submit();
+        await wait(status + '.includes("正在等待解析")', 'confirmed receipt, ' + kind);
+      }
       const row = (
         await db.query(
           "SELECT id,report_id,job_id FROM local_pilot_report_uploads WHERE document_type=$1 AND status='confirmed' AND plain_length=$2",
@@ -250,7 +289,16 @@ export async function verifyReportUploadBrowser(context) {
         )
       ).rows[0];
       assert.ok(row, 'confirmed receipt missing');
-      await change(field, manual);
+      const list = report('background-list');
+      const open = list + ' [data-receipt-action="open"][data-receipt-id="' + row.id + '"]';
+      if (lostConfirm) {
+        await click(open);
+        await wait(
+          status + '.includes("正在等待解析")',
+          'recover same receipt with no replacement prompt',
+        );
+        assert.equal(await evaluate(node('#asq-notes') + '.value'), '模拟回执丢失前的手工备注');
+      } else await change(field, manual);
       await processReview(
         worker,
         async () =>
@@ -265,8 +313,6 @@ export async function verifyReportUploadBrowser(context) {
         ).rows[0].parse_outcome,
         outcome,
       );
-      const list = report('background-list');
-      const open = list + ' [data-receipt-action="open"][data-receipt-id="' + row.id + '"]';
       if (outcome === 'type_mismatch') {
         await wait(status + '.includes("所选报告不符")', 'mismatch offers manual entry');
         assert.equal(await evaluate(node(field) + '.value'), manual);
@@ -310,7 +356,7 @@ export async function verifyReportUploadBrowser(context) {
         continue;
       }
       await wait(status + '.includes("项建议")', 'worker candidates applied');
-      assert.equal(await evaluate(node(field) + '.value'), manual);
+      assert.equal(await evaluate(node(field) + '.value'), lostConfirm ? '' : manual);
       await reopen(route);
       await click(tab);
       await click(open);
@@ -353,6 +399,6 @@ export async function verifyReportUploadBrowser(context) {
     }
   });
   process.stdout.write(
-    'F4 browser: both report types, resume, manual edits, idempotent drafts, originals, mismatch, account switch and synchronous save verified.\n',
+    'F4 browser: both report types, resume, manual edits, lost confirmation, idempotent drafts, originals, mismatch, account switch and synchronous save verified.\n',
   );
 }

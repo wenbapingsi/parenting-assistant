@@ -338,8 +338,10 @@ globalThis.createReportReviewForms = function createReportReviewForms({
     });
   }
   function open(p, row) {
-    const otherReceipt = p.active && p.active.id !== row.id;
-    const switching = Boolean(otherReceipt || (!p.active && file(p)));
+    const selected = file(p);
+    const switching = p.active
+      ? p.active.id !== row.id
+      : selected && !api.ownsReceipt(p.documentType, selected, row.id);
     if (switching && !globalThis.confirm('打开这份收件会替换表单中另一份原件及其输入。继续吗？'))
       return;
     void perform(p, 'open', async (signal) => {
@@ -352,13 +354,18 @@ globalThis.createReportReviewForms = function createReportReviewForms({
   function cancel(p, row) {
     if (!globalThis.confirm('取消这份未保存的收件并清除它的原件和候选字段？')) return;
     void perform(p, 'cancel', async (signal) => {
+      const ownsAttempt = api.ownsReceipt(p.documentType, p.attemptFile, row.id);
       const receipt = await api.cancel(row.id, signal);
       signal.throwIfAborted();
       if (receipt.status === 'filed') {
-        if (p.active?.id === row.id) p.active.unavailable = true;
+        if (p.active?.id === row.id || (!p.active && ownsAttempt)) {
+          p.active = { ...receipt, unavailable: true };
+          p.attemptFile = null;
+        }
         status(p, '这份收件已保存，请在报告列表中查看。');
       } else {
         if (p.active?.id === row.id) p.form.reset('收件已取消。');
+        else if (ownsAttempt) p.attemptFile = null;
         status(p, '收件已取消。');
       }
       await refreshList(p, true);

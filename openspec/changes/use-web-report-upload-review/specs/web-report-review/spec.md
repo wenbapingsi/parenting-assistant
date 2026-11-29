@@ -15,6 +15,7 @@ The family Web console SHALL allow an authorized member to upload an ASQ-3 or he
 - **WHEN** the member returns to the corresponding report form within the retention period
 - **THEN** the form lists the member's pending receipts and displays processing status
 - **AND** an uploaded file with an unacknowledged confirmation can be resumed without re-uploading
+- **AND** reopening the receipt for the file still in the form preserves edits if the confirmation response was lost
 
 #### Scenario: Correct suggestions and file a draft
 
