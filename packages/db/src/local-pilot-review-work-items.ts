@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createUuidV7 } from './uuid-v7.js';
 
 import type { QueryResultRow } from 'pg';
 
@@ -729,14 +729,6 @@ function compareCandidate(
     left.subjectVersion - right.subjectVersion ||
     left.action.localeCompare(right.action)
   );
-}
-
-function createUuidV7(now = Date.now()): string {
-  if (!Number.isSafeInteger(now) || now < 0 || now > 0xffffffffffff) throw ERRORS.persistence();
-  const timeHex = now.toString(16).padStart(12, '0');
-  const randomHex = randomBytes(9).toString('hex');
-  const variant = ((Number.parseInt(randomHex[3] ?? '0', 16) & 0x3) | 0x8).toString(16);
-  return `${timeHex.slice(0, 8)}-${timeHex.slice(8)}-7${randomHex.slice(0, 3)}-${variant}${randomHex.slice(3, 6)}-${randomHex.slice(6, 18)}`;
 }
 
 function hasOwnDataProperty(value: object, key: PropertyKey): boolean {

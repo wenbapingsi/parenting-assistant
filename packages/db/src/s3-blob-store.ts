@@ -12,6 +12,8 @@ type PutResult = { created: false } | { created: true; versionId?: string };
  * and treats an already missing version as a successful no-op.
  */
 export interface S3BlobClient {
+  /** F4 cleanup requires proof that even a timed-out conditional PUT cannot arrive later. */
+  writesDrained?(input: { key: string }): Promise<boolean>;
   getBucketVersioning(): Promise<'Enabled' | 'Suspended' | undefined>;
   putObject(input: { key: string; body: Uint8Array; ifNoneMatch: '*' }): Promise<PutResult>;
   getObject(input: { key: string; versionId?: string }): Promise<
@@ -35,6 +37,17 @@ export class S3BlobStore extends BlobStore {
   constructor(binding: BlobStoreBinding, client: S3BlobClient) {
     super(binding);
     this.#client = client;
+  }
+
+  static uploadStaging(namespaceId: string, client: S3BlobClient) {
+    return new S3BlobStore({ backendId: 'report_uploads', namespaceId }, client).uploadBackend();
+  }
+
+  override async discardInterruptedWrite(key: string): Promise<void> {
+    await super.discardInterruptedWrite(key);
+    if (!(await this.#client.writesDrained?.({ key: this.#objectKey(key) }))) {
+      throw new BlobStoreError('unavailable');
+    }
   }
 
   protected override async createObject(

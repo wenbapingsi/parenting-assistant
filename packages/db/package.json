@@ -8,6 +8,14 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./report-upload-transport": {
+      "types": "./dist/report-upload-transport.d.ts",
+      "default": "./dist/report-upload-transport.js"
+    },
+    "./report-uploads": {
+      "types": "./dist/report-uploads.d.ts",
+      "default": "./dist/report-uploads.js"
+    },
     "./background-jobs": {
       "types": "./dist/background-jobs.d.ts",
       "default": "./dist/background-jobs.js"
@@ -31,10 +39,6 @@
     "./local-pilot-purge": {
       "types": "./dist/local-pilot-purge.d.ts",
       "default": "./dist/local-pilot-purge.js"
-    },
-    "./report-uploads": {
-      "types": "./dist/report-uploads.d.ts",
-      "default": "./dist/report-uploads.js"
     }
   },
   "scripts": {

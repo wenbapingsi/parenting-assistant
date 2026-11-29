@@ -31,7 +31,7 @@ ADR-0005 中的移动登录与设备管理仍待后续安排。客户端、任�
 
 **阶段 3.1 · F6 后台任务。** 0031 迁移和独立 worker 将已确认报告的精确版本与任务关联。模拟接收方用来区分“已接收但回执丢失”和“尚未发出”；两种情况都须先核对。换机验收同时检查任务、尝试记录与停写截止点。后续 F4 原件直传、F9 推送仍需各自的业务授权与处理器。[ADR-0008](adr/0008-postgres-background-jobs.md) · [验收规格](../openspec/changes/run-recoverable-background-jobs/specs/background-jobs/spec.md)
 
-**阶段 3.2 · F4 报告原件收件。** PR #66 已通过设计审批。0032 在一次事务中把精确核验后的原件与唯一解析任务绑定，支持重复确认、按成员访问、限期保管及清除后的对象回收。备份与换机检查纳入待核对原件。下个提交接入独立密文 PUT 和家庭 HTTP API，之后接上 Docling 解析与人工核对。[数据库验收规格](../openspec/changes/register-report-upload-receipts/specs/report-receipts/spec.md) · [迁移说明](runbooks/managed-postgres-migrations.md)
+**阶段 3.2 · F4 报告原件收件。** PR #66 确认直传设计和 0032 迁移。首个实现交付申请、独立密文 PUT、本人查询、取消及幂等确认。确认后原件与唯一解析任务在同一事务绑定。下一笔接入本地解析、表单核对、保存草稿及换机后继续处理。[收件验收规格](../openspec/changes/receive-direct-report-uploads/specs/report-uploads/spec.md) · [部署与测试](runbooks/report-upload-intake.md)
 
 更新日期：2026-11-29
 

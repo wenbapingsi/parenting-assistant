@@ -17,6 +17,11 @@ import {
   NodeAes256GcmKeyringFieldProtector,
 } from '@parenting-assistant/db';
 import { LocalFsBlobStore, ReportSourceBlobReader } from '@parenting-assistant/db/blob-store';
+import {
+  readReportUploadSettings,
+  separateUploadRoot,
+} from '@parenting-assistant/config/report-upload-settings';
+import { ReportUploadGateway } from '@parenting-assistant/db/report-upload-transport';
 import { UnixReportObjectWriter } from '@parenting-assistant/db/report-object-socket';
 import {
   createOpenAIAlphaConversationFromConfig,
@@ -152,7 +157,25 @@ export async function buildExactLocalPilotRealTextAlphaHttpsApp(
           schemaName: coordinates.schemaName,
         })
       : undefined;
+    const uploadSettings = options.config.PA_REPORT_UPLOAD_CONFIG
+      ? await readReportUploadSettings(options.config.PA_REPORT_UPLOAD_CONFIG)
+      : undefined;
+    if (uploadSettings) {
+      if (
+        !blobDeployment?.socketPath ||
+        uploadSettings.namespaceId !== blobDeployment.namespaceId ||
+        uploadSettings.webOrigin !== server.publicOrigin
+      )
+        fail();
+      separateUploadRoot(uploadSettings.root, [
+        blobDeployment.root,
+        options.config.PA_LOCAL_REAL_TEXT_ALPHA_SECRET_ROOT,
+      ]);
+    }
     runtimeDatabase = await createLocalPilotRuntimeDatabaseBundle({
+      ...(uploadSettings && {
+        reportUploadGateway: await ReportUploadGateway.open(uploadSettings),
+      }),
       ...(reportSourceObjectWriter && { reportSourceObjectWriter }),
       ...(reportSourceBlobReader && { reportSourceBlobReader }),
       databaseUrl,

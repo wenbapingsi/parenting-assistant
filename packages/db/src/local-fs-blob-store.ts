@@ -84,6 +84,12 @@ export class LocalFsBlobStore extends BlobStore {
     }
   }
 
+  static async openUploadStaging(root: string, namespaceId: string) {
+    return (
+      await LocalFsBlobStore.open(root, { backendId: 'report_uploads', namespaceId })
+    ).uploadBackend();
+  }
+
   async #checkRoot(): Promise<void> {
     const stats = await lstat(this.#root, { bigint: true });
     privateDirectory(stats, this.#uid);
@@ -123,11 +129,30 @@ export class LocalFsBlobStore extends BlobStore {
     }
   }
 
+  /** The caller has permanently closed this key and drained its sole writer. */
+  override async discardInterruptedWrite(key: string): Promise<void> {
+    this.#objectPath(key);
+    await this.#checkRoot();
+    const prefix = `.pending-${this.binding.namespaceId}.${key}.`;
+    for await (const entry of await opendir(this.#root)) {
+      if (!entry.name.startsWith(prefix) || !VERSION_ID.test(entry.name.slice(prefix.length)))
+        continue;
+      const path = join(this.#root, entry.name);
+      const file = await this.#versionAt(path);
+      if (file) {
+        privateFile(await lstat(join(path, file), { bigint: true }), this.#uid);
+        await unlink(join(path, file));
+      }
+      await rmdir(path);
+    }
+    await syncDirectory(this.#root, this.#identity);
+  }
+
   protected async createObject(key: string, ciphertext: Uint8Array): Promise<string | undefined> {
     await this.#checkRoot();
     const directory = this.#objectPath(key);
     if ((await this.#versionAt(directory)) !== undefined) return undefined;
-    const stage = join(this.#root, `.pending-${randomUUID()}`);
+    const stage = join(this.#root, `.pending-${this.binding.namespaceId}.${key}.${randomUUID()}`);
     const version = randomUUID();
     const file = join(stage, version);
     await mkdir(stage, { mode: 0o700 });

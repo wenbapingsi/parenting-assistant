@@ -2,6 +2,7 @@ import { UnixReportObjectWriter } from './report-object-socket.js';
 import { PgReportObjectWriter, type ReportObjectWriteRequest } from './report-object-writes.js';
 import {
   decodeReportSource,
+  encodeReportChunks,
   reportSourceContext,
   reportSourceFingerprint,
 } from './report-source-codec.js';
@@ -23,13 +24,9 @@ const PAF2_MAGIC = Buffer.from('PAF2', 'ascii');
 const PAF2_MINIMUM_BYTES = 4 + 1 + 1 + 12 + 16;
 const PAF2_KEY_ID_MAX_BYTES = 31;
 const PAF2_KEY_ID_PATTERN = /^[a-z][a-z0-9_-]{0,30}$/u;
-const PASQ1_MAGIC = Buffer.from('PASQ1', 'ascii');
-const PASQ1_HEADER_BYTES = PASQ1_MAGIC.byteLength + 1 + 4;
-const PASQ1_LENGTH_BYTES = 4;
 const REPORT_CIPHERTEXT_MAX_BYTES = 32 * 1024;
 const SOURCE_CHUNK_BYTES = 512 * 1024;
 const SOURCE_CHUNK_CIPHERTEXT_MAX_BYTES = 700_000;
-const SOURCE_CONTAINER_MAX_BYTES = 12 * 1024 * 1024;
 const MAX_REPORT_VERSION = 2_147_483_647;
 const REPORT_PROTECTION_PURPOSE = 'local-pilot-asq3-report:v1';
 
@@ -1198,7 +1195,7 @@ export class PgLocalPilotAsq3ReportRepository {
         offset = end;
       }
       signal?.throwIfAborted();
-      const container = encodePasq1(chunks, bytes.byteLength);
+      const container = encodeReportChunks(chunks, bytes.byteLength);
       return this.#objectWriter
         ? await this.#objectWriter.stage(transaction, input, container)
         : container;
@@ -1885,34 +1882,6 @@ function parseCanonicalReportEnvelope(value: string): NormalizedReportEnvelope {
     if (error instanceof LocalPilotAsq3ReportPersistenceError) throw error;
     throw new LocalPilotAsq3ReportPersistenceError();
   }
-}
-
-function encodePasq1(chunks: readonly Uint8Array[], sourceByteSize: number): Uint8Array {
-  if (
-    chunks.length < 1 ||
-    chunks.length > 16 ||
-    chunks.length !== Math.ceil(sourceByteSize / SOURCE_CHUNK_BYTES)
-  ) {
-    throw new LocalPilotAsq3ReportPersistenceError();
-  }
-  const byteLength =
-    PASQ1_HEADER_BYTES +
-    chunks.reduce((total, chunk) => total + PASQ1_LENGTH_BYTES + chunk.byteLength, 0);
-  if (byteLength > SOURCE_CONTAINER_MAX_BYTES) {
-    throw new LocalPilotAsq3ReportPersistenceError();
-  }
-  const container = Buffer.allocUnsafe(byteLength);
-  PASQ1_MAGIC.copy(container, 0);
-  container[PASQ1_MAGIC.byteLength] = chunks.length;
-  container.writeUInt32BE(sourceByteSize, PASQ1_MAGIC.byteLength + 1);
-  let offset = PASQ1_HEADER_BYTES;
-  for (const chunk of chunks) {
-    container.writeUInt32BE(chunk.byteLength, offset);
-    offset += PASQ1_LENGTH_BYTES;
-    Buffer.from(chunk).copy(container, offset);
-    offset += chunk.byteLength;
-  }
-  return new Uint8Array(container);
 }
 
 function validPaf2Ciphertext(value: unknown, maximumBytes: number): Uint8Array {

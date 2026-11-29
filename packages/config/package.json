@@ -11,6 +11,10 @@
     "./web-auth-deployment": {
       "types": "./dist/web-auth-deployment.d.ts",
       "default": "./dist/web-auth-deployment.js"
+    },
+    "./report-upload-settings": {
+      "types": "./dist/report-upload-settings.d.ts",
+      "default": "./dist/report-upload-settings.js"
     }
   },
   "scripts": {

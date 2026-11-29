@@ -18,6 +18,8 @@ import {
   LocalPilotPrincipalTransactionPort,
 } from './local-pilot-database.js';
 import { ReportSourceBlobReader } from './report-source-reader.js';
+import { ReportUploadIntake } from './report-upload-intake.js';
+import { ReportUploadGateway } from './report-upload-transport.js';
 import { UnixReportObjectWriter } from './report-object-socket.js';
 import { PgLocalPilotAsq3ReportRepository } from './local-pilot-asq3-reports.js';
 import { PgLocalPilotMemberGovernanceRepository } from './local-pilot-member-governance.js';
@@ -106,6 +108,7 @@ export type CreateLocalPilotRuntimeDatabaseBundleOptions = Readonly<{
   fieldProtector: NodeAes256GcmKeyringFieldProtector;
   reportSourceBlobReader?: ReportSourceBlobReader;
   reportSourceObjectWriter?: UnixReportObjectWriter;
+  reportUploadGateway?: ReportUploadGateway;
   /** The application composition must first prove its exact code-owned policy brand. */
   replyPolicy: LocalPilotTurnReplyPolicy;
 }>;
@@ -142,6 +145,7 @@ type RuntimeCore = {
 type RuntimeBundleState = {
   readonly asq3Reports: PgLocalPilotAsq3ReportRepository;
   readonly books: PgLocalPilotBookRepository;
+  readonly reportUploads?: ReportUploadIntake;
   readonly childGrowthJournals: PgLocalPilotChildGrowthJournalRepository;
   readonly childProfiles: PgLocalPilotChildProfileRepository;
   readonly healthExams: PgLocalPilotHealthExamRepository;
@@ -208,6 +212,10 @@ export class LocalPilotRuntimeDatabaseBundle {
 
   get memberGovernance(): PgLocalPilotMemberGovernanceRepository {
     return activeBundleState(this).memberGovernance;
+  }
+
+  get reportUploads() {
+    return activeBundleState(this).reportUploads;
   }
 
   get reviewWorkItems(): PgLocalPilotReviewWorkItemRepository {
@@ -404,6 +412,15 @@ export async function createLocalPilotRuntimeDatabaseBundle(
     const bundle = new LocalPilotRuntimeDatabaseBundle(CONSTRUCTION_TOKEN);
     BUNDLE_STATES.set(bundle, {
       asq3Reports,
+      ...(normalized.reportUploadGateway &&
+        normalized.reportSourceObjectWriter && {
+          reportUploads: new ReportUploadIntake(
+            transactions,
+            normalized.fieldProtector,
+            normalized.reportUploadGateway,
+            normalized.reportSourceObjectWriter,
+          ),
+        }),
       books,
       childGrowthJournals,
       childProfiles,
@@ -682,13 +699,14 @@ type NormalizedBundleOptions = Readonly<{
   fieldProtector: NodeAes256GcmKeyringFieldProtector;
   reportSourceBlobReader?: ReportSourceBlobReader;
   reportSourceObjectWriter?: UnixReportObjectWriter;
+  reportUploadGateway?: ReportUploadGateway;
   replyPolicy: LocalPilotTurnReplyPolicy;
 }>;
 
 function normalizeBundleOptions(options: unknown): NormalizedBundleOptions {
-  const objectOptions = (['reportSourceBlobReader', 'reportSourceObjectWriter'] as const).filter(
-    (key) => typeof options === 'object' && options !== null && Object.hasOwn(options, key),
-  );
+  const objectOptions = (
+    ['reportSourceBlobReader', 'reportSourceObjectWriter', 'reportUploadGateway'] as const
+  ).filter((key) => typeof options === 'object' && options !== null && Object.hasOwn(options, key));
   const candidate = exactDataRecord(options, [...BUNDLE_OPTION_KEYS, ...objectOptions]);
   const hasReader = objectOptions.includes('reportSourceBlobReader');
   const hasWriter = objectOptions.includes('reportSourceObjectWriter');
@@ -699,6 +717,15 @@ function normalizeBundleOptions(options: unknown): NormalizedBundleOptions {
   if ((hasReader && !reader) || (hasWriter && (!writer || !reader))) {
     throw new LocalPilotRuntimeDatabaseError();
   }
+  const gateway = candidate['reportUploadGateway'];
+  if (
+    objectOptions.includes('reportUploadGateway') &&
+    (!ReportUploadGateway.isInstance(gateway) ||
+      !writer ||
+      gateway.namespaceId !== writer.binding.namespaceId ||
+      gateway.backendId === writer.binding.backendId)
+  )
+    throw new LocalPilotRuntimeDatabaseError();
   const coordinates = normalizeCoordinates(candidate['coordinates']);
   const deployment = normalizeDeployment(candidate['deployment']);
   const databaseUrl = normalizeRuntimeDatabaseUrl(
@@ -732,6 +759,7 @@ function normalizeBundleOptions(options: unknown): NormalizedBundleOptions {
     fieldProtector,
     ...(reader && { reportSourceBlobReader: reader }),
     ...(writer && { reportSourceObjectWriter: writer }),
+    ...(ReportUploadGateway.isInstance(gateway) && { reportUploadGateway: gateway }),
     replyPolicy: replyPolicy as LocalPilotTurnReplyPolicy,
   });
 }

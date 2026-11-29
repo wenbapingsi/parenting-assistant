@@ -177,6 +177,7 @@ export const RuntimeConfigSchema = z
     PA_KNOWLEDGE_READ_SOCKET: z.string().optional(),
     PA_KNOWLEDGE_READ_CATALOG_ID: z.string().optional(),
     PA_KNOWLEDGE_READ_REVISION: z.string().optional(),
+    PA_REPORT_UPLOAD_CONFIG: z.string().optional(),
     PA_REPORT_BLOB_READ_ROOT: z.string().optional(),
     PA_REDEPLOYMENT_BINDING: z.string().max(392).optional(),
     PA_REPORT_BLOB_WRITE_SOCKET: z.string().optional(),

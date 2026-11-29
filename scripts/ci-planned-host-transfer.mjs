@@ -38,6 +38,7 @@ import {
   verifyDestinationResults,
 } from './ci-background-jobs.mjs';
 import { prepareTransferIntake, verifyTransferredIntake } from './ci-report-intake-transfer.mjs';
+import { uploadListener, verifyReportUploads } from './ci-report-uploads.mjs';
 import { verifyWorkerTransferCutoff } from './planned-host-transfer.mjs';
 import { buildLocalRealTextAlphaRuntimeEnvironment } from './local-real-text-alpha.mjs';
 
@@ -296,7 +297,7 @@ async function runner() {
     archive = join(root, 'transfer');
   for (const d of [a, b, archive]) await mkdir(d, { mode: 0o700 });
   const namespaceId = randomUUID();
-  let stopA, stopB, instance, writer, ingress;
+  let stopA, stopB, instance, writer, ingress, upload;
   try {
     const pa = await reservePort();
     stopA = await startCluster(a, pa);
@@ -526,7 +527,8 @@ async function runner() {
     await resetCandidate();
     assert.equal(success(gate('verify', config, token)), 'verified');
     const portB = await reservePort();
-    const envB = settings(b, pb, portB, namespaceId);
+    upload = await uploadListener(root, namespaceId);
+    const envB = { ...settings(b, pb, portB, namespaceId), PA_REPORT_UPLOAD_CONFIG: upload.path };
     const caB = await readFile(join(b, 'keys', 'tls-certificate.pem'));
     const privateB = clientFor(portB, caB);
     const binding = success(
@@ -567,6 +569,16 @@ async function runner() {
     ingress.admit(portB);
     const resumedFamily = await sessions(clientFor(ingress.port, caB));
     await writeOnRestoredHost({ ...resumedFamily, expected });
+    await withDb(url(pb), (db) =>
+      verifyReportUploads(resumedFamily, db, () =>
+        success(
+          nodeTool('scripts/report-object-writer.mjs', ['reclaim-uploads'], {
+            PA_REPORT_OBJECT_WRITER_CONFIG: join(b, 'writer.json'),
+            PA_REPORT_UPLOAD_CONFIG: upload.path,
+          }),
+        ),
+      ),
+    );
     const health = expected.reports[1];
     await checkDeletedSource(bJobs, health, async () => {
       const deletion = { expectedVersion: health.version, confirmPermanentDeletion: true };
@@ -583,7 +595,12 @@ async function runner() {
     });
     await checkRevokedMember(bJobs, jobs.report);
   } finally {
-    const services = await Promise.allSettled([ingress?.close(), instance?.stop(), writer?.stop()]);
+    const services = await Promise.allSettled([
+      ingress?.close(),
+      instance?.stop(),
+      writer?.stop(),
+      upload?.listener.stop(),
+    ]);
     const clusters = await Promise.allSettled([stopA, stopB].map(async (stop) => stop?.()));
     assert.ok(
       [...services, ...clusters].every((result) => result.status === 'fulfilled'),
@@ -595,5 +612,5 @@ async function runner() {
 
 await runner();
 process.stdout.write(
-  'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved.\n',
+  'D2–D4: restored a stopped synthetic household to an independent PostgreSQL 17 cluster and Web service; original passkeys, private history, deleted and cutoff records, attachments and published knowledge citation verified. Incomplete recoveries withheld ingress; only the verified destination consumed new work. F6: old backup blocked, stale lease fenced, ambiguous receipt reconciled once, completed job preserved. F4: encrypted PUT, replay, scoped confirmation and cleanup verified.\n',
 );

@@ -101,7 +101,9 @@
     "pilot:synthetic:image-proof": "node scripts/local-pilot.mjs image-proof",
     "pilot:synthetic:secret-mount-audit": "node scripts/local-pilot.mjs secret-mount-audit",
     "pilot:synthetic:topology-audit": "node scripts/local-pilot.mjs topology-audit",
-    "pilot:synthetic:network-audit": "node scripts/local-pilot.mjs network-audit"
+    "pilot:synthetic:network-audit": "node scripts/local-pilot.mjs network-audit",
+    "report-upload:serve": "node scripts/report-upload-gateway.mjs",
+    "report-upload:cleanup": "node scripts/report-object-writer.mjs reclaim-uploads"
   },
   "dependencies": {
     "@fastify/helmet": "^13.0.0",

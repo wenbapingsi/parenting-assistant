@@ -73,6 +73,7 @@
     "preserve-cloud-family-data-across-hosts",
     "publish-test-web-knowledge-drafts",
     "read-registered-report-originals",
+    "receive-direct-report-uploads",
     "recover-web-account-with-offline-code",
     "register-report-source-locations",
     "register-report-upload-receipts",
