@@ -1,11 +1,13 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
+  LOCAL_PILOT_BOOK_MAX_RETAINED,
   LocalPilotBookNotFoundError,
   type LocalPilotBookData,
   type LocalPilotBookGoalData,
   type LocalPilotBookReadingEventData,
 } from '@parenting-assistant/db';
 import { beginLocalPilotOperation } from '../operation-signal.js';
+import { PilotApiError } from '../http/errors.js';
 import { errorResponseSchemas, strictObjectSchema } from '../http/schema.js';
 import {
   requiredBodyInteger,
@@ -81,6 +83,43 @@ export function registerLocalAlphaBookRoutes(
   );
 
   app.post(
+    '/pilot/v1/books/preflight',
+    {
+      schema: {
+        body: preflightBookBodySchema,
+        response: { 200: bookPreflightResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireAction(session, 'child_resource:edit', operation.signal);
+        const input = requiredPreflightBook(request);
+        const bookId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          input.idempotencyKey,
+          operation.signal,
+        );
+        const preflight = await books.preflight(
+          { principal: session.principal, bookId, book: input.book },
+          operation.signal,
+        );
+        return {
+          ...(preflight.existingAttempt === undefined
+            ? {}
+            : { existingAttempt: preflight.existingAttempt }),
+          matches: preflight.matches,
+        };
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
     '/pilot/v1/books',
     {
       schema: {
@@ -102,7 +141,13 @@ export function registerLocalAlphaBookRoutes(
           operation.signal,
         );
         const book = await books.create(
-          { principal: session.principal, bookId, ...input },
+          {
+            principal: session.principal,
+            bookId,
+            idempotencyKey: input.idempotencyKey,
+            book: input.book,
+            ...(input.createAnyway === true ? { createAnyway: true as const } : {}),
+          },
           operation.signal,
         );
         return reply.status(201).send({ book });
@@ -547,6 +592,27 @@ function registerLocalAlphaBookNestedRoutes(
 
 function requiredCreateBook(
   request: FastifyRequest,
+): Readonly<{ idempotencyKey: string; book: LocalPilotBookData; createAnyway?: true }> {
+  const hasCreateAnyway =
+    typeof request.body === 'object' &&
+    request.body !== null &&
+    Object.hasOwn(request.body, 'createAnyway');
+  const body = requiredExactBody(
+    request,
+    hasCreateAnyway ? ['idempotencyKey', 'book', 'createAnyway'] : ['idempotencyKey', 'book'],
+  );
+  if (hasCreateAnyway && body['createAnyway'] !== true) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return Object.freeze({
+    idempotencyKey: requiredMatchingBodyIdempotencyKey(request, body),
+    book: body['book'] as LocalPilotBookData,
+    ...(hasCreateAnyway ? { createAnyway: true as const } : {}),
+  });
+}
+
+function requiredPreflightBook(
+  request: FastifyRequest,
 ): Readonly<{ idempotencyKey: string; book: LocalPilotBookData }> {
   const body = requiredExactBody(request, ['idempotencyKey', 'book']);
   return Object.freeze({
@@ -568,6 +634,20 @@ function requiredUpdateBook(
 const childResourceStringArraySchema = {
   type: 'array',
   items: { type: 'string' },
+} as const;
+
+const holdingDataProperties = {
+  holdingStatus: { type: 'string', enum: ['held', 'sold', 'gifted'] },
+  purchaseChannel: childResourceNullableTextSchema,
+  purchaseAmount: {
+    anyOf: [
+      { type: 'null' },
+      { type: 'string', pattern: '^(?:0|[1-9]\\d{0,11})(?:\\.\\d{0,3}[1-9])?$' },
+    ],
+  },
+  purchaseCurrency: {
+    anyOf: [{ type: 'null' }, { type: 'string', pattern: '^[A-Z]{3}$' }],
+  },
 } as const;
 
 export const bookDataSchema = strictObjectSchema(
@@ -630,8 +710,20 @@ export const bookDataSchema = strictObjectSchema(
     notes: childResourceNullableTextSchema,
     catalogSource: childResourceCatalogSourceSchema,
     fieldSources: childResourceFieldSourcesSchema,
+    ...holdingDataProperties,
   },
 );
+
+const bookResponseDataSchema = {
+  ...bookDataSchema,
+  required: [
+    ...bookDataSchema.required,
+    'holdingStatus',
+    'purchaseChannel',
+    'purchaseAmount',
+    'purchaseCurrency',
+  ],
+} as const;
 
 export const bookRecordResponseSchema = strictObjectSchema(
   ['bookId', 'version', 'status', 'book', 'createdAt', 'updatedAt'],
@@ -639,7 +731,7 @@ export const bookRecordResponseSchema = strictObjectSchema(
     bookId: childResourceIdSchema,
     version: { type: 'integer', minimum: 1 },
     status: { type: 'string', enum: ['active', 'archived'] },
-    book: bookDataSchema,
+    book: bookResponseDataSchema,
     createdAt: { type: 'string' },
     updatedAt: { type: 'string' },
     archivedAt: { type: 'string' },
@@ -723,6 +815,12 @@ const bookEventParamsSchema = strictObjectSchema(['bookId', 'eventId'], {
 const createBookBodySchema = strictObjectSchema(['idempotencyKey', 'book'], {
   idempotencyKey: childResourceIdempotencyKeySchema,
   book: bookDataSchema,
+  createAnyway: { type: 'boolean', const: true },
+});
+
+const preflightBookBodySchema = strictObjectSchema(['idempotencyKey', 'book'], {
+  idempotencyKey: childResourceIdempotencyKeySchema,
+  book: bookDataSchema,
 });
 
 const updateBookBodySchema = strictObjectSchema(['expectedVersion', 'book'], {
@@ -752,6 +850,29 @@ const updateBookReadingEventBodySchema = strictObjectSchema(['expectedVersion', 
 
 export const bookMutationResponseSchema = strictObjectSchema(['book'], {
   book: bookRecordResponseSchema,
+});
+
+const bookDuplicateMatchSchema = strictObjectSchema(
+  ['bookId', 'version', 'status', 'holdingStatus', 'strength', 'reason', 'title', 'updatedAt'],
+  {
+    bookId: childResourceIdSchema,
+    version: { type: 'integer', minimum: 1 },
+    status: { type: 'string', enum: ['active', 'archived'] },
+    holdingStatus: holdingDataProperties.holdingStatus,
+    strength: { type: 'string', enum: ['strong', 'weak'] },
+    reason: { type: 'string', enum: ['equivalent_isbn', 'same_title'] },
+    title: { type: 'string' },
+    updatedAt: { type: 'string' },
+  },
+);
+
+const bookPreflightResponseSchema = strictObjectSchema(['matches'], {
+  existingAttempt: bookRecordResponseSchema,
+  matches: {
+    type: 'array',
+    maxItems: LOCAL_PILOT_BOOK_MAX_RETAINED,
+    items: bookDuplicateMatchSchema,
+  },
 });
 
 const bookPageResponseSchema = strictObjectSchema(['items', 'nextCursor', 'permissions'], {

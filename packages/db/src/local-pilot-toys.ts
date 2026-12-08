@@ -16,8 +16,10 @@ import {
   pageEventRows,
   postgresErrorCode,
   protectPayload,
+  protectVersionedPayload,
   requireOccurredOnWithinConfirmedProfile,
   revealPayload,
+  revealVersionedPayload,
   strictRepositoryOptions,
   validDate,
   validExpectedVersion,
@@ -31,8 +33,23 @@ import {
   type ResourceErrors,
   type ValidProtectedRow,
 } from './local-pilot-child-resource-support.js';
+import {
+  compatibleHoldingRecord,
+  defaultHoldingFields,
+  LOCAL_PILOT_HOLDING_FIELD_KEYS,
+  normalizeHoldingFields,
+  normalizeHoldingStatus,
+  normalizedResourceIdentityText,
+  normalizedResourceSearchText,
+  normalizeResourceQuery,
+  type LocalPilotDuplicateMatchReason,
+  type LocalPilotDuplicateMatchStrength,
+  type LocalPilotHoldingFields,
+  type LocalPilotHoldingStatus,
+} from './local-pilot-resource-holdings.js';
 
-const TOY_SCHEMA_ID = 'child-toy/v1';
+const TOY_SCHEMA_ID_V1 = 'child-toy/v1';
+const TOY_SCHEMA_ID_V2 = 'child-toy/v2';
 const ABILITY_SCHEMA_ID = 'child-toy-ability-link/v1';
 const CHALLENGE_SCHEMA_ID = 'child-toy-challenge/v1';
 const EVENT_SCHEMA_ID = 'child-toy-play-event/v1';
@@ -44,6 +61,26 @@ const MAX_VERSION = 2_147_483_647;
 const ASSISTANT_CONTEXT_MAX_TERMS = 8;
 const ASSISTANT_CONTEXT_TERM_MAX_BYTES = 160;
 const ASSISTANT_CONTEXT_NOTE_MAX_CHARACTERS = 300;
+const TOY_LEGACY_FIELD_KEYS = Object.freeze([
+  'acquiredOn',
+  'acquisitionMethod',
+  'barcode',
+  'brand',
+  'catalogSource',
+  'fieldSources',
+  'imageUrl',
+  'manufacturer',
+  'material',
+  'model',
+  'name',
+  'notes',
+  'playDescription',
+  'recommendedAge',
+  'safetyNotes',
+  'series',
+  'tags',
+  'toyType',
+] as const);
 
 export const LOCAL_PILOT_TOY_MAX_RETAINED = 256;
 export const LOCAL_PILOT_TOY_MAX_ABILITY_LINKS = 9;
@@ -95,7 +132,7 @@ export type LocalPilotFieldSource = Readonly<{
   sourceUrl: string | null;
 }>;
 
-export type LocalPilotToyData = Readonly<{
+type LocalPilotToyLegacyData = Readonly<{
   name: string;
   brand: string | null;
   series: string | null;
@@ -116,11 +153,33 @@ export type LocalPilotToyData = Readonly<{
   fieldSources: readonly LocalPilotFieldSource[];
 }>;
 
+/** Backward-compatible write shape. Holdings fields are optional for v1 callers. */
+export type LocalPilotToyData = LocalPilotToyLegacyData & Partial<LocalPilotHoldingFields>;
+/** Canonical v2 shape returned by the repository. */
+export type LocalPilotToyPayload = LocalPilotToyLegacyData & LocalPilotHoldingFields;
+export type LocalPilotToyMutationData = LocalPilotToyData;
+
+export type LocalPilotToyDuplicateMatch = Readonly<{
+  toyId: string;
+  version: number;
+  status: LocalPilotToyStatus;
+  holdingStatus: LocalPilotHoldingStatus;
+  strength: LocalPilotDuplicateMatchStrength;
+  reason: LocalPilotDuplicateMatchReason;
+  name: string;
+  updatedAt: string;
+}>;
+
+export type LocalPilotToyPreflight = Readonly<{
+  existingAttempt?: LocalPilotToy;
+  matches: readonly LocalPilotToyDuplicateMatch[];
+}>;
+
 export type LocalPilotToy = Readonly<{
   toyId: string;
   version: number;
   status: LocalPilotToyStatus;
-  toy: LocalPilotToyData;
+  toy: LocalPilotToyPayload;
   createdAt: string;
   updatedAt: string;
   archivedAt?: string;
@@ -254,6 +313,8 @@ export type LocalPilotToyAssistantContext = Readonly<{
 export type ListLocalPilotToysInput = Readonly<{
   principal: PrincipalTransactionScope;
   status?: LocalPilotToyStatus;
+  holdingStatus?: LocalPilotHoldingStatus;
+  query?: string;
   cursor?: string;
   limit?: number;
 }>;
@@ -265,13 +326,19 @@ export type CreateLocalPilotToyInput = Readonly<{
   principal: PrincipalTransactionScope;
   toyId: string;
   idempotencyKey: string;
-  toy: LocalPilotToyData;
+  toy: LocalPilotToyMutationData;
+  createAnyway?: true;
 }>;
 export type UpdateLocalPilotToyInput = Readonly<{
   principal: PrincipalTransactionScope;
   toyId: string;
   expectedVersion: number;
-  toy: LocalPilotToyData;
+  toy: LocalPilotToyMutationData;
+}>;
+export type PreflightLocalPilotToyInput = Readonly<{
+  principal: PrincipalTransactionScope;
+  toyId: string;
+  toy: LocalPilotToyMutationData;
 }>;
 export type LocalPilotToyLifecycleInput = Readonly<{
   principal: PrincipalTransactionScope;
@@ -367,6 +434,13 @@ export class LocalPilotToyVersionConflictError extends Error {
   constructor() {
     super('Local pilot toy version conflicts with current state');
     this.name = 'LocalPilotToyVersionConflictError';
+  }
+}
+export class LocalPilotToyDuplicateConfirmationError extends Error {
+  readonly code = 'LOCAL_PILOT_TOY_DUPLICATE_CONFIRMATION_REQUIRED';
+  constructor() {
+    super('Local pilot toy duplicate confirmation is required');
+    this.name = 'LocalPilotToyDuplicateConfirmationError';
   }
 }
 export class LocalPilotToyCapacityError extends Error {
@@ -479,6 +553,8 @@ export class PgLocalPilotToyRepository {
       normalized.principal,
       async (transaction) => {
         await requireAuthority(transaction, normalized.principal, 'child_resource:read');
+        const payloadFilter =
+          normalized.holdingStatus !== undefined || normalized.query !== undefined;
         const result = await transaction.query<ProtectedRow>(
           `SELECT household_id, id, version, status, payload_ciphertext, created_at, updated_at,
                   archived_at
@@ -486,22 +562,62 @@ export class PgLocalPilotToyRepository {
            WHERE household_id = $1
              AND ($2::text IS NULL OR status = $2)
              AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::uuid))
-           ORDER BY created_at DESC, id DESC
-           LIMIT $5`,
-          [
-            normalized.principal.householdId,
-            normalized.status ?? null,
-            normalized.cursor?.createdAt ?? null,
-            normalized.cursor?.id ?? null,
-            normalized.limit + 1,
-          ],
+           ORDER BY created_at DESC, id DESC${payloadFilter ? '' : '\n           LIMIT $5'}`,
+          payloadFilter
+            ? [
+                normalized.principal.householdId,
+                normalized.status ?? null,
+                normalized.cursor?.createdAt ?? null,
+                normalized.cursor?.id ?? null,
+              ]
+            : [
+                normalized.principal.householdId,
+                normalized.status ?? null,
+                normalized.cursor?.createdAt ?? null,
+                normalized.cursor?.id ?? null,
+                normalized.limit + 1,
+              ],
         );
         const rows = result.rows.map((row) =>
           validProtectedRow(row, normalized.principal.householdId, ERRORS.persistence),
         );
         const toys = await Promise.all(rows.map((row) => this.#toyResult(row, signal)));
         signal?.throwIfAborted();
-        return pageRows(rows, normalized.limit, toys);
+        if (!payloadFilter) return pageRows(rows, normalized.limit, toys);
+        const filtered = toys
+          .map((toy, index) => Object.freeze({ toy, row: rows[index]! }))
+          .filter(({ toy }) => toyMatchesList(toy, normalized.holdingStatus, normalized.query))
+          .slice(0, normalized.limit + 1);
+        return pageRows(
+          filtered.map(({ row }) => row),
+          normalized.limit,
+          filtered.map(({ toy }) => toy),
+        );
+      },
+      signal === undefined ? {} : { signal },
+    );
+  }
+
+  async preflight(
+    input: PreflightLocalPilotToyInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotToyPreflight> {
+    const normalized = normalizePreflightToyInput(input);
+    return this.#transactions.withPrincipalTransaction(
+      normalized.principal,
+      async (transaction) => {
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
+        const rows = await selectAllToys(transaction, normalized.principal.householdId);
+        const toys = await Promise.all(rows.map((row) => this.#toyResult(row, signal)));
+        const existingAttempt = toys.find(({ toyId }) => toyId === normalized.toyId);
+        const matches = toys
+          .filter(({ toyId }) => toyId !== normalized.toyId)
+          .map((toy) => toyDuplicateMatch(toy, normalized.toy))
+          .filter((match): match is LocalPilotToyDuplicateMatch => match !== undefined);
+        return Object.freeze({
+          ...(existingAttempt === undefined ? {} : { existingAttempt }),
+          matches: Object.freeze(matches),
+        });
       },
       signal === undefined ? {} : { signal },
     );
@@ -692,28 +808,40 @@ export class PgLocalPilotToyRepository {
           }
           return revealed;
         }
+        const duplicateRows = await selectAllToys(transaction, normalized.principal.householdId);
+        const duplicateToys = await Promise.all(
+          duplicateRows.map((row) => this.#toyResult(row, signal)),
+        );
+        if (
+          normalized.createAnyway !== true &&
+          duplicateToys.some((toy) => toyDuplicateMatch(toy, normalized.toy) !== undefined)
+        ) {
+          throw new LocalPilotToyDuplicateConfirmationError();
+        }
         const count = await countRows(
           transaction,
           'local_pilot_child_toys',
           normalized.principal.householdId,
         );
         if (count >= LOCAL_PILOT_TOY_MAX_RETAINED) throw new LocalPilotToyCapacityError();
-        const ciphertext = await protectPayload(
+        const ciphertext = await protectVersionedPayload(
           this.#protector,
-          TOY_SCHEMA_ID,
+          2,
+          TOY_SCHEMA_ID_V2,
           TOY_PURPOSE,
           normalized.principal.householdId,
           normalized.toyId,
           normalized.toy,
           ERRORS.persistence,
         );
-        let result;
+        let result: { rowCount: number | null; rows: ProtectedRow[] };
         try {
           result = await transaction.query<ProtectedRow>(
             `INSERT INTO local_pilot_child_toys
                (household_id, id, version, status, payload_ciphertext, idempotency_key,
                 created_by_member_id)
              VALUES ($1, $2, 1, 'active', $3, $4, $5)
+             ON CONFLICT DO NOTHING
              RETURNING household_id, id, version, status, payload_ciphertext, created_at,
                        updated_at, archived_at`,
             [
@@ -729,6 +857,20 @@ export class PgLocalPilotToyRepository {
             throw new LocalPilotToyVersionConflictError();
           }
           throw new LocalPilotToyPersistenceError();
+        }
+        if (result.rowCount === 0 && result.rows.length === 0) {
+          const replay = await selectToy(
+            transaction,
+            normalized.principal.householdId,
+            normalized.toyId,
+            true,
+          );
+          if (replay === undefined) throw new LocalPilotToyVersionConflictError();
+          const revealed = await this.#toyResult(replay, signal);
+          if (JSON.stringify(revealed.toy) !== JSON.stringify(normalized.toy)) {
+            throw new LocalPilotToyVersionConflictError();
+          }
+          return revealed;
         }
         if (result.rowCount !== 1 || result.rows.length !== 1)
           throw new LocalPilotToyPersistenceError();
@@ -755,13 +897,24 @@ export class PgLocalPilotToyRepository {
         );
         requireVersion(current, normalized.expectedVersion);
         requireActiveToy(current);
-        const ciphertext = await protectPayload(
+        const currentToy = await this.#toyPayload(current, signal);
+        const toy = normalized.hasHoldingFields
+          ? normalized.toy
+          : Object.freeze({
+              ...normalized.toy,
+              holdingStatus: currentToy.holdingStatus,
+              purchaseChannel: currentToy.purchaseChannel,
+              purchaseAmount: currentToy.purchaseAmount,
+              purchaseCurrency: currentToy.purchaseCurrency,
+            });
+        const ciphertext = await protectVersionedPayload(
           this.#protector,
-          TOY_SCHEMA_ID,
+          2,
+          TOY_SCHEMA_ID_V2,
           TOY_PURPOSE,
           normalized.principal.householdId,
           normalized.toyId,
-          normalized.toy,
+          toy,
           ERRORS.persistence,
         );
         const result = await transaction.query<ProtectedRow>(
@@ -1454,15 +1607,7 @@ export class PgLocalPilotToyRepository {
   }
 
   async #toyResult(row: ValidProtectedRow, signal?: AbortSignal): Promise<LocalPilotToy> {
-    const toy = await revealPayload(
-      this.#protector,
-      TOY_SCHEMA_ID,
-      TOY_PURPOSE,
-      row,
-      normalizeToy,
-      ERRORS.persistence,
-      signal,
-    );
+    const toy = await this.#toyPayload(row, signal);
     const status = validToyStatus(row.status, ERRORS.persistence);
     return Object.freeze({
       toyId: row.id,
@@ -1473,6 +1618,34 @@ export class PgLocalPilotToyRepository {
       updatedAt: row.updatedAt,
       ...(row.archivedAt === undefined ? {} : { archivedAt: row.archivedAt }),
     });
+  }
+
+  async #toyPayload(row: ValidProtectedRow, signal?: AbortSignal): Promise<LocalPilotToyPayload> {
+    return await revealVersionedPayload(
+      this.#protector,
+      TOY_PURPOSE,
+      row,
+      [
+        Object.freeze({
+          version: 1,
+          schemaId: TOY_SCHEMA_ID_V1,
+          normalize: normalizeLegacyToy,
+          upgrade: (legacy: unknown) =>
+            Object.freeze({
+              ...(legacy as LocalPilotToyLegacyData),
+              ...defaultHoldingFields(),
+            }),
+        }),
+        Object.freeze({
+          version: 2,
+          schemaId: TOY_SCHEMA_ID_V2,
+          normalize: normalizeToy,
+          upgrade: (value: unknown) => value as LocalPilotToyPayload,
+        }),
+      ],
+      ERRORS.persistence,
+      signal,
+    );
   }
 
   async #abilityResult(
@@ -1973,6 +2146,27 @@ async function selectToy(
   return validProtectedRow(result.rows[0], householdId, ERRORS.persistence);
 }
 
+async function selectAllToys(
+  transaction: Queryable,
+  householdId: string,
+): Promise<readonly ValidProtectedRow[]> {
+  const result = await transaction.query<ProtectedRow>(
+    `SELECT household_id, id, version, status, payload_ciphertext, created_at, updated_at,
+            archived_at
+     FROM local_pilot_child_toys
+     WHERE household_id = $1
+     ORDER BY created_at DESC, id DESC
+     LIMIT $2`,
+    [householdId, LOCAL_PILOT_TOY_MAX_RETAINED + 1],
+  );
+  if (result.rows.length > LOCAL_PILOT_TOY_MAX_RETAINED) {
+    throw new LocalPilotToyPersistenceError();
+  }
+  return Object.freeze(
+    result.rows.map((row) => validProtectedRow(row, householdId, ERRORS.persistence)),
+  );
+}
+
 async function requiredToy(
   transaction: Queryable,
   householdId: string,
@@ -2178,13 +2372,22 @@ function hasExactAssistantTermIndexes(value: readonly unknown[]): boolean {
 }
 
 function normalizeToyListInput(input: ListLocalPilotToysInput) {
-  const candidate = flexibleRecord(input, ['principal', 'status', 'cursor', 'limit']);
+  const candidate = flexibleRecord(input, [
+    'principal',
+    'status',
+    'holdingStatus',
+    'query',
+    'cursor',
+    'limit',
+  ]);
   const status = candidate['status'];
   if (status !== undefined && status !== 'active' && status !== 'archived')
     throw new LocalPilotToyValidationError();
   return Object.freeze({
     principal: validPrincipal(candidate['principal'], ERRORS.validation),
     ...(status === undefined ? {} : { status }),
+    holdingStatus: normalizeHoldingStatus(candidate['holdingStatus'], ERRORS.validation),
+    query: normalizeResourceQuery(candidate['query'], ERRORS.validation),
     cursor: decodeCursor(candidate['cursor'], ERRORS.validation),
     limit:
       candidate['limit'] === undefined ? 20 : validLimit(candidate['limit'], ERRORS.validation),
@@ -2200,16 +2403,24 @@ function normalizeToyIdentityInput(input: GetLocalPilotToyInput | ListLocalPilot
 }
 
 function normalizeCreateToyInput(input: CreateLocalPilotToyInput) {
+  const hasCreateAnyway =
+    typeof input === 'object' && input !== null && Object.hasOwn(input, 'createAnyway');
   const candidate = exactRecord(
     input,
-    ['idempotencyKey', 'principal', 'toy', 'toyId'],
+    hasCreateAnyway
+      ? ['createAnyway', 'idempotencyKey', 'principal', 'toy', 'toyId']
+      : ['idempotencyKey', 'principal', 'toy', 'toyId'],
     ERRORS.validation,
   );
+  if (hasCreateAnyway && candidate['createAnyway'] !== true) {
+    throw new LocalPilotToyValidationError();
+  }
   return Object.freeze({
     principal: validPrincipal(candidate['principal'], ERRORS.validation),
     toyId: validOpaqueId(candidate['toyId'], ERRORS.validation),
     idempotencyKey: validIdempotencyKey(candidate['idempotencyKey'], ERRORS.validation),
-    toy: normalizeToy(candidate['toy']),
+    toy: normalizeToyMutation(candidate['toy']).toy,
+    ...(hasCreateAnyway ? { createAnyway: true as const } : {}),
   });
 }
 
@@ -2219,11 +2430,22 @@ function normalizeUpdateToyInput(input: UpdateLocalPilotToyInput) {
     ['expectedVersion', 'principal', 'toy', 'toyId'],
     ERRORS.validation,
   );
+  const normalizedToy = normalizeToyMutation(candidate['toy']);
   return Object.freeze({
     principal: validPrincipal(candidate['principal'], ERRORS.validation),
     toyId: validOpaqueId(candidate['toyId'], ERRORS.validation),
     expectedVersion: validExpectedVersion(candidate['expectedVersion'], ERRORS.validation),
-    toy: normalizeToy(candidate['toy']),
+    toy: normalizedToy.toy,
+    hasHoldingFields: normalizedToy.hasHoldingFields,
+  });
+}
+
+function normalizePreflightToyInput(input: PreflightLocalPilotToyInput) {
+  const candidate = exactRecord(input, ['principal', 'toy', 'toyId'], ERRORS.validation);
+  return Object.freeze({
+    principal: validPrincipal(candidate['principal'], ERRORS.validation),
+    toyId: validOpaqueId(candidate['toyId'], ERRORS.validation),
+    toy: normalizeToyMutation(candidate['toy']).toy,
   });
 }
 
@@ -2318,31 +2540,38 @@ function normalizeEventList(input: ListLocalPilotToyPlayEventsInput) {
   });
 }
 
-function normalizeToy(value: unknown): LocalPilotToyData {
+function normalizeLegacyToy(value: unknown): LocalPilotToyLegacyData {
+  return normalizeToyCore(exactRecord(value, TOY_LEGACY_FIELD_KEYS, ERRORS.validation));
+}
+
+function normalizeToy(value: unknown): LocalPilotToyPayload {
   const candidate = exactRecord(
     value,
-    [
-      'acquiredOn',
-      'acquisitionMethod',
-      'barcode',
-      'brand',
-      'catalogSource',
-      'fieldSources',
-      'imageUrl',
-      'manufacturer',
-      'material',
-      'model',
-      'name',
-      'notes',
-      'playDescription',
-      'recommendedAge',
-      'safetyNotes',
-      'series',
-      'tags',
-      'toyType',
-    ],
+    [...TOY_LEGACY_FIELD_KEYS, ...LOCAL_PILOT_HOLDING_FIELD_KEYS],
     ERRORS.validation,
   );
+  return Object.freeze({
+    ...normalizeToyCore(candidate),
+    ...normalizeHoldingFields(candidate, ERRORS.validation),
+  });
+}
+
+function normalizeToyMutation(
+  value: unknown,
+): Readonly<{ toy: LocalPilotToyPayload; hasHoldingFields: boolean }> {
+  const compatible = compatibleHoldingRecord(value, TOY_LEGACY_FIELD_KEYS, ERRORS.validation);
+  return Object.freeze({
+    toy: Object.freeze({
+      ...normalizeToyCore(compatible.record),
+      ...(compatible.hasHoldingFields
+        ? normalizeHoldingFields(compatible.record, ERRORS.validation)
+        : defaultHoldingFields()),
+    }),
+    hasHoldingFields: compatible.hasHoldingFields,
+  });
+}
+
+function normalizeToyCore(candidate: Record<string, unknown>): LocalPilotToyLegacyData {
   const range = exactRecord(
     candidate['recommendedAge'],
     ['maximumMonths', 'minimumMonths'],
@@ -2531,6 +2760,87 @@ function normalizeBarcode(value: unknown): string | null {
 function validToyStatus(value: unknown, persistence: () => Error): LocalPilotToyStatus {
   if (value !== 'active' && value !== 'archived') throw persistence();
   return value;
+}
+
+function toyMatchesList(
+  toy: LocalPilotToy,
+  holdingStatus: LocalPilotHoldingStatus | undefined,
+  query: string | undefined,
+): boolean {
+  if (holdingStatus !== undefined && toy.toy.holdingStatus !== holdingStatus) return false;
+  if (query === undefined) return true;
+  const textQuery = normalizedResourceSearchText(query);
+  const identityQuery = normalizedResourceIdentityText(query);
+  const textFields = [
+    toy.toy.name,
+    toy.toy.brand,
+    toy.toy.series,
+    toy.toy.model,
+    toy.toy.manufacturer,
+    toy.toy.toyType,
+    ...toy.toy.tags,
+  ].filter((value): value is string => value !== null);
+  if (textFields.some((value) => normalizedResourceSearchText(value).includes(textQuery))) {
+    return true;
+  }
+  return (
+    identityQuery.length > 0 &&
+    toy.toy.barcode !== null &&
+    normalizedResourceIdentityText(toy.toy.barcode).includes(identityQuery)
+  );
+}
+
+function toyDuplicateMatch(
+  existing: LocalPilotToy,
+  candidate: LocalPilotToyPayload,
+): LocalPilotToyDuplicateMatch | undefined {
+  if (
+    existing.toy.barcode !== null &&
+    candidate.barcode !== null &&
+    normalizedResourceIdentityText(existing.toy.barcode) ===
+      normalizedResourceIdentityText(candidate.barcode)
+  ) {
+    return freezeToyDuplicateMatch(existing, 'strong', 'barcode');
+  }
+  if (
+    existing.toy.brand !== null &&
+    existing.toy.model !== null &&
+    candidate.brand !== null &&
+    candidate.model !== null &&
+    normalizedResourceSearchText(existing.toy.brand) ===
+      normalizedResourceSearchText(candidate.brand) &&
+    normalizedResourceSearchText(existing.toy.model) ===
+      normalizedResourceSearchText(candidate.model)
+  ) {
+    return freezeToyDuplicateMatch(existing, 'strong', 'brand_and_model');
+  }
+  const normalizedName = normalizedResourceSearchText(candidate.name);
+  if (
+    !GENERIC_TOY_NAMES.has(normalizedName) &&
+    normalizedResourceSearchText(existing.toy.name) === normalizedName
+  ) {
+    return freezeToyDuplicateMatch(existing, 'weak', 'same_name');
+  }
+  return undefined;
+}
+
+const GENERIC_TOY_NAMES: ReadonlySet<string> = new Set(['toy', 'toys', '玩具']);
+
+function freezeToyDuplicateMatch(
+  existing: LocalPilotToy,
+  strength: LocalPilotDuplicateMatchStrength,
+  reason: LocalPilotDuplicateMatchReason,
+): LocalPilotToyDuplicateMatch {
+  return Object.freeze({
+    toyId: existing.toyId,
+    version: existing.version,
+    status: existing.status,
+    holdingStatus: existing.toy.holdingStatus,
+    strength,
+    reason,
+    name: existing.toy.name,
+    updatedAt: existing.updatedAt,
+  });
 }
 
 function compareToyChallenges(left: LocalPilotToyChallenge, right: LocalPilotToyChallenge): number {

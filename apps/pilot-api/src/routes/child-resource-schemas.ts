@@ -78,6 +78,8 @@ export const resourceListQuerySchema = {
   additionalProperties: false,
   properties: {
     status: { type: 'string', enum: ['active', 'archived'] },
+    holdingStatus: { type: 'string', enum: ['held', 'sold', 'gifted'] },
+    query: { type: 'string', minLength: 1, maxLength: 160 },
     cursor: { type: 'string', minLength: 1, maxLength: 512 },
     limit: { type: 'integer', minimum: 1, maximum: 50 },
   },

@@ -27,6 +27,7 @@ import {
   LocalPilotHealthExamVersionConflictError,
   LocalPilotToyAuthorityError,
   LocalPilotToyCapacityError,
+  LocalPilotToyDuplicateConfirmationError,
   LocalPilotToyNotFoundError,
   LocalPilotToyPersistenceError,
   LocalPilotToyProfileRequiredError,
@@ -35,6 +36,7 @@ import {
   LocalPilotToyVersionConflictError,
   LocalPilotBookAuthorityError,
   LocalPilotBookCapacityError,
+  LocalPilotBookDuplicateConfirmationError,
   LocalPilotBookNotFoundError,
   LocalPilotBookPersistenceError,
   LocalPilotBookProfileRequiredError,
@@ -205,6 +207,15 @@ export function mapError(error: unknown): Readonly<{
   }
   if (error instanceof LocalPilotToyNotFoundError || error instanceof LocalPilotBookNotFoundError) {
     return { statusCode: 404, payload: { code: 'not_found', message: 'Resource not found' } };
+  }
+  if (
+    error instanceof LocalPilotToyDuplicateConfirmationError ||
+    error instanceof LocalPilotBookDuplicateConfirmationError
+  ) {
+    return {
+      statusCode: 409,
+      payload: { code: 'conflict', message: 'Duplicate confirmation required' },
+    };
   }
   if (error instanceof LocalPilotToyVersionConflictError) {
     return {

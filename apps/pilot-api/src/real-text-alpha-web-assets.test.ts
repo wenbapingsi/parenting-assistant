@@ -5425,8 +5425,8 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('confirmCascade: true');
     expect(script).toContain('/retire`');
     expect(script).toContain('expectedVersion: editing.version');
-    expect(script).toContain('{ idempotencyKey, toy }');
-    expect(script).toContain('{ idempotencyKey, book }');
+    expect(script).toContain('{ idempotencyKey, toy,');
+    expect(script).toContain('{ idempotencyKey, book,');
     expect(script).toContain('function childResourceEventDateLabel(event)');
     expect(script).toContain('`${occurredOn} · ${ageMonths} 月龄`');
     const resourceLoader = script.slice(
@@ -6756,8 +6756,10 @@ describe('local real-text Alpha browser assets', () => {
         resourceLibraryReloadButton: control(),
         toyListSearch: control(),
         toyListStatus: control(),
+        toyListHoldingStatus: control(),
         bookListSearch: control(),
         bookListStatus: control(),
+        bookListHoldingStatus: control(),
         toyAbilityForm: {},
         toyChallengeForm: {},
         toyEventForm: {},
@@ -7008,6 +7010,67 @@ describe('local real-text Alpha browser assets', () => {
     expect(applyProfile).toContain('refreshResourceEventDateLabels();');
   });
 
+  it('defaults toy and book loading to both lifecycle states', async () => {
+    const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
+    expect(html.match(/<option value="all" selected>全部<\/option>/gu)).toHaveLength(2);
+
+    const harness = new Script(`
+      const calls = [];
+      const elements = {
+        toyListStatus: { value: 'all' },
+        bookListStatus: { value: 'all' },
+        resourceLibraryPanel: { setAttribute() {} },
+        resourceLibraryState: { className: '', textContent: '' },
+        toyList: { replaceChildren() {} },
+        bookList: { replaceChildren() {} },
+      };
+      const clientState = {
+        authenticated: true,
+        toyBusy: false,
+        bookBusy: false,
+        toyRequestGeneration: 0,
+        bookRequestGeneration: 0,
+        toys: Object.freeze([]),
+        books: Object.freeze([]),
+        toyPermissions: null,
+        bookPermissions: null,
+      };
+      function setText(element, value) { element.textContent = String(value); }
+      function updateResourceLibraryAvailability() {}
+      function renderToyList() {}
+      function renderBookList() {}
+      function renderResourceEmpty() {}
+      function showToast() {}
+      function clearSession() {}
+      function normalizeError() { return { status: 500, publicMessage: 'failed' }; }
+      function commonResourcePermissions() { return {}; }
+      function resourceIdentifier(value, key) { return value[key]; }
+      async function loadAllResourceStatusPages(path, status, idKey, maximumItems) {
+        calls.push({ path, status, idKey, maximumItems });
+        return { items: [{ [idKey]: path + ':' + status }], permissions: {} };
+      }
+      ${sourceSection(script, 'async function loadResourceCollection(', 'async function loadToyDetail(')}
+      ({
+        calls,
+        run: async () => {
+          await loadResourceCollection('toy');
+          await loadResourceCollection('book');
+        },
+      });
+    `).runInNewContext() as {
+      calls: Array<{ path: string; status: string; idKey: string; maximumItems: number }>;
+      run: () => Promise<void>;
+    };
+
+    await harness.run();
+    expect(harness.calls).toEqual([
+      { path: '/pilot/v1/toys', status: 'active', idKey: 'toyId', maximumItems: 256 },
+      { path: '/pilot/v1/toys', status: 'archived', idKey: 'toyId', maximumItems: 256 },
+      { path: '/pilot/v1/books', status: 'active', idKey: 'bookId', maximumItems: 512 },
+      { path: '/pilot/v1/books', status: 'archived', idKey: 'bookId', maximumItems: 512 },
+    ]);
+  });
+
   it('uses explicit transient catalog lookup with source review and admin-only Google Books setup', async () => {
     const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
 
@@ -7017,12 +7080,24 @@ describe('local real-text Alpha browser assets', () => {
       'toy-lookup-candidates',
       'toy-field-review',
       'toy-candidate-confirmed',
+      'toy-holding-status',
+      'toy-purchase-amount',
+      'toy-purchase-currency',
+      'toy-list-holding-status',
+      'toy-duplicate-review',
+      'toy-create-anyway',
       'book-lookup-form',
       'book-lookup-provider-select',
       'book-photo-lookup-provider-hint',
       'book-lookup-candidates',
       'book-field-review',
       'book-candidate-confirmed',
+      'book-holding-status',
+      'book-purchase-amount',
+      'book-purchase-currency',
+      'book-list-holding-status',
+      'book-duplicate-review',
+      'book-create-anyway',
       'google-books-config-form',
       'google-books-api-key',
     ]) {
@@ -7049,6 +7124,12 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('clientState.bookDetail = null');
     expect(script).toContain('sourceUrlsForIds(candidate, ability.sourceIds)');
     expect(script).toContain('resourceCreateIdempotencyKey(createAttemptScope');
+    expect(script).toContain("`/pilot/v1/${isToy ? 'toys' : 'books'}/preflight`");
+    expect(script).toContain('resourceDuplicateConfirmationCurrent');
+    expect(script).toContain('{ createAnyway: true }');
+    expect(script).toContain('purchaseAmount === null) !== (purchaseCurrency === null)');
+    expect(script).toContain('resourceHoldingStatusLabels[resourceHoldingStatus(toy)]');
+    expect(script).toContain('resourceHoldingStatusLabels[resourceHoldingStatus(book)]');
     expect(script).toContain('shouldRetainResourceCreateAttempt(error)');
     expect(script).toContain('clientState.resourceCreateAttempts.clear()');
     expect(script).toContain('clientState.bookLookupProviderUserSelected = true');
@@ -7660,6 +7741,7 @@ describe('local real-text Alpha browser assets', () => {
       function showToast() { toasts += 1; }
       function toyFormValue() { return { name: '积木', catalogSource: null, fieldSources: [] }; }
       function updateResourceLibraryAvailability() {}
+      function resourceDuplicateConfirmationCurrent() { return true; }
       async function requestJson(path, options) {
         requests.push({ path, headers: { ...options.headers } });
         return await request;
@@ -7711,6 +7793,100 @@ describe('local real-text Alpha browser assets', () => {
     expect(harness.attempts().get('toy:create')?.signature).toBe('new-account');
   });
 
+  it('does not send create when the account changes while duplicate preflight is pending', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      const dummyElement = {
+        checked: false,
+        focus() {},
+        textContent: '',
+      };
+      const elements = new Proxy({}, { get: () => dummyElement });
+      const clientState = {
+        authenticated: true,
+        csrfToken: 'csrf-old',
+        resourceCreateAttempts: new Map(),
+        sessionGeneration: 1,
+        toyBusy: false,
+        toyEditing: null,
+        toyRequestGeneration: 0,
+        toySelectedCandidate: undefined,
+      };
+      let completePreflight;
+      const preflight = new Promise((resolve) => { completePreflight = resolve; });
+      const requests = [];
+      let reloads = 0;
+      let resets = 0;
+      let toasts = 0;
+      function candidateToyAbilities() { return []; }
+      function loadResourceCollection() { reloads += 1; }
+      function loadToyDetail() { reloads += 1; }
+      function resetToyEditor() { resets += 1; }
+      function setText(element, value) { element.textContent = String(value); }
+      function showToast() { toasts += 1; }
+      function toyFormValue() { return { name: '积木', catalogSource: null, fieldSources: [] }; }
+      function updateResourceLibraryAvailability() {}
+      function resourceDuplicateConfirmationCurrent() { return false; }
+      async function preflightResourceCreate(kind, idempotencyKey, resource, csrfToken) {
+        await requestJson('/pilot/v1/toys/preflight', {
+          method: 'POST',
+          headers: postHeaders(csrfToken, idempotencyKey),
+          body: JSON.stringify({ idempotencyKey, toy: resource }),
+        });
+        return true;
+      }
+      async function requestJson(path, options) {
+        requests.push({ path, headers: { ...options.headers } });
+        return await preflight;
+      }
+      ${sourceSection(script, 'class AlphaRequestError', 'function requiredElement(')}
+      ${sourceSection(script, 'function isRecord(', 'function stringValue(')}
+      ${sourceSection(script, 'function postHeaders(', 'function currentLocalDateString(')}
+      ${sourceSection(script, 'function randomIdempotencyKey(', 'function validConversationIdentifier(')}
+      ${sourceSection(script, 'async function handleToySave(', 'async function handleBookSave(')}
+      ({
+        complete: () => completePreflight({ matches: [] }),
+        counts: () => ({ reloads, resets, toasts }),
+        busy: () => clientState.toyBusy,
+        requests,
+        save: () => handleToySave({ preventDefault() {} }),
+        switchAccount: () => {
+          clientState.sessionGeneration = 2;
+          clientState.csrfToken = 'csrf-new';
+          clientState.toyRequestGeneration += 1;
+          clientState.toyBusy = true;
+          clientState.resourceCreateAttempts = new Map([
+            ['toy:create', { signature: 'new-account', idempotencyKey: 'new-account-key' }],
+          ]);
+        },
+        attempts: () => clientState.resourceCreateAttempts,
+      });
+    `).runInNewContext({
+      btoa: (value: string) => Buffer.from(value, 'binary').toString('base64'),
+      crypto: { getRandomValues: (bytes: Uint8Array) => bytes.fill(9) },
+    }) as {
+      attempts: () => Map<string, { signature: string }>;
+      busy: () => boolean;
+      complete: () => void;
+      counts: () => { reloads: number; resets: number; toasts: number };
+      requests: Array<{ path: string; headers: Record<string, string> }>;
+      save: () => Promise<void>;
+      switchAccount: () => void;
+    };
+
+    const pendingSave = harness.save();
+    await Promise.resolve();
+    expect(harness.requests.map(({ path }) => path)).toEqual(['/pilot/v1/toys/preflight']);
+    harness.switchAccount();
+    harness.complete();
+    await pendingSave;
+
+    expect(harness.requests.map(({ path }) => path)).toEqual(['/pilot/v1/toys/preflight']);
+    expect(harness.counts()).toEqual({ reloads: 0, resets: 0, toasts: 0 });
+    expect(harness.busy()).toBe(true);
+    expect(harness.attempts().get('toy:create')?.signature).toBe('new-account');
+  });
+
   it('reuses canonical toy and book create keys only across unknown network outcomes', async () => {
     const script = await asset('app.js');
     let entropyCalls = 0;
@@ -7753,6 +7929,16 @@ describe('local real-text Alpha browser assets', () => {
       function resetBookSubrecordForms() {}
       function selectResourceLibraryView() {}
       function clearSession() {}
+      function clearResourceDuplicateReview() {}
+      function resourceDuplicateConfirmationCurrent() { return false; }
+      async function preflightResourceCreate(kind, idempotencyKey, resource, csrfToken) {
+        const resourceKey = kind === 'toy' ? 'toy' : 'book';
+        return await requestJson('/pilot/v1/' + (kind === 'toy' ? 'toys' : 'books') + '/preflight', {
+          method: 'POST',
+          headers: postHeaders(csrfToken, idempotencyKey),
+          body: JSON.stringify({ idempotencyKey, [resourceKey]: resource }),
+        });
+      }
       function candidateToyAbilities() { return []; }
       function toyFormValue() { return currentToy; }
       function bookFormValue() { return currentBook; }
@@ -7949,6 +8135,12 @@ describe('local real-text Alpha browser assets', () => {
       "clearLookupCandidates('toy')",
       "clearLookupCandidates('book')",
       "elements.googleBooksApiKey.value = ''",
+      "elements.toyListSearch.value = ''",
+      "elements.bookListSearch.value = ''",
+      "elements.toyListStatus.value = 'all'",
+      "elements.bookListStatus.value = 'all'",
+      "elements.toyListHoldingStatus.value = 'all'",
+      "elements.bookListHoldingStatus.value = 'all'",
       'resetToyEditor(false)',
       'resetBookEditor(false)',
       "selectResourceLibraryView('toy', 'library')",

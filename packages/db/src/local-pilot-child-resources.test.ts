@@ -5,6 +5,7 @@ import type { PrincipalTransactionScope, Queryable } from './index.js';
 import {
   LocalPilotBookAuthorityError,
   LocalPilotBookCapacityError,
+  LocalPilotBookDuplicateConfirmationError,
   LocalPilotBookNotFoundError,
   LocalPilotBookPersistenceError,
   LocalPilotBookProfileRequiredError,
@@ -1293,8 +1294,8 @@ describe('local-pilot toy and book repositories', () => {
         return rows([{ id: PRINCIPAL.householdId }]);
       if (text.includes('FROM local_pilot_members'))
         return rows([{ role: 'co_guardian', system_admin: true }]);
-      if (text.includes('FROM local_pilot_child_toys')) return rows([]);
       if (text.includes('retained_count')) return rows([{ retained_count: 0 }]);
+      if (text.includes('FROM local_pilot_child_toys')) return rows([]);
       if (text.includes('INSERT INTO local_pilot_child_toys'))
         throw Object.assign(new Error('down'), { code: '08006' });
       return failUnexpectedQuery(text);
@@ -1991,6 +1992,399 @@ describe('local-pilot toy and book repositories', () => {
       }),
     ).rejects.toEqual(new LocalPilotBookNotFoundError());
   });
+
+  it('upgrades v1 resource payloads and preserves v2 holding fields for legacy updates', async () => {
+    const protector = protectorForTest();
+    const v1Book = await protectedRow(
+      protector,
+      'child-book/v1',
+      'local-pilot-child-book:v1',
+      BOOK_ID,
+      BOOK,
+      { status: 'active', archived_at: null },
+    );
+    const listHarness = resourceHarness(async (text) => {
+      if (text.includes('FROM local_pilot_households'))
+        return rows([{ id: PRINCIPAL.householdId }]);
+      if (text.includes('FROM local_pilot_members')) {
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
+      }
+      if (text.includes('FROM local_pilot_child_books')) return rows([v1Book]);
+      return failUnexpectedQuery(text);
+    }, protector);
+    await expect(listHarness.books.list({ principal: PRINCIPAL })).resolves.toMatchObject({
+      items: [
+        {
+          book: {
+            holdingStatus: 'held',
+            purchaseChannel: null,
+            purchaseAmount: null,
+            purchaseCurrency: null,
+          },
+        },
+      ],
+    });
+
+    const currentBook = await protectedVersionedRow(
+      protector,
+      2,
+      'child-book/v2',
+      'local-pilot-child-book:v1',
+      BOOK_ID,
+      {
+        ...BOOK,
+        holdingStatus: 'sold',
+        purchaseChannel: '社区书店',
+        purchaseAmount: '39.9',
+        purchaseCurrency: 'CNY',
+      },
+      { status: 'active', archived_at: null },
+    );
+    const updateHarness = resourceHarness(async (text, values) => {
+      if (text.includes('FROM local_pilot_households'))
+        return rows([{ id: PRINCIPAL.householdId }]);
+      if (text.includes('FROM local_pilot_members')) {
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
+      }
+      if (text.includes('FROM local_pilot_child_books')) return rows([currentBook]);
+      if (text.includes('UPDATE local_pilot_child_books')) {
+        return rows([{ ...currentBook, version: 2, payload_ciphertext: values?.[3] }]);
+      }
+      return failUnexpectedQuery(text);
+    }, protector);
+    await expect(
+      updateHarness.books.update({
+        principal: PRINCIPAL,
+        bookId: BOOK_ID,
+        expectedVersion: 1,
+        book: { ...BOOK, notes: '旧版客户端修改' },
+      }),
+    ).resolves.toMatchObject({
+      version: 2,
+      book: {
+        notes: '旧版客户端修改',
+        holdingStatus: 'sold',
+        purchaseChannel: '社区书店',
+        purchaseAmount: '39.9',
+        purchaseCurrency: 'CNY',
+      },
+    });
+  });
+
+  it('writes canonical v2 payloads and rejects incomplete purchase pairs before DB access', async () => {
+    const protector = protectorForTest();
+    let insertedCiphertext: Uint8Array | undefined;
+    const harness = resourceHarness(async (text, values) => {
+      if (text.includes('FROM local_pilot_households'))
+        return rows([{ id: PRINCIPAL.householdId }]);
+      if (text.includes('FROM local_pilot_members')) {
+        return rows([{ role: 'co_guardian', system_admin: true }]);
+      }
+      if (text.includes('retained_count')) return rows([{ retained_count: 0 }]);
+      if (text.includes('FROM local_pilot_child_toys')) return rows([]);
+      if (text.includes('INSERT INTO local_pilot_child_toys')) {
+        insertedCiphertext = values?.[2] as Uint8Array;
+        return rows([
+          {
+            household_id: PRINCIPAL.householdId,
+            id: TOY_ID,
+            version: 1,
+            status: 'active',
+            payload_ciphertext: insertedCiphertext,
+            created_at: NOW,
+            updated_at: NOW,
+            archived_at: null,
+          },
+        ]);
+      }
+      return failUnexpectedQuery(text);
+    }, protector);
+    await expect(
+      harness.toys.create({
+        principal: PRINCIPAL,
+        toyId: TOY_ID,
+        idempotencyKey: IDEMPOTENCY_KEY,
+        toy: {
+          ...TOY,
+          holdingStatus: 'gifted',
+          purchaseChannel: '线上',
+          purchaseAmount: '12.5',
+          purchaseCurrency: 'CNY',
+        },
+      }),
+    ).resolves.toMatchObject({ toy: { holdingStatus: 'gifted', purchaseAmount: '12.5' } });
+    expect(insertedCiphertext).toBeDefined();
+    const plaintext = await protector.revealString(insertedCiphertext!, {
+      purpose: 'local-pilot-child-toy:v1',
+      householdId: PRINCIPAL.householdId,
+      recordId: TOY_ID,
+      fieldName: 'payload',
+    });
+    expect(JSON.parse(plaintext)).toMatchObject([2, 'child-toy/v2', { purchaseCurrency: 'CNY' }]);
+
+    const noDbHarness = resourceHarness(async () => failUnexpectedQuery(), protector);
+    await expect(
+      noDbHarness.books.create({
+        principal: PRINCIPAL,
+        bookId: BOOK_ID,
+        idempotencyKey: IDEMPOTENCY_KEY,
+        book: {
+          ...BOOK,
+          holdingStatus: 'held',
+          purchaseChannel: null,
+          purchaseAmount: '10',
+          purchaseCurrency: null,
+        },
+      }),
+    ).rejects.toEqual(new LocalPilotBookValidationError());
+  });
+
+  it('re-reads the deterministic record when a concurrent same-attempt insert wins', async () => {
+    const protector = protectorForTest();
+    const toy = {
+      ...TOY,
+      holdingStatus: 'held' as const,
+      purchaseChannel: null,
+      purchaseAmount: null,
+      purchaseCurrency: null,
+    };
+    const existing = await protectedVersionedRow(
+      protector,
+      2,
+      'child-toy/v2',
+      'local-pilot-child-toy:v1',
+      TOY_ID,
+      toy,
+      { status: 'active', archived_at: null },
+    );
+    let selects = 0;
+    let inserts = 0;
+    const harness = resourceHarness(async (text) => {
+      if (text.includes('FROM local_pilot_households'))
+        return rows([{ id: PRINCIPAL.householdId }]);
+      if (text.includes('FROM local_pilot_members')) {
+        return rows([{ role: 'co_guardian', system_admin: true }]);
+      }
+      if (text.includes('retained_count')) return rows([{ retained_count: 0 }]);
+      if (text.includes('FROM local_pilot_child_toys') && text.includes('AND id = $2')) {
+        selects += 1;
+        return selects === 1 ? rows([]) : rows([existing]);
+      }
+      if (text.includes('FROM local_pilot_child_toys')) return rows([]);
+      if (text.includes('INSERT INTO local_pilot_child_toys')) {
+        inserts += 1;
+        return rows([]);
+      }
+      return failUnexpectedQuery(text);
+    }, protector);
+    await expect(
+      harness.toys.create({
+        principal: PRINCIPAL,
+        toyId: TOY_ID,
+        idempotencyKey: IDEMPOTENCY_KEY,
+        toy,
+      }),
+    ).resolves.toMatchObject({ toyId: TOY_ID, toy: { holdingStatus: 'held' } });
+    expect({ selects, inserts }).toEqual({ selects: 2, inserts: 1 });
+  });
+
+  it('rechecks duplicate confirmation inside the serialized create transaction', async () => {
+    const protector = protectorForTest();
+    const existingBook = await protectedVersionedRow(
+      protector,
+      2,
+      'child-book/v2',
+      'local-pilot-child-book:v1',
+      BOOK_ID,
+      {
+        ...BOOK,
+        isbn13: '9780306406157',
+        holdingStatus: 'gifted',
+        purchaseChannel: null,
+        purchaseAmount: null,
+        purchaseCurrency: null,
+      },
+      { status: 'archived', archived_at: NOW },
+    );
+    const newBookId = '00000000-0000-7000-8000-000000000129';
+    let inserts = 0;
+    const harness = resourceHarness(async (text, values) => {
+      if (text.includes('FROM local_pilot_households')) {
+        return rows([{ id: PRINCIPAL.householdId }]);
+      }
+      if (text.includes('FROM local_pilot_members')) {
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
+      }
+      if (text.includes('FROM local_pilot_child_books') && text.includes('AND id = $2')) {
+        return rows([]);
+      }
+      if (text.includes('retained_count')) return rows([{ retained_count: 1 }]);
+      if (text.includes('FROM local_pilot_child_books')) return rows([existingBook]);
+      if (text.includes('INSERT INTO local_pilot_child_books')) {
+        inserts += 1;
+        return rows([
+          {
+            ...existingBook,
+            id: newBookId,
+            version: 1,
+            status: 'active',
+            payload_ciphertext: values?.[2],
+            archived_at: null,
+          },
+        ]);
+      }
+      return failUnexpectedQuery(text);
+    }, protector);
+    const create = {
+      principal: PRINCIPAL,
+      bookId: newBookId,
+      idempotencyKey: IDEMPOTENCY_KEY,
+      book: {
+        ...BOOK,
+        title: '再次购入的同一本书',
+        isbn10: '0306406152',
+        holdingStatus: 'held' as const,
+        purchaseChannel: null,
+        purchaseAmount: null,
+        purchaseCurrency: null,
+      },
+    };
+
+    await expect(harness.books.create(create)).rejects.toEqual(
+      new LocalPilotBookDuplicateConfirmationError(),
+    );
+    expect(inserts).toBe(0);
+    await expect(harness.books.create({ ...create, createAnyway: true })).resolves.toMatchObject({
+      bookId: newBookId,
+      book: { holdingStatus: 'held' },
+    });
+    expect(inserts).toBe(1);
+  });
+
+  it('finds household duplicates across lifecycle states without treating generic toy names as matches', async () => {
+    const protector = protectorForTest();
+    const archivedBook = await protectedRow(
+      protector,
+      'child-book/v1',
+      'local-pilot-child-book:v1',
+      BOOK_ID,
+      { ...BOOK, isbn13: '9780306406157' },
+      { status: 'archived', archived_at: NOW },
+    );
+    const bookHarness = resourceHarness(async (text) => {
+      if (text.includes('FROM local_pilot_households'))
+        return rows([{ id: PRINCIPAL.householdId }]);
+      if (text.includes('FROM local_pilot_members')) {
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
+      }
+      if (text.includes('FROM local_pilot_child_books')) return rows([archivedBook]);
+      return failUnexpectedQuery(text);
+    }, protector);
+    const preflight = await bookHarness.books.preflight({
+      principal: PRINCIPAL,
+      bookId: '00000000-0000-7000-8000-000000000129',
+      book: { ...BOOK, title: '另一个标题', isbn10: '0306406152' },
+    });
+    expect(preflight.matches).toEqual([
+      expect.objectContaining({
+        bookId: BOOK_ID,
+        status: 'archived',
+        strength: 'strong',
+        reason: 'equivalent_isbn',
+      }),
+    ]);
+
+    const genericToy = await protectedRow(
+      protector,
+      'child-toy/v1',
+      'local-pilot-child-toy:v1',
+      TOY_ID,
+      { ...TOY, name: '玩具' },
+      { status: 'active', archived_at: null },
+    );
+    const toyHarness = resourceHarness(async (text) => {
+      if (text.includes('FROM local_pilot_households'))
+        return rows([{ id: PRINCIPAL.householdId }]);
+      if (text.includes('FROM local_pilot_members')) {
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
+      }
+      if (text.includes('FROM local_pilot_child_toys')) return rows([genericToy]);
+      return failUnexpectedQuery(text);
+    }, protector);
+    await expect(
+      toyHarness.toys.preflight({
+        principal: PRINCIPAL,
+        toyId: '00000000-0000-7000-8000-000000000130',
+        toy: { ...TOY, name: '玩具' },
+      }),
+    ).resolves.toMatchObject({ matches: [] });
+  });
+
+  it('searches holdings across lifecycle states beyond the first unfiltered page', async () => {
+    const protector = protectorForTest();
+    const distractors = await Promise.all(
+      Array.from(
+        { length: 21 },
+        async (_, index) =>
+          await protectedRow(
+            protector,
+            'child-book/v1',
+            'local-pilot-child-book:v1',
+            `00000000-0000-7000-8000-${String(200 + index).padStart(12, '0')}`,
+            { ...BOOK, title: `其他图书 ${index}` },
+            { status: 'active', archived_at: null },
+          ),
+      ),
+    );
+    const targetId = '00000000-0000-7000-8000-000000000299';
+    const target = await protectedVersionedRow(
+      protector,
+      2,
+      'child-book/v2',
+      'local-pilot-child-book:v1',
+      targetId,
+      {
+        ...BOOK,
+        title: '首屏外的已转赠图书',
+        isbn13: '9780306406157',
+        holdingStatus: 'gifted',
+        purchaseChannel: null,
+        purchaseAmount: null,
+        purchaseCurrency: null,
+      },
+      { status: 'archived', archived_at: NOW },
+    );
+    let listSql = '';
+    const harness = resourceHarness(async (text) => {
+      if (text.includes('FROM local_pilot_households'))
+        return rows([{ id: PRINCIPAL.householdId }]);
+      if (text.includes('FROM local_pilot_members')) {
+        return rows([{ role: 'primary_guardian', system_admin: false }]);
+      }
+      if (text.includes('FROM local_pilot_child_books')) {
+        listSql = text;
+        return rows([...distractors, target]);
+      }
+      return failUnexpectedQuery(text);
+    }, protector);
+    await expect(
+      harness.books.list({
+        principal: PRINCIPAL,
+        holdingStatus: 'gifted',
+        query: '0-306-40615-2',
+        limit: 20,
+      }),
+    ).resolves.toMatchObject({
+      items: [
+        {
+          bookId: targetId,
+          status: 'archived',
+          book: { holdingStatus: 'gifted', isbn13: '9780306406157' },
+        },
+      ],
+    });
+    expect(listSql).not.toContain('LIMIT $5');
+  });
 });
 
 type QueryHandler = (
@@ -2036,12 +2430,27 @@ async function protectedRow(
   payload: unknown,
   extra: Readonly<Record<string, unknown>> = {},
 ) {
-  const ciphertext = await protector.protectString(JSON.stringify([1, schemaId, payload]), {
-    purpose,
-    householdId: PRINCIPAL.householdId,
-    recordId: id,
-    fieldName: 'payload',
-  });
+  return await protectedVersionedRow(protector, 1, schemaId, purpose, id, payload, extra);
+}
+
+async function protectedVersionedRow(
+  protector: NodeAes256GcmKeyringFieldProtector,
+  envelopeVersion: number,
+  schemaId: string,
+  purpose: string,
+  id: string,
+  payload: unknown,
+  extra: Readonly<Record<string, unknown>> = {},
+) {
+  const ciphertext = await protector.protectString(
+    JSON.stringify([envelopeVersion, schemaId, payload]),
+    {
+      purpose,
+      householdId: PRINCIPAL.householdId,
+      recordId: id,
+      fieldName: 'payload',
+    },
+  );
   return {
     household_id: PRINCIPAL.householdId,
     id,

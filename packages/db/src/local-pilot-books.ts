@@ -16,8 +16,10 @@ import {
   pageEventRows,
   postgresErrorCode,
   protectPayload,
+  protectVersionedPayload,
   requireOccurredOnWithinConfirmedProfile,
   revealPayload,
+  revealVersionedPayload,
   strictRepositoryOptions,
   validDate,
   validExpectedVersion,
@@ -31,9 +33,24 @@ import {
   type ResourceErrors,
   type ValidProtectedRow,
 } from './local-pilot-child-resource-support.js';
+import {
+  compatibleHoldingRecord,
+  defaultHoldingFields,
+  LOCAL_PILOT_HOLDING_FIELD_KEYS,
+  normalizeHoldingFields,
+  normalizeHoldingStatus,
+  normalizedResourceIdentityText,
+  normalizedResourceSearchText,
+  normalizeResourceQuery,
+  type LocalPilotDuplicateMatchReason,
+  type LocalPilotDuplicateMatchStrength,
+  type LocalPilotHoldingFields,
+  type LocalPilotHoldingStatus,
+} from './local-pilot-resource-holdings.js';
 import type { LocalPilotCatalogSource, LocalPilotFieldSource } from './local-pilot-toys.js';
 
-const BOOK_SCHEMA_ID = 'child-book/v1';
+const BOOK_SCHEMA_ID_V1 = 'child-book/v1';
+const BOOK_SCHEMA_ID_V2 = 'child-book/v2';
 const GOAL_SCHEMA_ID = 'child-book-goal/v1';
 const EVENT_SCHEMA_ID = 'child-book-reading-event/v1';
 const BOOK_PURPOSE = 'local-pilot-child-book:v1';
@@ -43,6 +60,34 @@ const MAX_VERSION = 2_147_483_647;
 const ASSISTANT_CONTEXT_MAX_TERMS = 8;
 const ASSISTANT_CONTEXT_TERM_MAX_BYTES = 160;
 const ASSISTANT_CONTEXT_NOTE_MAX_CHARACTERS = 300;
+const BOOK_LEGACY_FIELD_KEYS = Object.freeze([
+  'acquiredOn',
+  'acquisitionMethod',
+  'authors',
+  'binding',
+  'bookType',
+  'catalogSource',
+  'coverUrl',
+  'description',
+  'edition',
+  'fieldSources',
+  'illustrators',
+  'isbn10',
+  'isbn13',
+  'language',
+  'notes',
+  'pageCount',
+  'publishedOn',
+  'publisher',
+  'recommendedAge',
+  'series',
+  'subjects',
+  'subtitle',
+  'tags',
+  'title',
+  'translators',
+  'volumeNumber',
+] as const);
 
 export const LOCAL_PILOT_BOOK_MAX_RETAINED = 512;
 export const LOCAL_PILOT_BOOK_MAX_GOALS = 32;
@@ -78,7 +123,7 @@ export type LocalPilotBookObservationStage = (typeof LOCAL_PILOT_BOOK_OBSERVATIO
 export type LocalPilotBookComprehensionSignal =
   (typeof LOCAL_PILOT_BOOK_COMPREHENSION_SIGNALS)[number];
 
-export type LocalPilotBookData = Readonly<{
+type LocalPilotBookLegacyData = Readonly<{
   title: string;
   subtitle: string | null;
   authors: readonly string[];
@@ -107,11 +152,33 @@ export type LocalPilotBookData = Readonly<{
   fieldSources: readonly LocalPilotFieldSource[];
 }>;
 
+/** Backward-compatible write shape. Holdings fields are optional for v1 callers. */
+export type LocalPilotBookData = LocalPilotBookLegacyData & Partial<LocalPilotHoldingFields>;
+/** Canonical v2 shape returned by the repository. */
+export type LocalPilotBookPayload = LocalPilotBookLegacyData & LocalPilotHoldingFields;
+export type LocalPilotBookMutationData = LocalPilotBookData;
+
+export type LocalPilotBookDuplicateMatch = Readonly<{
+  bookId: string;
+  version: number;
+  status: LocalPilotBookStatus;
+  holdingStatus: LocalPilotHoldingStatus;
+  strength: LocalPilotDuplicateMatchStrength;
+  reason: LocalPilotDuplicateMatchReason;
+  title: string;
+  updatedAt: string;
+}>;
+
+export type LocalPilotBookPreflight = Readonly<{
+  existingAttempt?: LocalPilotBook;
+  matches: readonly LocalPilotBookDuplicateMatch[];
+}>;
+
 export type LocalPilotBook = Readonly<{
   bookId: string;
   version: number;
   status: LocalPilotBookStatus;
-  book: LocalPilotBookData;
+  book: LocalPilotBookPayload;
   createdAt: string;
   updatedAt: string;
   archivedAt?: string;
@@ -212,6 +279,8 @@ export type LocalPilotBookAssistantContext = Readonly<{
 export type ListLocalPilotBooksInput = Readonly<{
   principal: PrincipalTransactionScope;
   status?: LocalPilotBookStatus;
+  holdingStatus?: LocalPilotHoldingStatus;
+  query?: string;
   cursor?: string;
   limit?: number;
 }>;
@@ -223,13 +292,19 @@ export type CreateLocalPilotBookInput = Readonly<{
   principal: PrincipalTransactionScope;
   bookId: string;
   idempotencyKey: string;
-  book: LocalPilotBookData;
+  book: LocalPilotBookMutationData;
+  createAnyway?: true;
 }>;
 export type UpdateLocalPilotBookInput = Readonly<{
   principal: PrincipalTransactionScope;
   bookId: string;
   expectedVersion: number;
-  book: LocalPilotBookData;
+  book: LocalPilotBookMutationData;
+}>;
+export type PreflightLocalPilotBookInput = Readonly<{
+  principal: PrincipalTransactionScope;
+  bookId: string;
+  book: LocalPilotBookMutationData;
 }>;
 export type LocalPilotBookLifecycleInput = Readonly<{
   principal: PrincipalTransactionScope;
@@ -310,6 +385,13 @@ export class LocalPilotBookVersionConflictError extends Error {
   constructor() {
     super('Local pilot book version conflicts with current state');
     this.name = 'LocalPilotBookVersionConflictError';
+  }
+}
+export class LocalPilotBookDuplicateConfirmationError extends Error {
+  readonly code = 'LOCAL_PILOT_BOOK_DUPLICATE_CONFIRMATION_REQUIRED';
+  constructor() {
+    super('Local pilot book duplicate confirmation is required');
+    this.name = 'LocalPilotBookDuplicateConfirmationError';
   }
 }
 export class LocalPilotBookCapacityError extends Error {
@@ -410,26 +492,69 @@ export class PgLocalPilotBookRepository {
       normalized.principal,
       async (transaction) => {
         await requireAuthority(transaction, normalized.principal, 'child_resource:read');
+        const payloadFilter =
+          normalized.holdingStatus !== undefined || normalized.query !== undefined;
         const result = await transaction.query<ProtectedRow>(
           `SELECT household_id, id, version, status, payload_ciphertext, created_at, updated_at,
                   archived_at
            FROM local_pilot_child_books
            WHERE household_id = $1 AND ($2::text IS NULL OR status = $2)
              AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::uuid))
-           ORDER BY created_at DESC, id DESC LIMIT $5`,
-          [
-            normalized.principal.householdId,
-            normalized.status ?? null,
-            normalized.cursor?.createdAt ?? null,
-            normalized.cursor?.id ?? null,
-            normalized.limit + 1,
-          ],
+           ORDER BY created_at DESC, id DESC${payloadFilter ? '' : ' LIMIT $5'}`,
+          payloadFilter
+            ? [
+                normalized.principal.householdId,
+                normalized.status ?? null,
+                normalized.cursor?.createdAt ?? null,
+                normalized.cursor?.id ?? null,
+              ]
+            : [
+                normalized.principal.householdId,
+                normalized.status ?? null,
+                normalized.cursor?.createdAt ?? null,
+                normalized.cursor?.id ?? null,
+                normalized.limit + 1,
+              ],
         );
         const rows = result.rows.map((row) =>
           validProtectedRow(row, normalized.principal.householdId, ERRORS.persistence),
         );
         const books = await Promise.all(rows.map((row) => this.#bookResult(row, signal)));
-        return pageRows(rows, normalized.limit, books);
+        if (!payloadFilter) return pageRows(rows, normalized.limit, books);
+        const filtered = books
+          .map((book, index) => Object.freeze({ book, row: rows[index]! }))
+          .filter(({ book }) => bookMatchesList(book, normalized.holdingStatus, normalized.query))
+          .slice(0, normalized.limit + 1);
+        return pageRows(
+          filtered.map(({ row }) => row),
+          normalized.limit,
+          filtered.map(({ book }) => book),
+        );
+      },
+      signal === undefined ? {} : { signal },
+    );
+  }
+
+  async preflight(
+    input: PreflightLocalPilotBookInput,
+    signal?: AbortSignal,
+  ): Promise<LocalPilotBookPreflight> {
+    const normalized = normalizePreflightBookInput(input);
+    return this.#transactions.withPrincipalTransaction(
+      normalized.principal,
+      async (transaction) => {
+        await requireAuthority(transaction, normalized.principal, 'child_resource:read');
+        const rows = await selectAllBooks(transaction, normalized.principal.householdId);
+        const books = await Promise.all(rows.map((row) => this.#bookResult(row, signal)));
+        const existingAttempt = books.find(({ bookId }) => bookId === normalized.bookId);
+        const matches = books
+          .filter(({ bookId }) => bookId !== normalized.bookId)
+          .map((book) => bookDuplicateMatch(book, normalized.book))
+          .filter((match): match is LocalPilotBookDuplicateMatch => match !== undefined);
+        return Object.freeze({
+          ...(existingAttempt === undefined ? {} : { existingAttempt }),
+          matches: Object.freeze(matches),
+        });
       },
       signal === undefined ? {} : { signal },
     );
@@ -587,6 +712,16 @@ export class PgLocalPilotBookRepository {
           }
           return revealed;
         }
+        const duplicateRows = await selectAllBooks(transaction, normalized.principal.householdId);
+        const duplicateBooks = await Promise.all(
+          duplicateRows.map((row) => this.#bookResult(row, signal)),
+        );
+        if (
+          normalized.createAnyway !== true &&
+          duplicateBooks.some((book) => bookDuplicateMatch(book, normalized.book) !== undefined)
+        ) {
+          throw new LocalPilotBookDuplicateConfirmationError();
+        }
         if (
           (await countRows(
             transaction,
@@ -596,22 +731,24 @@ export class PgLocalPilotBookRepository {
         ) {
           throw new LocalPilotBookCapacityError();
         }
-        const ciphertext = await protectPayload(
+        const ciphertext = await protectVersionedPayload(
           this.#protector,
-          BOOK_SCHEMA_ID,
+          2,
+          BOOK_SCHEMA_ID_V2,
           BOOK_PURPOSE,
           normalized.principal.householdId,
           normalized.bookId,
           normalized.book,
           ERRORS.persistence,
         );
-        let result;
+        let result: { rowCount: number | null; rows: ProtectedRow[] };
         try {
           result = await transaction.query<ProtectedRow>(
             `INSERT INTO local_pilot_child_books
                (household_id, id, version, status, payload_ciphertext, idempotency_key,
                 created_by_member_id)
              VALUES ($1, $2, 1, 'active', $3, $4, $5)
+             ON CONFLICT DO NOTHING
              RETURNING household_id, id, version, status, payload_ciphertext, created_at,
                        updated_at, archived_at`,
             [
@@ -627,6 +764,20 @@ export class PgLocalPilotBookRepository {
             throw new LocalPilotBookVersionConflictError();
           }
           throw new LocalPilotBookPersistenceError();
+        }
+        if (result.rowCount === 0 && result.rows.length === 0) {
+          const replay = await selectBook(
+            transaction,
+            normalized.principal.householdId,
+            normalized.bookId,
+            true,
+          );
+          if (replay === undefined) throw new LocalPilotBookVersionConflictError();
+          const revealed = await this.#bookResult(replay, signal);
+          if (JSON.stringify(revealed.book) !== JSON.stringify(normalized.book)) {
+            throw new LocalPilotBookVersionConflictError();
+          }
+          return revealed;
         }
         if (result.rowCount !== 1 || result.rows.length !== 1) {
           throw new LocalPilotBookPersistenceError();
@@ -654,13 +805,24 @@ export class PgLocalPilotBookRepository {
         );
         requireVersion(current, normalized.expectedVersion);
         requireActiveBook(current);
-        const ciphertext = await protectPayload(
+        const currentBook = await this.#bookPayload(current, signal);
+        const book = normalized.hasHoldingFields
+          ? normalized.book
+          : Object.freeze({
+              ...normalized.book,
+              holdingStatus: currentBook.holdingStatus,
+              purchaseChannel: currentBook.purchaseChannel,
+              purchaseAmount: currentBook.purchaseAmount,
+              purchaseCurrency: currentBook.purchaseCurrency,
+            });
+        const ciphertext = await protectVersionedPayload(
           this.#protector,
-          BOOK_SCHEMA_ID,
+          2,
+          BOOK_SCHEMA_ID_V2,
           BOOK_PURPOSE,
           normalized.principal.householdId,
           normalized.bookId,
-          normalized.book,
+          book,
           ERRORS.persistence,
         );
         const result = await transaction.query<ProtectedRow>(
@@ -1241,19 +1403,36 @@ export class PgLocalPilotBookRepository {
       bookId: row.id,
       version: row.version,
       status,
-      book: await revealPayload(
-        this.#protector,
-        BOOK_SCHEMA_ID,
-        BOOK_PURPOSE,
-        row,
-        normalizeBook,
-        ERRORS.persistence,
-        signal,
-      ),
+      book: await this.#bookPayload(row, signal),
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       ...(row.archivedAt === undefined ? {} : { archivedAt: row.archivedAt }),
     });
+  }
+
+  async #bookPayload(row: ValidProtectedRow, signal?: AbortSignal): Promise<LocalPilotBookPayload> {
+    return await revealVersionedPayload(
+      this.#protector,
+      BOOK_PURPOSE,
+      row,
+      [
+        Object.freeze({
+          version: 1,
+          schemaId: BOOK_SCHEMA_ID_V1,
+          normalize: normalizeLegacyBook,
+          upgrade: (value: unknown) =>
+            Object.freeze({ ...(value as LocalPilotBookLegacyData), ...defaultHoldingFields() }),
+        }),
+        Object.freeze({
+          version: 2,
+          schemaId: BOOK_SCHEMA_ID_V2,
+          normalize: normalizeBook,
+          upgrade: (value: unknown) => value as LocalPilotBookPayload,
+        }),
+      ],
+      ERRORS.persistence,
+      signal,
+    );
   }
 
   async #goalResult(
@@ -1682,6 +1861,27 @@ async function selectBook(
   return validProtectedRow(result.rows[0], householdId, ERRORS.persistence);
 }
 
+async function selectAllBooks(
+  transaction: Queryable,
+  householdId: string,
+): Promise<readonly ValidProtectedRow[]> {
+  const result = await transaction.query<ProtectedRow>(
+    `SELECT household_id, id, version, status, payload_ciphertext, created_at, updated_at,
+            archived_at
+     FROM local_pilot_child_books
+     WHERE household_id = $1
+     ORDER BY created_at DESC, id DESC
+     LIMIT $2`,
+    [householdId, LOCAL_PILOT_BOOK_MAX_RETAINED + 1],
+  );
+  if (result.rows.length > LOCAL_PILOT_BOOK_MAX_RETAINED) {
+    throw new LocalPilotBookPersistenceError();
+  }
+  return Object.freeze(
+    result.rows.map((row) => validProtectedRow(row, householdId, ERRORS.persistence)),
+  );
+}
+
 async function requiredBook(
   transaction: Queryable,
   householdId: string,
@@ -1894,7 +2094,14 @@ function hasExactBookAssistantTermIndexes(value: readonly unknown[]): boolean {
 }
 
 function normalizeBookListInput(input: ListLocalPilotBooksInput) {
-  const candidate = flexibleRecord(input, ['principal', 'status', 'cursor', 'limit']);
+  const candidate = flexibleRecord(input, [
+    'principal',
+    'status',
+    'holdingStatus',
+    'query',
+    'cursor',
+    'limit',
+  ]);
   const status = candidate['status'];
   if (status !== undefined && status !== 'active' && status !== 'archived') {
     throw new LocalPilotBookValidationError();
@@ -1902,6 +2109,8 @@ function normalizeBookListInput(input: ListLocalPilotBooksInput) {
   return Object.freeze({
     principal: validPrincipal(candidate['principal'], ERRORS.validation),
     ...(status === undefined ? {} : { status }),
+    holdingStatus: normalizeHoldingStatus(candidate['holdingStatus'], ERRORS.validation),
+    query: normalizeResourceQuery(candidate['query'], ERRORS.validation),
     cursor: decodeCursor(candidate['cursor'], ERRORS.validation),
     limit:
       candidate['limit'] === undefined ? 20 : validLimit(candidate['limit'], ERRORS.validation),
@@ -1917,16 +2126,24 @@ function normalizeIdentity(input: GetLocalPilotBookInput | ListLocalPilotBookNes
 }
 
 function normalizeCreateBookInput(input: CreateLocalPilotBookInput) {
+  const hasCreateAnyway =
+    typeof input === 'object' && input !== null && Object.hasOwn(input, 'createAnyway');
   const candidate = exactRecord(
     input,
-    ['book', 'bookId', 'idempotencyKey', 'principal'],
+    hasCreateAnyway
+      ? ['book', 'bookId', 'createAnyway', 'idempotencyKey', 'principal']
+      : ['book', 'bookId', 'idempotencyKey', 'principal'],
     ERRORS.validation,
   );
+  if (hasCreateAnyway && candidate['createAnyway'] !== true) {
+    throw new LocalPilotBookValidationError();
+  }
   return Object.freeze({
     principal: validPrincipal(candidate['principal'], ERRORS.validation),
     bookId: validOpaqueId(candidate['bookId'], ERRORS.validation),
     idempotencyKey: validIdempotencyKey(candidate['idempotencyKey'], ERRORS.validation),
-    book: normalizeBook(candidate['book']),
+    book: normalizeBookMutation(candidate['book']).book,
+    ...(hasCreateAnyway ? { createAnyway: true as const } : {}),
   });
 }
 
@@ -1936,11 +2153,22 @@ function normalizeUpdateBookInput(input: UpdateLocalPilotBookInput) {
     ['book', 'bookId', 'expectedVersion', 'principal'],
     ERRORS.validation,
   );
+  const normalizedBook = normalizeBookMutation(candidate['book']);
   return Object.freeze({
     principal: validPrincipal(candidate['principal'], ERRORS.validation),
     bookId: validOpaqueId(candidate['bookId'], ERRORS.validation),
     expectedVersion: validExpectedVersion(candidate['expectedVersion'], ERRORS.validation),
-    book: normalizeBook(candidate['book']),
+    book: normalizedBook.book,
+    hasHoldingFields: normalizedBook.hasHoldingFields,
+  });
+}
+
+function normalizePreflightBookInput(input: PreflightLocalPilotBookInput) {
+  const candidate = exactRecord(input, ['book', 'bookId', 'principal'], ERRORS.validation);
+  return Object.freeze({
+    principal: validPrincipal(candidate['principal'], ERRORS.validation),
+    bookId: validOpaqueId(candidate['bookId'], ERRORS.validation),
+    book: normalizeBookMutation(candidate['book']).book,
   });
 }
 
@@ -2035,39 +2263,38 @@ function normalizeEventList(input: ListLocalPilotBookReadingEventsInput) {
   });
 }
 
-function normalizeBook(value: unknown): LocalPilotBookData {
+function normalizeLegacyBook(value: unknown): LocalPilotBookLegacyData {
+  return normalizeBookCore(exactRecord(value, BOOK_LEGACY_FIELD_KEYS, ERRORS.validation));
+}
+
+function normalizeBook(value: unknown): LocalPilotBookPayload {
   const candidate = exactRecord(
     value,
-    [
-      'acquiredOn',
-      'acquisitionMethod',
-      'authors',
-      'binding',
-      'bookType',
-      'catalogSource',
-      'coverUrl',
-      'description',
-      'edition',
-      'fieldSources',
-      'illustrators',
-      'isbn10',
-      'isbn13',
-      'language',
-      'notes',
-      'pageCount',
-      'publishedOn',
-      'publisher',
-      'recommendedAge',
-      'series',
-      'subjects',
-      'subtitle',
-      'tags',
-      'title',
-      'translators',
-      'volumeNumber',
-    ],
+    [...BOOK_LEGACY_FIELD_KEYS, ...LOCAL_PILOT_HOLDING_FIELD_KEYS],
     ERRORS.validation,
   );
+  return Object.freeze({
+    ...normalizeBookCore(candidate),
+    ...normalizeHoldingFields(candidate, ERRORS.validation),
+  });
+}
+
+function normalizeBookMutation(
+  value: unknown,
+): Readonly<{ book: LocalPilotBookPayload; hasHoldingFields: boolean }> {
+  const compatible = compatibleHoldingRecord(value, BOOK_LEGACY_FIELD_KEYS, ERRORS.validation);
+  return Object.freeze({
+    book: Object.freeze({
+      ...normalizeBookCore(compatible.record),
+      ...(compatible.hasHoldingFields
+        ? normalizeHoldingFields(compatible.record, ERRORS.validation)
+        : defaultHoldingFields()),
+    }),
+    hasHoldingFields: compatible.hasHoldingFields,
+  });
+}
+
+function normalizeBookCore(candidate: Record<string, unknown>): LocalPilotBookLegacyData {
   const range = exactRecord(
     candidate['recommendedAge'],
     ['maximumMonths', 'minimumMonths'],
@@ -2241,6 +2468,102 @@ function hasValidIsbnChecksum(value: string): boolean {
     .slice(0, 12)
     .reduce((sum, digit, index) => sum + digit * (index % 2 === 0 ? 1 : 3), 0);
   return digits[12] === (10 - (weighted % 10)) % 10;
+}
+
+function bookMatchesList(
+  book: LocalPilotBook,
+  holdingStatus: LocalPilotHoldingStatus | undefined,
+  query: string | undefined,
+): boolean {
+  if (holdingStatus !== undefined && book.book.holdingStatus !== holdingStatus) return false;
+  if (query === undefined) return true;
+  const textQuery = normalizedResourceSearchText(query);
+  const identityQuery = normalizedResourceIdentityText(query);
+  const textFields = [
+    book.book.title,
+    book.book.subtitle,
+    ...book.book.authors,
+    ...book.book.translators,
+    ...book.book.illustrators,
+    book.book.publisher,
+    book.book.series,
+    book.book.bookType,
+    ...book.book.subjects,
+    ...book.book.tags,
+  ].filter((value): value is string => value !== null);
+  if (textFields.some((value) => normalizedResourceSearchText(value).includes(textQuery))) {
+    return true;
+  }
+  if (
+    identityQuery.length > 0 &&
+    [book.book.isbn10, book.book.isbn13]
+      .filter((value): value is string => value !== null)
+      .some((value) => normalizedResourceIdentityText(value).includes(identityQuery))
+  ) {
+    return true;
+  }
+  const isbnQuery = identityQuery.toUpperCase();
+  if (
+    !(/^\d{9}[\dX]$/u.test(isbnQuery) || /^\d{13}$/u.test(isbnQuery)) ||
+    !hasValidIsbnChecksum(isbnQuery)
+  ) {
+    return false;
+  }
+  const queryIsbns = equivalentIsbns({
+    isbn10: isbnQuery.length === 10 ? isbnQuery : null,
+    isbn13: isbnQuery.length === 13 ? isbnQuery : null,
+  });
+  return [...equivalentIsbns(book.book)].some((isbn) => queryIsbns.has(isbn));
+}
+
+function bookDuplicateMatch(
+  existing: LocalPilotBook,
+  candidate: LocalPilotBookPayload,
+): LocalPilotBookDuplicateMatch | undefined {
+  const existingIsbns = equivalentIsbns(existing.book);
+  const candidateIsbns = equivalentIsbns(candidate);
+  if ([...existingIsbns].some((isbn) => candidateIsbns.has(isbn))) {
+    return freezeBookDuplicateMatch(existing, 'strong', 'equivalent_isbn');
+  }
+  if (
+    normalizedResourceSearchText(existing.book.title) ===
+    normalizedResourceSearchText(candidate.title)
+  ) {
+    return freezeBookDuplicateMatch(existing, 'weak', 'same_title');
+  }
+  return undefined;
+}
+
+function freezeBookDuplicateMatch(
+  existing: LocalPilotBook,
+  strength: LocalPilotDuplicateMatchStrength,
+  reason: LocalPilotDuplicateMatchReason,
+): LocalPilotBookDuplicateMatch {
+  return Object.freeze({
+    bookId: existing.bookId,
+    version: existing.version,
+    status: existing.status,
+    holdingStatus: existing.book.holdingStatus,
+    strength,
+    reason,
+    title: existing.book.title,
+    updatedAt: existing.updatedAt,
+  });
+}
+
+function equivalentIsbns(book: Pick<LocalPilotBookData, 'isbn10' | 'isbn13'>): ReadonlySet<string> {
+  const values = new Set<string>();
+  if (book.isbn13 !== null) values.add(book.isbn13);
+  if (book.isbn10 !== null) {
+    values.add(book.isbn10);
+    const body = `978${book.isbn10.slice(0, 9)}`;
+    const weighted = [...body].reduce(
+      (sum, character, index) => sum + Number(character) * (index % 2 === 0 ? 1 : 3),
+      0,
+    );
+    values.add(`${body}${(10 - (weighted % 10)) % 10}`);
+  }
+  return values;
 }
 
 function compareBookGoals(left: LocalPilotBookGoal, right: LocalPilotBookGoal): number {

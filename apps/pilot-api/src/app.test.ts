@@ -15,6 +15,7 @@ import {
   LocalPilotAsq3ReportValidationError,
   LocalPilotAsq3ReportVersionConflictError,
   LocalPilotGovernanceError,
+  LocalPilotToyDuplicateConfirmationError,
   LocalPilotBookProfileRequiredError,
   LocalPilotBookPersistenceError,
   LocalPilotChildGrowthJournalAuthorityError,
@@ -228,6 +229,7 @@ const proofDbMocks = vi.hoisted(() => {
       }),
       toys: unknown = Object.freeze({
         list: vi.fn(async () => Object.freeze({ items: Object.freeze([]) })),
+        preflight: vi.fn(async () => Object.freeze({ matches: Object.freeze([]) })),
         readAssistantContext: vi.fn(async () =>
           Object.freeze({
             selector: 'recent',
@@ -257,6 +259,7 @@ const proofDbMocks = vi.hoisted(() => {
       }),
       books: unknown = Object.freeze({
         list: vi.fn(async () => Object.freeze({ items: Object.freeze([]) })),
+        preflight: vi.fn(async () => Object.freeze({ matches: Object.freeze([]) })),
         readAssistantContext: vi.fn(async () =>
           Object.freeze({
             selector: 'recent',
@@ -4796,6 +4799,7 @@ const UUID_V7_TEST_PATTERN =
 
 type D1ToyRepositoryMethod =
   | 'list'
+  | 'preflight'
   | 'get'
   | 'create'
   | 'update'
@@ -4818,6 +4822,7 @@ type D1ToyRepositoryMethod =
 
 type D1BookRepositoryMethod =
   | 'list'
+  | 'preflight'
   | 'get'
   | 'create'
   | 'update'
@@ -4865,6 +4870,10 @@ function d1ToyData() {
     imageUrl: null,
     catalogSource: null,
     fieldSources: [{ field: 'name', origin: 'user', providerId: null, sourceUrl: null }],
+    holdingStatus: 'held' as const,
+    purchaseChannel: null,
+    purchaseAmount: null,
+    purchaseCurrency: null,
   };
 }
 
@@ -4896,6 +4905,10 @@ function d1BookData() {
     notes: null,
     catalogSource: null,
     fieldSources: [{ field: 'title', origin: 'user', providerId: null, sourceUrl: null }],
+    holdingStatus: 'held' as const,
+    purchaseChannel: null,
+    purchaseAmount: null,
+    purchaseCurrency: null,
   };
 }
 
@@ -5084,12 +5097,18 @@ describe('local Alpha toy and book routes', () => {
     const credentials = credentialsFrom(await login(harness.app));
     const database = d1RepositoryMocks(harness.runtimeDatabase);
     database.toys.create.mockImplementation(async (...args: unknown[]) => {
-      const input = args[0] as Readonly<{ toyId: string; toy: unknown }>;
+      const input = args[0] as Readonly<{ toyId: string; toy: Record<string, unknown> }>;
       return Object.freeze({
         toyId: input.toyId,
         version: 1,
         status: 'active' as const,
-        toy: input.toy,
+        toy: {
+          holdingStatus: 'held',
+          purchaseChannel: null,
+          purchaseAmount: null,
+          purchaseCurrency: null,
+          ...input.toy,
+        },
         createdAt: D1_CREATED_AT,
         updatedAt: D1_CREATED_AT,
       });
@@ -5131,6 +5150,96 @@ describe('local Alpha toy and book routes', () => {
     expect(database.books.create).not.toHaveBeenCalled();
   });
 
+  it('preflights duplicate resources with one attempt key and requires explicit create confirmation', async () => {
+    const principal = alphaPrincipal('wife');
+    const harness = await createProviderAdminHarness(principal);
+    const credentials = credentialsFrom(await login(harness.app));
+    const database = d1RepositoryMocks(harness.runtimeDatabase);
+    const idempotencyKey = Buffer.alloc(32, 91).toString('base64url');
+    const headers = {
+      ...providerMutationHeaders(credentials),
+      'idempotency-key': idempotencyKey,
+    };
+    const match = {
+      toyId: D1_TOY_ID,
+      version: 3,
+      status: 'active',
+      holdingStatus: 'held',
+      strength: 'strong',
+      reason: 'brand_and_model',
+      name: d1ToyData().name,
+      updatedAt: D1_UPDATED_AT,
+    };
+    database.toys.preflight.mockResolvedValue({ matches: Object.freeze([match]) });
+    database.toys.create
+      .mockRejectedValueOnce(new LocalPilotToyDuplicateConfirmationError())
+      .mockResolvedValue(d1ToyRecord());
+
+    const preflight = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/toys/preflight',
+      headers,
+      payload: { idempotencyKey, toy: d1ToyData() },
+    });
+    expect(preflight.statusCode).toBe(200);
+    expect(preflight.json()).toEqual({ matches: [match] });
+
+    const blocked = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/toys',
+      headers,
+      payload: { idempotencyKey, toy: d1ToyData() },
+    });
+    expect(blocked.statusCode).toBe(409);
+    expectApiError(blocked.json(), {
+      code: 'conflict',
+      message: 'Duplicate confirmation required',
+    });
+    expect(database.toys.create).toHaveBeenCalledOnce();
+
+    const created = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/toys',
+      headers,
+      payload: { idempotencyKey, toy: d1ToyData(), createAnyway: true },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({
+      toy: { toyId: D1_TOY_ID, toy: { holdingStatus: 'held' } },
+    });
+    expect(database.toys.create).toHaveBeenCalledTimes(2);
+
+    const replayed = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/toys',
+      headers,
+      payload: { idempotencyKey, toy: d1ToyData() },
+    });
+    expect(replayed.statusCode).toBe(201);
+    expect(database.toys.create).toHaveBeenCalledTimes(3);
+
+    const preflightInputs = database.toys.preflight.mock.calls.map((call) => call[0]);
+    expect(preflightInputs).toHaveLength(1);
+    const createInputs = database.toys.create.mock.calls.map(
+      (call) =>
+        call[0] as Readonly<{
+          toyId: string;
+          idempotencyKey: string;
+          createAnyway?: true;
+        }>,
+    );
+    const derivedToyId = createInputs[0]?.toyId;
+    expect(derivedToyId).toMatch(UUID_V7_TEST_PATTERN);
+    expect(createInputs.map(({ toyId, idempotencyKey }) => ({ toyId, idempotencyKey }))).toEqual([
+      { toyId: derivedToyId, idempotencyKey },
+      { toyId: derivedToyId, idempotencyKey },
+      { toyId: derivedToyId, idempotencyKey },
+    ]);
+    expect(createInputs.map((input) => input.createAnyway)).toEqual([undefined, true, undefined]);
+
+    await harness.app.close();
+  });
+
   it('creates independent toy/book records and dated events with server-derived UUIDv7 IDs', async () => {
     const principal = alphaPrincipal('wife');
     const harness = await createProviderAdminHarness(principal);
@@ -5140,23 +5249,35 @@ describe('local Alpha toy and book routes', () => {
       books: { create: D1AsyncRepositoryMock; createReadingEvent: D1AsyncRepositoryMock };
     };
     database.toys.create.mockImplementation(async (...args: unknown[]) => {
-      const input = args[0] as Readonly<{ toyId: string; toy: unknown }>;
+      const input = args[0] as Readonly<{ toyId: string; toy: Record<string, unknown> }>;
       return Object.freeze({
         toyId: input.toyId,
         version: 1,
         status: 'active' as const,
-        toy: input.toy,
+        toy: {
+          holdingStatus: 'held',
+          purchaseChannel: null,
+          purchaseAmount: null,
+          purchaseCurrency: null,
+          ...input.toy,
+        },
         createdAt: '2026-08-28T00:00:01.000Z',
         updatedAt: '2026-08-28T00:00:01.000Z',
       });
     });
     database.books.create.mockImplementation(async (...args: unknown[]) => {
-      const input = args[0] as Readonly<{ bookId: string; book: unknown }>;
+      const input = args[0] as Readonly<{ bookId: string; book: Record<string, unknown> }>;
       return Object.freeze({
         bookId: input.bookId,
         version: 1,
         status: 'active' as const,
-        book: input.book,
+        book: {
+          holdingStatus: 'held',
+          purchaseChannel: null,
+          purchaseAmount: null,
+          purchaseCurrency: null,
+          ...input.book,
+        },
         createdAt: '2026-08-28T00:00:01.000Z',
         updatedAt: '2026-08-28T00:00:01.000Z',
       });
@@ -5399,7 +5520,7 @@ describe('local Alpha toy and book routes', () => {
 
     const toyList = await harness.app.inject({
       method: 'GET',
-      url: '/pilot/v1/toys?status=archived&cursor=toy-cursor-in&limit=17',
+      url: '/pilot/v1/toys?status=archived&holdingStatus=sold&query=PUZZLE-12&cursor=toy-cursor-in&limit=17',
       headers: readHeaders,
     });
     expect(
@@ -5466,7 +5587,7 @@ describe('local Alpha toy and book routes', () => {
 
     const bookList = await harness.app.inject({
       method: 'GET',
-      url: '/pilot/v1/books?status=active&cursor=book-cursor-in&limit=23',
+      url: '/pilot/v1/books?status=active&holdingStatus=held&query=9787221078809&cursor=book-cursor-in&limit=23',
       headers: readHeaders,
     });
     expect(bookList.statusCode).toBe(200);
@@ -5528,7 +5649,14 @@ describe('local Alpha toy and book routes', () => {
     ).toEqual({ deleted: true });
 
     expect(database.toys.list).toHaveBeenCalledWith(
-      { principal, status: 'archived', cursor: 'toy-cursor-in', limit: 17 },
+      {
+        principal,
+        status: 'archived',
+        holdingStatus: 'sold',
+        query: 'PUZZLE-12',
+        cursor: 'toy-cursor-in',
+        limit: 17,
+      },
       expect.any(AbortSignal),
     );
     expect(database.toys.get).toHaveBeenCalledWith(
@@ -5557,7 +5685,14 @@ describe('local Alpha toy and book routes', () => {
     );
 
     expect(database.books.list).toHaveBeenCalledWith(
-      { principal, status: 'active', cursor: 'book-cursor-in', limit: 23 },
+      {
+        principal,
+        status: 'active',
+        holdingStatus: 'held',
+        query: '9787221078809',
+        cursor: 'book-cursor-in',
+        limit: 23,
+      },
       expect.any(AbortSignal),
     );
     expect(database.books.get).toHaveBeenCalledWith(
