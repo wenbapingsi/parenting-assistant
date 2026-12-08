@@ -1349,9 +1349,20 @@ referential-integrity trigger 所需的 `SELECT`、`DELETE`、列级 `UPDATE(id)
    查看候选与取消不能调用 catalog、generation、OCR、照片或知识 provider。账号切换/注销应清空未保存
    草稿和 attempt，不把前一成员的迟到响应写入新会话。
 
-自动化应覆盖 repository、API 和 Web assets，并运行 OpenSpec strict 与 `npm run check`。独立 QA 需从
-精确 handoff SHA 创建 detached worktree；如果浏览器场景必须依赖共享 Alpha，按当前工作流返回 BLOCKED，
-不能用共享运行时绕过。活动表行删除仍不证明 WAL、快照、备份或既有导出已擦除。
+LA-RH-07 的图书串联场景由 CI 的 `Verify resource holdings in isolated Chrome and PostgreSQL` 步骤执行。
+在独立 QA worktree 用 Node 24.18.0 构建后，可将 `PA_J1_PG_BIN` 指向本机 PostgreSQL 17 工具目录，
+将 `PA_CI_RESOURCE_HOLDINGS_BROWSER` 指向 Chrome 可执行文件，再运行：
+
+```bash
+npm run build --workspace @parenting-assistant/pilot-api --workspace @parenting-assistant/worker
+node scripts/ci-planned-host-transfer.mjs --resource-holdings-browser
+```
+
+专用入口使用新的 Chrome profile、随机回环端口、临时 PostgreSQL/HTTPS 和双成员合成家庭，并在退出时回收。
+该场景在 Chrome 中验证步骤 5 和步骤 6 的未知响应重放，并用 HTTPS API 核对 held 列表、资源 ID 与旧档阅读历史。
+留证需记录精确候选 SHA、命令退出码及 `LA-RH-07 browser PASS` 标记。完整门禁 `npm run check` 仍覆盖
+repository、API、Web assets 与 OpenSpec strict，浏览器入口需单独运行。隔离环境不满足时按独立门禁返回
+BLOCKED。活动表行删除仍不证明 WAL、快照、备份或既有导出已擦除。
 
 ### 阶段 D1.3A：玩具与图书照片线索与联网补全人工验收
 

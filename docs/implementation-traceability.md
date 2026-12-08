@@ -580,9 +580,15 @@ predecessor/successor 链节点均失败关闭，不自动恢复 predecessor。E
 | LA-RH-04 | 家庭内跨 active/archived、三种持有状态搜索与独立筛选      | book/toy repository 在 principal transaction 内解密受上限集合后匹配；API `query/status/holdingStatus`                                                          | 首屏外 archived/gifted 命中、组合筛选、跨家庭负向                                                 | partial | 不新增 ISBN/条码/名称明文索引                         |
 | LA-RH-05 | ISBN/条码/品牌型号强匹配，同名弱提示，泛称不构成重复      | book/toy preflight 规范化匹配与强度/原因投影                                                                                                                   | ISBN-10/13 等价、条码、完整品牌型号、同名与“玩具”矩阵                                             | partial | preflight 结果仅为提示，不能形成唯一键                |
 | LA-RH-06 | preflight/create 同 attempt，未知结果重试不重复           | API 从同一 idempotency key 推导 resource ID；repository create 在同一 household transaction 内重新扫描并执行 `createAnyway` 门禁；Web 在明确成功前复用 attempt | 相同 attempt 重放、超时/未知结果重试、新 attempt 可再建一份；managed PostgreSQL 合成场景已编码    | partial | managed PostgreSQL handoff 场景待独立 QA 执行         |
-| LA-RH-07 | 查看旧记录保留草稿，“仍然新增”后历史保持隔离              | Web 重复确认面板与草稿快照；新顶层 ID 不创建旧 resource 的 nested rows                                                                                         | Web 合同自动化及转赠旧书→仍然新增的 managed PostgreSQL 合成场景已编码                             | partial | 隔离浏览器 attended 场景待独立 QA；不得加载共享 Alpha |
+| LA-RH-07 | 查看旧记录保留草稿，“仍然新增”后历史保持隔离              | Web 重复确认面板与草稿快照；`ci-resource-holdings-browser.mjs` 已接入 Chrome/PG17 CI                                                                           | PA-02 隔离 Chrome 串联与 HTTPS API 持久层核对通过，见下文                                         | partial | QA-003 待新 SHA 独立复跑；QA-002 独立阻塞             |
 | LA-RH-08 | 产品、隐私、运行手册与严格规格同步                        | `add-local-alpha-child-resource-holdings` proposal/design/spec/tasks；requirements、retention、roadmap、runbook 与本表                                         | 第 1 代隔离 `npm run check` 和 OpenSpec strict 通过；返工候选以对应 handoff 留证                  | partial | 真实数据、provider、共享运行时和发布均未执行          |
-| LA-RH-09 | 确认仅适用于用户核对过的候选快照                          | 创建事务重算候选摘要，绑定家庭成员、attempt、草稿和候选投影；Web 处理查重冲突后清除旧确认并刷新候选                                                            | repository 覆盖候选新增/移除/版本变化、顺序与重放，API 覆盖确认契约，Web 覆盖玩具和图书的再次确认 | partial | P2-WI-20261208-01-QA-001 返工，待新 handoff 的独立 QA |
+| LA-RH-09 | 确认仅适用于用户核对过的候选快照                          | 创建事务重算候选摘要，绑定家庭成员、attempt、草稿和候选投影；Web 处理查重冲突后清除旧确认并刷新候选                                                            | repository 覆盖候选新增/移除/版本变化、顺序与重放，API 覆盖确认契约，Web 覆盖玩具和图书的再次确认 | partial | QA-001 已由第 2 代独立复核解决                        |
+
+LA-RH-07 开发证据：真实 Chrome 打开赠出的旧档并返回，核对草稿与 attempt。另一合成成员增加同 ISBN 候选
+后，Chrome 核对 409、刷新候选和取消勾选。重新确认后故障注入丢失 201，浏览器重放同一请求并收到相同
+资源 ID。Chrome 核对 held/gifted 列表与详情，独立 HTTPS 请求核对总记录数和新旧目标、阅读事件。
+该次开发运行使用专属临时 PG17，专用入口退出 0 并输出 `LA-RH-07 browser PASS`。独立验收从精确候选
+提交重跑该入口。依赖审计由 QA-002 单独跟踪。
 
 ### 2.5g 受监督本地 Alpha：真实数据测试栈操作收敛（阶段 C2.5）
 
