@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { PrincipalTransactionScope } from './index.js';
 import { nullableText } from './local-pilot-child-resource-support.js';
 
 export const LOCAL_PILOT_HOLDING_STATUSES = Object.freeze(['held', 'sold', 'gifted'] as const);
@@ -23,9 +25,56 @@ export type LocalPilotDuplicateMatchStrength = 'strong' | 'weak';
 export type LocalPilotDuplicateMatchReason =
   'equivalent_isbn' | 'barcode' | 'brand_and_model' | 'same_title' | 'same_name';
 
+export const LOCAL_PILOT_DUPLICATE_CONFIRMATION_PATTERN = '^[A-Za-z0-9_-]{43}$';
+const DUPLICATE_CONFIRMATION = new RegExp(LOCAL_PILOT_DUPLICATE_CONFIRMATION_PATTERN, 'u');
 const CANONICAL_AMOUNT_PATTERN = /^(?:0|[1-9]\d{0,11})(?:\.\d{0,3}[1-9])?$/u;
 const CURRENCY_PATTERN = /^[A-Z]{3}$/u;
 const ISO_4217_CODES = new Set(Intl.supportedValuesOf('currency'));
+
+export function resourceDuplicateConfirmation<Match>(
+  kind: 'toy' | 'book',
+  principal: PrincipalTransactionScope,
+  attemptId: string,
+  draft: unknown,
+  matches: readonly Match[],
+  matchId: (match: Match) => string,
+): string | undefined {
+  if (matches.length === 0) return undefined;
+  // Hash the same versioned candidate projections returned by preflight, independent of row order.
+  const ordered = [...matches].sort((left, right) => matchId(left).localeCompare(matchId(right)));
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        'resource-duplicate-confirmation/v1',
+        kind,
+        principal,
+        attemptId,
+        draft,
+        ordered,
+      ]),
+    )
+    .digest('base64url');
+}
+
+export function normalizeResourceDuplicateConfirmation(
+  candidate: Record<string, unknown>,
+  validation: () => Error,
+): string | undefined {
+  const hasConsent = Object.hasOwn(candidate, 'createAnyway');
+  if (hasConsent && candidate['createAnyway'] !== true) {
+    throw validation();
+  }
+  if (!Object.hasOwn(candidate, 'duplicateConfirmation')) return undefined;
+  const confirmation = candidate['duplicateConfirmation'];
+  if (
+    !hasConsent ||
+    typeof confirmation !== 'string' ||
+    !DUPLICATE_CONFIRMATION.test(confirmation)
+  ) {
+    throw validation();
+  }
+  return confirmation;
+}
 
 export function defaultHoldingFields(): LocalPilotHoldingFields {
   return Object.freeze({

@@ -90,3 +90,11 @@ copy. A new copy is allowed only through a new attempt after explicit “仍然�
 - **WHEN** the member opens an existing record and then returns to the create flow
 - **THEN** the unsaved draft and its attempt key are restored
 - **AND** create proceeds only after the member explicitly chooses “仍然新增”
+
+#### Scenario: The duplicate snapshot changes before confirmation is submitted
+
+- **GIVEN** the member reviewed candidate A and confirmed its versioned snapshot for one draft and attempt
+- **WHEN** another matching candidate appears or the reviewed candidate changes version before create
+- **THEN** create rejects the stale confirmation without writing a new record
+- **AND** the same attempt may proceed after the member reviews and confirms its current candidate snapshot
+- **AND** a replay of an already committed attempt still returns the original record for the same payload

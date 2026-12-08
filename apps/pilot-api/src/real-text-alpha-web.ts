@@ -10,7 +10,7 @@ const MAX_STYLESHEET_BYTES = 256 * 1_024;
 // The main no-build console has a separate startup size bound from its small feature scripts.
 // Keep a narrow headroom above the current asset while retaining a startup
 // fail-closed bound against accidental bundling or generated payloads.
-export const LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES = 944 * 1_024;
+export const LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES = 952 * 1_024;
 
 type LoadedAsset = Readonly<{
   content: string;

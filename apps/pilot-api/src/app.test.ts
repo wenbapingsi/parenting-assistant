@@ -5170,7 +5170,11 @@ describe('local Alpha toy and book routes', () => {
       name: d1ToyData().name,
       updatedAt: D1_UPDATED_AT,
     };
-    database.toys.preflight.mockResolvedValue({ matches: Object.freeze([match]) });
+    const duplicateConfirmation = Buffer.alloc(32, 92).toString('base64url');
+    database.toys.preflight.mockResolvedValue({
+      matches: Object.freeze([match]),
+      duplicateConfirmation,
+    });
     database.toys.create
       .mockRejectedValueOnce(new LocalPilotToyDuplicateConfirmationError())
       .mockResolvedValue(d1ToyRecord());
@@ -5182,7 +5186,7 @@ describe('local Alpha toy and book routes', () => {
       payload: { idempotencyKey, toy: d1ToyData() },
     });
     expect(preflight.statusCode).toBe(200);
-    expect(preflight.json()).toEqual({ matches: [match] });
+    expect(preflight.json()).toEqual({ matches: [match], duplicateConfirmation });
 
     const blocked = await harness.app.inject({
       method: 'POST',
@@ -5192,16 +5196,25 @@ describe('local Alpha toy and book routes', () => {
     });
     expect(blocked.statusCode).toBe(409);
     expectApiError(blocked.json(), {
-      code: 'conflict',
+      code: 'child_resource_duplicate_confirmation_required',
       message: 'Duplicate confirmation required',
     });
+    expect(database.toys.create).toHaveBeenCalledOnce();
+
+    const missingConsent = await harness.app.inject({
+      method: 'POST',
+      url: '/pilot/v1/toys',
+      headers,
+      payload: { idempotencyKey, toy: d1ToyData(), duplicateConfirmation },
+    });
+    expect(missingConsent.statusCode).toBe(400);
     expect(database.toys.create).toHaveBeenCalledOnce();
 
     const created = await harness.app.inject({
       method: 'POST',
       url: '/pilot/v1/toys',
       headers,
-      payload: { idempotencyKey, toy: d1ToyData(), createAnyway: true },
+      payload: { idempotencyKey, toy: d1ToyData(), createAnyway: true, duplicateConfirmation },
     });
     expect(created.statusCode).toBe(201);
     expect(created.json()).toMatchObject({
@@ -5226,6 +5239,7 @@ describe('local Alpha toy and book routes', () => {
           toyId: string;
           idempotencyKey: string;
           createAnyway?: true;
+          duplicateConfirmation?: string;
         }>,
     );
     const derivedToyId = createInputs[0]?.toyId;
@@ -5236,6 +5250,11 @@ describe('local Alpha toy and book routes', () => {
       { toyId: derivedToyId, idempotencyKey },
     ]);
     expect(createInputs.map((input) => input.createAnyway)).toEqual([undefined, true, undefined]);
+    expect(createInputs.map((input) => input.duplicateConfirmation)).toEqual([
+      undefined,
+      duplicateConfirmation,
+      undefined,
+    ]);
 
     await harness.app.close();
   });

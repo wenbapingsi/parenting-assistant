@@ -1340,7 +1340,8 @@ referential-integrity trigger 所需的 `SELECT`、`DELETE`、列级 `UPDATE(id)
    更强身份时不应形成有效候选。active/archived、sold/gifted 候选都应参与。
 5. 把有阅读历史的 A 书改为 `gifted`，以同一 attempt/idempotency key preflight。打开 A 详情、返回新增
    界面后，当前 B 草稿及 attempt 必须仍在。明确选择“仍然新增”后创建 B，确认 `bookId` 不同；held
-   筛选只返回 B，A 的旧事件仍在，B 的目标/事件为空。
+   筛选只返回 B，A 的旧事件仍在，B 的目标/事件为空。确认前让另一会话新增匹配候选或更新 A，旧确认
+   应被拒绝且不创建 B；页面应清除勾选，保留 B 草稿和同一 attempt，并刷新候选要求重新核对。
 6. 在 create 响应未知的故障注入下，用同一 attempt 和相同规范 payload 重试，确认只存在 B 且返回同一
    ID。一次成功被客户端确认后，以新 attempt 明确再新增 C，应允许得到第三个独立 ID。玩具以同一方式
    核对挑战、能力关联和事件不会复制。

@@ -2188,7 +2188,7 @@ describe('local-pilot toy and book repositories', () => {
     expect({ selects, inserts }).toEqual({ selects: 2, inserts: 1 });
   });
 
-  it('rechecks duplicate confirmation inside the serialized create transaction', async () => {
+  it('rechecks the exact candidate snapshot inside the serialized create transaction', async () => {
     const protector = protectorForTest();
     const existingBook = await protectedVersionedRow(
       protector,
@@ -2207,6 +2207,17 @@ describe('local-pilot toy and book repositories', () => {
       { status: 'archived', archived_at: NOW },
     );
     const newBookId = '00000000-0000-7000-8000-000000000129';
+    const anotherBookId = '00000000-0000-7000-8000-000000000128';
+    const anotherBook = await protectedRow(
+      protector,
+      'child-book/v1',
+      'local-pilot-child-book:v1',
+      anotherBookId,
+      { ...BOOK, isbn13: '9780306406157' },
+      { status: 'active', archived_at: null },
+    );
+    let candidates = [existingBook];
+    let committed: Record<string, unknown> | undefined;
     let inserts = 0;
     const harness = resourceHarness(async (text, values) => {
       if (text.includes('FROM local_pilot_households')) {
@@ -2216,22 +2227,21 @@ describe('local-pilot toy and book repositories', () => {
         return rows([{ role: 'primary_guardian', system_admin: false }]);
       }
       if (text.includes('FROM local_pilot_child_books') && text.includes('AND id = $2')) {
-        return rows([]);
+        return rows(committed === undefined ? [] : [committed]);
       }
-      if (text.includes('retained_count')) return rows([{ retained_count: 1 }]);
-      if (text.includes('FROM local_pilot_child_books')) return rows([existingBook]);
+      if (text.includes('retained_count')) return rows([{ retained_count: candidates.length }]);
+      if (text.includes('FROM local_pilot_child_books')) return rows(candidates);
       if (text.includes('INSERT INTO local_pilot_child_books')) {
         inserts += 1;
-        return rows([
-          {
-            ...existingBook,
-            id: newBookId,
-            version: 1,
-            status: 'active',
-            payload_ciphertext: values?.[2],
-            archived_at: null,
-          },
-        ]);
+        committed = {
+          ...existingBook,
+          id: newBookId,
+          version: 1,
+          status: 'active',
+          payload_ciphertext: values?.[2],
+          archived_at: null,
+        };
+        return rows([committed]);
       }
       return failUnexpectedQuery(text);
     }, protector);
@@ -2250,14 +2260,62 @@ describe('local-pilot toy and book repositories', () => {
       },
     };
 
-    await expect(harness.books.create(create)).rejects.toEqual(
-      new LocalPilotBookDuplicateConfirmationError(),
+    const preflight = { principal: create.principal, bookId: create.bookId, book: create.book };
+    const original = await harness.books.preflight(preflight);
+    expect(original.duplicateConfirmation).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    const staleCreate = {
+      ...create,
+      createAnyway: true as const,
+      duplicateConfirmation: original.duplicateConfirmation!,
+    };
+    const duplicateError = new LocalPilotBookDuplicateConfirmationError();
+    const inheritedConsent = { ...create, duplicateConfirmation: original.duplicateConfirmation! };
+    Object.setPrototypeOf(inheritedConsent, { createAnyway: true });
+    await expect(harness.books.create(inheritedConsent)).rejects.toEqual(
+      new LocalPilotBookValidationError(),
     );
+    await expect(harness.books.create(create)).rejects.toEqual(duplicateError);
+    await expect(harness.books.create({ ...create, createAnyway: true })).rejects.toEqual(
+      duplicateError,
+    );
+    await expect(
+      harness.books.create({ ...staleCreate, book: { ...create.book, title: '换了草稿' } }),
+    ).rejects.toEqual(duplicateError);
+    const otherAttempt = '00000000-0000-7000-8000-000000000127';
+    await expect(
+      harness.books.create({
+        ...staleCreate,
+        bookId: otherAttempt,
+        idempotencyKey: 'other-attempt-key',
+      }),
+    ).rejects.toEqual(duplicateError);
+
+    candidates = [];
+    await expect(harness.books.create(staleCreate)).rejects.toEqual(duplicateError);
+    candidates = [existingBook, anotherBook];
+    await expect(harness.books.create(staleCreate)).rejects.toEqual(duplicateError);
+    const expanded = await harness.books.preflight(preflight);
+    expect(expanded.matches.map(({ bookId }) => bookId)).toEqual([BOOK_ID, anotherBookId]);
+    expect(expanded.duplicateConfirmation).not.toEqual(original.duplicateConfirmation);
+
+    candidates = [{ ...existingBook, version: 2 }, anotherBook];
+    await expect(
+      harness.books.create({
+        ...staleCreate,
+        duplicateConfirmation: expanded.duplicateConfirmation!,
+      }),
+    ).rejects.toEqual(duplicateError);
     expect(inserts).toBe(0);
-    await expect(harness.books.create({ ...create, createAnyway: true })).resolves.toMatchObject({
-      bookId: newBookId,
-      book: { holdingStatus: 'held' },
+
+    const refreshed = await harness.books.preflight(preflight);
+    candidates.reverse();
+    const created = await harness.books.create({
+      ...staleCreate,
+      duplicateConfirmation: refreshed.duplicateConfirmation!,
     });
+    expect(created).toMatchObject({ bookId: newBookId, book: { holdingStatus: 'held' } });
+    await expect(harness.books.create(staleCreate)).resolves.toEqual(created);
+    await expect(harness.books.create(create)).resolves.toEqual(created);
     expect(inserts).toBe(1);
   });
 

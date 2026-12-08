@@ -227,7 +227,7 @@ export async function verifyGrowthUpgrade({ owner, runtimePool, active, coordina
   const concurrentCreates = await Promise.allSettled(
     concurrentBookKeys.map((key, index) =>
       books.create({
-        principal: primary,
+        principal: index === 0 ? primary : co,
         ...key,
         idempotencyKey: `synthetic-concurrent-book-${index}`,
         book: concurrentBook,
@@ -324,7 +324,7 @@ export async function verifyGrowthUpgrade({ owner, runtimePool, active, coordina
   );
 
   const archivedToy = await toys.archive({ principal: primary, ...toyKey, expectedVersion: 2 });
-  const archivedBook = await books.archive({
+  let archivedBook = await books.archive({
     principal: primary,
     ...bookKey,
     expectedVersion: legacyEditedBook.version,
@@ -361,16 +361,42 @@ export async function verifyGrowthUpgrade({ owner, runtimePool, active, coordina
     purchaseAmount: null,
     purchaseCurrency: null,
   };
-  const copyCreate = {
+  const copyDraft = { principal: co, ...copyBookKey, book: copyBook };
+  const copyCreate = { ...copyDraft, idempotencyKey: 'synthetic-copy-book-001' };
+  const initialCopyPreflight = await books.preflight(copyDraft);
+  assert.ok(initialCopyPreflight.duplicateConfirmation);
+  const temporarilyRestored = await books.restore({
     principal: primary,
-    ...copyBookKey,
-    idempotencyKey: 'synthetic-copy-book-001',
-    book: copyBook,
+    ...bookKey,
+    expectedVersion: archivedBook.version,
+  });
+  archivedBook = await books.archive({
+    principal: primary,
+    ...bookKey,
+    expectedVersion: temporarilyRestored.version,
+  });
+  await assert.rejects(
+    books.create({
+      ...copyCreate,
+      createAnyway: true,
+      duplicateConfirmation: initialCopyPreflight.duplicateConfirmation,
+    }),
+    LocalPilotBookDuplicateConfirmationError,
+  );
+  const currentCopyPreflight = await books.preflight(copyDraft);
+  assert.equal(currentCopyPreflight.existingAttempt, undefined);
+  assert.ok(currentCopyPreflight.duplicateConfirmation);
+  const confirmedCopy = {
+    ...copyCreate,
     createAnyway: true,
+    duplicateConfirmation: currentCopyPreflight.duplicateConfirmation,
   };
-  const createdCopy = await books.create(copyCreate);
-  const replayedCopy = await books.create(copyCreate);
-  assert.equal(replayedCopy.bookId, createdCopy.bookId);
+  const [createdCopy, replayedCopy] = await Promise.all([
+    books.create(confirmedCopy),
+    books.create(confirmedCopy),
+  ]);
+  assert.deepEqual(replayedCopy, createdCopy);
+  assert.deepEqual(await books.create(copyCreate), createdCopy);
   assert.equal(
     (
       await raw(
@@ -382,11 +408,7 @@ export async function verifyGrowthUpgrade({ owner, runtimePool, active, coordina
     23,
   );
 
-  const copyPreflight = await books.preflight({
-    principal: primary,
-    ...copyBookKey,
-    book: copyBook,
-  });
+  const copyPreflight = await books.preflight(copyDraft);
   assert.equal(copyPreflight.existingAttempt.bookId, copyBookKey.bookId);
   assert.ok(
     copyPreflight.matches.some(

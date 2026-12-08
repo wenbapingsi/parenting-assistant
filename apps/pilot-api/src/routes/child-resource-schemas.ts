@@ -1,3 +1,4 @@
+import { LOCAL_PILOT_DUPLICATE_CONFIRMATION_PATTERN } from '@parenting-assistant/db';
 import { strictObjectSchema } from '../http/schema.js';
 
 export const childResourceIdSchema = {
@@ -8,6 +9,13 @@ export const childResourceIdSchema = {
 export const childResourceIdempotencyKeySchema = {
   type: 'string',
   pattern: '^[A-Za-z0-9_-]{43}$',
+} as const;
+
+export const childResourceDuplicateConfirmationSchema = {
+  type: 'string',
+  pattern: LOCAL_PILOT_DUPLICATE_CONFIRMATION_PATTERN,
+  description:
+    'Candidate snapshot from the preflight response, required with createAnyway for a duplicate.',
 } as const;
 
 export const childResourceNullableTextSchema = {

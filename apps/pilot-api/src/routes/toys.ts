@@ -7,7 +7,6 @@ import {
   type LocalPilotToyPlayEventData,
 } from '@parenting-assistant/db';
 import { beginLocalPilotOperation } from '../operation-signal.js';
-import { PilotApiError } from '../http/errors.js';
 import { errorResponseSchemas, strictObjectSchema } from '../http/schema.js';
 import {
   requiredBodyInteger,
@@ -30,11 +29,13 @@ import {
   requiredNestedCreate,
   requiredNestedUpdate,
   requiredResourceListQuery,
+  requiredResourceCreate,
 } from './child-resource-input.js';
 import {
   cascadeDeleteBodySchema,
   childResourceAgeRangeSchema,
   childResourceCatalogSourceSchema,
+  childResourceDuplicateConfirmationSchema,
   childResourceFieldSourcesSchema,
   childResourceIdSchema,
   childResourceIdempotencyKeySchema,
@@ -107,12 +108,7 @@ export function registerLocalAlphaToyRoutes(
           { principal: session.principal, toyId, toy: input.toy },
           operation.signal,
         );
-        return {
-          ...(preflight.existingAttempt === undefined
-            ? {}
-            : { existingAttempt: preflight.existingAttempt }),
-          matches: preflight.matches,
-        };
+        return preflight;
       } finally {
         operation.dispose();
       }
@@ -133,7 +129,7 @@ export function registerLocalAlphaToyRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         await requireAction(session, 'child_resource:edit', operation.signal);
-        const input = requiredCreateToy(request);
+        const { data, ...input } = requiredResourceCreate<LocalPilotToyData>(request, 'toy');
         const toyId = await deriveLocalPilotRequestId(
           composition,
           session.principal,
@@ -144,9 +140,8 @@ export function registerLocalAlphaToyRoutes(
           {
             principal: session.principal,
             toyId,
-            idempotencyKey: input.idempotencyKey,
-            toy: input.toy,
-            ...(input.createAnyway === true ? { createAnyway: true as const } : {}),
+            ...input,
+            toy: data,
           },
           operation.signal,
         );
@@ -715,27 +710,6 @@ function registerLocalAlphaToyNestedRoutes(
   );
 }
 
-function requiredCreateToy(
-  request: FastifyRequest,
-): Readonly<{ idempotencyKey: string; toy: LocalPilotToyData; createAnyway?: true }> {
-  const hasCreateAnyway =
-    typeof request.body === 'object' &&
-    request.body !== null &&
-    Object.hasOwn(request.body, 'createAnyway');
-  const body = requiredExactBody(
-    request,
-    hasCreateAnyway ? ['idempotencyKey', 'toy', 'createAnyway'] : ['idempotencyKey', 'toy'],
-  );
-  if (hasCreateAnyway && body['createAnyway'] !== true) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  return Object.freeze({
-    idempotencyKey: requiredMatchingBodyIdempotencyKey(request, body),
-    toy: body['toy'] as LocalPilotToyData,
-    ...(hasCreateAnyway ? { createAnyway: true as const } : {}),
-  });
-}
-
 function requiredPreflightToy(
   request: FastifyRequest,
 ): Readonly<{ idempotencyKey: string; toy: LocalPilotToyData }> {
@@ -949,6 +923,7 @@ const createToyBodySchema = strictObjectSchema(['idempotencyKey', 'toy'], {
   idempotencyKey: childResourceIdempotencyKeySchema,
   toy: toyDataSchema,
   createAnyway: { type: 'boolean', const: true },
+  duplicateConfirmation: childResourceDuplicateConfirmationSchema,
 });
 
 const preflightToyBodySchema = strictObjectSchema(['idempotencyKey', 'toy'], {
@@ -1011,6 +986,7 @@ const toyDuplicateMatchSchema = strictObjectSchema(
 
 const toyPreflightResponseSchema = strictObjectSchema(['matches'], {
   existingAttempt: toyRecordResponseSchema,
+  duplicateConfirmation: childResourceDuplicateConfirmationSchema,
   matches: { type: 'array', maxItems: 256, items: toyDuplicateMatchSchema },
 });
 

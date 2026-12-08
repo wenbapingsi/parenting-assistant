@@ -10,6 +10,7 @@ import { OPAQUE_ID_PATTERN } from '@parenting-assistant/contracts';
 export { MissingHouseholdScopeError, requireHouseholdScope } from './scope.js';
 
 export {
+  LOCAL_PILOT_DUPLICATE_CONFIRMATION_PATTERN,
   LOCAL_PILOT_HOLDING_STATUSES,
   type LocalPilotDuplicateMatchReason,
   type LocalPilotDuplicateMatchStrength,

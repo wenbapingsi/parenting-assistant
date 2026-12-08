@@ -22865,16 +22865,28 @@ function clearResourceDuplicateReview(kind) {
   list.replaceChildren();
   confirmation.checked = false;
   delete confirmation.dataset.resourceSignature;
+  delete confirmation.dataset.resourceAttempt;
+  delete confirmation.dataset.duplicateConfirmation;
 }
 
-function resourceDuplicateConfirmationCurrent(kind, resource) {
+function resourceDuplicateConfirmationCurrent(kind, resource, idempotencyKey) {
   const confirmation = kind === 'toy' ? elements.toyCreateAnyway : elements.bookCreateAnyway;
-  return (
-    confirmation.checked && confirmation.dataset.resourceSignature === JSON.stringify(resource)
-  );
+  if (
+    confirmation.checked &&
+    confirmation.dataset.resourceSignature === JSON.stringify(resource) &&
+    confirmation.dataset.resourceAttempt === idempotencyKey
+  ) {
+    return confirmation.dataset.duplicateConfirmation;
+  }
 }
 
-function renderResourceDuplicateReview(kind, matches, resource) {
+function renderResourceDuplicateReview(
+  kind,
+  matches,
+  resource,
+  idempotencyKey,
+  duplicateConfirmation,
+) {
   const isToy = kind === 'toy';
   const review = isToy ? elements.toyDuplicateReview : elements.bookDuplicateReview;
   const list = isToy ? elements.toyDuplicateList : elements.bookDuplicateList;
@@ -22908,6 +22920,8 @@ function renderResourceDuplicateReview(kind, matches, resource) {
   }
   confirmation.checked = false;
   confirmation.dataset.resourceSignature = JSON.stringify(resource);
+  confirmation.dataset.resourceAttempt = idempotencyKey;
+  confirmation.dataset.duplicateConfirmation = duplicateConfirmation;
   review.hidden = false;
 }
 
@@ -22919,7 +22933,11 @@ async function preflightResourceCreate(kind, idempotencyKey, resource, csrfToken
     headers: postHeaders(csrfToken, idempotencyKey),
     body: JSON.stringify({ idempotencyKey, [resourceKey]: resource }),
   });
-  if (!isRecord(payload) || !Array.isArray(payload.matches) || payload.matches.length > 512) {
+  if (
+    !isRecord(payload) ||
+    !Array.isArray(payload.matches) ||
+    payload.matches.length > (isToy ? 256 : 512)
+  ) {
     throw new AlphaRequestError(500, 'invalid_response', '家庭资源查重响应无效。');
   }
   const idKey = isToy ? 'toyId' : 'bookId';
@@ -22930,16 +22948,63 @@ async function preflightResourceCreate(kind, idempotencyKey, resource, csrfToken
         !['strong', 'weak'].includes(match.strength),
     ) ||
     (payload.existingAttempt !== undefined &&
-      resourceIdentifier(payload.existingAttempt, idKey) === undefined)
+      resourceIdentifier(payload.existingAttempt, idKey) === undefined) ||
+    (payload.matches.length === 0
+      ? payload.duplicateConfirmation !== undefined
+      : typeof payload.duplicateConfirmation !== 'string' ||
+        !/^[A-Za-z0-9_-]{43}$/u.test(payload.duplicateConfirmation))
   ) {
     throw new AlphaRequestError(500, 'invalid_response', '家庭资源查重响应无效。');
   }
+  return payload;
+}
+
+function applyResourceCreatePreflight(kind, payload, resource, idempotencyKey) {
   if (isRecord(payload.existingAttempt) || payload.matches.length === 0) {
     clearResourceDuplicateReview(kind);
     return true;
   }
-  renderResourceDuplicateReview(kind, payload.matches, resource);
+  renderResourceDuplicateReview(
+    kind,
+    payload.matches,
+    resource,
+    idempotencyKey,
+    payload.duplicateConfirmation,
+  );
   return false;
+}
+
+async function refreshResourceDuplicateReview(
+  kind,
+  idempotencyKey,
+  resource,
+  generation,
+  sessionGeneration,
+  csrfToken,
+) {
+  const status = kind === 'toy' ? elements.toyFormStatus : elements.bookFormStatus;
+  clearResourceDuplicateReview(kind);
+  try {
+    const current = await preflightResourceCreate(kind, idempotencyKey, resource, csrfToken);
+    if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
+    const ready = applyResourceCreatePreflight(kind, current, resource, idempotencyKey);
+    setText(
+      status,
+      ready
+        ? '查重结果已变化，草稿仍保留。请再次保存。'
+        : '查重候选已更新，草稿仍保留。请核对当前候选，再确认“仍然新增”。',
+    );
+  } catch (error) {
+    if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      return;
+    }
+    if (normalized.status === 403)
+      refreshDeniedResourcePermissions(kind, generation, sessionGeneration, csrfToken);
+    setText(status, `查重结果未能刷新，草稿仍保留。${normalized.publicMessage}`);
+  }
 }
 
 async function handleToySave(event) {
@@ -22976,11 +23041,14 @@ async function handleToySave(event) {
   setText(elements.toyFormStatus, '正在加密保存玩具档案…');
   updateResourceLibraryAvailability();
   try {
-    const createAnyway = editing === null && resourceDuplicateConfirmationCurrent('toy', toy);
-    if (editing === null && !createAnyway) {
-      const readyToCreate = await preflightResourceCreate('toy', idempotencyKey, toy, csrfToken);
+    const duplicateConfirmation =
+      editing === null
+        ? resourceDuplicateConfirmationCurrent('toy', toy, idempotencyKey)
+        : undefined;
+    if (editing === null && duplicateConfirmation === undefined) {
+      const preflight = await preflightResourceCreate('toy', idempotencyKey, toy, csrfToken);
       if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
-      if (!readyToCreate) {
+      if (!applyResourceCreatePreflight('toy', preflight, toy, idempotencyKey)) {
         setText(
           elements.toyFormStatus,
           '发现可能重复的家庭玩具。可打开既有档案核对，或确认“仍然新增”后再次保存。',
@@ -22996,7 +23064,13 @@ async function handleToySave(event) {
         headers: postHeaders(csrfToken, editing === null ? idempotencyKey : undefined),
         body: JSON.stringify(
           editing === null
-            ? { idempotencyKey, toy, ...(createAnyway ? { createAnyway: true } : {}) }
+            ? {
+                idempotencyKey,
+                toy,
+                ...(duplicateConfirmation === undefined
+                  ? {}
+                  : { createAnyway: true, duplicateConfirmation }),
+              }
             : { expectedVersion: editing.version, toy },
         ),
       },
@@ -23038,8 +23112,23 @@ async function handleToySave(event) {
     );
   } catch (error) {
     if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
-    if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
     const normalized = normalizeError(error);
+    if (
+      editing === null &&
+      normalized.status === 409 &&
+      normalized.code === 'child_resource_duplicate_confirmation_required'
+    ) {
+      await refreshResourceDuplicateReview(
+        'toy',
+        idempotencyKey,
+        toy,
+        generation,
+        sessionGeneration,
+        csrfToken,
+      );
+      return;
+    }
+    if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
     const message =
       normalized.status === 403
         ? '当前操作被拒绝，正在重新读取可用权限。'
@@ -23090,11 +23179,14 @@ async function handleBookSave(event) {
   setText(elements.bookFormStatus, '正在加密保存具体图书版本…');
   updateResourceLibraryAvailability();
   try {
-    const createAnyway = editing === null && resourceDuplicateConfirmationCurrent('book', book);
-    if (editing === null && !createAnyway) {
-      const readyToCreate = await preflightResourceCreate('book', idempotencyKey, book, csrfToken);
+    const duplicateConfirmation =
+      editing === null
+        ? resourceDuplicateConfirmationCurrent('book', book, idempotencyKey)
+        : undefined;
+    if (editing === null && duplicateConfirmation === undefined) {
+      const preflight = await preflightResourceCreate('book', idempotencyKey, book, csrfToken);
       if (!resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) return;
-      if (!readyToCreate) {
+      if (!applyResourceCreatePreflight('book', preflight, book, idempotencyKey)) {
         setText(
           elements.bookFormStatus,
           '发现可能重复的家庭图书。可打开既有档案核对，或确认“仍然新增”后再次保存。',
@@ -23112,7 +23204,13 @@ async function handleBookSave(event) {
         headers: postHeaders(csrfToken, editing === null ? idempotencyKey : undefined),
         body: JSON.stringify(
           editing === null
-            ? { idempotencyKey, book, ...(createAnyway ? { createAnyway: true } : {}) }
+            ? {
+                idempotencyKey,
+                book,
+                ...(duplicateConfirmation === undefined
+                  ? {}
+                  : { createAnyway: true, duplicateConfirmation }),
+              }
             : { expectedVersion: editing.version, book },
         ),
       },
@@ -23137,8 +23235,23 @@ async function handleBookSave(event) {
     showToast(editing === null ? '具体图书版本已保存。' : '图书档案修改已保存。');
   } catch (error) {
     if (!resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) return;
-    if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
     const normalized = normalizeError(error);
+    if (
+      editing === null &&
+      normalized.status === 409 &&
+      normalized.code === 'child_resource_duplicate_confirmation_required'
+    ) {
+      await refreshResourceDuplicateReview(
+        'book',
+        idempotencyKey,
+        book,
+        generation,
+        sessionGeneration,
+        csrfToken,
+      );
+      return;
+    }
+    if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
     const message =
       normalized.status === 403
         ? '当前操作被拒绝，正在重新读取可用权限。'

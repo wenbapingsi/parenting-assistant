@@ -214,7 +214,10 @@ export function mapError(error: unknown): Readonly<{
   ) {
     return {
       statusCode: 409,
-      payload: { code: 'conflict', message: 'Duplicate confirmation required' },
+      payload: {
+        code: 'child_resource_duplicate_confirmation_required',
+        message: 'Duplicate confirmation required',
+      },
     };
   }
   if (error instanceof LocalPilotToyVersionConflictError) {

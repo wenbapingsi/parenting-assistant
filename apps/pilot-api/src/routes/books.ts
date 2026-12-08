@@ -7,7 +7,6 @@ import {
   type LocalPilotBookReadingEventData,
 } from '@parenting-assistant/db';
 import { beginLocalPilotOperation } from '../operation-signal.js';
-import { PilotApiError } from '../http/errors.js';
 import { errorResponseSchemas, strictObjectSchema } from '../http/schema.js';
 import {
   requiredBodyInteger,
@@ -30,11 +29,13 @@ import {
   requiredNestedCreate,
   requiredNestedUpdate,
   requiredResourceListQuery,
+  requiredResourceCreate,
 } from './child-resource-input.js';
 import {
   cascadeDeleteBodySchema,
   childResourceAgeRangeSchema,
   childResourceCatalogSourceSchema,
+  childResourceDuplicateConfirmationSchema,
   childResourceFieldSourcesSchema,
   childResourceIdSchema,
   childResourceIdempotencyKeySchema,
@@ -107,12 +108,7 @@ export function registerLocalAlphaBookRoutes(
           { principal: session.principal, bookId, book: input.book },
           operation.signal,
         );
-        return {
-          ...(preflight.existingAttempt === undefined
-            ? {}
-            : { existingAttempt: preflight.existingAttempt }),
-          matches: preflight.matches,
-        };
+        return preflight;
       } finally {
         operation.dispose();
       }
@@ -133,7 +129,7 @@ export function registerLocalAlphaBookRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         await requireAction(session, 'child_resource:edit', operation.signal);
-        const input = requiredCreateBook(request);
+        const { data, ...input } = requiredResourceCreate<LocalPilotBookData>(request, 'book');
         const bookId = await deriveLocalPilotRequestId(
           composition,
           session.principal,
@@ -144,9 +140,8 @@ export function registerLocalAlphaBookRoutes(
           {
             principal: session.principal,
             bookId,
-            idempotencyKey: input.idempotencyKey,
-            book: input.book,
-            ...(input.createAnyway === true ? { createAnyway: true as const } : {}),
+            ...input,
+            book: data,
           },
           operation.signal,
         );
@@ -590,27 +585,6 @@ function registerLocalAlphaBookNestedRoutes(
   );
 }
 
-function requiredCreateBook(
-  request: FastifyRequest,
-): Readonly<{ idempotencyKey: string; book: LocalPilotBookData; createAnyway?: true }> {
-  const hasCreateAnyway =
-    typeof request.body === 'object' &&
-    request.body !== null &&
-    Object.hasOwn(request.body, 'createAnyway');
-  const body = requiredExactBody(
-    request,
-    hasCreateAnyway ? ['idempotencyKey', 'book', 'createAnyway'] : ['idempotencyKey', 'book'],
-  );
-  if (hasCreateAnyway && body['createAnyway'] !== true) {
-    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
-  }
-  return Object.freeze({
-    idempotencyKey: requiredMatchingBodyIdempotencyKey(request, body),
-    book: body['book'] as LocalPilotBookData,
-    ...(hasCreateAnyway ? { createAnyway: true as const } : {}),
-  });
-}
-
 function requiredPreflightBook(
   request: FastifyRequest,
 ): Readonly<{ idempotencyKey: string; book: LocalPilotBookData }> {
@@ -816,6 +790,7 @@ const createBookBodySchema = strictObjectSchema(['idempotencyKey', 'book'], {
   idempotencyKey: childResourceIdempotencyKeySchema,
   book: bookDataSchema,
   createAnyway: { type: 'boolean', const: true },
+  duplicateConfirmation: childResourceDuplicateConfirmationSchema,
 });
 
 const preflightBookBodySchema = strictObjectSchema(['idempotencyKey', 'book'], {
@@ -868,6 +843,7 @@ const bookDuplicateMatchSchema = strictObjectSchema(
 
 const bookPreflightResponseSchema = strictObjectSchema(['matches'], {
   existingAttempt: bookRecordResponseSchema,
+  duplicateConfirmation: childResourceDuplicateConfirmationSchema,
   matches: {
     type: 'array',
     maxItems: LOCAL_PILOT_BOOK_MAX_RETAINED,

@@ -39,9 +39,11 @@ import {
   LOCAL_PILOT_HOLDING_FIELD_KEYS,
   normalizeHoldingFields,
   normalizeHoldingStatus,
+  normalizeResourceDuplicateConfirmation,
   normalizedResourceIdentityText,
   normalizedResourceSearchText,
   normalizeResourceQuery,
+  resourceDuplicateConfirmation,
   type LocalPilotDuplicateMatchReason,
   type LocalPilotDuplicateMatchStrength,
   type LocalPilotHoldingFields,
@@ -173,6 +175,7 @@ export type LocalPilotToyDuplicateMatch = Readonly<{
 export type LocalPilotToyPreflight = Readonly<{
   existingAttempt?: LocalPilotToy;
   matches: readonly LocalPilotToyDuplicateMatch[];
+  duplicateConfirmation?: string;
 }>;
 
 export type LocalPilotToy = Readonly<{
@@ -328,6 +331,7 @@ export type CreateLocalPilotToyInput = Readonly<{
   idempotencyKey: string;
   toy: LocalPilotToyMutationData;
   createAnyway?: true;
+  duplicateConfirmation?: string;
 }>;
 export type UpdateLocalPilotToyInput = Readonly<{
   principal: PrincipalTransactionScope;
@@ -610,13 +614,9 @@ export class PgLocalPilotToyRepository {
         const rows = await selectAllToys(transaction, normalized.principal.householdId);
         const toys = await Promise.all(rows.map((row) => this.#toyResult(row, signal)));
         const existingAttempt = toys.find(({ toyId }) => toyId === normalized.toyId);
-        const matches = toys
-          .filter(({ toyId }) => toyId !== normalized.toyId)
-          .map((toy) => toyDuplicateMatch(toy, normalized.toy))
-          .filter((match): match is LocalPilotToyDuplicateMatch => match !== undefined);
         return Object.freeze({
           ...(existingAttempt === undefined ? {} : { existingAttempt }),
-          matches: Object.freeze(matches),
+          ...reviewToyDuplicates(normalized, toys),
         });
       },
       signal === undefined ? {} : { signal },
@@ -812,10 +812,8 @@ export class PgLocalPilotToyRepository {
         const duplicateToys = await Promise.all(
           duplicateRows.map((row) => this.#toyResult(row, signal)),
         );
-        if (
-          normalized.createAnyway !== true &&
-          duplicateToys.some((toy) => toyDuplicateMatch(toy, normalized.toy) !== undefined)
-        ) {
+        const { duplicateConfirmation } = reviewToyDuplicates(normalized, duplicateToys);
+        if (normalized.duplicateConfirmation !== duplicateConfirmation) {
           throw new LocalPilotToyDuplicateConfirmationError();
         }
         const count = await countRows(
@@ -2403,24 +2401,18 @@ function normalizeToyIdentityInput(input: GetLocalPilotToyInput | ListLocalPilot
 }
 
 function normalizeCreateToyInput(input: CreateLocalPilotToyInput) {
-  const hasCreateAnyway =
-    typeof input === 'object' && input !== null && Object.hasOwn(input, 'createAnyway');
-  const candidate = exactRecord(
-    input,
-    hasCreateAnyway
-      ? ['createAnyway', 'idempotencyKey', 'principal', 'toy', 'toyId']
-      : ['idempotencyKey', 'principal', 'toy', 'toyId'],
-    ERRORS.validation,
-  );
-  if (hasCreateAnyway && candidate['createAnyway'] !== true) {
-    throw new LocalPilotToyValidationError();
+  const keys = ['idempotencyKey', 'principal', 'toy', 'toyId'];
+  if (typeof input === 'object' && input !== null) {
+    if (Object.hasOwn(input, 'createAnyway')) keys.push('createAnyway');
+    if (Object.hasOwn(input, 'duplicateConfirmation')) keys.push('duplicateConfirmation');
   }
+  const candidate = exactRecord(input, keys, ERRORS.validation);
   return Object.freeze({
     principal: validPrincipal(candidate['principal'], ERRORS.validation),
     toyId: validOpaqueId(candidate['toyId'], ERRORS.validation),
     idempotencyKey: validIdempotencyKey(candidate['idempotencyKey'], ERRORS.validation),
     toy: normalizeToyMutation(candidate['toy']).toy,
-    ...(hasCreateAnyway ? { createAnyway: true as const } : {}),
+    duplicateConfirmation: normalizeResourceDuplicateConfirmation(candidate, ERRORS.validation),
   });
 }
 
@@ -2788,6 +2780,32 @@ function toyMatchesList(
     toy.toy.barcode !== null &&
     normalizedResourceIdentityText(toy.toy.barcode).includes(identityQuery)
   );
+}
+
+function reviewToyDuplicates(
+  input: Readonly<{
+    principal: PrincipalTransactionScope;
+    toyId: string;
+    toy: LocalPilotToyPayload;
+  }>,
+  records: readonly LocalPilotToy[],
+) {
+  const matches = records
+    .filter(({ toyId }) => toyId !== input.toyId)
+    .map((record) => toyDuplicateMatch(record, input.toy))
+    .filter((match): match is LocalPilotToyDuplicateMatch => match !== undefined);
+  const duplicateConfirmation = resourceDuplicateConfirmation(
+    'toy',
+    input.principal,
+    input.toyId,
+    input.toy,
+    matches,
+    (match) => match.toyId,
+  );
+  return {
+    matches: Object.freeze(matches),
+    ...(duplicateConfirmation === undefined ? {} : { duplicateConfirmation }),
+  };
 }
 
 function toyDuplicateMatch(

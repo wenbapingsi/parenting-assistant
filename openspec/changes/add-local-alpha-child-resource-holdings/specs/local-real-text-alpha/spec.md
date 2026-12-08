@@ -40,3 +40,10 @@ preflight and create when the session generation, CSRF binding, or resource oper
 - **WHEN** the active session changes before that response arrives
 - **THEN** the stale operation does not send a create request
 - **AND** it cannot clear, refresh, or overwrite the new session's resource state
+
+#### Scenario: A stale duplicate confirmation is rejected
+
+- **GIVEN** the member submits confirmation for the displayed candidate snapshot
+- **WHEN** create rejects it because the candidate snapshot has changed
+- **THEN** the workspace clears the old confirmation and refreshes the candidates using the same attempt key
+- **AND** it retains the draft and waits for a new explicit action before retrying create

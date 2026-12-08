@@ -75,6 +75,40 @@ export function requiredEventListQuery(
   });
 }
 
+export function requiredResourceCreate<T>(
+  request: FastifyRequest,
+  dataKey: 'toy' | 'book',
+): Readonly<{
+  idempotencyKey: string;
+  data: T;
+  createAnyway?: true;
+  duplicateConfirmation?: string;
+}> {
+  const keys = ['idempotencyKey', dataKey];
+  if (typeof request.body === 'object' && request.body !== null) {
+    if (Object.hasOwn(request.body, 'createAnyway')) keys.push('createAnyway');
+    if (Object.hasOwn(request.body, 'duplicateConfirmation')) keys.push('duplicateConfirmation');
+  }
+  const body = requiredExactBody(request, keys);
+  const hasConsent = Object.hasOwn(body, 'createAnyway');
+  const duplicateConfirmation = body['duplicateConfirmation'];
+  if (
+    (hasConsent && body['createAnyway'] !== true) ||
+    (Object.hasOwn(body, 'duplicateConfirmation') &&
+      (!hasConsent || typeof duplicateConfirmation !== 'string'))
+  ) {
+    throw new PilotApiError(400, 'invalid_request', 'Request rejected');
+  }
+  return {
+    idempotencyKey: requiredMatchingBodyIdempotencyKey(request, body),
+    data: body[dataKey] as T,
+    ...(hasConsent ? { createAnyway: true as const } : {}),
+    ...(Object.hasOwn(body, 'duplicateConfirmation') && typeof duplicateConfirmation === 'string'
+      ? { duplicateConfirmation }
+      : {}),
+  };
+}
+
 export function requiredNestedCreate<T>(
   request: FastifyRequest,
   dataKey: string,

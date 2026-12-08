@@ -45,13 +45,15 @@ preflight 也在同一 household 边界内扫描全部状态。图书把有效 I
 
 浏览器为一次新增意图生成一个 idempotency key，并用它调用 preflight 和 create；服务端由同一 key
 确定性推导 resource ID。同 attempt 的超时、断线或未知结果重试继续使用原 key：若顶层记录已提交，返回
-同一记录；不得创建第二条。preflight 返回候选后，create 只有收到本次草稿的明确 `createAnyway=true`
-才继续。成功被页面确认后清除该 attempt；用户再次明确新增时生成新 key，因此允许相同 ISBN/产品建立
-另一独立实体。
+同一记录；不得创建第二条。非空 preflight 候选会附带 `duplicateConfirmation`，即绑定资源类型、
+家庭成员、attempt ID、规范草稿与候选投影（含版本）的固定长度摘要。create 仅在收到明确的
+`createAnyway=true` 且摘要与当前候选集一致时继续。成功被页面确认后清除该 attempt；用户再次明确
+新增时生成新 key，因此允许相同 ISBN/产品建立另一独立实体。
 
 重复面板中的“查看旧记录”只切换详情，不清空新增编辑器快照；返回新增视图时恢复草稿和原 attempt。
-“仍然新增”只确认当前候选集，不把旧资源内容或 nested history 复制到新记录。服务端 create 在事务内
-再次 preflight，避免只信任浏览器中过期结果；唯一约束竞态使用冲突后重读相同确定性 ID 收敛。
+“仍然新增”只确认用户核对过的候选集，不把旧资源内容或 nested history 复制到新记录。服务端 create
+在家庭写事务内重新计算候选摘要，候选新增、移除或版本变化时拒绝旧确认。Web 用原 attempt 刷新候选，
+保留草稿，并等待用户重新操作。已提交的同 attempt、同载荷重放先返回原记录，不依赖候选当前状态。
 
 ## Security, Privacy, and Operations
 

@@ -16,9 +16,10 @@
 
 - [x] 3.1 覆盖 v1 读取、v2 写入、旧 PATCH 保留扩展字段和无 SQL migration
 - [x] 3.2 覆盖 ISBN 等价、玩具强/弱/泛称匹配及首屏外跨状态候选
-- [x] 3.3 覆盖转赠旧书后再建同 ISBN 新书、held 筛选和两份历史隔离（已加入 managed PostgreSQL handoff 场景，待独立 QA 执行）
+- [x] 3.3 覆盖转赠旧书后再建同 ISBN 新书、held 筛选和两份历史隔离（第 1 代隔离 managed PostgreSQL 场景已通过，返工候选另行验收）
 - [x] 3.4 覆盖同 attempt 重放/未知结果重试不重复、新 attempt 可以再建一份
-- [ ] 3.5 运行受影响测试、`npm run check` 和 OpenSpec strict；受影响测试已通过，`npm run check` 已执行但受工单外临时目录/套接字沙箱限制未能全绿，真实数据、provider 与共享运行时场景未运行
+- [x] 3.5 运行受影响测试、`npm run check` 和 OpenSpec strict；第 1 代隔离运行已完成，返工候选以对应 handoff 回执记录结果
+- [x] 3.6 回归候选集合或版本变化时拒绝旧确认，Web 保留原 attempt 和草稿并要求重新核对
 
 ## 4. Documentation
 

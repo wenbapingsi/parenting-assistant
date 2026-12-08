@@ -39,9 +39,11 @@ import {
   LOCAL_PILOT_HOLDING_FIELD_KEYS,
   normalizeHoldingFields,
   normalizeHoldingStatus,
+  normalizeResourceDuplicateConfirmation,
   normalizedResourceIdentityText,
   normalizedResourceSearchText,
   normalizeResourceQuery,
+  resourceDuplicateConfirmation,
   type LocalPilotDuplicateMatchReason,
   type LocalPilotDuplicateMatchStrength,
   type LocalPilotHoldingFields,
@@ -172,6 +174,7 @@ export type LocalPilotBookDuplicateMatch = Readonly<{
 export type LocalPilotBookPreflight = Readonly<{
   existingAttempt?: LocalPilotBook;
   matches: readonly LocalPilotBookDuplicateMatch[];
+  duplicateConfirmation?: string;
 }>;
 
 export type LocalPilotBook = Readonly<{
@@ -294,6 +297,7 @@ export type CreateLocalPilotBookInput = Readonly<{
   idempotencyKey: string;
   book: LocalPilotBookMutationData;
   createAnyway?: true;
+  duplicateConfirmation?: string;
 }>;
 export type UpdateLocalPilotBookInput = Readonly<{
   principal: PrincipalTransactionScope;
@@ -547,13 +551,9 @@ export class PgLocalPilotBookRepository {
         const rows = await selectAllBooks(transaction, normalized.principal.householdId);
         const books = await Promise.all(rows.map((row) => this.#bookResult(row, signal)));
         const existingAttempt = books.find(({ bookId }) => bookId === normalized.bookId);
-        const matches = books
-          .filter(({ bookId }) => bookId !== normalized.bookId)
-          .map((book) => bookDuplicateMatch(book, normalized.book))
-          .filter((match): match is LocalPilotBookDuplicateMatch => match !== undefined);
         return Object.freeze({
           ...(existingAttempt === undefined ? {} : { existingAttempt }),
-          matches: Object.freeze(matches),
+          ...reviewBookDuplicates(normalized, books),
         });
       },
       signal === undefined ? {} : { signal },
@@ -716,10 +716,8 @@ export class PgLocalPilotBookRepository {
         const duplicateBooks = await Promise.all(
           duplicateRows.map((row) => this.#bookResult(row, signal)),
         );
-        if (
-          normalized.createAnyway !== true &&
-          duplicateBooks.some((book) => bookDuplicateMatch(book, normalized.book) !== undefined)
-        ) {
+        const { duplicateConfirmation } = reviewBookDuplicates(normalized, duplicateBooks);
+        if (normalized.duplicateConfirmation !== duplicateConfirmation) {
           throw new LocalPilotBookDuplicateConfirmationError();
         }
         if (
@@ -2126,24 +2124,18 @@ function normalizeIdentity(input: GetLocalPilotBookInput | ListLocalPilotBookNes
 }
 
 function normalizeCreateBookInput(input: CreateLocalPilotBookInput) {
-  const hasCreateAnyway =
-    typeof input === 'object' && input !== null && Object.hasOwn(input, 'createAnyway');
-  const candidate = exactRecord(
-    input,
-    hasCreateAnyway
-      ? ['book', 'bookId', 'createAnyway', 'idempotencyKey', 'principal']
-      : ['book', 'bookId', 'idempotencyKey', 'principal'],
-    ERRORS.validation,
-  );
-  if (hasCreateAnyway && candidate['createAnyway'] !== true) {
-    throw new LocalPilotBookValidationError();
+  const keys = ['book', 'bookId', 'idempotencyKey', 'principal'];
+  if (typeof input === 'object' && input !== null) {
+    if (Object.hasOwn(input, 'createAnyway')) keys.push('createAnyway');
+    if (Object.hasOwn(input, 'duplicateConfirmation')) keys.push('duplicateConfirmation');
   }
+  const candidate = exactRecord(input, keys, ERRORS.validation);
   return Object.freeze({
     principal: validPrincipal(candidate['principal'], ERRORS.validation),
     bookId: validOpaqueId(candidate['bookId'], ERRORS.validation),
     idempotencyKey: validIdempotencyKey(candidate['idempotencyKey'], ERRORS.validation),
     book: normalizeBookMutation(candidate['book']).book,
-    ...(hasCreateAnyway ? { createAnyway: true as const } : {}),
+    duplicateConfirmation: normalizeResourceDuplicateConfirmation(candidate, ERRORS.validation),
   });
 }
 
@@ -2514,6 +2506,32 @@ function bookMatchesList(
     isbn13: isbnQuery.length === 13 ? isbnQuery : null,
   });
   return [...equivalentIsbns(book.book)].some((isbn) => queryIsbns.has(isbn));
+}
+
+function reviewBookDuplicates(
+  input: Readonly<{
+    principal: PrincipalTransactionScope;
+    bookId: string;
+    book: LocalPilotBookPayload;
+  }>,
+  records: readonly LocalPilotBook[],
+) {
+  const matches = records
+    .filter(({ bookId }) => bookId !== input.bookId)
+    .map((record) => bookDuplicateMatch(record, input.book))
+    .filter((match): match is LocalPilotBookDuplicateMatch => match !== undefined);
+  const duplicateConfirmation = resourceDuplicateConfirmation(
+    'book',
+    input.principal,
+    input.bookId,
+    input.book,
+    matches,
+    (match) => match.bookId,
+  );
+  return {
+    matches: Object.freeze(matches),
+    ...(duplicateConfirmation === undefined ? {} : { duplicateConfirmation }),
+  };
 }
 
 function bookDuplicateMatch(
