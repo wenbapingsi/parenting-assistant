@@ -587,8 +587,20 @@ predecessor/successor 链节点均失败关闭，不自动恢复 predecessor。E
 LA-RH-07 开发证据：真实 Chrome 打开赠出的旧档并返回，核对草稿与 attempt。另一合成成员增加同 ISBN 候选
 后，Chrome 核对 409、刷新候选和取消勾选。重新确认后故障注入丢失 201，浏览器重放同一请求并收到相同
 资源 ID。Chrome 核对 held/gifted 列表与详情，独立 HTTPS 请求核对总记录数和新旧目标、阅读事件。
-该次开发运行使用专属临时 PG17，专用入口退出 0 并输出 `LA-RH-07 browser PASS`。独立验收从精确候选
-提交重跑该入口。依赖审计由 QA-002 单独跟踪。
+该次开发运行使用专属临时 PG17，专用入口退出 0 并输出 `LA-RH-07 browser PASS`。Scope v1 第 3 代已独立复跑
+并关闭 QA-003。Scope v2 候选按同一入口验收。
+
+#### Scope v2 依赖安全追踪
+
+QA-002 的历史审计记录为 2 critical、1 high。根级 override 沿 Aliyun OCR SDK 与 Darabonba 链路固定
+`ws@8.23.0`，并为 OpenSpec 与 ESLint 固定 `cross-spawn@7.1.1`。共享的 Darabonba 节点保留各上游原有
+版本约束。锁文件仅更新这两个节点。
+
+以 Node 24.18.0 随带的 npm 11.16.0 从原锁文件运行
+`npm update ws cross-spawn --package-lock-only --ignore-scripts --no-audit`，两次独立重建得到相同锁文件。
+离线安装后的 `npm ls ws cross-spawn --all` 及 Arborist 实际树、虚拟树均核对为两个目标版本，无重复节点。
+旧版 npm 11.12.1 读取锁文件可见目标版本，解析工作区依赖时无法将 `ws` 的 override 传到 OCR 链路。
+候选 SHA 的官方 registry 审计须另行授权。QA-002 根据独立审计结果判定是否关闭。
 
 ### 2.5g 受监督本地 Alpha：真实数据测试栈操作收敛（阶段 C2.5）
 
