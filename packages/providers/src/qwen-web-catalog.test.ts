@@ -353,6 +353,29 @@ describe('Qwen web catalog providers', () => {
     expect(fetcher).toHaveBeenCalledOnce();
     const body = JSON.parse(fetcher.mock.calls[0]![1].body ?? '') as Record<string, unknown>;
     const messages = body['messages'] as { role: string; content: string }[];
+    const format = body['response_format'] as {
+      json_schema: {
+        schema: {
+          properties: {
+            candidates: {
+              items: {
+                properties: {
+                  sources: { items: { properties: { summary: unknown } } };
+                  summary: unknown;
+                };
+              };
+            };
+          };
+        };
+      };
+    };
+    const candidateSchema = format.json_schema.schema.properties.candidates.items.properties;
+    expect(candidateSchema.sources.items.properties.summary).toEqual({
+      type: ['string', 'null'],
+    });
+    expect(candidateSchema.summary).toMatchObject({
+      anyOf: [{ type: 'string', maxLength: 4_000 }, { type: 'null' }],
+    });
     expect(body['model']).toBe(DEFAULT_QWEN_WEB_CATALOG_MODEL);
     expect(body['model']).toBe('qwen-plus');
     expect(body).not.toHaveProperty('max_completion_tokens');
@@ -461,7 +484,7 @@ describe('Qwen web catalog providers', () => {
     ['   ', null],
     [42, null],
     ['中'.repeat(200), '中'.repeat(200)],
-    ['中'.repeat(201), null],
+    ['中'.repeat(201), '中'.repeat(201)],
   ])(
     'isolates source rows and optional summaries independently (%#)',
     async (summary, expected) => {

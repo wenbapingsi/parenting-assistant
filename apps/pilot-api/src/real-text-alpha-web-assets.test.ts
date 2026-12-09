@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Script } from 'node:vm';
 
@@ -7499,6 +7500,8 @@ describe('local real-text Alpha browser assets', () => {
 
   it('after failed lookup only saves the adopted publisher to the original book', async () => {
     const script = await asset('app.js');
+    const sourceSummary = ' 中'.repeat(4_100) + '🙂 <strong>原文</strong> ';
+    const summaryHash = createHash('sha256').update(sourceSummary).digest('hex');
     const harness = new Script(`
       const records = new Map([['original', {
         bookId: 'original', version: 1, title: '合成图书', publisher: null,
@@ -7510,6 +7513,13 @@ describe('local real-text Alpha browser assets', () => {
         externalId: 'synthetic-candidate',
         title: '合成图书',
         publishers: ['示例出版社'],
+        sources: [{
+          sourceId: 'synthetic-source',
+          sourceType: 'publisher',
+          title: '合成来源',
+          url: 'https://example.org/book',
+          summary: sourceSummary,
+        }],
         fieldProvenance: [
           { field: 'title', sourceIds: ['synthetic-source'] },
           { field: 'publishers', sourceIds: ['synthetic-source'] },
@@ -7562,10 +7572,13 @@ describe('local real-text Alpha browser assets', () => {
       const catalogFailurePresentations = { catalog_response_invalid: '无法采用的候选' };
       function normalizeError(error) { return error; }
       function safeExternalUrl(url) { return url; }
-      function rawCandidateSources() { return [{ sourceId: 'synthetic-source' }]; }
-      function sourceUrlsForIds(_candidate, ids) {
-        return ids?.includes('synthetic-source') ? ['https://example.org/book'] : [];
-      }
+      const documentRef = {
+        createElement(tag) {
+          return { tag, children: [], append(...children) { this.children.push(...children); } };
+        },
+      };
+      ${sourceSection(script, 'function createElement(', 'function storageIsAvailable(')}
+      ${sourceSection(script, 'function candidateSources(', 'const omittedBookFieldLabels =')}
       function clearResourceCreateAttempt() {}
       function resourceMutationIsCurrent() { return true; }
       function resourceIdentifier(value, field) { return value[field]; }
@@ -7619,9 +7632,16 @@ describe('local real-text Alpha browser assets', () => {
         },
         records,
         requests,
+        renderedSummary: (selected = false) => {
+          const result = selected ? clientState.bookSelectedCandidate : clientState.bookLookupCandidates[0];
+          const card = createElement('article');
+          appendCandidateSources(card, result, true);
+          return card.children[0].children[0].children.find(node => node.tag === 'details')
+            ?.children.find(node => node.className === 'catalog-source-summary')?.textContent;
+        },
         clearCalls: () => clearCalls,
       });
-    `).runInNewContext({ AbortController }) as {
+    `).runInNewContext({ AbortController, sourceSummary }) as {
       lookup: () => Promise<void>;
       retry: (mode: 'normal' | 'partial') => void;
       omission: () => string;
@@ -7631,6 +7651,7 @@ describe('local real-text Alpha browser assets', () => {
       save: () => Promise<void>;
       records: Map<string, unknown>;
       clearCalls: () => number;
+      renderedSummary: (selected?: boolean) => string | undefined;
       requests: Array<{ path: string; method: string; body: unknown }>;
     };
 
@@ -7645,6 +7666,9 @@ describe('local real-text Alpha browser assets', () => {
     await harness.lookup();
     expect(harness.status()).toContain('1 个联网资料候选');
     expect(harness.omission()).toBe('');
+    const display = harness.renderedSummary() ?? '';
+    expect(display.length).toBe(sourceSummary.length);
+    expect(createHash('sha256').update(display).digest('hex')).toBe(summaryHash);
 
     harness.retry('partial');
     await harness.lookup();
@@ -7655,7 +7679,12 @@ describe('local real-text Alpha browser assets', () => {
     expect(harness.records.get('original')).toMatchObject({ version: 1, publisher: null });
     harness.adopt();
     expect(harness.publisher()).toBe('示例出版社');
+    const reviewed = harness.renderedSummary(true) ?? '';
+    expect(reviewed.length).toBe(sourceSummary.length);
+    expect(createHash('sha256').update(reviewed).digest('hex')).toBe(summaryHash);
     await harness.save();
+    expect(JSON.stringify(harness.requests[3]?.body)).not.toContain('catalog-source-summary');
+    expect(JSON.stringify(harness.requests[3]?.body)).not.toContain('<strong>原文</strong>');
 
     expect(harness.requests[0]?.body).toMatchObject({ provider: 'qwen_web_book_enrichment' });
     expect(harness.requests[1]?.body).toMatchObject({ provider: 'qwen_web_book_enrichment' });

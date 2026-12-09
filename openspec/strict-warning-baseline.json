@@ -164,31 +164,31 @@
       "changeId": "add-local-alpha-child-resource-library",
       "path": "local-alpha-child-resource-library/spec.md",
       "message": "ADDED \"Book lookup SHALL support ISBN and bibliographic candidate review\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
-      "specSha256": "1d1cc3063ebf799e7bdaff2026cda6b6b3dfc851811934bf2892e5d397a98441"
+      "specSha256": "a6885067dbdb28bd22cb4bfc31070f19570a27de096cb546e74b89be30a571ac"
     },
     {
       "changeId": "add-local-alpha-child-resource-library",
       "path": "local-alpha-child-resource-library/spec.md",
       "message": "ADDED \"Catalog lookup lifecycle SHALL be bounded and recoverable\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
-      "specSha256": "1d1cc3063ebf799e7bdaff2026cda6b6b3dfc851811934bf2892e5d397a98441"
+      "specSha256": "a6885067dbdb28bd22cb4bfc31070f19570a27de096cb546e74b89be30a571ac"
     },
     {
       "changeId": "add-local-alpha-child-resource-library",
       "path": "local-alpha-child-resource-library/spec.md",
       "message": "ADDED \"Growth event persistence SHALL be local-only and driver-stable\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
-      "specSha256": "1d1cc3063ebf799e7bdaff2026cda6b6b3dfc851811934bf2892e5d397a98441"
+      "specSha256": "a6885067dbdb28bd22cb4bfc31070f19570a27de096cb546e74b89be30a571ac"
     },
     {
       "changeId": "add-local-alpha-child-resource-library",
       "path": "local-alpha-child-resource-library/spec.md",
       "message": "ADDED \"Toy lookup SHALL return reviewable candidates and sourced ability links\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
-      "specSha256": "1d1cc3063ebf799e7bdaff2026cda6b6b3dfc851811934bf2892e5d397a98441"
+      "specSha256": "a6885067dbdb28bd22cb4bfc31070f19570a27de096cb546e74b89be30a571ac"
     },
     {
       "changeId": "add-local-alpha-child-resource-library",
       "path": "local-alpha-child-resource-library/spec.md",
       "message": "ADDED \"WebUI SHALL keep toy and book management independent\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior.",
-      "specSha256": "1d1cc3063ebf799e7bdaff2026cda6b6b3dfc851811934bf2892e5d397a98441"
+      "specSha256": "a6885067dbdb28bd22cb4bfc31070f19570a27de096cb546e74b89be30a571ac"
     },
     {
       "changeId": "add-local-alpha-conversation-workspace",

@@ -19553,7 +19553,7 @@ function safeExternalUrl(value) {
   }
 }
 
-function candidateSources(candidate) {
+function candidateSources(candidate, showSourceSummaries = false) {
   const data = candidateData(candidate, 'toy') ?? candidateData(candidate, 'book');
   if (!isRecord(data)) return [];
   const sources = Array.isArray(data.sources) ? data.sources : [];
@@ -19563,8 +19563,9 @@ function candidateSources(candidate) {
       label: namedValue(source, ['title', 'label', 'publisher'], '来源'),
       url: safeExternalUrl(source.url),
       type: namedValue(source, ['sourceType', 'type']),
+      summary: showSourceSummaries && typeof source.summary === 'string' ? source.summary : null,
     }))
-    .slice(0, 8);
+    .slice(0, showSourceSummaries ? sources.length : 8);
 }
 
 function rawCandidateSources(candidate) {
@@ -19582,8 +19583,8 @@ function sourceUrlsForIds(candidate, sourceIds) {
     .filter((url) => url?.startsWith('https://') === true);
 }
 
-function appendCandidateSources(container, candidate) {
-  const sources = candidateSources(candidate);
+function appendCandidateSources(container, candidate, showSourceSummaries) {
+  const sources = candidateSources(candidate, showSourceSummaries);
   if (sources.length === 0) {
     container.append(createElement('small', undefined, '供应商未提供可展示的来源链接。'));
     return;
@@ -19605,6 +19606,14 @@ function appendCandidateSources(container, candidate) {
       link.target = '_blank';
       link.rel = 'noreferrer noopener';
       item.append(link, createElement('small', undefined, source.type ? ` · ${source.type}` : ''));
+    }
+    if (source.summary !== null) {
+      const details = createElement('details');
+      details.append(
+        createElement('summary', undefined, '来源摘要'),
+        createElement('p', 'catalog-source-summary', source.summary),
+      );
+      item.append(details);
     }
     list.append(item);
   }
@@ -19709,7 +19718,7 @@ function renderLookupCandidates(kind) {
       const omissionMessage = omittedBookFieldsMessage(data);
       if (omissionMessage) card.append(createElement('p', undefined, omissionMessage));
     }
-    appendCandidateSources(card, candidate);
+    appendCandidateSources(card, candidate, !isToy && providerId === 'qwen_web_book_enrichment');
     container.append(card);
   });
 }
@@ -19785,7 +19794,9 @@ function renderCandidateFieldReview(
     : canonicalBookCandidate(candidate);
   container.replaceChildren();
   const fields = candidateFieldSources(candidate);
-  const sources = candidateSources(candidate);
+  const showSourceSummaries =
+    !isToy && clientState.bookLookupProviderId === 'qwen_web_book_enrichment';
+  const sources = candidateSources(candidate, showSourceSummaries);
   const summary = createElement('div', 'catalog-field-source-grid');
   const ageFieldNames = new Set([
     ...candidateFieldAliases(kind, 'recommendedAge.minimumMonths'),
@@ -19879,7 +19890,7 @@ function renderCandidateFieldReview(
     }
   }
   container.append(summary);
-  if (sources.length > 0) appendCandidateSources(container, candidate);
+  if (sources.length > 0) appendCandidateSources(container, candidate, showSourceSummaries);
   review.hidden = false;
 }
 

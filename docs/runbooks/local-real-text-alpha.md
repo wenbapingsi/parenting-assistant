@@ -1407,9 +1407,10 @@ Chrome 与 macOS 若提供“拍照/连续互通相机”文件来源也可使�
    再显式选择 Open Library，用中文 title-only 条件取得零候选；确认页面提示中文译名/版本覆盖有限，在
    Qwen ready 时显示“改用 Qwen 中文联网补全再查一次”。按钮出现时请求数仍不增加，只有再次点击才发起
    一次 Qwen 请求；也可由用户改选 Google Books 或补 ISBN，页面不得自动 fallback。
-   WI-20261209-03 的候选验证使用合成 Qwen adapter/API/Web 测试。来源摘要分别用 200 个与 201 个三字节
-   汉字，确认两次都保留同一可信书名和来源，仅 603 字节的摘要清空。另测坏 URL、冲突 ID 和无可信书名
-   来源。书目 Qwen 的 `502 catalog_response_invalid` 可附 `unparseable_response` 或 `missing_title_source`；
+   WI-20261209-03 v2 用合成数据验证 Qwen adapter/API/Web。确认 600／603 字节、4000 多汉字及超过
+   500000 ASCII 字符的消息在整个响应不超过 524288 字节时逐字保留摘要；核对长度与哈希即可，避免打印
+   全文。候选和采纳核对区可展开查看摘要，保存沿用已有的字段来源引用。另测坏 URL、冲突 ID、无可信
+   书名来源及声明或流式累计超过总上限。书目 Qwen 的 `502 catalog_response_invalid` 可附 `unparseable_response` 或 `missing_title_source`；
    排查记录仅保留安全枚举和服务端 `requestId`，避免记录查询、响应正文或被舍弃的值。
 
 9. 在联网候选中选择具体产品/版本，核对完整字段、来源和差异后再点击“保存玩具/保存图书”。确认只有这一步创建记录；保存的 `catalog` 字段带 provider/URL 来源，只采用照片线索的字段按用户确认值处理，不伪造照片来源。

@@ -10,7 +10,8 @@ import {
   bookCatalogCandidateSchema,
   bookCatalogLookupRequestSchema,
   catalogFieldProvenanceSchema,
-  catalogLookupSourceSchema,
+  qwenBookCatalogSourceSchema,
+  qwenBookCatalogCandidateDataSchema,
   toyAbilityCandidateSchema,
   toyCatalogCandidateSchema,
   toyCatalogLookupRequestSchema,
@@ -55,9 +56,7 @@ const toyOutputSchema = z
   .strict();
 const bookOutputSchema = z
   .object({
-    candidates: z
-      .array(bookCatalogCandidateSchema.omit({ omittedFields: true }))
-      .max(MAX_BOOK_CATALOG_CANDIDATES),
+    candidates: z.array(qwenBookCatalogCandidateDataSchema).max(MAX_BOOK_CATALOG_CANDIDATES),
   })
   .strict();
 const toyCandidateCollectionSchema = z
@@ -81,7 +80,7 @@ const bookCandidateWireSchema = bookCatalogCandidateSchema
   })
   .strip();
 const bookSourceWireSchema = z.object({
-  ...catalogLookupSourceSchema.pick({ sourceId: true }).shape,
+  ...qwenBookCatalogSourceSchema.pick({ sourceId: true }).shape,
   sourceType: z.unknown(),
   title: z.unknown(),
   url: z.unknown(),
@@ -94,21 +93,25 @@ export class QwenBookMissingTitleSourceError extends ProviderOperationError {
     super('PROVIDER_INVALID_OUTPUT', 'Qwen book catalog lacks a traceable title source', false);
   }
 }
-const qwenResponseEnvelopeSchema = z
-  .object({
-    choices: z
-      .array(
-        z
-          .object({
-            finish_reason: z.string().min(1).max(128).nullable().optional(),
-            message: z.object({ content: z.string().min(1).max(500_000) }).passthrough(),
-          })
-          .passthrough(),
-      )
-      .min(1)
-      .max(8),
-  })
-  .passthrough();
+const qwenResponseEnvelopeSchema = (content: z.ZodString) =>
+  z
+    .object({
+      choices: z
+        .array(
+          z
+            .object({
+              finish_reason: z.string().min(1).max(128).nullable().optional(),
+              message: z.object({ content }).passthrough(),
+            })
+            .passthrough(),
+        )
+        .min(1)
+        .max(8),
+    })
+    .passthrough();
+
+const toyResponseEnvelopeSchema = qwenResponseEnvelopeSchema(z.string().min(1).max(500_000));
+const bookResponseEnvelopeSchema = qwenResponseEnvelopeSchema(z.string().min(1));
 
 export type QwenWebCatalogFetch = CatalogLookupFetch;
 
@@ -239,6 +242,7 @@ export class QwenWebToyCatalogLookupProvider
     );
     const { candidates } = decodeStructuredCandidates(
       decoded,
+      toyResponseEnvelopeSchema,
       toyCandidateCollectionSchema,
       sanitizeToyCandidate,
       parsed.limit,
@@ -287,6 +291,7 @@ export class QwenWebBookEnrichmentProvider
     );
     const { candidates, hasDiscardedCandidates } = decodeStructuredCandidates(
       decoded,
+      bookResponseEnvelopeSchema,
       bookCandidateCollectionSchema,
       sanitizeBookCandidate,
       parsed.limit,
@@ -384,12 +389,13 @@ function serializeBody(
 
 function decodeStructuredCandidates<T extends Readonly<{ externalId: string }>>(
   decoded: unknown,
+  envelopeSchema: ReturnType<typeof qwenResponseEnvelopeSchema>,
   collectionSchema: z.ZodType<Readonly<{ candidates: readonly unknown[] }>>,
   sanitizeCandidate: (candidate: unknown) => T | null | typeof missingTitleSource,
   maximumCandidates: number,
   providerName: string,
 ): Readonly<{ candidates: readonly T[]; hasDiscardedCandidates: boolean }> {
-  const envelope = qwenResponseEnvelopeSchema.safeParse(decoded);
+  const envelope = envelopeSchema.safeParse(decoded);
   const choice = envelope.success ? envelope.data.choices[0] : undefined;
   if (
     choice === undefined ||
@@ -524,7 +530,12 @@ function sanitizeBookCandidate(
       candidate[field] = null;
     }
   }
-  const parsed = parseBookCatalogCandidate(candidate, traceableProvenance, wire.data);
+  const parsed = parseBookCatalogCandidate(
+    candidate,
+    traceableProvenance,
+    wire.data,
+    qwenBookCatalogCandidateDataSchema,
+  );
   if (parsed === null) return null;
   const referencedIds = new Set(parsed.fieldProvenance.flatMap(({ sourceIds }) => sourceIds));
   return {
@@ -555,10 +566,8 @@ function sanitizeBookSources(values: readonly unknown[]): CatalogLookupSource[] 
       }
       continue;
     }
-    const boundedSummary =
-      typeof summary === 'string' && Buffer.byteLength(summary, 'utf8') <= 600 ? summary : null;
-    const parsedSummary = catalogLookupSourceSchema.shape.summary.safeParse(boundedSummary);
-    const source = catalogLookupSourceSchema.safeParse({
+    const parsedSummary = qwenBookCatalogSourceSchema.shape.summary.safeParse(summary);
+    const source = qwenBookCatalogSourceSchema.safeParse({
       ...wire.data,
       summary: parsedSummary.success ? parsedSummary.data : null,
     });

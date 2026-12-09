@@ -2850,22 +2850,61 @@ describe('local Alpha generation provider administration', () => {
     };
     const response = (content: string) =>
       Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+    const totalLimit = 524_288;
+    const summaries = [
+      '中'.repeat(200),
+      '中'.repeat(201),
+      '字'.repeat(601),
+      ' 中'.repeat(4_100) + '🙂 ',
+      'a'.repeat(501_000),
+    ];
     const fetcher = vi.fn<typeof fetch>();
-    for (const length of [200, 201]) {
-      fetcher.mockResolvedValueOnce(
-        response(
-          JSON.stringify({
-            candidates: [
-              { ...candidate, sources: [bad, { ...source, summary: '中'.repeat(length) }] },
-            ],
-          }),
-        ),
-      );
+    for (const summary of summaries) {
+      const content = JSON.stringify({
+        candidates: [{ ...candidate, sources: [bad, { ...source, summary }] }],
+      });
+      if (summary.length === 501_000) expect(content.length).toBeGreaterThan(500_000);
+      const reply = response(content);
+      expect((await reply.clone().arrayBuffer()).byteLength).toBeLessThanOrEqual(totalLimit);
+      fetcher.mockResolvedValueOnce(reply);
     }
     fetcher.mockResolvedValueOnce(
       response(JSON.stringify({ candidates: [{ ...candidate, sources: [bad] }] })),
     );
     fetcher.mockResolvedValueOnce(response('synthetic-unparseable-upstream'));
+    const declaredPull = vi.fn();
+    const declaredCancel = vi.fn();
+    const crossedLimitCancel = vi.fn();
+    let chunkCount = 0;
+    fetcher.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull: declaredPull,
+            cancel: declaredCancel,
+          },
+          { highWaterMark: 0 },
+        ),
+        {
+          headers: { 'content-type': 'application/json', 'content-length': String(totalLimit + 1) },
+        },
+      ),
+    );
+    fetcher.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              chunkCount += 1;
+              controller.enqueue(new Uint8Array(chunkCount === 1 ? totalLimit : 1));
+            },
+            cancel: crossedLimitCancel,
+          },
+          { highWaterMark: 0 },
+        ),
+        { headers: { 'content-type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetcher);
     const lookup = () =>
       harness.app.inject({
@@ -2878,16 +2917,22 @@ describe('local Alpha generation provider administration', () => {
         },
       });
 
-    for (const summary of ['中'.repeat(200), null]) {
+    for (const summary of summaries) {
       const result = await lookup();
       expect(result.statusCode).toBe(200);
-      expect(result.json()).toMatchObject({
+      const resultBody = result.json<{ candidates: { sources: { summary: string }[] }[] }>();
+      const returned = resultBody.candidates[0]?.sources[0]?.summary ?? '';
+      expect(returned.length).toBe(summary.length);
+      expect(createHash('sha256').update(returned).digest('hex')).toBe(
+        createHash('sha256').update(summary).digest('hex'),
+      );
+      expect(resultBody).toMatchObject({
         provider: 'qwen_web_book_enrichment',
         candidates: [
           {
             title: candidate.title,
             editionId: candidate.editionId,
-            sources: [{ ...source, summary }],
+            sources: [{ sourceId: source.sourceId, url: source.url }],
             fieldProvenance: [{ field: 'title', sourceIds: [source.sourceId] }],
           },
         ],
@@ -2897,7 +2942,12 @@ describe('local Alpha generation provider administration', () => {
 
     const summary = vi.spyOn(harness.app.log, 'info').mockImplementation(() => undefined);
     try {
-      for (const reason of ['missing_title_source', 'unparseable_response']) {
+      for (const reason of [
+        'missing_title_source',
+        'unparseable_response',
+        'unparseable_response',
+        'unparseable_response',
+      ]) {
         const result = await lookup();
         expect(result.statusCode).toBe(502);
         const body = result.json<{ requestId: string }>();
@@ -2925,7 +2975,11 @@ describe('local Alpha generation provider administration', () => {
     } finally {
       summary.mockRestore();
     }
-    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(declaredPull).not.toHaveBeenCalled();
+    expect(declaredCancel).toHaveBeenCalledOnce();
+    expect(chunkCount).toBe(2);
+    expect(crossedLimitCancel).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledTimes(summaries.length + 4);
   });
 
   it('uses the separately configured Qwen catalog path for barcode-only toy queries', async () => {

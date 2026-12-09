@@ -59,20 +59,17 @@ const boundedText = (maximum: number): z.ZodString =>
     .refine((value) => UTF8_ENCODER.encode(value).byteLength <= maximum, {
       message: `Text must be at most ${maximum} UTF-8 bytes`,
     })
-    .refine(
-      (value) =>
-        ![...value].some((character) => {
-          const codePoint = character.codePointAt(0);
-          return (
-            codePoint !== undefined &&
-            (codePoint <= 8 ||
-              codePoint === 11 ||
-              codePoint === 12 ||
-              (codePoint >= 14 && codePoint <= 31) ||
-              codePoint === 127)
-          );
-        }),
-    );
+    .refine(hasSafeCatalogText);
+function hasSafeCatalogText(value: string): boolean {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code <= 8 || code === 11 || code === 12 || (code >= 14 && code <= 31) || code === 127) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const httpsUrlSchema = z
   .string()
   .max(8_192)
@@ -111,6 +108,14 @@ export const catalogLookupSourceSchema = z
     summary: boundedText(600).nullable(),
   })
   .strict();
+
+// Qwen book text is bounded by the raw response reader. Validate without transforming it.
+export const qwenBookCatalogSourceSchema = catalogLookupSourceSchema.extend({
+  summary: z
+    .string()
+    .refine((value) => value.trim().length > 0 && hasSafeCatalogText(value))
+    .nullable(),
+});
 
 export type CatalogLookupSource = Readonly<z.infer<typeof catalogLookupSourceSchema>>;
 
@@ -389,6 +394,10 @@ const bookCatalogCandidateDataSchema = z
   })
   .strict();
 
+export const qwenBookCatalogCandidateDataSchema = bookCatalogCandidateDataSchema.extend({
+  sources: z.array(qwenBookCatalogSourceSchema).min(1).max(12),
+});
+
 export const bookCatalogCandidateSchema = bookCatalogCandidateDataSchema.extend({
   omittedFields: z
     .array(z.enum(BOOK_CATALOG_OMISSION_FIELDS))
@@ -569,21 +578,22 @@ export function parseBookCatalogCandidate(
   value: Readonly<Record<string, unknown>>,
   provenance: readonly CatalogFieldProvenance[],
   supplied: Readonly<Record<string, unknown>> = value,
+  schema = bookCatalogCandidateDataSchema,
 ): BookCatalogCandidate | null {
   const candidate = { ...value };
   const retainedFields = new Set<string>(['title']);
   const omittedFields: BookCatalogOptionalField[] = [];
   for (const field of BOOK_CATALOG_OPTIONAL_FIELDS) {
-    const schema = bookCatalogCandidateDataSchema.shape[field];
-    const parsed = schema.safeParse(candidate[field]);
-    candidate[field] = parsed.success ? parsed.data : schema instanceof z.ZodArray ? [] : null;
+    const fieldSchema = schema.shape[field];
+    const parsed = fieldSchema.safeParse(candidate[field]);
+    candidate[field] = parsed.success ? parsed.data : fieldSchema instanceof z.ZodArray ? [] : null;
     if (isPopulatedCatalogValue(candidate[field])) retainedFields.add(field);
     else if (isPopulatedCatalogValue(supplied[field])) omittedFields.push(field);
   }
   candidate['fieldProvenance'] = provenance.filter(({ field }) =>
     retainedFields.has(field.split('.')[0] ?? ''),
   );
-  const parsed = bookCatalogCandidateDataSchema.safeParse(candidate);
+  const parsed = schema.safeParse(candidate);
   return parsed.success && validateBookCatalogCandidateReferences(parsed.data)
     ? Object.freeze({
         ...parsed.data,
