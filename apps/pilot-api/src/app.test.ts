@@ -2816,6 +2816,118 @@ describe('local Alpha generation provider administration', () => {
     ).toBe(true);
   });
 
+  it('isolates Qwen book sources through the API and returns only safe failure reasons', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const headers = providerMutationHeaders(credentials);
+    const configured = await harness.app.inject({
+      method: 'PUT',
+      url: '/pilot/v1/admin/generation-providers/qwen',
+      headers,
+      payload: validProviderConfiguration('qwen'),
+    });
+    expect(configured.statusCode).toBe(200);
+
+    const candidate = {
+      externalId: 'book:api-example',
+      workId: null,
+      editionId: 'edition:one',
+      title: '上游合成书名',
+      displayOnly: 'synthetic-discarded-value',
+      fieldProvenance: [{ field: 'title', sourceIds: ['source:bad', 'source:publisher'] }],
+    };
+    const bad = {
+      sourceId: 'source:bad',
+      sourceType: 'publisher',
+      title: '坏来源',
+      url: 'http://example.com/synthetic-discarded-url',
+      summary: 'synthetic-discarded-summary',
+    };
+    const source = {
+      ...bad,
+      sourceId: 'source:publisher',
+      url: 'https://example.com/synthetic-book',
+    };
+    const response = (content: string) =>
+      Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+    const fetcher = vi.fn<typeof fetch>();
+    for (const length of [200, 201]) {
+      fetcher.mockResolvedValueOnce(
+        response(
+          JSON.stringify({
+            candidates: [
+              { ...candidate, sources: [bad, { ...source, summary: '中'.repeat(length) }] },
+            ],
+          }),
+        ),
+      );
+    }
+    fetcher.mockResolvedValueOnce(
+      response(JSON.stringify({ candidates: [{ ...candidate, sources: [bad] }] })),
+    );
+    fetcher.mockResolvedValueOnce(response('synthetic-unparseable-upstream'));
+    vi.stubGlobal('fetch', fetcher);
+    const lookup = () =>
+      harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/book-catalog:lookup',
+        headers,
+        payload: {
+          provider: 'qwen_web_book_enrichment',
+          query: { title: '合成查询文本', locale: 'zh-CN' },
+        },
+      });
+
+    for (const summary of ['中'.repeat(200), null]) {
+      const result = await lookup();
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toMatchObject({
+        provider: 'qwen_web_book_enrichment',
+        candidates: [
+          {
+            title: candidate.title,
+            editionId: candidate.editionId,
+            sources: [{ ...source, summary }],
+            fieldProvenance: [{ field: 'title', sourceIds: [source.sourceId] }],
+          },
+        ],
+      });
+      expect(result.body).not.toContain('synthetic-discarded');
+    }
+
+    const summary = vi.spyOn(harness.app.log, 'info').mockImplementation(() => undefined);
+    try {
+      for (const reason of ['missing_title_source', 'unparseable_response']) {
+        const result = await lookup();
+        expect(result.statusCode).toBe(502);
+        const body = result.json<{ requestId: string }>();
+        expect(body).toEqual({
+          code: 'catalog_response_invalid',
+          message: 'Catalog provider returned an invalid response',
+          reason,
+          requestId: body.requestId,
+        });
+        expect(body.requestId).toMatch(/^req-[a-z0-9]+$/u);
+        expect(summary).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            route: '/pilot/v1/book-catalog:lookup',
+            statusCode: 502,
+            errorCode: 'catalog_response_invalid',
+            requestId: body.requestId,
+            method: 'POST',
+          }),
+        );
+        expect(JSON.stringify(summary.mock.lastCall)).not.toMatch(
+          /上游合成书名|合成查询文本|synthetic-|example\.com/u,
+        );
+        expect(result.body).not.toMatch(/上游合成书名|合成查询文本|synthetic-|example\.com/u);
+      }
+    } finally {
+      summary.mockRestore();
+    }
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
   it('uses the separately configured Qwen catalog path for barcode-only toy queries', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
     const credentials = credentialsFrom(await login(harness.app));

@@ -10,6 +10,7 @@ import {
   bookCatalogCandidateSchema,
   bookCatalogLookupRequestSchema,
   catalogFieldProvenanceSchema,
+  catalogLookupSourceSchema,
   toyAbilityCandidateSchema,
   toyCatalogCandidateSchema,
   toyCatalogLookupRequestSchema,
@@ -70,9 +71,29 @@ const toyCandidateWireSchema = toyCatalogCandidateSchema.extend({
   abilities: z.array(z.unknown()).max(32),
 });
 const bookCandidateWireSchema = bookCatalogCandidateSchema
-  .pick({ externalId: true, workId: true, editionId: true, title: true, sources: true })
-  .extend({ fieldProvenance: z.array(z.unknown()).max(80) })
-  .passthrough();
+  .pick({ externalId: true, workId: true, editionId: true, title: true })
+  .extend({
+    ...Object.fromEntries(
+      BOOK_CATALOG_OPTIONAL_FIELDS.map((field) => [field, z.unknown().optional()]),
+    ),
+    sources: z.array(z.unknown()).max(12),
+    fieldProvenance: z.array(z.unknown()).max(80),
+  })
+  .strip();
+const bookSourceWireSchema = z.object({
+  ...catalogLookupSourceSchema.pick({ sourceId: true }).shape,
+  sourceType: z.unknown(),
+  title: z.unknown(),
+  url: z.unknown(),
+  summary: z.unknown().optional(),
+});
+const missingTitleSource = Symbol('missing_title_source');
+
+export class QwenBookMissingTitleSourceError extends ProviderOperationError {
+  constructor() {
+    super('PROVIDER_INVALID_OUTPUT', 'Qwen book catalog lacks a traceable title source', false);
+  }
+}
 const qwenResponseEnvelopeSchema = z
   .object({
     choices: z
@@ -364,7 +385,7 @@ function serializeBody(
 function decodeStructuredCandidates<T extends Readonly<{ externalId: string }>>(
   decoded: unknown,
   collectionSchema: z.ZodType<Readonly<{ candidates: readonly unknown[] }>>,
-  sanitizeCandidate: (candidate: unknown) => T | null,
+  sanitizeCandidate: (candidate: unknown) => T | null | typeof missingTitleSource,
   maximumCandidates: number,
   providerName: string,
 ): Readonly<{ candidates: readonly T[]; hasDiscardedCandidates: boolean }> {
@@ -391,9 +412,11 @@ function decodeStructuredCandidates<T extends Readonly<{ externalId: string }>>(
   const candidateIds = new Set<string>();
   const candidates: T[] = [];
   let hasDiscardedCandidates = false;
+  let hasMissingTitleSource = false;
   for (const value of originalCandidates) {
     const candidate = sanitizeCandidate(value);
-    if (candidate === null) {
+    if (candidate === null || candidate === missingTitleSource) {
+      hasMissingTitleSource ||= candidate === missingTitleSource;
       hasDiscardedCandidates = true;
       continue;
     }
@@ -402,6 +425,7 @@ function decodeStructuredCandidates<T extends Readonly<{ externalId: string }>>(
     candidates.push(candidate);
   }
   if (originalCandidates.length > 0 && candidates.length === 0) {
+    if (hasMissingTitleSource) throw new QwenBookMissingTitleSourceError();
     throw invalidCatalogOutput(providerName);
   }
   return { candidates, hasDiscardedCandidates };
@@ -462,46 +486,109 @@ function sanitizeToyCandidate(value: unknown): ToyCatalogCandidate | null {
   return parsed.success && validateToyCatalogCandidateReferences(parsed.data) ? parsed.data : null;
 }
 
-function sanitizeBookCandidate(value: unknown): BookCatalogCandidate | null {
+function sanitizeBookCandidate(
+  value: unknown,
+): BookCatalogCandidate | null | typeof missingTitleSource {
   const wire = bookCandidateWireSchema.safeParse(value);
   if (!wire.success) return null;
-  const sourceIds = new Set(wire.data.sources.map(({ sourceId }) => sourceId));
+  const sources = sanitizeBookSources(wire.data.sources);
+  const sourceIds = new Set(sources.map(({ sourceId }) => sourceId));
   const provenance = sanitizeFieldProvenance(
     wire.data.fieldProvenance,
     BOOK_CATALOG_PROVENANCE_FIELDS,
     sourceIds,
+    true,
   );
-  if (!fieldHasCompleteProvenance('title', wire.data.title, provenance)) return null;
+  const trustedTitleSources = new Set(
+    sources
+      .filter(
+        ({ sourceType }) => sourceType === 'publisher' || sourceType === 'bibliographic_database',
+      )
+      .map(({ sourceId }) => sourceId),
+  );
+  const traceableProvenance = provenance.map((entry) =>
+    entry.field === 'title'
+      ? { ...entry, sourceIds: entry.sourceIds.filter((id) => trustedTitleSources.has(id)) }
+      : entry,
+  );
+  if (
+    !traceableProvenance.some(({ field, sourceIds }) => field === 'title' && sourceIds.length > 0)
+  ) {
+    return missingTitleSource;
+  }
 
-  const candidate: Record<string, unknown> = { ...wire.data };
+  // Copy only the allowed candidate fields before strict canonical validation.
+  const candidate: Record<string, unknown> = { ...wire.data, sources };
   for (const field of BOOK_CATALOG_OPTIONAL_FIELDS) {
     if (!fieldHasCompleteProvenance(field, candidate[field], provenance)) {
       candidate[field] = null;
     }
   }
-  return parseBookCatalogCandidate(candidate, provenance, wire.data);
+  const parsed = parseBookCatalogCandidate(candidate, traceableProvenance, wire.data);
+  if (parsed === null) return null;
+  const referencedIds = new Set(parsed.fieldProvenance.flatMap(({ sourceIds }) => sourceIds));
+  return {
+    ...parsed,
+    sources: parsed.sources.filter(({ sourceId }) => referencedIds.has(sourceId)),
+  };
+}
+
+function sanitizeBookSources(values: readonly unknown[]): CatalogLookupSource[] {
+  const byId = new Map<
+    string,
+    { original: z.infer<typeof bookSourceWireSchema>; source: CatalogLookupSource | null }
+  >();
+  for (const value of values) {
+    const wire = bookSourceWireSchema.safeParse(value);
+    if (!wire.success) continue;
+    const { sourceId, sourceType, title, url, summary } = wire.data;
+    const previous = byId.get(sourceId);
+    if (previous !== undefined) {
+      const first = previous.original;
+      if (
+        first.sourceType !== sourceType ||
+        first.title !== title ||
+        first.url !== url ||
+        first.summary !== summary
+      ) {
+        previous.source = null;
+      }
+      continue;
+    }
+    const boundedSummary =
+      typeof summary === 'string' && Buffer.byteLength(summary, 'utf8') <= 600 ? summary : null;
+    const parsedSummary = catalogLookupSourceSchema.shape.summary.safeParse(boundedSummary);
+    const source = catalogLookupSourceSchema.safeParse({
+      ...wire.data,
+      summary: parsedSummary.success ? parsedSummary.data : null,
+    });
+    byId.set(sourceId, { original: wire.data, source: source.success ? source.data : null });
+  }
+  return [...byId.values()].flatMap(({ source }) => (source === null ? [] : [source]));
 }
 
 function sanitizeFieldProvenance(
   values: readonly unknown[],
   allowedFields: readonly string[],
   sourceIds: ReadonlySet<string>,
+  retainPartialReferences = false,
 ): readonly CatalogFieldProvenance[] {
   const allowed = new Set(allowedFields);
   const seen = new Set<string>();
   const provenance: CatalogFieldProvenance[] = [];
   for (const value of values) {
     const parsed = catalogFieldProvenanceSchema.safeParse(value);
-    if (
-      !parsed.success ||
-      !allowed.has(parsed.data.field) ||
-      seen.has(parsed.data.field) ||
-      !parsed.data.sourceIds.every((sourceId) => sourceIds.has(sourceId))
-    ) {
+    if (!parsed.success || !allowed.has(parsed.data.field) || seen.has(parsed.data.field)) {
       continue;
     }
+    const retained = parsed.data.sourceIds.filter((sourceId) => sourceIds.has(sourceId));
+    if (
+      retained.length === 0 ||
+      (!retainPartialReferences && retained.length !== parsed.data.sourceIds.length)
+    )
+      continue;
     seen.add(parsed.data.field);
-    provenance.push(parsed.data);
+    provenance.push({ ...parsed.data, sourceIds: retained });
   }
   return provenance;
 }

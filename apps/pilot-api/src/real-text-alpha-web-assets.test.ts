@@ -7219,6 +7219,18 @@ describe('local real-text Alpha browser assets', () => {
       };
       globalThis.clearTimeout = (timer) => { timers.delete(timer); };
       globalThis.fetch = async (_path, init) => {
+        if (fetchMode.startsWith('book-invalid-')) {
+          return {
+            status: 502,
+            ok: false,
+            json: async () => ({
+              code: 'catalog_response_invalid',
+              reason: fetchMode.slice('book-invalid-'.length),
+              requestId: 'req-synthetic',
+              message: 'upstream-private-marker',
+            }),
+          };
+        }
         if (fetchMode === 'non-2xx') {
           return {
             status: 429,
@@ -7242,6 +7254,8 @@ describe('local real-text Alpha browser assets', () => {
       function stringValue(value, fallback = '') {
         return typeof value === 'string' ? value : fallback;
       }
+      const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
+      ${sourceSection(script, 'function validRequestIdentifier(', 'function validAsq3ReportReference(')}
       function errorMessage() { return '请求失败。'; }
       function setText(element, value) { element.textContent = String(value); }
       function showToast(message) { toast = String(message); }
@@ -7368,6 +7382,17 @@ describe('local real-text Alpha browser assets', () => {
         '联网资料服务请求过多或额度不足，请稍后重试或切换查询服务。 当前手工表单未改变，也没有创建半成品。',
       toast: '联网资料服务请求过多或额度不足，请稍后重试或切换查询服务。',
     });
+    for (const [reason, message] of [
+      ['missing_title_source', '缺少可核对的书名来源'],
+      ['unparseable_response', '联网资料响应无法解析'],
+    ]) {
+      harness.setFetchMode(`book-invalid-${reason}`);
+      await harness.lookup();
+      expect(harness.snapshot().status).toContain(message);
+      expect(harness.snapshot().status).toContain('req-synthetic');
+      expect(harness.snapshot().status).toContain('当前手工表单未改变');
+      expect(harness.snapshot().status).not.toContain('upstream-private-marker');
+    }
     expect(script).toContain('timeoutMs: CATALOG_LOOKUP_REQUEST_TIMEOUT_MS');
   });
 
@@ -7478,6 +7503,7 @@ describe('local real-text Alpha browser assets', () => {
       const records = new Map([['original', {
         bookId: 'original', version: 1, title: '合成图书', publisher: null,
         readingHistory: ['synthetic-reading'],
+      holdingQuantity: 2,
         fieldSources: [{ field: 'title', origin: 'user', providerId: null, sourceUrl: null }],
       }]]);
       const candidate = {
@@ -7504,6 +7530,7 @@ describe('local real-text Alpha browser assets', () => {
         bookRequestGeneration: 0, bookLookupGeneration: 0,
       };
       const requests = [];
+      let clearCalls = 0;
       let lookupMode = 'failure';
       const event = { preventDefault() {} };
       function candidateData(value) { return value; }
@@ -7520,7 +7547,7 @@ describe('local real-text Alpha browser assets', () => {
       function joinedValues(value) { return value?.join(','); }
       function validOptionalPublicationDate() { return true; }
       function rollbackCandidatePrefill() { return new Set(); }
-      function clearLookupCandidates() { clientState.bookLookupCandidates = []; }
+      function clearLookupCandidates() { clearCalls += 1; clientState.bookLookupCandidates = []; }
       function setInputValue(element, value) { element.value = String(value); }
       function setText(element, value) { element.textContent = value; }
       function showToast() {}
@@ -7592,6 +7619,7 @@ describe('local real-text Alpha browser assets', () => {
         },
         records,
         requests,
+        clearCalls: () => clearCalls,
       });
     `).runInNewContext({ AbortController }) as {
       lookup: () => Promise<void>;
@@ -7602,6 +7630,7 @@ describe('local real-text Alpha browser assets', () => {
       adopt: () => void;
       save: () => Promise<void>;
       records: Map<string, unknown>;
+      clearCalls: () => number;
       requests: Array<{ path: string; method: string; body: unknown }>;
     };
 
@@ -7610,6 +7639,7 @@ describe('local real-text Alpha browser assets', () => {
     expect(harness.publisher()).toBe('');
     expect(harness.records.get('original')).toMatchObject({ version: 1, publisher: null });
     expect(harness.requests).toHaveLength(1);
+    expect(harness.clearCalls()).toBe(0);
 
     harness.retry('normal');
     await harness.lookup();
@@ -7642,6 +7672,7 @@ describe('local real-text Alpha browser assets', () => {
       publisher: '示例出版社',
       version: 2,
       readingHistory: ['synthetic-reading'],
+      holdingQuantity: 2,
       fieldSources: [
         { field: 'title', origin: 'user', providerId: null, sourceUrl: null },
         {

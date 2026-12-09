@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { PILOT_API_ERROR_CODES } from '@parenting-assistant/contracts';
 import {
   MAX_BOOK_CATALOG_CANDIDATES,
   MAX_RESOURCE_PHOTO_BYTES,
@@ -10,6 +11,7 @@ import {
   TOY_RESOURCE_PHOTO_IDENTITY_FIELDS,
   bookCatalogLookupRequestSchema,
   ProviderOperationError,
+  QwenBookMissingTitleSourceError,
   toyCatalogLookupRequestSchema,
   type BookCatalogLookupRequest,
   type ResourcePhoto,
@@ -27,7 +29,7 @@ import {
 } from '../../local-provider-admin.js';
 import { beginLocalPilotOperation } from '../../operation-signal.js';
 import { sanitizeLocalResourcePhoto } from '../../local-resource-photo-sanitizer.js';
-import { PilotApiError } from '../../http/errors.js';
+import { BOOK_CATALOG_INVALID_REASONS, PilotApiError } from '../../http/errors.js';
 import { errorResponseSchemas } from '../../http/schema.js';
 import {
   exactPlainDataRecord,
@@ -219,7 +221,18 @@ export function registerLocalAlphaCatalogRoutes(
     {
       schema: {
         body: bookCatalogLookupBodySchema,
-        response: { 200: bookCatalogLookupResponseSchema, ...errorResponseSchemas },
+        response: {
+          200: bookCatalogLookupResponseSchema,
+          ...errorResponseSchemas,
+          502: {
+            ...errorResponseSchemas[502],
+            properties: {
+              ...errorResponseSchemas[502].properties,
+              code: { type: 'string', enum: PILOT_API_ERROR_CODES },
+              reason: { type: 'string', enum: BOOK_CATALOG_INVALID_REASONS },
+            },
+          },
+        },
       },
     },
     async (request, reply) => {
@@ -236,7 +249,7 @@ export function registerLocalAlphaCatalogRoutes(
         try {
           return await providerAdmin.lookupBookCatalog(input.provider, input.request);
         } catch (error) {
-          throw mapCatalogLookupError(error);
+          throw mapCatalogLookupError(error, input.provider === 'qwen_web_book_enrichment');
         }
       } finally {
         operation.dispose();
@@ -537,7 +550,7 @@ function isCanonicalBase64Syntax(value: string): boolean {
  * reuse an upstream message here: it can contain request bodies, credentials,
  * provider request IDs, or other details that do not belong in the browser.
  */
-function mapCatalogLookupError(error: unknown): PilotApiError {
+function mapCatalogLookupError(error: unknown, qwenBook = false): PilotApiError {
   if (!(error instanceof ProviderOperationError)) {
     return new PilotApiError(502, 'catalog_upstream_error', 'Catalog lookup failed');
   }
@@ -569,6 +582,11 @@ function mapCatalogLookupError(error: unknown): PilotApiError {
         502,
         'catalog_response_invalid',
         'Catalog provider returned an invalid response',
+        qwenBook
+          ? error instanceof QwenBookMissingTitleSourceError
+            ? 'missing_title_source'
+            : 'unparseable_response'
+          : undefined,
       );
     default:
       return new PilotApiError(502, 'catalog_upstream_error', 'Catalog lookup failed');

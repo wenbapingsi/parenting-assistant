@@ -1639,7 +1639,21 @@ async function requestJson(path, options = {}) {
       const code = isRecord(payload)
         ? stringValue(payload.code, 'request_failed')
         : 'request_failed';
-      throw new AlphaRequestError(response.status, code, errorMessage(response.status, code));
+      const error = new AlphaRequestError(
+        response.status,
+        code,
+        errorMessage(response.status, code),
+      );
+      if (response.status === 502 && code === 'catalog_response_invalid' && isRecord(payload)) {
+        if (
+          payload.reason === 'missing_title_source' ||
+          payload.reason === 'unparseable_response'
+        ) {
+          error.catalogReason = payload.reason;
+          error.requestId = validRequestIdentifier(payload.requestId);
+        }
+      }
+      throw error;
     }
     if (!isRecord(payload)) {
       throw new AlphaRequestError(response.status, 'invalid_response', '本地服务返回了无效响应。');
@@ -18886,6 +18900,13 @@ function catalogProviderLabel(provider) {
 }
 
 function catalogErrorMessage(error, kind) {
+  if (kind === 'book' && error.code === 'catalog_response_invalid' && error.catalogReason) {
+    const message =
+      error.catalogReason === 'missing_title_source'
+        ? '联网候选缺少可核对的书名来源。可补充 ISBN 或出版社后手动查找，也可继续手工录入。'
+        : '联网资料响应无法解析。可稍后手动重试，或继续手工录入。';
+    return error.requestId === undefined ? message : `${message} 请求编号 ${error.requestId}。`;
+  }
   if (error.code === 'request_timeout') {
     return kind === 'book'
       ? '联网资料查询超时，照片线索和表单已保留；可重试或切换图书查询服务。'
@@ -19012,21 +19033,23 @@ function discardCandidatePrefill(kind) {
   clientState[kind === 'toy' ? 'toyCandidatePrefill' : 'bookCandidatePrefill'] = undefined;
 }
 
-function clearLookupCandidates(kind, message) {
+function clearLookupCandidates(kind, message, { keepRequest = false } = {}) {
   const isToy = kind === 'toy';
   const controllerKey = isToy ? 'toyLookupAbortController' : 'bookLookupAbortController';
   const generationKey = isToy ? 'toyLookupGeneration' : 'bookLookupGeneration';
   const candidatesKey = isToy ? 'toyLookupCandidates' : 'bookLookupCandidates';
   const selectedKey = isToy ? 'toySelectedCandidate' : 'bookSelectedCandidate';
   const manuallyChanged = rollbackCandidatePrefill(kind);
-  const activeController = clientState[controllerKey];
-  activeController?.abort();
-  clientState[controllerKey] = undefined;
-  if (activeController !== undefined) {
-    if (isToy) clientState.toyBusy = false;
-    else clientState.bookBusy = false;
+  if (!keepRequest) {
+    const activeController = clientState[controllerKey];
+    activeController?.abort();
+    clientState[controllerKey] = undefined;
+    if (activeController !== undefined) {
+      if (isToy) clientState.toyBusy = false;
+      else clientState.bookBusy = false;
+    }
+    clientState[generationKey] += 1;
   }
-  clientState[generationKey] += 1;
   clientState[candidatesKey] = Object.freeze([]);
   clientState[selectedKey] = undefined;
   if (isToy) {
@@ -22081,7 +22104,8 @@ async function handleCatalogLookup(event, kind) {
     return;
   }
   if (!isToy && catalogIsbn !== null && catalogIsbn !== undefined) query.isbn = catalogIsbn;
-  clearLookupCandidates(kind);
+  const qwenBook = !isToy && provider === 'qwen_web_book_enrichment';
+  if (!qwenBook) clearLookupCandidates(kind);
   const generationKey = isToy ? 'toyLookupGeneration' : 'bookLookupGeneration';
   const controllerKey = isToy ? 'toyLookupAbortController' : 'bookLookupAbortController';
   const generation = ++clientState[generationKey];
@@ -22107,6 +22131,7 @@ async function handleCatalogLookup(event, kind) {
     if (result === undefined || result.provider !== provider) {
       throw new AlphaRequestError(500, 'invalid_response', '联网资料候选响应无效。');
     }
+    if (qwenBook) clearLookupCandidates(kind, undefined, { keepRequest: true });
     if (isToy) {
       clientState.toyLookupCandidates = result.candidates;
       clientState.toyLookupProviderDescriptor = result.descriptor;

@@ -10,6 +10,7 @@ import {
   DEFAULT_QWEN_WEB_CATALOG_MODEL,
   QWEN_WEB_CATALOG_ENDPOINT,
   QwenWebBookEnrichmentProvider,
+  QwenBookMissingTitleSourceError,
   QwenWebToyCatalogLookupProvider,
 } from './qwen-web-catalog.js';
 
@@ -452,6 +453,112 @@ describe('Qwen web catalog providers', () => {
         .map(({ field }) => field)
         .filter((field) => !['isbn13', 'pageCount', 'subjects'].includes(field)),
     );
+  });
+
+  it.each([
+    [undefined, null],
+    [null, null],
+    ['   ', null],
+    [42, null],
+    ['中'.repeat(200), '中'.repeat(200)],
+    ['中'.repeat(201), null],
+  ])(
+    'isolates source rows and optional summaries independently (%#)',
+    async (summary, expected) => {
+      const book = bookCandidate();
+      const source = { ...book.sources[0]!, summary, redundantSourceField: 'strip' };
+      const bad = { ...source, sourceId: 'source:bad', url: 'http://example.com/invalid' };
+      const fetcher = vi.fn<CatalogLookupFetch>().mockResolvedValue(
+        qwenResponse({
+          candidates: [
+            { ...book, sources: [bad] },
+            {
+              ...book,
+              redundantCandidateField: 'strip',
+              sources: [bad, 42, { ...source, sourceId: 'source:unrelated' }, source, source],
+              fieldProvenance: [
+                { field: 'title', sourceIds: [bad.sourceId, source.sourceId] },
+                { field: 'authors', sourceIds: [bad.sourceId] },
+              ],
+            },
+          ],
+        }),
+      );
+      const result = await new QwenWebBookEnrichmentProvider({
+        apiKey: 'synthetic',
+        testOnlyFetch: fetcher,
+      }).lookup({
+        query: { title: book.title, locale: 'zh-CN' },
+        limit: 2,
+        correlationId: 'source-isolation',
+        timeoutMs: 100,
+      });
+
+      expect(result.hasDiscardedCandidates).toBe(true);
+      expect(result.candidates).toHaveLength(1);
+      expect(result.candidates[0]).toMatchObject({
+        title: book.title,
+        authors: [],
+        sources: [{ ...book.sources[0], summary: expected }],
+        fieldProvenance: [{ field: 'title', sourceIds: [source.sourceId] }],
+      });
+      expect(result.candidates[0]).not.toHaveProperty('redundantCandidateField');
+      expect(result.candidates[0]?.sources[0]).not.toHaveProperty('redundantSourceField');
+      expect(fetcher).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('quarantines every conflicting source ID and preserves only independent title evidence', async () => {
+    const book = bookCandidate();
+    const original = book.sources[0]!;
+    const conflicting = { ...original, url: 'https://example.net/different' };
+    const independent = { ...original, sourceId: 'source:independent' };
+    const fixture = {
+      ...book,
+      sources: [original, conflicting, original, independent],
+      fieldProvenance: [
+        { field: 'title', sourceIds: [original.sourceId, independent.sourceId] },
+        { field: 'authors', sourceIds: [original.sourceId] },
+      ],
+    };
+    const fetcher = vi
+      .fn<CatalogLookupFetch>()
+      .mockResolvedValueOnce(
+        qwenResponse({ candidates: [{ ...fixture, sources: [original, conflicting] }, fixture] }),
+      )
+      .mockResolvedValueOnce(
+        qwenResponse({ candidates: [{ ...fixture, sources: [original, conflicting] }] }),
+      )
+      .mockResolvedValueOnce(
+        qwenResponse({
+          candidates: [{ ...fixture, sources: [{ ...original, sourceType: 'retailer_or_media' }] }],
+        }),
+      );
+    const provider = new QwenWebBookEnrichmentProvider({
+      apiKey: 'synthetic',
+      testOnlyFetch: fetcher,
+    });
+    const lookup = () =>
+      provider.lookup({
+        query: { title: book.title, locale: 'zh-CN' },
+        limit: 2,
+        correlationId: 'conflicting-sources',
+        timeoutMs: 100,
+      });
+
+    await expect(lookup()).resolves.toMatchObject({
+      hasDiscardedCandidates: true,
+      candidates: [
+        {
+          title: book.title,
+          sources: [independent],
+          authors: [],
+          fieldProvenance: [{ field: 'title', sourceIds: [independent.sourceId] }],
+        },
+      ],
+    });
+    await expect(lookup()).rejects.toBeInstanceOf(QwenBookMissingTitleSourceError);
+    await expect(lookup()).rejects.toBeInstanceOf(QwenBookMissingTitleSourceError);
   });
 
   it('rejects a book candidate when its required title lacks source provenance', async () => {
