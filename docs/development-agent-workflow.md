@@ -113,10 +113,28 @@ quality_reviewer：在独立 detached worktree 审核 + 自动/人工验收
 
 - 把 `QA_SHA` 固定为 handoff `HEAD_SHA`，从该 SHA 创建独立 detached worktree，审核 `Scope-Version + Artifact-Generation + Workflow-Baseline-SHA + BASE_SHA + QA_SHA` 的一致性；禁止在开发 worktree 验收未提交文件。
 - 测试前后确认 `HEAD == QA_SHA`、`git merge-base --is-ancestor BASE_SHA QA_SHA` 成功并记录 `git status --short`，保证审核者没有修改受版本控制的源文件。
-- 复现 CI 关键门禁：`npm ci --ignore-scripts`、Compose 配置检查、`npm run check`、高危依赖审计。
+- 复现 CI 关键门禁，包括 `npm ci --ignore-scripts --no-audit`、Compose 配置检查、`npm run check` 和下述依赖审计判定。
 - 涉及本地 Alpha 候选时，只在 WI 专属临时端口/目录/数据库、合成数据且无真实 provider 的 ephemeral QA stack 中运行人工场景；共享 `127.0.0.1:3444` 不加载未通过 QA 的候选。当前仓库尚无通用 ephemeral Alpha harness，因此必须依赖候选浏览器人工场景的 WI 当前返回 BLOCKED；纯服务/契约自动 QA 不受此项影响。
 - 只有 `PASS` 可请求 `QA_PASSED`；`FAIL` 请求 `CHANGES_REQUESTED`。`CONDITIONAL_PASS` 先作为一次保持 `REVIEW_READY` 的状态写入，绑定精确 `Scope-Version + Artifact-Generation + QA_SHA + P2 finding IDs` 并递增 revision/更换 token。若用户选择接受风险，接受依据必须作为第二次保持 `REVIEW_READY` 的独立状态写入，绑定同一组坐标和 finding IDs，再次递增 revision/更换 token；完成这两个持久化步骤后，`PA-03` 才可对同一 SHA 重新签发带风险依据的 `PASS`。用户选择返工则请求 `CHANGES_REQUESTED`；P0/P1 不允许风险接受。扩大范围则请求 `SCOPE_REAPPROVAL_REQUIRED`。所有请求由 `PA-04` 写入并读回后才生效。
 - 真实模型、OCR、知识检索等质量必须与纯可达性检查分开描述。
+
+#### 依赖审计判定
+
+CI 对 PR 比较事件的 `pull_request.base.sha → pull_request.head.sha`，对 main push 比较 `before → after`。独立 QA 从 Issue 读取 `BASE_SHA → QA_SHA`，在 detached QA worktree 验证受审脚本及 CI 内固定的 `CLASSIFIER_SHA256` 后，运行：
+
+```sh
+test "$(git rev-parse HEAD)" = "$QA_SHA" &&
+  test "$(shasum -a 256 scripts/dependency-audit-trigger.mjs | cut -d ' ' -f 1)" = "$CLASSIFIER_SHA256" &&
+  node scripts/dependency-audit-trigger.mjs "$BASE_SHA" "$QA_SHA" "$CLASSIFIER_SHA256"
+```
+
+先审查判定器和工作流的完整 diff，再使用已核验工作流中的摘要。判定器与 CI 摘要配套变更。CI 在 verify job 内先 checkout 精确事件 head，并在执行脚本前验证摘要。完成审计判定后，常规 CI 切回 PR 的集成 checkout 进行检验。判定器仅读 Git commit、tree 和 blob，禁用对象替换及惰性网络获取。它比较 npm manifest 解析字段、workspace 构成、受版本控制的 npm 配置及锁文件语义。无法可靠解释的 workspace 模式或配置格式会阻断。
+
+- `TRIGGERED_DEPENDENCY_CHANGE` 要求独立运行 `npm audit --audit-level=high`。正式 CI 在事件 head checkout 运行。独立 QA 取得适用于该精确候选的在线授权后才执行，并记录授权和结果。需要审计但未能执行或通过时，门禁仍未满足。
+- `NOT_TRIGGERED_DEPENDENCY_UNCHANGED` 仅记录指定 SHA 对的依赖输入未变。审计结果填 `N/A`。
+- `INDETERMINATE_BLOCKED` 阻断门禁。补齐精确 Git 对象或修复输入后重跑离线判定。
+
+回执记录两个完整 SHA、判定器摘要、判定输出及退出码、在线授权依据和在线审计实际结果（适用时）。自动 npm 安装、更新和裁剪统一显式传 `--no-audit`。镜像构建继续排除 `.npmrc`。
 
 ### G4：发布与验证
 

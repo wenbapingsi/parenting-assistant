@@ -16,7 +16,7 @@
 
 ```bash
 nvm use
-npm ci
+npm ci --no-audit
 npm run demo
 ```
 

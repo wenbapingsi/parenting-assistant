@@ -124,7 +124,7 @@
 
 - 运行时基线：Node.js `24.18.0`、npm 11。
 - 开发交接前：至少运行受影响工作区测试，并运行 `npm run check`。
-- 独立 QA：核对 exact diff/commit 与 BASE_SHA 祖先关系，运行 `npm ci --ignore-scripts`、`docker compose -f infra/compose/docker-compose.yml config --quiet`、`npm run check` 和 `npm audit --audit-level=high`，并在前后确认 HEAD/clean 状态；涉及本地 Alpha 候选时仅运行隔离 ephemeral QA 场景。共享 Alpha 的 `alpha:stack:doctor` 只作为当前已发布环境诊断或发布后烟测，不可冒充候选 QA 证据。
+- 独立 QA：核对 exact diff/commit 与 BASE_SHA 祖先关系，运行 `npm ci --ignore-scripts --no-audit`、`docker compose -f infra/compose/docker-compose.yml config --quiet` 和 `npm run check`，并在前后确认 HEAD/clean 状态；按 `docs/development-agent-workflow.md` 对已持久化的 `BASE_SHA → QA_SHA` 运行离线依赖审计判定。只有判定为 `TRIGGERED_DEPENDENCY_CHANGE` 且取得该候选适用的在线授权后，才运行独立的 `npm audit --audit-level=high`。判定不确定或应审计但未完成时阻断验收；未触发仅表示依赖输入未变；涉及本地 Alpha 候选时仅运行隔离 ephemeral QA 场景。共享 Alpha 的 `alpha:stack:doctor` 只作为当前已发布环境诊断或发布后烟测，不可冒充候选 QA 证据。
 - `npm run release:check` 是 production-family 门禁，当前 Alpha 日常交付不得用它替代 `npm run check`，也不得把其预期阻塞误判为普通开发失败。
 - 本地 Alpha 日常操作使用 `npm run alpha:stack:up|status|doctor|restart|stop`。升级遵循仓库 runbook，禁止在已有数据环境重新运行 fresh-only bootstrap。
 - 不得主动运行受保护的真实供应商 smoke；必须满足对应工作流的环境与授权条件。

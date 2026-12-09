@@ -29,14 +29,54 @@ jobs:
     env:
       PA_DB_MIGRATION_TEST_URL: postgresql://parenting:parenting-ci-only@127.0.0.1:5432/parenting
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the dependency audit event head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.after }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.18.0
+      - name: Classify dependency inputs
+        id: dependency-inputs
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+          # Update this digest only alongside review of the complete classifier.
+          CLASSIFIER_SHA256: 75213d5412aa38a5ec4590963bc03b805c0a8c63ad04f2cb16e9c7698f385eaf
+        run: |
+          classifier=scripts/dependency-audit-trigger.mjs
+          if [[ ! -f "$classifier" || -L "$classifier" ]] ||
+            [[ "$(sha256sum < "$classifier" | cut -d ' ' -f 1)" != "$CLASSIFIER_SHA256" ]] ||
+            [[ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]]; then
+            echo INDETERMINATE_BLOCKED
+            exit 1
+          fi
+          result=$(node "$classifier" "$BASE_SHA" "$HEAD_SHA" "$CLASSIFIER_SHA256") ||
+            { echo INDETERMINATE_BLOCKED; exit 1; }
+          case "$result" in
+            TRIGGERED_DEPENDENCY_CHANGE|NOT_TRIGGERED_DEPENDENCY_UNCHANGED)
+              echo "$result"
+              echo "decision=$result" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo INDETERMINATE_BLOCKED
+              exit 1
+              ;;
+          esac
+      - name: Audit changed dependencies at high severity
+        if: steps.dependency-inputs.outputs.decision == 'TRIGGERED_DEPENDENCY_CHANGE'
+        run: npm audit --audit-level=high
+      - name: Check out the CI integration ref
+        uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24.18.0
           cache: npm
-      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts --no-audit
       - run: npm run check
-      - run: npm audit --audit-level=high
       - name: Generate the reviewed client contract
         run: |
           npm run openapi:generate
@@ -75,7 +115,7 @@ jobs:
         with:
           node-version: 24.18.0
           cache: npm
-      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts --no-audit
       - run: npm run build --workspace @parenting-assistant/config --workspace @parenting-assistant/db
       - if: matrix.scenario == 'platform-handoff'
         run: npm run build --workspace @parenting-assistant/pilot-api --workspace @parenting-assistant/worker
@@ -132,7 +172,7 @@ jobs:
         with:
           node-version: 24.18.0
           cache: npm
-      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts --no-audit
       - run: npm run build --workspace @parenting-assistant/pilot-api --workspace @parenting-assistant/worker
       - name: Locate Chrome and provision PostgreSQL 17 tools
         run: |

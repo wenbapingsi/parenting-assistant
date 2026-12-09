@@ -4,7 +4,7 @@ WORKDIR /workspace
 
 COPY . .
 
-RUN npm ci --ignore-scripts \
+RUN npm ci --ignore-scripts --no-audit \
   && npm run build --workspace @parenting-assistant/pilot-api \
   && mkdir -p \
     /runtime/workspace/apps/pilot-api \

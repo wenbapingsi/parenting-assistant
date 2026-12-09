@@ -4,9 +4,9 @@ WORKDIR /workspace
 
 COPY . .
 
-RUN npm ci --ignore-scripts \
+RUN npm ci --ignore-scripts --no-audit \
   && npm run build --workspace @parenting-assistant/pilot-api \
-  && npm prune --omit=dev --ignore-scripts
+  && npm prune --omit=dev --ignore-scripts --no-audit
 
 FROM node:24.18.0-bookworm-slim AS runtime
 
