@@ -140,9 +140,13 @@ jobs:
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
             sudo apt-get install -y --no-install-recommends postgresql-17
           fi
-          echo "PA_CI_CHAT_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          echo "PA_CI_CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
           google-chrome --version
       - name: Exercise the Web chat through an isolated HTTPS proxy
         env:
           PA_J1_PG_BIN: /usr/lib/postgresql/17/bin
-        run: node scripts/ci-planned-host-transfer.mjs
+        run: PA_CI_CHAT_BROWSER="$PA_CI_CHROME" node scripts/ci-planned-host-transfer.mjs
+      - name: Verify resource holdings in isolated Chrome and PostgreSQL
+        env:
+          PA_J1_PG_BIN: /usr/lib/postgresql/17/bin
+        run: PA_CI_RESOURCE_HOLDINGS_BROWSER="$PA_CI_CHROME" node scripts/ci-planned-host-transfer.mjs --resource-holdings-browser

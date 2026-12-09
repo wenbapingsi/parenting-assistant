@@ -29,11 +29,13 @@ import {
   requiredNestedCreate,
   requiredNestedUpdate,
   requiredResourceListQuery,
+  requiredResourceCreate,
 } from './child-resource-input.js';
 import {
   cascadeDeleteBodySchema,
   childResourceAgeRangeSchema,
   childResourceCatalogSourceSchema,
+  childResourceDuplicateConfirmationSchema,
   childResourceFieldSourcesSchema,
   childResourceIdSchema,
   childResourceIdempotencyKeySchema,
@@ -82,6 +84,38 @@ export function registerLocalAlphaToyRoutes(
   );
 
   app.post(
+    '/pilot/v1/toys/preflight',
+    {
+      schema: {
+        body: preflightToyBodySchema,
+        response: { 200: toyPreflightResponseSchema, ...errorResponseSchemas },
+      },
+    },
+    async (request, reply) => {
+      const operation = beginLocalPilotOperation(request.raw, reply.raw);
+      try {
+        const session = requireSession(request, composition.sessionCodec);
+        requireCsrf(request, composition.sessionCodec, session);
+        await requireAction(session, 'child_resource:edit', operation.signal);
+        const input = requiredPreflightToy(request);
+        const toyId = await deriveLocalPilotRequestId(
+          composition,
+          session.principal,
+          input.idempotencyKey,
+          operation.signal,
+        );
+        const preflight = await toys.preflight(
+          { principal: session.principal, toyId, toy: input.toy },
+          operation.signal,
+        );
+        return preflight;
+      } finally {
+        operation.dispose();
+      }
+    },
+  );
+
+  app.post(
     '/pilot/v1/toys',
     {
       schema: {
@@ -95,7 +129,7 @@ export function registerLocalAlphaToyRoutes(
         const session = requireSession(request, composition.sessionCodec);
         requireCsrf(request, composition.sessionCodec, session);
         await requireAction(session, 'child_resource:edit', operation.signal);
-        const input = requiredCreateToy(request);
+        const { data, ...input } = requiredResourceCreate<LocalPilotToyData>(request, 'toy');
         const toyId = await deriveLocalPilotRequestId(
           composition,
           session.principal,
@@ -103,7 +137,12 @@ export function registerLocalAlphaToyRoutes(
           operation.signal,
         );
         const toy = await toys.create(
-          { principal: session.principal, toyId, ...input },
+          {
+            principal: session.principal,
+            toyId,
+            ...input,
+            toy: data,
+          },
           operation.signal,
         );
         return reply.status(201).send({ toy });
@@ -671,7 +710,7 @@ function registerLocalAlphaToyNestedRoutes(
   );
 }
 
-function requiredCreateToy(
+function requiredPreflightToy(
   request: FastifyRequest,
 ): Readonly<{ idempotencyKey: string; toy: LocalPilotToyData }> {
   const body = requiredExactBody(request, ['idempotencyKey', 'toy']);
@@ -690,6 +729,20 @@ function requiredUpdateToy(
     toy: body['toy'] as LocalPilotToyData,
   });
 }
+
+const holdingDataProperties = {
+  holdingStatus: { type: 'string', enum: ['held', 'sold', 'gifted'] },
+  purchaseChannel: childResourceNullableTextSchema,
+  purchaseAmount: {
+    anyOf: [
+      { type: 'null' },
+      { type: 'string', pattern: '^(?:0|[1-9]\\d{0,11})(?:\\.\\d{0,3}[1-9])?$' },
+    ],
+  },
+  purchaseCurrency: {
+    anyOf: [{ type: 'null' }, { type: 'string', pattern: '^[A-Z]{3}$' }],
+  },
+} as const;
 
 export const toyDataSchema = strictObjectSchema(
   [
@@ -734,8 +787,20 @@ export const toyDataSchema = strictObjectSchema(
       ...childResourceFieldSourcesSchema,
       maxItems: 32,
     },
+    ...holdingDataProperties,
   },
 );
+
+const toyResponseDataSchema = {
+  ...toyDataSchema,
+  required: [
+    ...toyDataSchema.required,
+    'holdingStatus',
+    'purchaseChannel',
+    'purchaseAmount',
+    'purchaseCurrency',
+  ],
+} as const;
 
 export const toyRecordResponseSchema = strictObjectSchema(
   ['toyId', 'version', 'status', 'toy', 'createdAt', 'updatedAt'],
@@ -743,7 +808,7 @@ export const toyRecordResponseSchema = strictObjectSchema(
     toyId: childResourceIdSchema,
     version: { type: 'integer', minimum: 1 },
     status: { type: 'string', enum: ['active', 'archived'] },
-    toy: toyDataSchema,
+    toy: toyResponseDataSchema,
     createdAt: { type: 'string' },
     updatedAt: { type: 'string' },
     archivedAt: { type: 'string' },
@@ -857,6 +922,13 @@ const toyEventParamsSchema = strictObjectSchema(['toyId', 'eventId'], {
 const createToyBodySchema = strictObjectSchema(['idempotencyKey', 'toy'], {
   idempotencyKey: childResourceIdempotencyKeySchema,
   toy: toyDataSchema,
+  createAnyway: { type: 'boolean', const: true },
+  duplicateConfirmation: childResourceDuplicateConfirmationSchema,
+});
+
+const preflightToyBodySchema = strictObjectSchema(['idempotencyKey', 'toy'], {
+  idempotencyKey: childResourceIdempotencyKeySchema,
+  toy: toyDataSchema,
 });
 
 const updateToyBodySchema = strictObjectSchema(['expectedVersion', 'toy'], {
@@ -896,6 +968,26 @@ const updateToyPlayEventBodySchema = strictObjectSchema(['expectedVersion', 'eve
 
 export const toyMutationResponseSchema = strictObjectSchema(['toy'], {
   toy: toyRecordResponseSchema,
+});
+
+const toyDuplicateMatchSchema = strictObjectSchema(
+  ['toyId', 'version', 'status', 'holdingStatus', 'strength', 'reason', 'name', 'updatedAt'],
+  {
+    toyId: childResourceIdSchema,
+    version: { type: 'integer', minimum: 1 },
+    status: { type: 'string', enum: ['active', 'archived'] },
+    holdingStatus: holdingDataProperties.holdingStatus,
+    strength: { type: 'string', enum: ['strong', 'weak'] },
+    reason: { type: 'string', enum: ['barcode', 'brand_and_model', 'same_name'] },
+    name: { type: 'string' },
+    updatedAt: { type: 'string' },
+  },
+);
+
+const toyPreflightResponseSchema = strictObjectSchema(['matches'], {
+  existingAttempt: toyRecordResponseSchema,
+  duplicateConfirmation: childResourceDuplicateConfirmationSchema,
+  matches: { type: 'array', maxItems: 256, items: toyDuplicateMatchSchema },
 });
 
 const toyPageResponseSchema = strictObjectSchema(['items', 'nextCursor', 'permissions'], {

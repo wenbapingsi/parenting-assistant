@@ -50,6 +50,9 @@ export async function prepareSyntheticBundle(dir, databaseUrl) {
       'ec',
       '-pkeyopt',
       'ec_paramgen_curve:P-256',
+      // LibreSSL can encode explicit parameters for this curve, which Chrome rejects.
+      '-pkeyopt',
+      'ec_param_enc:named_curve',
       '-nodes',
       '-sha256',
       '-subj',

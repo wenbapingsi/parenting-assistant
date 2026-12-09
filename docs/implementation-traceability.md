@@ -570,6 +570,38 @@ predecessor/successor 链节点均失败关闭，不自动恢复 predecessor。E
 | LA-CR-14 | 自然口语玩具进度问题能够读取既有玩耍事件            | `TOY_PROGRESS_PATTERN` 受限覆盖“玩的/玩得怎么样、怎样、如何、好不好”和“玩玩具怎么样/怎样”；精确对象评价词同步；`recent` 继续使用空 terms 与 active-only 事件投影；玩法、市场、推荐和写入问题零读取                                                                                                                                                                                                                                                                                                                                      | intent 覆盖两次用户原句与相邻负例；会话测试以“最近玩具玩的怎样”覆盖 recent repository 调用、provider 最小投影和加密事件 provenance                                                                                             | done    | 既有错误回答不追溯改写；需用当前真实玩耍事件重新发送“怎样”原句完成 attended 验收。                            |
 | LA-CR-15 | provider 失败时仍以有界家庭记录回答资源进度         | 评价问法使用 `brief`；eligible `provider_fallback` 只渲染净化后的资源名/书名、最新日期与白名单阶段并重新过输出安全；认证/配置/`rate_limited`/明确拒绝/取消/abort/未知异常排除；保持 `provider_context`；Web 以来源/披露/失败码和 renderer 固定前缀签名区分有据答复与通用错误；名称删除 ASCII C0/DEL、C1、bidi/格式控制及 `“”《》`，折叠空白并限制为 80 个 Unicode 字符；内部 `presentation_limit_exceeded` 与 `invalid_output` 分开、公开同为 `provider_response_invalid`；`0015` 扩展 turn CHECK，down 解除 FORCE RLS 后检查证据再恢复 | policy/orchestrator/core/API/Web asset、migration、维护名称安全、零正文诊断、eligible/excluded failure 与固定前缀分类有自动化回归；不把即时 POST、历史刷新、精确重放、服务重启或真实 provider 浏览器组合记为已通过             | partial | 当前自动化范围已通过；tasks 3.4 / 4.4 的即时 POST、刷新、重放、重启和真实 provider/记录 attended 验收未完成。 |
 
+### 2.5f-1 第一批玩具/图书实物持有管理（WI-20261208-01）
+
+| ID       | Requirement / Scenario                                    | 实现证据                                                                                                                                                       | 验证证据                                                                                          | 状态    | 未闭环项                                              |
+| -------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------- | ----------------------------------------------------- |
+| LA-RH-01 | 每件实物独立建档，持有状态与生命周期正交                  | `local-pilot-books.ts`、`local-pilot-toys.ts` 的独立顶层 ID、`holdingStatus` 与原 `status`；Web 双状态展示                                                     | repository/API/Web 聚焦回归；同 ISBN 再建不同 ID、held 筛选                                       | partial | 本地实现与聚焦回归已完成，待独立 QA；不以数量聚合替代 |
+| LA-RH-02 | 购买渠道、规范金额与币种成对不变式                        | `local-pilot-resource-holdings.ts` 的规范定点字符串、大写 ISO-4217、金额/币种同空同有                                                                          | 边界值与非法组合单元/API schema 测试                                                              | partial | 金额不得经过 JS 浮点；真实购买资料不用于验收          |
+| LA-RH-03 | v1 密文可读、新写 v2、旧 PATCH 保留扩展字段且无 migration | `local-pilot-child-resource-support.ts` 的版本化 envelope；book/toy v1 upgrade、v2 writer 与旧请求 merge                                                       | 固定 v1 fixture、v2 envelope、旧客户端编辑非默认字段回归；migration inventory 不变                | partial | 未知版本/schema 必须失败关闭                          |
+| LA-RH-04 | 家庭内跨 active/archived、三种持有状态搜索与独立筛选      | book/toy repository 在 principal transaction 内解密受上限集合后匹配；API `query/status/holdingStatus`                                                          | 首屏外 archived/gifted 命中、组合筛选、跨家庭负向                                                 | partial | 不新增 ISBN/条码/名称明文索引                         |
+| LA-RH-05 | ISBN/条码/品牌型号强匹配，同名弱提示，泛称不构成重复      | book/toy preflight 规范化匹配与强度/原因投影                                                                                                                   | ISBN-10/13 等价、条码、完整品牌型号、同名与“玩具”矩阵                                             | partial | preflight 结果仅为提示，不能形成唯一键                |
+| LA-RH-06 | preflight/create 同 attempt，未知结果重试不重复           | API 从同一 idempotency key 推导 resource ID；repository create 在同一 household transaction 内重新扫描并执行 `createAnyway` 门禁；Web 在明确成功前复用 attempt | 相同 attempt 重放、超时/未知结果重试、新 attempt 可再建一份；managed PostgreSQL 合成场景已编码    | partial | managed PostgreSQL handoff 场景待独立 QA 执行         |
+| LA-RH-07 | 查看旧记录保留草稿，“仍然新增”后历史保持隔离              | Web 重复确认面板与草稿快照；`ci-resource-holdings-browser.mjs` 已接入 Chrome/PG17 CI                                                                           | PA-02 隔离 Chrome 串联与 HTTPS API 持久层核对通过，见下文                                         | partial | QA-003 待新 SHA 独立复跑；QA-002 独立阻塞             |
+| LA-RH-08 | 产品、隐私、运行手册与严格规格同步                        | `add-local-alpha-child-resource-holdings` proposal/design/spec/tasks；requirements、retention、roadmap、runbook 与本表                                         | 第 1 代隔离 `npm run check` 和 OpenSpec strict 通过；返工候选以对应 handoff 留证                  | partial | 真实数据、provider、共享运行时和发布均未执行          |
+| LA-RH-09 | 确认仅适用于用户核对过的候选快照                          | 创建事务重算候选摘要，绑定家庭成员、attempt、草稿和候选投影；Web 处理查重冲突后清除旧确认并刷新候选                                                            | repository 覆盖候选新增/移除/版本变化、顺序与重放，API 覆盖确认契约，Web 覆盖玩具和图书的再次确认 | partial | QA-001 已由第 2 代独立复核解决                        |
+
+LA-RH-07 开发证据：真实 Chrome 打开赠出的旧档并返回，核对草稿与 attempt。另一合成成员增加同 ISBN 候选
+后，Chrome 核对 409、刷新候选和取消勾选。重新确认后故障注入丢失 201，浏览器重放同一请求并收到相同
+资源 ID。Chrome 核对 held/gifted 列表与详情，独立 HTTPS 请求核对总记录数和新旧目标、阅读事件。
+该次开发运行使用专属临时 PG17，专用入口退出 0 并输出 `LA-RH-07 browser PASS`。Scope v1 第 3 代已独立复跑
+并关闭 QA-003。Scope v2 候选按同一入口验收。
+
+#### Scope v2 依赖安全追踪
+
+QA-002 的历史审计记录为 2 critical、1 high。根级 override 沿 Aliyun OCR SDK 与 Darabonba 链路固定
+`ws@8.23.0`，并为 OpenSpec 与 ESLint 固定 `cross-spawn@7.1.1`。共享的 Darabonba 节点保留各上游原有
+版本约束。锁文件仅更新这两个节点。
+
+以 Node 24.18.0 随带的 npm 11.16.0 从原锁文件运行
+`npm update ws cross-spawn --package-lock-only --ignore-scripts --no-audit`，两次独立重建得到相同锁文件。
+离线安装后的 `npm ls ws cross-spawn --all` 及 Arborist 实际树、虚拟树均核对为两个目标版本，无重复节点。
+旧版 npm 11.12.1 读取锁文件可见目标版本，解析工作区依赖时无法将 `ws` 的 override 传到 OCR 链路。
+候选 SHA 的官方 registry 审计须另行授权。QA-002 根据独立审计结果判定是否关闭。
+
 ### 2.5g 受监督本地 Alpha：真实数据测试栈操作收敛（阶段 C2.5）
 
 | ID       | Requirement / Scenario                                     | 代码证据                                                                                                        | 测试证据                                                                  | 状态    | 未闭环项                                                             |

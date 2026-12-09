@@ -35,7 +35,7 @@ describe('local real-text Alpha browser assets', () => {
     const script = await asset('app.js');
     const bytes = Buffer.byteLength(script, 'utf8');
 
-    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(944 * 1_024);
+    expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES).toBe(952 * 1_024);
     expect(bytes).toBeLessThanOrEqual(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES);
     expect(LOCAL_REAL_TEXT_ALPHA_MAX_SCRIPT_BYTES - bytes).toBeLessThan(64 * 1_024);
   });
@@ -5425,8 +5425,8 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('confirmCascade: true');
     expect(script).toContain('/retire`');
     expect(script).toContain('expectedVersion: editing.version');
-    expect(script).toContain('{ idempotencyKey, toy }');
-    expect(script).toContain('{ idempotencyKey, book }');
+    expect(script).toMatch(/\{\s*idempotencyKey,\s*toy,/u);
+    expect(script).toMatch(/\{\s*idempotencyKey,\s*book,/u);
     expect(script).toContain('function childResourceEventDateLabel(event)');
     expect(script).toContain('`${occurredOn} · ${ageMonths} 月龄`');
     const resourceLoader = script.slice(
@@ -6756,8 +6756,10 @@ describe('local real-text Alpha browser assets', () => {
         resourceLibraryReloadButton: control(),
         toyListSearch: control(),
         toyListStatus: control(),
+        toyListHoldingStatus: control(),
         bookListSearch: control(),
         bookListStatus: control(),
+        bookListHoldingStatus: control(),
         toyAbilityForm: {},
         toyChallengeForm: {},
         toyEventForm: {},
@@ -7008,6 +7010,67 @@ describe('local real-text Alpha browser assets', () => {
     expect(applyProfile).toContain('refreshResourceEventDateLabels();');
   });
 
+  it('defaults toy and book loading to both lifecycle states', async () => {
+    const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
+    expect(html.match(/<option value="all" selected>全部<\/option>/gu)).toHaveLength(2);
+
+    const harness = new Script(`
+      const calls = [];
+      const elements = {
+        toyListStatus: { value: 'all' },
+        bookListStatus: { value: 'all' },
+        resourceLibraryPanel: { setAttribute() {} },
+        resourceLibraryState: { className: '', textContent: '' },
+        toyList: { replaceChildren() {} },
+        bookList: { replaceChildren() {} },
+      };
+      const clientState = {
+        authenticated: true,
+        toyBusy: false,
+        bookBusy: false,
+        toyRequestGeneration: 0,
+        bookRequestGeneration: 0,
+        toys: Object.freeze([]),
+        books: Object.freeze([]),
+        toyPermissions: null,
+        bookPermissions: null,
+      };
+      function setText(element, value) { element.textContent = String(value); }
+      function updateResourceLibraryAvailability() {}
+      function renderToyList() {}
+      function renderBookList() {}
+      function renderResourceEmpty() {}
+      function showToast() {}
+      function clearSession() {}
+      function normalizeError() { return { status: 500, publicMessage: 'failed' }; }
+      function commonResourcePermissions() { return {}; }
+      function resourceIdentifier(value, key) { return value[key]; }
+      async function loadAllResourceStatusPages(path, status, idKey, maximumItems) {
+        calls.push({ path, status, idKey, maximumItems });
+        return { items: [{ [idKey]: path + ':' + status }], permissions: {} };
+      }
+      ${sourceSection(script, 'async function loadResourceCollection(', 'async function loadToyDetail(')}
+      ({
+        calls,
+        run: async () => {
+          await loadResourceCollection('toy');
+          await loadResourceCollection('book');
+        },
+      });
+    `).runInNewContext() as {
+      calls: Array<{ path: string; status: string; idKey: string; maximumItems: number }>;
+      run: () => Promise<void>;
+    };
+
+    await harness.run();
+    expect(harness.calls).toEqual([
+      { path: '/pilot/v1/toys', status: 'active', idKey: 'toyId', maximumItems: 256 },
+      { path: '/pilot/v1/toys', status: 'archived', idKey: 'toyId', maximumItems: 256 },
+      { path: '/pilot/v1/books', status: 'active', idKey: 'bookId', maximumItems: 512 },
+      { path: '/pilot/v1/books', status: 'archived', idKey: 'bookId', maximumItems: 512 },
+    ]);
+  });
+
   it('uses explicit transient catalog lookup with source review and admin-only Google Books setup', async () => {
     const [html, script] = await Promise.all([asset('index.html'), asset('app.js')]);
 
@@ -7017,12 +7080,24 @@ describe('local real-text Alpha browser assets', () => {
       'toy-lookup-candidates',
       'toy-field-review',
       'toy-candidate-confirmed',
+      'toy-holding-status',
+      'toy-purchase-amount',
+      'toy-purchase-currency',
+      'toy-list-holding-status',
+      'toy-duplicate-review',
+      'toy-create-anyway',
       'book-lookup-form',
       'book-lookup-provider-select',
       'book-photo-lookup-provider-hint',
       'book-lookup-candidates',
       'book-field-review',
       'book-candidate-confirmed',
+      'book-holding-status',
+      'book-purchase-amount',
+      'book-purchase-currency',
+      'book-list-holding-status',
+      'book-duplicate-review',
+      'book-create-anyway',
       'google-books-config-form',
       'google-books-api-key',
     ]) {
@@ -7049,6 +7124,12 @@ describe('local real-text Alpha browser assets', () => {
     expect(script).toContain('clientState.bookDetail = null');
     expect(script).toContain('sourceUrlsForIds(candidate, ability.sourceIds)');
     expect(script).toContain('resourceCreateIdempotencyKey(createAttemptScope');
+    expect(script).toContain("`/pilot/v1/${isToy ? 'toys' : 'books'}/preflight`");
+    expect(script).toContain('resourceDuplicateConfirmationCurrent');
+    expect(script).toContain('{ createAnyway: true, duplicateConfirmation }');
+    expect(script).toContain('purchaseAmount === null) !== (purchaseCurrency === null)');
+    expect(script).toContain('resourceHoldingStatusLabels[resourceHoldingStatus(toy)]');
+    expect(script).toContain('resourceHoldingStatusLabels[resourceHoldingStatus(book)]');
     expect(script).toContain('shouldRetainResourceCreateAttempt(error)');
     expect(script).toContain('clientState.resourceCreateAttempts.clear()');
     expect(script).toContain('clientState.bookLookupProviderUserSelected = true');
@@ -7660,6 +7741,7 @@ describe('local real-text Alpha browser assets', () => {
       function showToast() { toasts += 1; }
       function toyFormValue() { return { name: '积木', catalogSource: null, fieldSources: [] }; }
       function updateResourceLibraryAvailability() {}
+      function resourceDuplicateConfirmationCurrent() { return 'x'.repeat(43); }
       async function requestJson(path, options) {
         requests.push({ path, headers: { ...options.headers } });
         return await request;
@@ -7711,6 +7793,258 @@ describe('local real-text Alpha browser assets', () => {
     expect(harness.attempts().get('toy:create')?.signature).toBe('new-account');
   });
 
+  it('does not send create when the account changes while duplicate preflight is pending', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      const dummyElement = {
+        checked: false,
+        focus() {},
+        textContent: '',
+      };
+      const elements = new Proxy({}, { get: () => dummyElement });
+      const clientState = {
+        authenticated: true,
+        csrfToken: 'csrf-old',
+        resourceCreateAttempts: new Map(),
+        sessionGeneration: 1,
+        toyBusy: false,
+        toyEditing: null,
+        toyRequestGeneration: 0,
+        toySelectedCandidate: undefined,
+      };
+      let completePreflight;
+      const preflight = new Promise((resolve) => { completePreflight = resolve; });
+      const requests = [];
+      let reloads = 0;
+      let resets = 0;
+      let toasts = 0;
+      function candidateToyAbilities() { return []; }
+      function loadResourceCollection() { reloads += 1; }
+      function loadToyDetail() { reloads += 1; }
+      function resetToyEditor() { resets += 1; }
+      function setText(element, value) { element.textContent = String(value); }
+      function showToast() { toasts += 1; }
+      function toyFormValue() { return { name: '积木', catalogSource: null, fieldSources: [] }; }
+      function updateResourceLibraryAvailability() {}
+      function resourceDuplicateConfirmationCurrent() {}
+      let appliedPreflights = 0;
+      function applyResourceCreatePreflight() { appliedPreflights += 1; }
+      function resourceIdentifier(value, key) { return value?.[key]; }
+      async function requestJson(path, options) {
+        requests.push({ path, headers: { ...options.headers } });
+        return await preflight;
+      }
+      ${sourceSection(script, 'class AlphaRequestError', 'function requiredElement(')}
+      ${sourceSection(script, 'function isRecord(', 'function stringValue(')}
+      ${sourceSection(script, 'function postHeaders(', 'function currentLocalDateString(')}
+      ${sourceSection(script, 'function randomIdempotencyKey(', 'function validConversationIdentifier(')}
+      ${sourceSection(script, 'async function preflightResourceCreate(', 'function applyResourceCreatePreflight(')}
+      ${sourceSection(script, 'async function handleToySave(', 'async function handleBookSave(')}
+      ({
+        complete: () => completePreflight({ matches: [] }),
+        applied: () => appliedPreflights,
+        counts: () => ({ reloads, resets, toasts }),
+        busy: () => clientState.toyBusy,
+        requests,
+        save: () => handleToySave({ preventDefault() {} }),
+        switchAccount: () => {
+          clientState.sessionGeneration = 2;
+          clientState.csrfToken = 'csrf-new';
+          clientState.toyRequestGeneration += 1;
+          clientState.toyBusy = true;
+          clientState.resourceCreateAttempts = new Map([
+            ['toy:create', { signature: 'new-account', idempotencyKey: 'new-account-key' }],
+          ]);
+        },
+        attempts: () => clientState.resourceCreateAttempts,
+      });
+    `).runInNewContext({
+      btoa: (value: string) => Buffer.from(value, 'binary').toString('base64'),
+      crypto: { getRandomValues: (bytes: Uint8Array) => bytes.fill(9) },
+    }) as {
+      attempts: () => Map<string, { signature: string }>;
+      busy: () => boolean;
+      complete: () => void;
+      applied: () => number;
+      counts: () => { reloads: number; resets: number; toasts: number };
+      requests: Array<{ path: string; headers: Record<string, string> }>;
+      save: () => Promise<void>;
+      switchAccount: () => void;
+    };
+
+    const pendingSave = harness.save();
+    await Promise.resolve();
+    expect(harness.requests.map(({ path }) => path)).toEqual(['/pilot/v1/toys/preflight']);
+    harness.switchAccount();
+    harness.complete();
+    await pendingSave;
+
+    expect(harness.requests.map(({ path }) => path)).toEqual(['/pilot/v1/toys/preflight']);
+    expect(harness.applied()).toBe(0);
+    expect(harness.counts()).toEqual({ reloads: 0, resets: 0, toasts: 0 });
+    expect(harness.busy()).toBe(true);
+    expect(harness.attempts().get('toy:create')?.signature).toBe('new-account');
+  });
+
+  it.each(['toy', 'book'] as const)(
+    'requires new confirmation when %s candidates change',
+    async (kind) => {
+      const script = await asset('app.js');
+      let entropyCalls = 0;
+      const harness = new Script(`
+      function makeElement() {
+        return {
+          checked: false,
+          dataset: {},
+          hidden: true,
+          children: [],
+          append(...children) { this.children.push(...children); },
+          replaceChildren() { this.children = []; },
+          addEventListener(_event, listener) { this.click = listener; },
+        };
+      }
+      const elements = new Proxy({}, {
+        get(target, name) { return target[name] ??= makeElement(); },
+      });
+      const kind = ${JSON.stringify(kind)};
+      const resource = kind === 'toy' ? { name: '合成积木' } : { title: '合成图书' };
+      const idKey = kind + 'Id';
+      const initialId = '018f47de-1111-7111-8111-111111111111';
+      const addedId = '018f47de-1111-7111-8111-111111111112';
+      const newId = '018f47de-1111-7111-8111-111111111113';
+      const firstProof = 'a'.repeat(43);
+      const secondProof = 'b'.repeat(43);
+      const matches = [{
+        [idKey]: initialId,
+        name: '原玩具',
+        title: '原图书',
+        status: 'archived',
+        holdingStatus: 'gifted',
+        strength: 'strong',
+      }];
+      const clientState = {
+        authenticated: true,
+        csrfToken: 'csrf',
+        sessionGeneration: 1,
+        resourceCreateAttempts: new Map(),
+        toyBusy: false,
+        toyEditing: null,
+        toyRequestGeneration: 0,
+        bookBusy: false,
+        bookEditing: null,
+        bookRequestGeneration: 0,
+      };
+      const requests = [];
+      const opened = [];
+      let saved = 0;
+      function createElement(_tag, _className, value) {
+        return { ...makeElement(), textContent: value };
+      }
+      function setText(element, value) { element.textContent = value; }
+      function showToast() {}
+      function updateResourceLibraryAvailability() {}
+      function candidateToyAbilities() { return []; }
+      function toyFormValue() { return resource; }
+      function bookFormValue() { return resource; }
+      function resetToyEditor() {}
+      function resetBookEditor() {}
+      function loadResourceCollection() { clientState[kind + 'RequestGeneration'] += 1; }
+      function loadToyDetail(id, reviewing) {
+        if (reviewing) opened.push(id);
+        else clientState.toyRequestGeneration += 1;
+      }
+      function loadBookDetail(id, reviewing) {
+        if (reviewing) opened.push(id);
+        else clientState.bookRequestGeneration += 1;
+      }
+      const resourceHoldingStatusLabels = { gifted: '已转赠' };
+      function resourceHoldingStatus(match) { return match.holdingStatus; }
+      function resourceIdentifier(item, key) { return item?.[key]; }
+      function namedValue(value, keys, fallback) { return value[keys[0]] ?? fallback; }
+      async function requestJson(path, options) {
+        const body = JSON.parse(options.body);
+        requests.push({ path, body, header: options.headers['idempotency-key'] });
+        if (path.endsWith('/preflight')) {
+          return { matches: [...matches], duplicateConfirmation: matches.length === 1 ? firstProof : secondProof };
+        }
+        if (body.duplicateConfirmation !== secondProof) {
+          throw new AlphaRequestError(409, 'child_resource_duplicate_confirmation_required', '请复核。');
+        }
+        saved += 1;
+        return { [kind]: { [idKey]: newId } };
+      }
+      ${sourceSection(script, 'class AlphaRequestError', 'function requiredElement(')}
+      ${sourceSection(script, 'function isRecord(', 'function stringValue(')}
+      ${sourceSection(script, 'function postHeaders(', 'function currentLocalDateString(')}
+      ${sourceSection(script, 'function randomIdempotencyKey(', 'function validConversationIdentifier(')}
+      ${sourceSection(script, 'function clearResourceDuplicateReview(', 'async function mutateResourceLifecycle(')}
+      ${sourceSection(script, 'function normalizeError(', 'function showToast(')}
+      ({
+        requests,
+        opened,
+        saved: () => saved,
+        save: () => (kind === 'toy' ? handleToySave : handleBookSave)({ preventDefault() {} }),
+        changeMatches: () => matches.push({ ...matches[0], [idKey]: addedId }),
+        confirm: () => { elements[kind + 'CreateAnyway'].checked = true; },
+        confirmed: () => elements[kind + 'CreateAnyway'].checked,
+        candidateCount: () => elements[kind + 'DuplicateList'].children.length,
+        openCandidate: () => elements[kind + 'DuplicateList'].children[0].children.at(-1).click(),
+        message: () => elements[kind + 'FormStatus'].textContent,
+      });
+    `).runInNewContext({
+        btoa: (value: string) => Buffer.from(value, 'binary').toString('base64'),
+        crypto: { getRandomValues: (bytes: Uint8Array) => bytes.fill(++entropyCalls) },
+      }) as {
+        requests: Array<{ path: string; body: Record<string, unknown>; header: string }>;
+        opened: string[];
+        saved: () => number;
+        save: () => Promise<void>;
+        changeMatches: () => void;
+        confirm: () => void;
+        confirmed: () => boolean;
+        candidateCount: () => number;
+        openCandidate: () => void;
+        message: () => string;
+      };
+
+      const collection = '/pilot/v1/' + (kind === 'toy' ? 'toys' : 'books');
+      await harness.save();
+      expect(harness.candidateCount()).toBe(1);
+      harness.openCandidate();
+      expect(harness.opened).toEqual(['018f47de-1111-7111-8111-111111111111']);
+      harness.confirm();
+      harness.changeMatches();
+      await harness.save();
+      expect(harness.requests.map(({ path }) => path)).toEqual([
+        collection + '/preflight',
+        collection,
+        collection + '/preflight',
+      ]);
+      expect(harness.confirmed()).toBe(false);
+      expect(harness.candidateCount()).toBe(2);
+      expect(harness.message()).toContain('查重候选已更新');
+      expect(harness.saved()).toBe(0);
+
+      await harness.save();
+      expect(harness.requests.at(-1)?.path).toBe(collection + '/preflight');
+      harness.confirm();
+      await harness.save();
+      expect(harness.saved()).toBe(1);
+      const creates = harness.requests.filter(({ path }) => path === collection);
+      expect(creates.map(({ body }) => body['duplicateConfirmation'])).toEqual([
+        'a'.repeat(43),
+        'b'.repeat(43),
+      ]);
+      expect(creates.every(({ body }) => body['createAnyway'] === true)).toBe(true);
+      expect(new Set(harness.requests.map(({ body }) => body['idempotencyKey'])).size).toBe(1);
+      expect(entropyCalls).toBe(1);
+      expect(harness.requests.every(({ body, header }) => body['idempotencyKey'] === header)).toBe(
+        true,
+      );
+      expect(creates[0]?.body[kind]).toEqual(creates[1]?.body[kind]);
+    },
+  );
+
   it('reuses canonical toy and book create keys only across unknown network outcomes', async () => {
     const script = await asset('app.js');
     let entropyCalls = 0;
@@ -7753,6 +8087,16 @@ describe('local real-text Alpha browser assets', () => {
       function resetBookSubrecordForms() {}
       function selectResourceLibraryView() {}
       function clearSession() {}
+      function clearResourceDuplicateReview() {}
+      function resourceDuplicateConfirmationCurrent() {}
+      async function preflightResourceCreate(kind, idempotencyKey, resource, csrfToken) {
+        const resourceKey = kind === 'toy' ? 'toy' : 'book';
+        return await requestJson('/pilot/v1/' + (kind === 'toy' ? 'toys' : 'books') + '/preflight', {
+          method: 'POST',
+          headers: postHeaders(csrfToken, idempotencyKey),
+          body: JSON.stringify({ idempotencyKey, [resourceKey]: resource }),
+        });
+      }
       function candidateToyAbilities() { return []; }
       function toyFormValue() { return currentToy; }
       function bookFormValue() { return currentBook; }
@@ -7949,6 +8293,12 @@ describe('local real-text Alpha browser assets', () => {
       "clearLookupCandidates('toy')",
       "clearLookupCandidates('book')",
       "elements.googleBooksApiKey.value = ''",
+      "elements.toyListSearch.value = ''",
+      "elements.bookListSearch.value = ''",
+      "elements.toyListStatus.value = 'all'",
+      "elements.bookListStatus.value = 'all'",
+      "elements.toyListHoldingStatus.value = 'all'",
+      "elements.bookListHoldingStatus.value = 'all'",
       'resetToyEditor(false)',
       'resetBookEditor(false)',
       "selectResourceLibraryView('toy', 'library')",

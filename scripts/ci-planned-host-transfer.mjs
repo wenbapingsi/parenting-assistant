@@ -15,6 +15,7 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL, URL } from 'node:url';
 import { Client, Pool } from 'pg';
@@ -58,6 +59,19 @@ import { buildLocalRealTextAlphaRuntimeEnvironment } from './local-real-text-alp
 
 const pgBin = process.env.PA_J1_PG_BIN;
 assert.ok(pgBin, 'Set PA_J1_PG_BIN to PostgreSQL 17 binaries');
+const resourceHoldingsBrowser = process.argv.includes('--resource-holdings-browser');
+if (resourceHoldingsBrowser) {
+  assert.ok(
+    process.env.PA_CI_RESOURCE_HOLDINGS_BROWSER,
+    'Set PA_CI_RESOURCE_HOLDINGS_BROWSER to Chrome',
+  );
+  assert.ok(
+    !process.argv.includes('--push-subscriptions') &&
+      !process.env.PA_CI_CHAT_BROWSER &&
+      !process.env.PA_CI_REPORT_BROWSER,
+    'Run resource holdings in its own browser fixture',
+  );
+}
 function pg(tool, args, credentials = {}) {
   const result = spawnSync(join(pgBin, tool), args, {
     env: { LC_ALL: 'C', PATH: pgBin, ...credentials },
@@ -326,7 +340,8 @@ async function ringChange(dir, transform) {
   await writePrivate(file, JSON.stringify(transform(fields)));
 }
 async function runner() {
-  const root = await mkdtemp(join(await realpath('/tmp'), 'pa-move-'));
+  const tempRoot = resourceHoldingsBrowser ? tmpdir() : '/tmp';
+  const root = await mkdtemp(join(await realpath(tempRoot), 'pa-move-'));
   const a = join(root, 'a'),
     b = join(root, 'b'),
     archive = join(root, 'transfer');
@@ -335,7 +350,29 @@ async function runner() {
   let stopA, stopB, instance, writer, ingress, upload;
   try {
     const pa = await reservePort();
+    if (resourceHoldingsBrowser) assert.ok(pa !== 3444 && pa !== 8445);
     stopA = await startCluster(a, pa);
+    if (resourceHoldingsBrowser) {
+      const claims = await initFamily(pa);
+      const ca = await prepareSyntheticBundle(join(a, 'keys'), url(pa, roles.runtime));
+      for (const name of ['engine', 'originals']) await mkdir(join(a, name), { mode: 0o700 });
+      const port = await reservePort();
+      assert.ok(port !== pa && port !== 3444 && port !== 8445);
+      writer = await startWriter(a, pa, namespaceId);
+      instance = await startWeb(a, settings(a, pa, port, namespaceId));
+      const request = clientFor(port, ca);
+      const wife = await createFixturePasskey(origin)(request, claims.wife);
+      const husband = await createFixturePasskey(origin)(request, claims.husband);
+      const { verifyResourceHoldingsBrowser } = await import('./ci-resource-holdings-browser.mjs');
+      await verifyResourceHoldingsBrowser({
+        binary: process.env.PA_CI_RESOURCE_HOLDINGS_BROWSER,
+        dir: a,
+        ca,
+        port,
+        family: { request, wife, husband },
+      });
+      return;
+    }
     const pushOnly = process.argv.includes('--push-subscriptions');
     if (pushOnly || (!process.env.PA_CI_REPORT_BROWSER && !process.env.PA_CI_CHAT_BROWSER)) {
       const name = 'push_ci';
@@ -932,6 +969,7 @@ async function runner() {
 
 await runner();
 if (
+  !resourceHoldingsBrowser &&
   !process.argv.includes('--push-subscriptions') &&
   !process.env.PA_CI_REPORT_BROWSER &&
   !process.env.PA_CI_CHAT_BROWSER

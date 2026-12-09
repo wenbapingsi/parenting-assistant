@@ -24,6 +24,13 @@ export type ResourceErrors = Readonly<{
   validation: () => Error;
 }>;
 
+export type VersionedPayloadVariant<T> = Readonly<{
+  version: number;
+  schemaId: string;
+  normalize: (value: unknown) => unknown;
+  upgrade: (value: unknown) => T;
+}>;
+
 export type ProtectedRow = Readonly<{
   household_id: unknown;
   id: unknown;
@@ -307,8 +314,33 @@ export async function protectPayload(
   payload: unknown,
   persistence: () => Error,
 ): Promise<Uint8Array> {
+  return await protectVersionedPayload(
+    protector,
+    1,
+    schemaId,
+    purpose,
+    householdId,
+    recordId,
+    payload,
+    persistence,
+  );
+}
+
+export async function protectVersionedPayload(
+  protector: FieldProtector,
+  version: number,
+  schemaId: string,
+  purpose: string,
+  householdId: string,
+  recordId: string,
+  payload: unknown,
+  persistence: () => Error,
+): Promise<Uint8Array> {
   try {
-    const plaintext = JSON.stringify([1, schemaId, payload]);
+    if (!Number.isSafeInteger(version) || version < 1 || version > 2_147_483_647) {
+      throw persistence();
+    }
+    const plaintext = JSON.stringify([version, schemaId, payload]);
     return validPaf2(
       await protector.protectString(plaintext, protectionContext(purpose, householdId, recordId)),
       MAX_CIPHERTEXT_BYTES,
@@ -329,6 +361,31 @@ export async function revealPayload<T>(
   persistence: () => Error,
   signal?: AbortSignal,
 ): Promise<T> {
+  return await revealVersionedPayload(
+    protector,
+    purpose,
+    row,
+    [
+      Object.freeze({
+        version: 1,
+        schemaId,
+        normalize,
+        upgrade: (value: unknown) => value as T,
+      }),
+    ],
+    persistence,
+    signal,
+  );
+}
+
+export async function revealVersionedPayload<T>(
+  protector: FieldProtector,
+  purpose: string,
+  row: ValidProtectedRow,
+  variants: readonly VersionedPayloadVariant<T>[],
+  persistence: () => Error,
+  signal?: AbortSignal,
+): Promise<T> {
   try {
     const plaintext = await protector.revealString(
       row.payloadCiphertext,
@@ -336,17 +393,16 @@ export async function revealPayload<T>(
     );
     signal?.throwIfAborted();
     const parsed: unknown = JSON.parse(plaintext);
-    if (
-      !Array.isArray(parsed) ||
-      parsed.length !== 3 ||
-      parsed[0] !== 1 ||
-      parsed[1] !== schemaId
-    ) {
+    if (!Array.isArray(parsed) || parsed.length !== 3) throw persistence();
+    const variant = variants.find(
+      ({ version, schemaId }) => parsed[0] === version && parsed[1] === schemaId,
+    );
+    if (variant === undefined) throw persistence();
+    const normalized = variant.normalize(parsed[2]);
+    if (JSON.stringify([variant.version, variant.schemaId, normalized]) !== plaintext) {
       throw persistence();
     }
-    const normalized = normalize(parsed[2]);
-    if (JSON.stringify([1, schemaId, normalized]) !== plaintext) throw persistence();
-    return normalized;
+    return variant.upgrade(normalized);
   } catch (error) {
     signal?.throwIfAborted();
     if (sameErrorKind(error, persistence)) throw error;

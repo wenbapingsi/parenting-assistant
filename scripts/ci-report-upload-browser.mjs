@@ -163,29 +163,55 @@ export async function withFixtureBrowser({ binary, dir, port, ca }, test) {
         'restore session',
       );
     };
-    const dropConfirmResponse = async (clickUpload) => {
+    const fixturePostResponse = async (
+      pathname,
+      submit,
+      { status, drop = false, capturePostData = false, captureResponseBody = false } = {},
+    ) => {
       await send('Fetch.enable', {
-        patterns: [
-          { urlPattern: origin + '/pilot/v1/report-uploads/*/confirm', requestStage: 'Response' },
-        ],
+        patterns: [{ urlPattern: origin + pathname, requestStage: 'Response' }],
       });
       try {
         const pending = once(events, 'Fetch.requestPaused', {
           signal: globalThis.AbortSignal.timeout(20_000),
         });
-        await clickUpload();
-        const [response] = await pending;
+        const [[response]] = await Promise.all([pending, submit()]);
         assert.equal(response.request.method, 'POST');
-        assert.ok(response.responseStatusCode >= 200 && response.responseStatusCode < 300);
-        await send('Fetch.failRequest', {
-          requestId: response.requestId,
-          errorReason: 'ConnectionClosed',
-        });
+        if (status === undefined)
+          assert.ok(response.responseStatusCode >= 200 && response.responseStatusCode < 300);
+        else assert.equal(response.responseStatusCode, status);
+        const postData = capturePostData
+          ? (response.request.postData ??
+            (await send('Network.getRequestPostData', { requestId: response.networkId })).postData)
+          : undefined;
+        const requestId = response.requestId;
+        const captured = captureResponseBody
+          ? await send('Fetch.getResponseBody', { requestId })
+          : undefined;
+        const responseBody = captured?.base64Encoded
+          ? Buffer.from(captured.body, 'base64').toString('utf8')
+          : captured?.body;
+        if (drop) await send('Fetch.failRequest', { requestId, errorReason: 'ConnectionClosed' });
+        else await send('Fetch.continueResponse', { requestId });
+        return { postData, responseBody };
       } finally {
         await send('Fetch.disable');
       }
     };
-    await test({ send, evaluate, wait, node, click, change, file, login, dropConfirmResponse });
+    const dropConfirmResponse = (submit) =>
+      fixturePostResponse('/pilot/v1/report-uploads/*/confirm', submit, { drop: true });
+    await test({
+      send,
+      evaluate,
+      wait,
+      node,
+      click,
+      change,
+      file,
+      login,
+      dropConfirmResponse,
+      fixturePostResponse,
+    });
   } finally {
     child.kill('SIGTERM');
     await exited;

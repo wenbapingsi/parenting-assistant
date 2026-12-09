@@ -2605,6 +2605,38 @@
                             placeholder="购买、赠送等"
                             disabled
                         /></label>
+                        <label class="child-profile-field"
+                          ><span>持有状态 *</span
+                          ><select id="toy-holding-status" required disabled>
+                            <option value="held">持有</option>
+                            <option value="sold">已售出</option>
+                            <option value="gifted">已赠出</option>
+                          </select></label
+                        >
+                        <label class="child-profile-field"
+                          ><span>购买渠道</span
+                          ><input id="toy-purchase-channel" type="text" maxlength="120" disabled
+                        /></label>
+                        <label class="child-profile-field"
+                          ><span>实付金额</span
+                          ><input
+                            id="toy-purchase-amount"
+                            type="text"
+                            inputmode="decimal"
+                            maxlength="17"
+                            placeholder="例如 129.90"
+                            disabled
+                        /></label>
+                        <label class="child-profile-field"
+                          ><span>币种</span
+                          ><input
+                            id="toy-purchase-currency"
+                            type="text"
+                            maxlength="3"
+                            pattern="[A-Z]{3}"
+                            placeholder="CNY"
+                            disabled
+                        /></label>
                         <label class="child-profile-field child-profile-field--wide"
                           ><span>家庭标签（逗号分隔）</span
                           ><input id="toy-tags" type="text" maxlength="500" disabled
@@ -2624,6 +2656,15 @@
                           >
                         </label>
                       </div>
+                      <section class="resource-duplicate-review" id="toy-duplicate-review" hidden>
+                        <strong>发现家庭内可能重复的玩具</strong>
+                        <p>可以打开既有档案核对；当前新增表单会原样保留。</p>
+                        <div class="resource-duplicate-list" id="toy-duplicate-list"></div>
+                        <label class="asq-review-confirmation">
+                          <input id="toy-create-anyway" type="checkbox" disabled />
+                          <span>我确认这是另一件实体玩具，仍然新增</span>
+                        </label>
+                      </section>
                       <p class="child-profile-form-status" id="toy-form-status" aria-live="polite">
                         登录后可以新增玩具。
                       </p>
@@ -2678,9 +2719,18 @@
                         <label class="child-profile-field"
                           ><span>状态</span
                           ><select id="toy-list-status" disabled>
+                            <option value="all" selected>全部</option>
                             <option value="active">使用中</option>
                             <option value="archived">已归档</option>
+                          </select></label
+                        >
+                        <label class="child-profile-field"
+                          ><span>持有状态</span
+                          ><select id="toy-list-holding-status" disabled>
                             <option value="all">全部</option>
+                            <option value="held">持有</option>
+                            <option value="sold">已售出</option>
+                            <option value="gifted">已赠出</option>
                           </select></label
                         >
                       </div>
@@ -3277,6 +3327,38 @@
                           ><span>获得方式</span
                           ><input id="book-acquisition-source" type="text" maxlength="120" disabled
                         /></label>
+                        <label class="child-profile-field"
+                          ><span>持有状态 *</span
+                          ><select id="book-holding-status" required disabled>
+                            <option value="held">持有</option>
+                            <option value="sold">已售出</option>
+                            <option value="gifted">已赠出</option>
+                          </select></label
+                        >
+                        <label class="child-profile-field"
+                          ><span>购买渠道</span
+                          ><input id="book-purchase-channel" type="text" maxlength="120" disabled
+                        /></label>
+                        <label class="child-profile-field"
+                          ><span>实付金额</span
+                          ><input
+                            id="book-purchase-amount"
+                            type="text"
+                            inputmode="decimal"
+                            maxlength="17"
+                            placeholder="例如 49.80"
+                            disabled
+                        /></label>
+                        <label class="child-profile-field"
+                          ><span>币种</span
+                          ><input
+                            id="book-purchase-currency"
+                            type="text"
+                            maxlength="3"
+                            pattern="[A-Z]{3}"
+                            placeholder="CNY"
+                            disabled
+                        /></label>
                         <label class="child-profile-field child-profile-field--wide"
                           ><span>家庭标签（逗号分隔）</span
                           ><input id="book-tags" type="text" maxlength="500" disabled
@@ -3296,6 +3378,15 @@
                           >
                         </label>
                       </div>
+                      <section class="resource-duplicate-review" id="book-duplicate-review" hidden>
+                        <strong>发现家庭内可能重复的图书</strong>
+                        <p>可以打开既有档案核对；当前新增表单会原样保留。</p>
+                        <div class="resource-duplicate-list" id="book-duplicate-list"></div>
+                        <label class="asq-review-confirmation">
+                          <input id="book-create-anyway" type="checkbox" disabled />
+                          <span>我确认这是另一本实体图书，仍然新增</span>
+                        </label>
+                      </section>
                       <p class="child-profile-form-status" id="book-form-status" aria-live="polite">
                         登录后可以新增图书。
                       </p>
@@ -3355,9 +3446,18 @@
                         <label class="child-profile-field"
                           ><span>状态</span
                           ><select id="book-list-status" disabled>
+                            <option value="all" selected>全部</option>
                             <option value="active">在读 / 馆藏</option>
                             <option value="archived">已归档</option>
+                          </select></label
+                        >
+                        <label class="child-profile-field"
+                          ><span>持有状态</span
+                          ><select id="book-list-holding-status" disabled>
                             <option value="all">全部</option>
+                            <option value="held">持有</option>
+                            <option value="sold">已售出</option>
+                            <option value="gifted">已赠出</option>
                           </select></label
                         >
                       </div>
