@@ -1315,6 +1315,55 @@ referential-integrity trigger 所需的 `SELECT`、`DELETE`、列级 `UPDATE(id)
 本机代码绑定来源 URL 和字段 provenance；该增强当前尚未实现，不能替代本节真实上游 attended 验收。
 某次查询成功不代表 provider 获得生产家庭数据批准。
 
+### 第一批实物持有、跨状态搜索与重复新增验收
+
+本节对应 WI-20261208-01。候选版本在 `QA_PASSED` 前不得加载到共享 `127.0.0.1:3444`、共享数据库或
+共享卷；开发和独立 QA 使用专属 worktree、临时 PostgreSQL/端口及纯合成家庭。下面步骤不是共享 Alpha
+升级指令，也不授权真实 provider、真实儿童数据、push、PR、merge、release 或 deploy。
+
+数据库不需要新 migration：资源表结构和 `0012`/后续 ledger 应保持不变。实现通过版本化 PAF2 envelope
+读取 `child-toy/v1` / `child-book/v1`，新写入使用 v2；不要为了补默认持有状态批量重写旧行。旧客户端
+更新已有 v2 行时，应保留当前 `holdingStatus`、购买渠道、实付金额和币种。
+
+在隔离合成环境按顺序核对：
+
+1. 准备一本带阅读事件的 v1 合成书和一件带玩耍事件的 v1 合成玩具。读取时应显示 `held` 和空购买字段，
+   原密文不因只读操作被重写。新建资源后核对其加密明文 envelope 为 v2；不得在日志输出解密 payload。
+2. 给新书设置 `gifted`、购买渠道 `synthetic-shop`、金额 `12.34`、币种 `CNY`，再用不含四个扩展字段的
+   旧请求形状修改书名或备注。重新读取时四项必须原样保留。分别提交金额/币种单边缺失、浮点数、尾零
+   非规范金额、小写/未知币种和部分扩展字段，均应失败且版本/密文不变。玩具执行同样矩阵。
+3. 建立 active/archived 与 held/sold/gifted 的组合记录，让目标记录位于普通列表首屏之外。无 lifecycle
+   筛选的 query 应跨状态命中；`holdingStatus` 与 `status` 分别或组合筛选时只收窄对应维度。用另一个
+   synthetic household 重复相同名称/ISBN/条码，确认不会跨家庭返回。
+4. 对合规 ISBN-10 `0-306-40615-2` 与 ISBN-13 `9780306406157`（请求使用既有 API 接受的规范形态）执行
+   preflight，应得到强匹配。玩具条码、同品牌加完整型号为强匹配；仅同名为弱提示；只有“玩具”且无
+   更强身份时不应形成有效候选。active/archived、sold/gifted 候选都应参与。
+5. 把有阅读历史的 A 书改为 `gifted`，以同一 attempt/idempotency key preflight。打开 A 详情、返回新增
+   界面后，当前 B 草稿及 attempt 必须仍在。明确选择“仍然新增”后创建 B，确认 `bookId` 不同；held
+   筛选只返回 B，A 的旧事件仍在，B 的目标/事件为空。确认前让另一会话新增匹配候选或更新 A，旧确认
+   应被拒绝且不创建 B；页面应清除勾选，保留 B 草稿和同一 attempt，并刷新候选要求重新核对。
+6. 在 create 响应未知的故障注入下，用同一 attempt 和相同规范 payload 重试，确认只存在 B 且返回同一
+   ID。一次成功被客户端确认后，以新 attempt 明确再新增 C，应允许得到第三个独立 ID。玩具以同一方式
+   核对挑战、能力关联和事件不会复制。
+7. 同时打开旧/新客户端视图，核对 lifecycle 和 holding 双状态文案、搜索/筛选、重复强弱原因及购买字段；
+   查看候选与取消不能调用 catalog、generation、OCR、照片或知识 provider。账号切换/注销应清空未保存
+   草稿和 attempt，不把前一成员的迟到响应写入新会话。
+
+LA-RH-07 的图书串联场景由 CI 的 `Verify resource holdings in isolated Chrome and PostgreSQL` 步骤执行。
+在独立 QA worktree 用 Node 24.18.0 构建后，可将 `PA_J1_PG_BIN` 指向本机 PostgreSQL 17 工具目录，
+将 `PA_CI_RESOURCE_HOLDINGS_BROWSER` 指向 Chrome 可执行文件，再运行：
+
+```bash
+npm run build --workspace @parenting-assistant/pilot-api --workspace @parenting-assistant/worker
+node scripts/ci-planned-host-transfer.mjs --resource-holdings-browser
+```
+
+专用入口使用新的 Chrome profile、随机回环端口、临时 PostgreSQL/HTTPS 和双成员合成家庭，并在退出时回收。
+该场景在 Chrome 中验证步骤 5 和步骤 6 的未知响应重放，并用 HTTPS API 核对 held 列表、资源 ID 与旧档阅读历史。
+留证需记录精确候选 SHA、命令退出码及 `LA-RH-07 browser PASS` 标记。完整门禁 `npm run check` 仍覆盖
+repository、API、Web assets 与 OpenSpec strict，浏览器入口需单独运行。隔离环境不满足时按独立门禁返回
+BLOCKED。活动表行删除仍不证明 WAL、快照、备份或既有导出已擦除。
+
 ### 阶段 D1.3A：玩具与图书照片线索与联网补全人工验收
 
 先按上文配置并批准 Qwen。当前入口只在 Mac 的 loopback WebUI 中工作：可以选择本机照片，Safari/

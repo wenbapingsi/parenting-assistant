@@ -5189,6 +5189,56 @@ html[data-admin-active-route='child/journal'] .child-profile-lifecycle {
   font-size: 0.68rem;
 }
 
+.resource-duplicate-review {
+  display: grid;
+  gap: 9px;
+  padding: 12px;
+  background: var(--amber-soft);
+  border: 1px solid rgba(157, 106, 30, 0.2);
+  border-radius: 12px;
+}
+
+.resource-duplicate-review[hidden] {
+  display: none;
+}
+
+.resource-duplicate-review > strong {
+  color: #76521c;
+  font-size: 0.7rem;
+}
+
+.resource-duplicate-review > p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.62rem;
+}
+
+.resource-duplicate-list {
+  display: grid;
+  gap: 7px;
+}
+
+.resource-duplicate-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  align-items: center;
+  padding: 9px;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid rgba(157, 106, 30, 0.14);
+  border-radius: 9px;
+}
+
+.resource-duplicate-card > span {
+  color: var(--ink-soft);
+  font-size: 0.6rem;
+}
+
+.resource-duplicate-card > button {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
 .catalog-field-source-grid {
   display: flex;
   flex-wrap: wrap;

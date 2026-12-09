@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import {
   LocalPilotBookAuthorityError,
+  LocalPilotBookDuplicateConfirmationError,
   LocalPilotBookReferencedError,
   LocalPilotPrincipalTransactionPort,
   LocalPilotToyAuthorityError,
@@ -51,8 +52,8 @@ const book = {
   binding: null,
   pageCount: null,
   language: 'zh-CN',
-  isbn10: null,
-  isbn13: null,
+  isbn10: '0306406152',
+  isbn13: '9780306406157',
   series: null,
   volumeNumber: null,
   subjects: [],
@@ -177,6 +178,78 @@ export async function verifyGrowthUpgrade({ owner, runtimePool, active, coordina
   upgrade();
   assert.deepEqual(await snapshot(), old);
 
+  const upgradedLegacyBook = await books.get({ principal: primary, ...bookKey });
+  assert.equal(upgradedLegacyBook.book.holdingStatus, 'held');
+  assert.equal(upgradedLegacyBook.book.purchaseChannel, null);
+  const giftedBook = await books.update({
+    principal: caregiver,
+    ...bookKey,
+    expectedVersion: 1,
+    book: {
+      ...book,
+      holdingStatus: 'gifted',
+      purchaseChannel: 'synthetic bookstore',
+      purchaseAmount: '39.9',
+      purchaseCurrency: 'CNY',
+    },
+  });
+  assert.equal(giftedBook.version, 2);
+  const legacyEditedBook = await books.update({
+    principal: caregiver,
+    ...bookKey,
+    expectedVersion: giftedBook.version,
+    book: { ...book, title: 'J1 legacy edit' },
+  });
+  assert.deepEqual(
+    {
+      version: legacyEditedBook.version,
+      holdingStatus: legacyEditedBook.book.holdingStatus,
+      purchaseChannel: legacyEditedBook.book.purchaseChannel,
+      purchaseAmount: legacyEditedBook.book.purchaseAmount,
+      purchaseCurrency: legacyEditedBook.book.purchaseCurrency,
+    },
+    {
+      version: 3,
+      holdingStatus: 'gifted',
+      purchaseChannel: 'synthetic bookstore',
+      purchaseAmount: '39.9',
+      purchaseCurrency: 'CNY',
+    },
+  );
+
+  const concurrentBook = {
+    ...book,
+    title: 'Synthetic concurrent duplicate gate',
+    isbn10: null,
+    isbn13: null,
+  };
+  const concurrentBookKeys = [{ bookId: id('222') }, { bookId: id('223') }];
+  const concurrentCreates = await Promise.allSettled(
+    concurrentBookKeys.map((key, index) =>
+      books.create({
+        principal: index === 0 ? primary : co,
+        ...key,
+        idempotencyKey: `synthetic-concurrent-book-${index}`,
+        book: concurrentBook,
+      }),
+    ),
+  );
+  const concurrentWinner = concurrentCreates.find((result) => result.status === 'fulfilled');
+  const concurrentBlocked = concurrentCreates.find((result) => result.status === 'rejected');
+  assert.equal(concurrentCreates.filter((result) => result.status === 'fulfilled').length, 1);
+  assert.equal(concurrentCreates.filter((result) => result.status === 'rejected').length, 1);
+  assert.ok(concurrentWinner?.status === 'fulfilled');
+  assert.ok(
+    concurrentBlocked?.status === 'rejected' &&
+      concurrentBlocked.reason instanceof LocalPilotBookDuplicateConfirmationError,
+  );
+  await books.deleteBook({
+    principal: co,
+    bookId: concurrentWinner.value.bookId,
+    expectedVersion: concurrentWinner.value.version,
+    confirmCascade: true,
+  });
+
   const edit = { principal: caregiver, expectedVersion: 1 };
   assert.equal(
     (
@@ -251,7 +324,140 @@ export async function verifyGrowthUpgrade({ owner, runtimePool, active, coordina
   );
 
   const archivedToy = await toys.archive({ principal: primary, ...toyKey, expectedVersion: 2 });
-  const archivedBook = await books.archive({ principal: primary, ...bookKey, expectedVersion: 1 });
+  let archivedBook = await books.archive({
+    principal: primary,
+    ...bookKey,
+    expectedVersion: legacyEditedBook.version,
+  });
+
+  // A transferred copy remains an independent historical object when the same ISBN is acquired
+  // again. Enough unrelated records are inserted after A to keep it beyond the first normal page.
+  const distractorBookKeys = [];
+  for (let index = 0; index < 21; index += 1) {
+    const distractor = { bookId: id(String(200 + index).padStart(3, '0')) };
+    distractorBookKeys.push(distractor);
+    await books.create({
+      principal: primary,
+      ...distractor,
+      idempotencyKey: `synthetic-sold-book-${String(index).padStart(3, '0')}`,
+      book: {
+        ...book,
+        title: `Synthetic unrelated book ${index}`,
+        isbn10: null,
+        isbn13: null,
+        holdingStatus: 'sold',
+        purchaseChannel: null,
+        purchaseAmount: null,
+        purchaseCurrency: null,
+      },
+    });
+  }
+  const copyBookKey = { bookId: id('221') };
+  const copyBook = {
+    ...book,
+    title: 'J1 acquired again',
+    holdingStatus: 'held',
+    purchaseChannel: null,
+    purchaseAmount: null,
+    purchaseCurrency: null,
+  };
+  const copyDraft = { principal: co, ...copyBookKey, book: copyBook };
+  const copyCreate = { ...copyDraft, idempotencyKey: 'synthetic-copy-book-001' };
+  const initialCopyPreflight = await books.preflight(copyDraft);
+  assert.ok(initialCopyPreflight.duplicateConfirmation);
+  const temporarilyRestored = await books.restore({
+    principal: primary,
+    ...bookKey,
+    expectedVersion: archivedBook.version,
+  });
+  archivedBook = await books.archive({
+    principal: primary,
+    ...bookKey,
+    expectedVersion: temporarilyRestored.version,
+  });
+  await assert.rejects(
+    books.create({
+      ...copyCreate,
+      createAnyway: true,
+      duplicateConfirmation: initialCopyPreflight.duplicateConfirmation,
+    }),
+    LocalPilotBookDuplicateConfirmationError,
+  );
+  const currentCopyPreflight = await books.preflight(copyDraft);
+  assert.equal(currentCopyPreflight.existingAttempt, undefined);
+  assert.ok(currentCopyPreflight.duplicateConfirmation);
+  const confirmedCopy = {
+    ...copyCreate,
+    createAnyway: true,
+    duplicateConfirmation: currentCopyPreflight.duplicateConfirmation,
+  };
+  const [createdCopy, replayedCopy] = await Promise.all([
+    books.create(confirmedCopy),
+    books.create(confirmedCopy),
+  ]);
+  assert.deepEqual(replayedCopy, createdCopy);
+  assert.deepEqual(await books.create(copyCreate), createdCopy);
+  assert.equal(
+    (
+      await raw(
+        primary,
+        'SELECT count(*)::integer AS count FROM local_pilot_child_books WHERE household_id=$1',
+        [active.household],
+      )
+    ).rows[0].count,
+    23,
+  );
+
+  const copyPreflight = await books.preflight(copyDraft);
+  assert.equal(copyPreflight.existingAttempt.bookId, copyBookKey.bookId);
+  assert.ok(
+    copyPreflight.matches.some(
+      (match) =>
+        match.bookId === bookKey.bookId &&
+        match.status === 'archived' &&
+        match.holdingStatus === 'gifted' &&
+        match.strength === 'strong' &&
+        match.reason === 'equivalent_isbn',
+    ),
+  );
+  assert.deepEqual(
+    (await books.list({ principal: primary, holdingStatus: 'held', limit: 50 })).items.map(
+      ({ bookId }) => bookId,
+    ),
+    [copyBookKey.bookId],
+  );
+  assert.deepEqual(
+    new Set(
+      (await books.list({ principal: primary, query: '0-306-40615-2', limit: 20 })).items.map(
+        ({ bookId }) => bookId,
+      ),
+    ),
+    new Set([bookKey.bookId, copyBookKey.bookId]),
+  );
+  assert.deepEqual(
+    (await books.listReadingEvents({ principal: primary, ...bookKey })).items.map(
+      ({ eventId }) => eventId,
+    ),
+    [readingKey.eventId],
+  );
+  assert.deepEqual(
+    (await books.listReadingEvents({ principal: primary, ...copyBookKey })).items,
+    [],
+  );
+  await books.deleteBook({
+    principal: co,
+    ...copyBookKey,
+    expectedVersion: createdCopy.version,
+    confirmCascade: true,
+  });
+  for (const distractor of distractorBookKeys) {
+    await books.deleteBook({
+      principal: co,
+      ...distractor,
+      expectedVersion: 1,
+      confirmCascade: true,
+    });
+  }
   for (const actor of [primary, co]) {
     for (const table of tables.filter((name) => name !== 'local_pilot_child_growth_journals')) {
       const deletion = await raw(actor, `DELETE FROM ${table} WHERE household_id = $1`, [

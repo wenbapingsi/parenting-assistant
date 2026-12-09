@@ -54,8 +54,8 @@ const databaseName = 'parenting_pilot_synthetic_v1';
 const pinnedArtifacts = Object.freeze([
   Object.freeze({
     path: dockerfilePath,
-    bytes: 2_835,
-    sha256: '17430ca3226c03445de2b138b3a7f5ea7d24415a24afb0bd9bbb5ce83b13b7a2',
+    bytes: 2_846,
+    sha256: '248860aab17294f71fe9ffee2a76319260c689f96907e242817a25fe33f92aaf',
   }),
   Object.freeze({
     path: productionClosurePath,
@@ -100,7 +100,7 @@ test('recovery image is pinned, one-shot, non-serving and read-only-root compati
     [pinnedNodeImage, 'node-base', pinnedPostgresImage],
   );
   for (const required of [
-    'npm ci --ignore-scripts',
+    'npm ci --ignore-scripts --no-audit',
     'npm run build --workspace @parenting-assistant/pilot-api',
     'node infra/local-pilot-recovery/copy-recovery-workspaces.mjs',
     'node infra/local-pilot-recovery/copy-production-closure.mjs',

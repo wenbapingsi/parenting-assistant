@@ -137,6 +137,28 @@ it remains covered by the same household RLS, purge, archive and attestation bou
 active database rows in one domain transaction, but does not claim erasure from PostgreSQL WAL,
 snapshots, backups or prior exports.
 
+The first resource-holdings increment keeps lifecycle and physical possession as separate encrypted
+facts. `active | archived` continues to control application mutability; `held | sold | gifted`, purchase
+channel, canonical fixed-decimal amount and uppercase ISO-4217 currency live only inside the PAF2 resource
+payload. Amount and currency are retained as a pair. ISBN, barcode, brand, model, search terms and duplicate
+candidates are not copied into plaintext indexes, caches, logs or telemetry. Household search and duplicate
+preflight decrypt only the bounded household set inside the principal transaction, and never query or return
+another household's records.
+
+Canonical `child-toy/v1` and `child-book/v1` ciphertext remains readable. The reader adds `held` and null
+purchase fields only to the in-memory projection; it does not rewrite a row merely because it was read.
+New and subsequently edited resources use versioned v2 payloads. A legacy client update merges the current
+v2 holding/purchase extension instead of erasing fields it cannot represent. This evolution adds no SQL
+migration and does not change the existing stop-use, purge, archive, offline restore, WAL, snapshot, backup
+or export boundaries.
+
+Duplicate preflight and create share one request-local attempt/idempotency key. Candidate projections and
+the unsaved editor draft remain page/request-local. Opening an old record does not copy its nested history;
+explicitly creating another physical copy stores a new top-level resource while the old events/goals/
+challenges remain bound to the old ID. A timeout retry with the same attempt converges on the same record;
+a later intentional copy requires a fresh attempt. Search, preflight and create do not invoke catalog,
+generation, OCR, photo understanding or a knowledge provider.
+
 D1.2 adds a separate `catalog_lookup` disclosure boundary. Toy lookup may send only name, brand, model,
 barcode and locale to the explicitly selected provider; book lookup may send only ISBN, title, author,
 publisher and locale. It must not send child identity, dates, observations, member identity or household

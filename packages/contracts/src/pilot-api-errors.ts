@@ -19,6 +19,7 @@ export const PILOT_API_ERROR_CODES = Object.freeze([
   'child_growth_journal_version_conflict',
   'child_profile_required',
   'child_profile_version_conflict',
+  'child_resource_duplicate_confirmation_required',
   'child_resource_target_unavailable',
   'child_resource_unavailable',
   'conflict',

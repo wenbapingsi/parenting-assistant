@@ -113,10 +113,34 @@ quality_reviewer：在独立 detached worktree 审核 + 自动/人工验收
 
 - 把 `QA_SHA` 固定为 handoff `HEAD_SHA`，从该 SHA 创建独立 detached worktree，审核 `Scope-Version + Artifact-Generation + Workflow-Baseline-SHA + BASE_SHA + QA_SHA` 的一致性；禁止在开发 worktree 验收未提交文件。
 - 测试前后确认 `HEAD == QA_SHA`、`git merge-base --is-ancestor BASE_SHA QA_SHA` 成功并记录 `git status --short`，保证审核者没有修改受版本控制的源文件。
-- 复现 CI 关键门禁：`npm ci --ignore-scripts`、Compose 配置检查、`npm run check`、高危依赖审计。
+- 复现 CI 关键门禁，包括 `npm ci --ignore-scripts --no-audit`、Compose 配置检查、`npm run check` 和下述依赖审计判定。
 - 涉及本地 Alpha 候选时，只在 WI 专属临时端口/目录/数据库、合成数据且无真实 provider 的 ephemeral QA stack 中运行人工场景；共享 `127.0.0.1:3444` 不加载未通过 QA 的候选。当前仓库尚无通用 ephemeral Alpha harness，因此必须依赖候选浏览器人工场景的 WI 当前返回 BLOCKED；纯服务/契约自动 QA 不受此项影响。
 - 只有 `PASS` 可请求 `QA_PASSED`；`FAIL` 请求 `CHANGES_REQUESTED`。`CONDITIONAL_PASS` 先作为一次保持 `REVIEW_READY` 的状态写入，绑定精确 `Scope-Version + Artifact-Generation + QA_SHA + P2 finding IDs` 并递增 revision/更换 token。若用户选择接受风险，接受依据必须作为第二次保持 `REVIEW_READY` 的独立状态写入，绑定同一组坐标和 finding IDs，再次递增 revision/更换 token；完成这两个持久化步骤后，`PA-03` 才可对同一 SHA 重新签发带风险依据的 `PASS`。用户选择返工则请求 `CHANGES_REQUESTED`；P0/P1 不允许风险接受。扩大范围则请求 `SCOPE_REAPPROVAL_REQUIRED`。所有请求由 `PA-04` 写入并读回后才生效。
 - 真实模型、OCR、知识检索等质量必须与纯可达性检查分开描述。
+
+#### 依赖审计判定
+
+CI 对 PR 比较事件的 `pull_request.base.sha → github.sha`，其中 `github.sha` 是 verify 实际 checkout 和测试的合成合并提交。该提交必须有且仅有两个父提交，并按顺序精确匹配事件 base SHA 与 PR head SHA，三个对象均须可读。对 main push，CI 比较事件 `before → after`，要求 `after` 等于 checkout 的 `github.sha`，也允许对象可读的 force push。首推、删除、缺失或陈旧的对象以及身份不一致均阻断。独立 QA 从 Issue 读取 `BASE_SHA → QA_SHA`，在 detached QA worktree 验证受审脚本并将其已审 SHA-256 设为 `CLASSIFIER_SHA256` 后，运行：
+
+```sh
+test "$(git rev-parse HEAD)" = "$QA_SHA" &&
+  test "$(shasum -a 256 scripts/dependency-audit-trigger.mjs | cut -d ' ' -f 1)" = "$CLASSIFIER_SHA256" &&
+  node scripts/dependency-audit-trigger.mjs "$BASE_SHA" "$QA_SHA" "$CLASSIFIER_SHA256"
+```
+
+先审查判定器和工作流的完整 diff，再使用已核验工作流中的摘要。判定器仅读 Git commit、tree 和 blob，禁用对象替换及惰性网络获取。它比较 npm manifest 解析字段、workspace 构成、受版本控制的 npm 配置及锁文件语义。无法可靠解释的 workspace 模式或配置格式会阻断。
+
+首次启用仅允许事件 base 精确等于 `96779691d4c63368dbd24d99664076da567e8049` 且其树中没有判定器。verify 从候选 Git 树提取普通文件 blob，核验协议、语法、受审 `BOOTSTRAP_DETECTOR_SHA256` 和 checkout 字节，并先用同一候选做自比较，确认输出为未触发。合成回归另外核验触发和阻断行为以及 verify 接线。首启依赖现有代码审查和独立 QA。
+
+后续 CI 从事件 base 的 Git 对象提取并执行判定器。BASE 判定器核对自身来源和候选控制文件，检测到判定器或 CI 工作流变更时返回 `CONTROL_CHANGE_BLOCKED`，由现有代码审查和独立 QA 处置。无法核实对象、判定器协议或依赖输入时返回 `INDETERMINATE_BLOCKED`。首启及常规判定均无需仓库变量或逐候选批准。
+
+托管抗篡改能力记录为 `UNVERIFIED_HOSTED_PROTECTION`。候选之外的必需工作流、规则集或分支保护仍待验证。该能力边界独立于本工单的正常离线门禁。
+
+- `TRIGGERED_DEPENDENCY_CHANGE` 要求独立运行 `npm audit --audit-level=high`。正式 CI 在 verify 的同一精确 checkout 中运行审计及其余测试，审计失败直接使 verify 失败。独立 QA 取得适用于该精确候选的在线授权后才执行，并记录授权和结果。需要审计但未能执行或通过时，门禁仍未满足。
+- `NOT_TRIGGERED_DEPENDENCY_UNCHANGED` 仅记录指定 SHA 对的依赖输入未变。审计结果填 `N/A`。
+- `INDETERMINATE_BLOCKED` 阻断门禁。补齐精确 Git 对象或修复输入后重跑离线判定。
+
+回执记录两个完整 SHA、判定器来源和摘要、判定输出及退出码、在线授权依据和在线审计实际结果（适用时）。自动 npm 安装、更新和裁剪统一显式传 `--no-audit`。镜像构建继续排除 `.npmrc`。
 
 ### G4：发布与验证
 

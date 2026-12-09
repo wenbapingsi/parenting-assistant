@@ -893,18 +893,26 @@ const elements = Object.freeze({
   toyImageUrl: requiredElement('toy-image-url'),
   toyAcquiredOn: requiredElement('toy-acquired-on'),
   toyAcquisitionSource: requiredElement('toy-acquisition-source'),
+  toyHoldingStatus: requiredElement('toy-holding-status'),
+  toyPurchaseChannel: requiredElement('toy-purchase-channel'),
+  toyPurchaseAmount: requiredElement('toy-purchase-amount'),
+  toyPurchaseCurrency: requiredElement('toy-purchase-currency'),
   toyTags: requiredElement('toy-tags'),
   toyNotes: requiredElement('toy-notes'),
   toyFieldReview: requiredElement('toy-field-review'),
   toyFieldSources: requiredElement('toy-field-sources'),
   toyCandidateConfirmed: requiredElement('toy-candidate-confirmed'),
   toyFormStatus: requiredElement('toy-form-status'),
+  toyDuplicateReview: requiredElement('toy-duplicate-review'),
+  toyDuplicateList: requiredElement('toy-duplicate-list'),
+  toyCreateAnyway: requiredElement('toy-create-anyway'),
   toySaveButton: requiredElement('toy-save-button'),
   toyFormResetButton: requiredElement('toy-form-reset-button'),
   toyArchiveButton: requiredElement('toy-archive-button'),
   toyDeleteButton: requiredElement('toy-delete-button'),
   toyListSearch: requiredElement('toy-list-search'),
   toyListStatus: requiredElement('toy-list-status'),
+  toyListHoldingStatus: requiredElement('toy-list-holding-status'),
   toyListCount: requiredElement('toy-list-count'),
   toyList: requiredElement('toy-list'),
   toyDetail: requiredElement('toy-detail'),
@@ -967,18 +975,26 @@ const elements = Object.freeze({
   bookCoverUrl: requiredElement('book-cover-url'),
   bookAcquiredOn: requiredElement('book-acquired-on'),
   bookAcquisitionSource: requiredElement('book-acquisition-source'),
+  bookHoldingStatus: requiredElement('book-holding-status'),
+  bookPurchaseChannel: requiredElement('book-purchase-channel'),
+  bookPurchaseAmount: requiredElement('book-purchase-amount'),
+  bookPurchaseCurrency: requiredElement('book-purchase-currency'),
   bookTags: requiredElement('book-tags'),
   bookNotes: requiredElement('book-notes'),
   bookFieldReview: requiredElement('book-field-review'),
   bookFieldSources: requiredElement('book-field-sources'),
   bookCandidateConfirmed: requiredElement('book-candidate-confirmed'),
   bookFormStatus: requiredElement('book-form-status'),
+  bookDuplicateReview: requiredElement('book-duplicate-review'),
+  bookDuplicateList: requiredElement('book-duplicate-list'),
+  bookCreateAnyway: requiredElement('book-create-anyway'),
   bookSaveButton: requiredElement('book-save-button'),
   bookFormResetButton: requiredElement('book-form-reset-button'),
   bookArchiveButton: requiredElement('book-archive-button'),
   bookDeleteButton: requiredElement('book-delete-button'),
   bookListSearch: requiredElement('book-list-search'),
   bookListStatus: requiredElement('book-list-status'),
+  bookListHoldingStatus: requiredElement('book-list-holding-status'),
   bookListCount: requiredElement('book-list-count'),
   bookList: requiredElement('book-list'),
   bookDetail: requiredElement('book-detail'),
@@ -18758,6 +18774,18 @@ function resourceStatus(value) {
     : undefined;
 }
 
+function resourceHoldingStatus(value) {
+  return isRecord(value) && ['held', 'sold', 'gifted'].includes(value.holdingStatus)
+    ? value.holdingStatus
+    : 'held';
+}
+
+const resourceHoldingStatusLabels = Object.freeze({
+  held: '持有',
+  sold: '已售出',
+  gifted: '已赠出',
+});
+
 function resourceListFromPayload(payload, idKey) {
   if (
     !isRecord(payload) ||
@@ -19059,6 +19087,8 @@ function resetToyEditor(clearCandidate = true) {
   clientState.toyEditing = null;
   clientState.toySelectedCandidate = undefined;
   elements.toyForm.reset();
+  elements.toyHoldingStatus.value = 'held';
+  clearResourceDuplicateReview('toy');
   setText(elements.toyFormTitle, '手工录入玩具');
   setText(elements.toyFormVersion, '新档案');
   setText(elements.toySaveButton, '保存玩具');
@@ -19078,6 +19108,8 @@ function resetBookEditor(clearCandidate = true) {
   clientState.bookEditing = null;
   clientState.bookSelectedCandidate = undefined;
   elements.bookForm.reset();
+  elements.bookHoldingStatus.value = 'held';
+  clearResourceDuplicateReview('book');
   setText(elements.bookFormTitle, '手工录入图书');
   setText(elements.bookFormVersion, '新档案');
   setText(elements.bookSaveButton, '保存图书');
@@ -19115,6 +19147,12 @@ function clearResourceLibrary() {
   elements.googleBooksApiKey.value = '';
   elements.googleBooksConfigForm.hidden = true;
   elements.catalogLookupProviderStatusList.replaceChildren();
+  elements.toyListSearch.value = '';
+  elements.bookListSearch.value = '';
+  elements.toyListStatus.value = 'all';
+  elements.bookListStatus.value = 'all';
+  elements.toyListHoldingStatus.value = 'all';
+  elements.bookListHoldingStatus.value = 'all';
   elements.toyList.replaceChildren();
   elements.bookList.replaceChildren();
   elements.toyDetail.hidden = true;
@@ -19187,8 +19225,10 @@ function updateResourceLibraryAvailability() {
     !ready || clientState.toyBusy || clientState.bookBusy;
   elements.toyListSearch.disabled = !ready;
   elements.toyListStatus.disabled = !ready || clientState.toyBusy;
+  elements.toyListHoldingStatus.disabled = !ready || clientState.toyBusy;
   elements.bookListSearch.disabled = !ready;
   elements.bookListStatus.disabled = !ready || clientState.bookBusy;
+  elements.bookListHoldingStatus.disabled = !ready || clientState.bookBusy;
   const hasToy = clientState.toyDetail?.toy.status === 'active';
   const hasBook = clientState.bookDetail?.book.status === 'active';
   elements.toyAnalyzeButton.disabled = !toyEditingAllowed || !hasToy || clientState.turnBusy;
@@ -20072,10 +20112,15 @@ function fillToyEditor(toy) {
   setInputValue(elements.toyImageUrl, toy.imageUrl);
   setInputValue(elements.toyAcquiredOn, toy.acquiredOn);
   setInputValue(elements.toyAcquisitionSource, toy.acquisitionMethod);
+  elements.toyHoldingStatus.value = resourceHoldingStatus(toy);
+  setInputValue(elements.toyPurchaseChannel, toy.purchaseChannel);
+  setInputValue(elements.toyPurchaseAmount, toy.purchaseAmount);
+  setInputValue(elements.toyPurchaseCurrency, toy.purchaseCurrency);
   setInputValue(elements.toyTags, joinedValues(toy.tags));
   setInputValue(elements.toyNotes, toy.notes);
   elements.toyFieldReview.hidden = true;
   elements.toyCandidateConfirmed.checked = false;
+  clearResourceDuplicateReview('toy');
   setText(elements.toyFormTitle, toy.status === 'active' ? '编辑玩具档案' : '查看归档玩具');
   setText(
     elements.toyFormVersion,
@@ -20121,10 +20166,15 @@ function fillBookEditor(book) {
   setInputValue(elements.bookCoverUrl, book.coverUrl);
   setInputValue(elements.bookAcquiredOn, book.acquiredOn);
   setInputValue(elements.bookAcquisitionSource, book.acquisitionMethod);
+  elements.bookHoldingStatus.value = resourceHoldingStatus(book);
+  setInputValue(elements.bookPurchaseChannel, book.purchaseChannel);
+  setInputValue(elements.bookPurchaseAmount, book.purchaseAmount);
+  setInputValue(elements.bookPurchaseCurrency, book.purchaseCurrency);
   setInputValue(elements.bookTags, joinedValues(book.tags));
   setInputValue(elements.bookNotes, book.notes);
   elements.bookFieldReview.hidden = true;
   elements.bookCandidateConfirmed.checked = false;
+  clearResourceDuplicateReview('book');
   setText(elements.bookFormTitle, book.status === 'active' ? '编辑具体图书版本' : '查看归档图书');
   setText(
     elements.bookFormVersion,
@@ -20164,8 +20214,11 @@ function resourceMatchesSearch(resource, query, keys) {
 function renderToyList() {
   elements.toyList.replaceChildren();
   const query = elements.toyListSearch.value.trim();
-  const visible = clientState.toys.filter((toy) =>
-    resourceMatchesSearch(toy, query, ['name', 'brand', 'series', 'model', 'barcode', 'tags']),
+  const holdingStatus = elements.toyListHoldingStatus.value;
+  const visible = clientState.toys.filter(
+    (toy) =>
+      (holdingStatus === 'all' || resourceHoldingStatus(toy) === holdingStatus) &&
+      resourceMatchesSearch(toy, query, ['name', 'brand', 'series', 'model', 'barcode', 'tags']),
   );
   setText(elements.toyListCount, `${visible.length} / ${clientState.toys.length} 个`);
   if (visible.length === 0) {
@@ -20194,7 +20247,7 @@ function renderToyList() {
       createElement(
         'small',
         undefined,
-        `v${toy.version} · ${toy.status === 'active' ? '使用中' : '已归档'}`,
+        `v${toy.version} · ${toy.status === 'active' ? '使用中' : '已归档'} · ${resourceHoldingStatusLabels[resourceHoldingStatus(toy)]}`,
       ),
     );
     const actions = createElement('div', 'resource-card__actions');
@@ -20222,16 +20275,19 @@ function renderToyList() {
 function renderBookList() {
   elements.bookList.replaceChildren();
   const query = elements.bookListSearch.value.trim();
-  const visible = clientState.books.filter((book) =>
-    resourceMatchesSearch(book, query, [
-      'title',
-      'subtitle',
-      'authors',
-      'publisher',
-      'isbn10',
-      'isbn13',
-      'tags',
-    ]),
+  const holdingStatus = elements.bookListHoldingStatus.value;
+  const visible = clientState.books.filter(
+    (book) =>
+      (holdingStatus === 'all' || resourceHoldingStatus(book) === holdingStatus) &&
+      resourceMatchesSearch(book, query, [
+        'title',
+        'subtitle',
+        'authors',
+        'publisher',
+        'isbn10',
+        'isbn13',
+        'tags',
+      ]),
   );
   setText(elements.bookListCount, `${visible.length} / ${clientState.books.length} 本`);
   if (visible.length === 0) {
@@ -20260,7 +20316,7 @@ function renderBookList() {
       createElement(
         'small',
         undefined,
-        `v${book.version} · ${book.status === 'active' ? '馆藏中' : '已归档'}`,
+        `v${book.version} · ${book.status === 'active' ? '馆藏中' : '已归档'} · ${resourceHoldingStatusLabels[resourceHoldingStatus(book)]}`,
       ),
     );
     const actions = createElement('div', 'resource-card__actions');
@@ -22510,6 +22566,41 @@ function catalogSourceForForm(kind, payload) {
   };
 }
 
+function canonicalPurchaseAmount(value) {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  const match = /^(0|[1-9]\d{0,11})(?:\.(\d{1,4}))?$/u.exec(trimmed);
+  if (match === null) return undefined;
+  const fraction = match[2]?.replace(/0+$/u, '') ?? '';
+  return fraction.length === 0 ? match[1] : `${match[1]}.${fraction}`;
+}
+
+function resourceHoldingFieldsForForm(kind) {
+  const isToy = kind === 'toy';
+  const holdingStatus = (isToy ? elements.toyHoldingStatus : elements.bookHoldingStatus).value;
+  const purchaseChannel = optionalTrimmedValue(
+    (isToy ? elements.toyPurchaseChannel : elements.bookPurchaseChannel).value,
+  );
+  const purchaseAmount = canonicalPurchaseAmount(
+    (isToy ? elements.toyPurchaseAmount : elements.bookPurchaseAmount).value,
+  );
+  const purchaseCurrencyValue = optionalTrimmedValue(
+    (isToy ? elements.toyPurchaseCurrency : elements.bookPurchaseCurrency).value,
+  );
+  const purchaseCurrency =
+    purchaseCurrencyValue === null ? null : purchaseCurrencyValue.toUpperCase();
+  if (
+    !['held', 'sold', 'gifted'].includes(holdingStatus) ||
+    !validOptionalResourceText(purchaseChannel, 120) ||
+    purchaseAmount === undefined ||
+    (purchaseCurrency !== null && !/^[A-Z]{3}$/u.test(purchaseCurrency)) ||
+    (purchaseAmount === null) !== (purchaseCurrency === null)
+  ) {
+    return undefined;
+  }
+  return Object.freeze({ holdingStatus, purchaseChannel, purchaseAmount, purchaseCurrency });
+}
+
 function toyFormValue() {
   const name = elements.toyName.value.trim();
   const minimumMonths = optionalIntegerValue(elements.toyAgeMin.value);
@@ -22528,6 +22619,7 @@ function toyFormValue() {
   const acquisitionMethod = optionalTrimmedValue(elements.toyAcquisitionSource.value);
   const tags = commaSeparatedValues(elements.toyTags.value);
   const notes = optionalTrimmedValue(elements.toyNotes.value);
+  const holdingFields = resourceHoldingFieldsForForm('toy');
   if (
     name.length < 1 ||
     utf8ByteLength(name) > 200 ||
@@ -22550,7 +22642,8 @@ function toyFormValue() {
     (minimumMonths !== null && (minimumMonths < 0 || minimumMonths > 216)) ||
     (maximumMonths !== null && (maximumMonths < 0 || maximumMonths > 216)) ||
     (minimumMonths !== null && maximumMonths !== null && minimumMonths > maximumMonths) ||
-    imageUrl === undefined
+    imageUrl === undefined ||
+    holdingFields === undefined
   ) {
     return undefined;
   }
@@ -22573,6 +22666,7 @@ function toyFormValue() {
     imageUrl,
     catalogSource: null,
     fieldSources: [],
+    ...holdingFields,
   };
   toy.catalogSource = catalogSourceForForm('toy', toy);
   toy.fieldSources = buildFieldSources('toy', toy);
@@ -22605,6 +22699,7 @@ function bookFormValue() {
   const acquisitionMethod = optionalTrimmedValue(elements.bookAcquisitionSource.value);
   const tags = commaSeparatedValues(elements.bookTags.value);
   const notes = optionalTrimmedValue(elements.bookNotes.value);
+  const holdingFields = resourceHoldingFieldsForForm('book');
   if (
     title.length < 1 ||
     utf8ByteLength(title) > 300 ||
@@ -22636,7 +22731,8 @@ function bookFormValue() {
     (minimumMonths !== null && (minimumMonths < 0 || minimumMonths > 216)) ||
     (maximumMonths !== null && (maximumMonths < 0 || maximumMonths > 216)) ||
     (minimumMonths !== null && maximumMonths !== null && minimumMonths > maximumMonths) ||
-    coverUrl === undefined
+    coverUrl === undefined ||
+    holdingFields === undefined
   ) {
     return undefined;
   }
@@ -22667,6 +22763,7 @@ function bookFormValue() {
     notes,
     catalogSource: null,
     fieldSources: [],
+    ...holdingFields,
   };
   book.catalogSource = catalogSourceForForm('book', book);
   book.fieldSources = buildFieldSources('book', book);
@@ -22816,6 +22913,157 @@ function refreshDeniedResourcePermissions(kind, generation, sessionGeneration, c
   });
 }
 
+function clearResourceDuplicateReview(kind) {
+  const isToy = kind === 'toy';
+  const review = isToy ? elements.toyDuplicateReview : elements.bookDuplicateReview;
+  const list = isToy ? elements.toyDuplicateList : elements.bookDuplicateList;
+  const confirmation = isToy ? elements.toyCreateAnyway : elements.bookCreateAnyway;
+  review.hidden = true;
+  list.replaceChildren();
+  confirmation.checked = false;
+  delete confirmation.dataset.resourceSignature;
+  delete confirmation.dataset.resourceAttempt;
+  delete confirmation.dataset.duplicateConfirmation;
+}
+
+function resourceDuplicateConfirmationCurrent(kind, resource, idempotencyKey) {
+  const confirmation = kind === 'toy' ? elements.toyCreateAnyway : elements.bookCreateAnyway;
+  if (
+    confirmation.checked &&
+    confirmation.dataset.resourceSignature === JSON.stringify(resource) &&
+    confirmation.dataset.resourceAttempt === idempotencyKey
+  ) {
+    return confirmation.dataset.duplicateConfirmation;
+  }
+}
+
+function renderResourceDuplicateReview(
+  kind,
+  matches,
+  resource,
+  idempotencyKey,
+  duplicateConfirmation,
+) {
+  const isToy = kind === 'toy';
+  const review = isToy ? elements.toyDuplicateReview : elements.bookDuplicateReview;
+  const list = isToy ? elements.toyDuplicateList : elements.bookDuplicateList;
+  const confirmation = isToy ? elements.toyCreateAnyway : elements.bookCreateAnyway;
+  list.replaceChildren();
+  for (const match of matches) {
+    const id = resourceIdentifier(match, isToy ? 'toyId' : 'bookId');
+    if (id === undefined) continue;
+    const card = createElement('article', 'resource-duplicate-card');
+    const title = namedValue(
+      match,
+      [isToy ? 'name' : 'title'],
+      isToy ? '未命名玩具' : '未命名图书',
+    );
+    card.append(
+      createElement('strong', undefined, title),
+      createElement(
+        'span',
+        undefined,
+        `${match.strength === 'strong' ? '强匹配' : '弱匹配'} · ${resourceHoldingStatusLabels[resourceHoldingStatus(match)]} · ${match.status === 'archived' ? '已归档' : '使用中'}`,
+      ),
+    );
+    const open = createElement('button', 'secondary-button', '打开既有档案');
+    open.type = 'button';
+    open.addEventListener(
+      'click',
+      () => void (isToy ? loadToyDetail(id, true) : loadBookDetail(id, true)),
+    );
+    card.append(open);
+    list.append(card);
+  }
+  confirmation.checked = false;
+  confirmation.dataset.resourceSignature = JSON.stringify(resource);
+  confirmation.dataset.resourceAttempt = idempotencyKey;
+  confirmation.dataset.duplicateConfirmation = duplicateConfirmation;
+  review.hidden = false;
+}
+
+async function preflightResourceCreate(kind, idempotencyKey, resource, csrfToken) {
+  const isToy = kind === 'toy';
+  const resourceKey = isToy ? 'toy' : 'book';
+  const payload = await requestJson(`/pilot/v1/${isToy ? 'toys' : 'books'}/preflight`, {
+    method: 'POST',
+    headers: postHeaders(csrfToken, idempotencyKey),
+    body: JSON.stringify({ idempotencyKey, [resourceKey]: resource }),
+  });
+  if (
+    !isRecord(payload) ||
+    !Array.isArray(payload.matches) ||
+    payload.matches.length > (isToy ? 256 : 512)
+  ) {
+    throw new AlphaRequestError(500, 'invalid_response', '家庭资源查重响应无效。');
+  }
+  const idKey = isToy ? 'toyId' : 'bookId';
+  if (
+    payload.matches.some(
+      (match) =>
+        resourceIdentifier(match, idKey) === undefined ||
+        !['strong', 'weak'].includes(match.strength),
+    ) ||
+    (payload.existingAttempt !== undefined &&
+      resourceIdentifier(payload.existingAttempt, idKey) === undefined) ||
+    (payload.matches.length === 0
+      ? payload.duplicateConfirmation !== undefined
+      : typeof payload.duplicateConfirmation !== 'string' ||
+        !/^[A-Za-z0-9_-]{43}$/u.test(payload.duplicateConfirmation))
+  ) {
+    throw new AlphaRequestError(500, 'invalid_response', '家庭资源查重响应无效。');
+  }
+  return payload;
+}
+
+function applyResourceCreatePreflight(kind, payload, resource, idempotencyKey) {
+  if (isRecord(payload.existingAttempt) || payload.matches.length === 0) {
+    clearResourceDuplicateReview(kind);
+    return true;
+  }
+  renderResourceDuplicateReview(
+    kind,
+    payload.matches,
+    resource,
+    idempotencyKey,
+    payload.duplicateConfirmation,
+  );
+  return false;
+}
+
+async function refreshResourceDuplicateReview(
+  kind,
+  idempotencyKey,
+  resource,
+  generation,
+  sessionGeneration,
+  csrfToken,
+) {
+  const status = kind === 'toy' ? elements.toyFormStatus : elements.bookFormStatus;
+  clearResourceDuplicateReview(kind);
+  try {
+    const current = await preflightResourceCreate(kind, idempotencyKey, resource, csrfToken);
+    if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
+    const ready = applyResourceCreatePreflight(kind, current, resource, idempotencyKey);
+    setText(
+      status,
+      ready
+        ? '查重结果已变化，草稿仍保留。请再次保存。'
+        : '查重候选已更新，草稿仍保留。请核对当前候选，再确认“仍然新增”。',
+    );
+  } catch (error) {
+    if (!resourceMutationIsCurrent(kind, generation, sessionGeneration, csrfToken)) return;
+    const normalized = normalizeError(error);
+    if (normalized.status === 401) {
+      clearSession(true);
+      return;
+    }
+    if (normalized.status === 403)
+      refreshDeniedResourcePermissions(kind, generation, sessionGeneration, csrfToken);
+    setText(status, `查重结果未能刷新，草稿仍保留。${normalized.publicMessage}`);
+  }
+}
+
 async function handleToySave(event) {
   event.preventDefault();
   if (!clientState.authenticated || clientState.toyBusy) return;
@@ -22830,7 +23078,10 @@ async function handleToySave(event) {
   }
   const toy = toyFormValue();
   if (toy === undefined) {
-    showToast('请检查名称、条码、字段长度、标签、日期、月龄范围及 HTTPS 图片链接。', true);
+    showToast(
+      '请检查名称、条码、持有状态、购买金额与币种、字段长度、标签、日期、月龄范围及 HTTPS 图片链接。',
+      true,
+    );
     return;
   }
   const editing = clientState.toyEditing;
@@ -22847,13 +23098,37 @@ async function handleToySave(event) {
   setText(elements.toyFormStatus, '正在加密保存玩具档案…');
   updateResourceLibraryAvailability();
   try {
+    const duplicateConfirmation =
+      editing === null
+        ? resourceDuplicateConfirmationCurrent('toy', toy, idempotencyKey)
+        : undefined;
+    if (editing === null && duplicateConfirmation === undefined) {
+      const preflight = await preflightResourceCreate('toy', idempotencyKey, toy, csrfToken);
+      if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
+      if (!applyResourceCreatePreflight('toy', preflight, toy, idempotencyKey)) {
+        setText(
+          elements.toyFormStatus,
+          '发现可能重复的家庭玩具。可打开既有档案核对，或确认“仍然新增”后再次保存。',
+        );
+        return;
+      }
+    }
+    if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
     const payload = await requestJson(
       editing === null ? '/pilot/v1/toys' : `/pilot/v1/toys/${encodeURIComponent(editing.toyId)}`,
       {
         method: editing === null ? 'POST' : 'PATCH',
         headers: postHeaders(csrfToken, editing === null ? idempotencyKey : undefined),
         body: JSON.stringify(
-          editing === null ? { idempotencyKey, toy } : { expectedVersion: editing.version, toy },
+          editing === null
+            ? {
+                idempotencyKey,
+                toy,
+                ...(duplicateConfirmation === undefined
+                  ? {}
+                  : { createAnyway: true, duplicateConfirmation }),
+              }
+            : { expectedVersion: editing.version, toy },
         ),
       },
     );
@@ -22894,8 +23169,23 @@ async function handleToySave(event) {
     );
   } catch (error) {
     if (!resourceMutationIsCurrent('toy', generation, sessionGeneration, csrfToken)) return;
-    if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
     const normalized = normalizeError(error);
+    if (
+      editing === null &&
+      normalized.status === 409 &&
+      normalized.code === 'child_resource_duplicate_confirmation_required'
+    ) {
+      await refreshResourceDuplicateReview(
+        'toy',
+        idempotencyKey,
+        toy,
+        generation,
+        sessionGeneration,
+        csrfToken,
+      );
+      return;
+    }
+    if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
     const message =
       normalized.status === 403
         ? '当前操作被拒绝，正在重新读取可用权限。'
@@ -22928,7 +23218,10 @@ async function handleBookSave(event) {
   }
   const book = bookFormValue();
   if (book === undefined) {
-    showToast('请检查书目字段长度、ISBN、日期、页数、标签、月龄范围及 HTTPS 封面链接。', true);
+    showToast(
+      '请检查书目字段长度、ISBN、持有状态、购买金额与币种、日期、页数、标签、月龄范围及 HTTPS 封面链接。',
+      true,
+    );
     return;
   }
   const editing = clientState.bookEditing;
@@ -22943,6 +23236,22 @@ async function handleBookSave(event) {
   setText(elements.bookFormStatus, '正在加密保存具体图书版本…');
   updateResourceLibraryAvailability();
   try {
+    const duplicateConfirmation =
+      editing === null
+        ? resourceDuplicateConfirmationCurrent('book', book, idempotencyKey)
+        : undefined;
+    if (editing === null && duplicateConfirmation === undefined) {
+      const preflight = await preflightResourceCreate('book', idempotencyKey, book, csrfToken);
+      if (!resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) return;
+      if (!applyResourceCreatePreflight('book', preflight, book, idempotencyKey)) {
+        setText(
+          elements.bookFormStatus,
+          '发现可能重复的家庭图书。可打开既有档案核对，或确认“仍然新增”后再次保存。',
+        );
+        return;
+      }
+    }
+    if (!resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) return;
     const payload = await requestJson(
       editing === null
         ? '/pilot/v1/books'
@@ -22951,7 +23260,15 @@ async function handleBookSave(event) {
         method: editing === null ? 'POST' : 'PATCH',
         headers: postHeaders(csrfToken, editing === null ? idempotencyKey : undefined),
         body: JSON.stringify(
-          editing === null ? { idempotencyKey, book } : { expectedVersion: editing.version, book },
+          editing === null
+            ? {
+                idempotencyKey,
+                book,
+                ...(duplicateConfirmation === undefined
+                  ? {}
+                  : { createAnyway: true, duplicateConfirmation }),
+              }
+            : { expectedVersion: editing.version, book },
         ),
       },
     );
@@ -22975,8 +23292,23 @@ async function handleBookSave(event) {
     showToast(editing === null ? '具体图书版本已保存。' : '图书档案修改已保存。');
   } catch (error) {
     if (!resourceMutationIsCurrent('book', generation, sessionGeneration, csrfToken)) return;
-    if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
     const normalized = normalizeError(error);
+    if (
+      editing === null &&
+      normalized.status === 409 &&
+      normalized.code === 'child_resource_duplicate_confirmation_required'
+    ) {
+      await refreshResourceDuplicateReview(
+        'book',
+        idempotencyKey,
+        book,
+        generation,
+        sessionGeneration,
+        csrfToken,
+      );
+      return;
+    }
+    if (!shouldRetainResourceCreateAttempt(error)) clearResourceCreateAttempt(createAttemptScope);
     const message =
       normalized.status === 403
         ? '当前操作被拒绝，正在重新读取可用权限。'
@@ -23675,6 +24007,8 @@ elements.toyListSearch.addEventListener('input', renderToyList);
 elements.bookListSearch.addEventListener('input', renderBookList);
 elements.toyListStatus.addEventListener('change', () => void loadResourceCollection('toy'));
 elements.bookListStatus.addEventListener('change', () => void loadResourceCollection('book'));
+elements.toyListHoldingStatus.addEventListener('change', renderToyList);
+elements.bookListHoldingStatus.addEventListener('change', renderBookList);
 elements.toyLookupForm.addEventListener(
   'submit',
   (event) => void handleCatalogLookup(event, 'toy'),
@@ -23714,6 +24048,18 @@ elements.googleBooksConfigForm.addEventListener(
 );
 elements.toyForm.addEventListener('submit', (event) => void handleToySave(event));
 elements.bookForm.addEventListener('submit', (event) => void handleBookSave(event));
+elements.toyForm.addEventListener('input', (event) => {
+  if (event.target !== elements.toyCreateAnyway) clearResourceDuplicateReview('toy');
+});
+elements.bookForm.addEventListener('input', (event) => {
+  if (event.target !== elements.bookCreateAnyway) clearResourceDuplicateReview('book');
+});
+elements.toyPurchaseCurrency.addEventListener('blur', () => {
+  elements.toyPurchaseCurrency.value = elements.toyPurchaseCurrency.value.trim().toUpperCase();
+});
+elements.bookPurchaseCurrency.addEventListener('blur', () => {
+  elements.bookPurchaseCurrency.value = elements.bookPurchaseCurrency.value.trim().toUpperCase();
+});
 elements.toyFormResetButton.addEventListener('click', () => resetToyEditor(true));
 elements.bookFormResetButton.addEventListener('click', () => resetBookEditor(true));
 elements.toyArchiveButton.addEventListener('click', () => {

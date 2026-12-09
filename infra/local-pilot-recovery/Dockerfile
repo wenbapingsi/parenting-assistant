@@ -6,7 +6,7 @@ WORKDIR /workspace
 
 COPY . .
 
-RUN npm ci --ignore-scripts \
+RUN npm ci --ignore-scripts --no-audit \
   && npm run build --workspace @parenting-assistant/pilot-api \
   && mkdir -p /runtime/workspace \
   && cp infra/local-pilot-recovery/runtime-package.json /runtime/workspace/package.json \

@@ -264,7 +264,7 @@ packages/
 nvm use
 node --version
 npm --version
-npm ci
+npm ci --no-audit
 ```
 
 期望版本范围也记录在 `.node-version`、`.nvmrc` 和 `package.json#engines`。不要使用 Python 环境安装新的产品依赖。
@@ -376,6 +376,13 @@ Qwen 视觉模型，只提取带照片序号、可见文字/视觉推断和置�
 [已保存玩具/图书库存查询](openspec/changes/add-local-alpha-child-resource-inventory-query/) 以及
 [D2.2 精确分析](openspec/changes/enable-local-alpha-targeted-child-resource-analysis/) 与
 [玩具与图书需求](docs/child-resource-library-requirements.md)。
+
+第一批实物持有管理进一步把每一本实体书/每一件实体玩具保持为独立记录：`held | sold | gifted` 与
+`active | archived` 正交，购买金额采用不经过浮点数的规范字符串；家庭可跨状态搜索、按持有状态筛选，
+并在等价 ISBN、条码或品牌加完整型号的强重复提示后明确选择“仍然新增”。preflight/create 复用同一
+幂等 attempt，打开旧记录不丢当前草稿，新记录不继承旧资源的事件/目标/挑战。现有 v1 密文继续可读，
+新写入使用 v2，旧客户端编辑时保留新字段；本批不新增 SQL migration。规格见
+[`add-local-alpha-child-resource-holdings`](openspec/changes/add-local-alpha-child-resource-holdings/)。
 
 具体环境值、命令、快速登录边界与一次性 proof 高级入口见
 [本地真实文字 Alpha 手册](docs/runbooks/local-real-text-alpha.md)。

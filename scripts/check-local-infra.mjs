@@ -12,7 +12,8 @@ if (/\b(?:latest|edge)\b/u.test(dockerfile) || !dockerfile.includes('node:24.18.
 for (const fragment of [
   'USER node',
   'STOPSIGNAL SIGTERM',
-  'npm ci --ignore-scripts',
+  'npm ci --ignore-scripts --no-audit',
+  'npm prune --omit=dev --ignore-scripts --no-audit',
   'CMD ["node", "apps/pilot-api/dist/synthetic-https-index.js"]',
 ]) {
   if (!dockerfile.includes(fragment)) {

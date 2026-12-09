@@ -345,7 +345,7 @@ test('dedicated image is pinned, production-only and non-root', () => {
   const pinnedBase =
     'node:24.18.0-bookworm-slim@sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d';
   assert.equal((dockerfile.match(new RegExp(escapeRegExp(pinnedBase), 'gu')) ?? []).length, 3);
-  assert.match(dockerfile, /npm ci --ignore-scripts/u);
+  assert.match(dockerfile, /npm ci --ignore-scripts --no-audit/u);
   assert.match(dockerfile, /npm run build --workspace @parenting-assistant\/pilot-api/u);
   assert.match(dockerfile, /node infra\/local-pilot\/copy-production-closure\.mjs/u);
   assert.match(dockerfile, /node infra\/local-pilot\/copy-runtime-workspaces\.mjs/u);

@@ -42,7 +42,7 @@ node --version
 npm --version
 docker --version
 docker compose version
-npm ci
+npm ci --no-audit
 ```
 
 `.env.example` 只是字段说明，仓库不会自动读取 `.env`。正常使用下方脚本时无需复制 `.env`，
