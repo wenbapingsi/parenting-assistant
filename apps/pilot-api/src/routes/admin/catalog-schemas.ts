@@ -1,6 +1,6 @@
 import {
   MAX_BOOK_CATALOG_CANDIDATES,
-  BOOK_CATALOG_OPTIONAL_FIELDS,
+  BOOK_CATALOG_OMISSION_FIELDS,
   MAX_RESOURCE_PHOTO_BYTES,
   MAX_RESOURCE_PHOTO_CANDIDATES,
   MAX_RESOURCE_PHOTO_TOTAL_BYTES,
@@ -308,9 +308,9 @@ const bookCatalogCandidateResponseSchema = strictObjectSchema(
     omittedFields: {
       type: 'array',
       minItems: 1,
-      maxItems: BOOK_CATALOG_OPTIONAL_FIELDS.length,
+      maxItems: BOOK_CATALOG_OMISSION_FIELDS.length,
       uniqueItems: true,
-      items: { type: 'string', enum: [...BOOK_CATALOG_OPTIONAL_FIELDS] },
+      items: { type: 'string', enum: [...BOOK_CATALOG_OMISSION_FIELDS] },
     },
     fieldProvenance: {
       type: 'array',

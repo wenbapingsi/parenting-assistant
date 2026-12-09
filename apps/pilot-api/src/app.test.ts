@@ -2748,6 +2748,7 @@ describe('local Alpha generation provider administration', () => {
                     key: '/books/OL2M',
                     title: '合成图书',
                     number_of_pages_median: 0,
+                    isbn: ['123'],
                     publisher: ['示例出版社'],
                   },
                 ],
@@ -2787,7 +2788,7 @@ describe('local Alpha generation provider administration', () => {
           title: '合成图书',
           pageCount: null,
           publishers: ['示例出版社'],
-          omittedFields: ['pageCount'],
+          omittedFields: ['pageCount', 'isbn'],
         },
       ],
     });

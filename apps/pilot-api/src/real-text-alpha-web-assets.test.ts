@@ -7469,7 +7469,7 @@ describe('local real-text Alpha browser assets', () => {
         if (path.endsWith(':lookup')) {
           if (lookupMode === 'failure') throw { status: 502, code: 'catalog_response_invalid' };
           const results = lookupMode === 'partial'
-            ? [{ ...candidate, omittedFields: ['isbn13', 'pageCount'] }]
+            ? [{ ...candidate, omittedFields: ['isbn13', 'pageCount', 'isbn'] }]
             : [candidate];
           return { provider, descriptor: {}, candidates: results, hasDiscardedCandidates: lookupMode === 'partial' };
         }
@@ -7539,7 +7539,7 @@ describe('local real-text Alpha browser assets', () => {
     await harness.lookup();
     expect(harness.status()).toContain('部分候选未采用');
     expect(harness.status()).toContain('部分字段未采用');
-    expect(harness.omission()).toBe('未采用的字段：ISBN-13、页数。');
+    expect(harness.omission()).toBe('未采用的字段：ISBN-13、页数、ISBN。');
     expect(harness.publisher()).toBe('');
     expect(harness.records.get('original')).toMatchObject({ version: 1, publisher: null });
     harness.adopt();

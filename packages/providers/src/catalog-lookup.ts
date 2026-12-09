@@ -195,6 +195,9 @@ export const BOOK_CATALOG_OPTIONAL_FIELDS = [
   'coverUrl',
 ] as const;
 
+// Open Library Search can supply an ISBN whose length identifies neither standard.
+export const BOOK_CATALOG_OMISSION_FIELDS = [...BOOK_CATALOG_OPTIONAL_FIELDS, 'isbn'] as const;
+
 type BookCatalogOptionalField = (typeof BOOK_CATALOG_OPTIONAL_FIELDS)[number];
 
 const toyCatalogFieldProvenanceSchema = catalogFieldProvenanceSchema.extend({
@@ -388,9 +391,9 @@ const bookCatalogCandidateDataSchema = z
 
 export const bookCatalogCandidateSchema = bookCatalogCandidateDataSchema.extend({
   omittedFields: z
-    .array(z.enum(BOOK_CATALOG_OPTIONAL_FIELDS))
+    .array(z.enum(BOOK_CATALOG_OMISSION_FIELDS))
     .min(1)
-    .max(BOOK_CATALOG_OPTIONAL_FIELDS.length)
+    .max(BOOK_CATALOG_OMISSION_FIELDS.length)
     .readonly()
     .optional(),
 });

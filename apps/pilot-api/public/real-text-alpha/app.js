@@ -19560,6 +19560,7 @@ const omittedBookFieldLabels = new Map(
     binding: '装帧',
     pageCount: '页数',
     languages: '语言',
+    isbn: 'ISBN',
     isbn10: 'ISBN-10',
     isbn13: 'ISBN-13',
     series: '系列',
