@@ -284,6 +284,27 @@ UTF-8 字节的 HTTPS URL；可信字段投影和候选隔离 SHALL NOT 放宽�
 - **AND** 书名查询采用当前查询条件下的匹配 edition，而不是 work 的任意首个 edition key
 - **AND** 单次书名查询不为每个版本或作者追加 N+1 请求，单个畸形候选也不使其他有效候选失败
 
+#### Scenario: Qwen 图书来源和摘要按版本隔离
+
+- **WHEN** 显式 Qwen 图书查询的候选包含非法、无关或重复来源，或来源摘要缺失或无效
+- **THEN** 系统 SHALL 按版本丢弃无效来源、去重相同 ID 的相同来源，并撤销冲突 ID 的全部证据
+- **AND** 系统 SHALL 只清空不可用的来源摘要和失去有效证据的可选字段，且清理相应来源引用
+- **AND** 系统 SHALL 仅保留由本版本的可信出版社或书目数据库来源支持的书名，用户手动采纳后方可预填
+
+#### Scenario: Qwen 图书完整显示来源摘要并严格限制响应总大小
+
+- **WHEN** 整次 Qwen 图书原始响应不超过 524288 字节，且某条来源摘要有效
+- **THEN** 模型结构化约定、适配器、API 和 Web SHALL 无单字段长度限制并逐字保留摘要，包括有效的超长多字节摘要
+- **AND** 用户 SHALL 能在候选和采纳核对区展开查看摘要，保存沿用现有字段来源引用的合同
+- **WHEN** 响应声明长度或流式累计大小超过 524288 字节
+- **THEN** 系统 SHALL 拒绝该响应，停止读取并返回脱敏的既有错误
+
+#### Scenario: Qwen 图书整批候选不可用
+
+- **WHEN** Qwen 书目响应无法解析，或候选缺少可追溯的可信书名来源且没有其他可用候选
+- **THEN** API SHALL 继续返回 `502 catalog_response_invalid` 及同一服务端 `requestId`，并分别提供 `unparseable_response` 或 `missing_title_source`
+- **AND** 错误响应、日志及 Web 错误提示 SHALL 省略原始上游内容和被丢弃值，查询、编辑草稿及保存记录 SHALL 保留
+
 #### Scenario: 管理员配置 Google Books
 
 - **WHEN** 用户明确选择 Google Books

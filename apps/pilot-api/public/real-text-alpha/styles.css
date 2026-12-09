@@ -5150,6 +5150,11 @@ html[data-admin-active-route='child/journal'] .child-profile-lifecycle {
   line-height: 1.5;
 }
 
+.catalog-source-summary {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .catalog-candidate__ability {
   margin: 9px 0 0;
   color: var(--green-deep);

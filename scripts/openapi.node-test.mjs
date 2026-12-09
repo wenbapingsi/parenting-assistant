@@ -159,6 +159,10 @@ test('the same offline export covers the kernels and type-checks representative 
   const lookup = draft.paths['/v1/book-catalog:lookup'].post;
   assert.deepEqual(lookup['x-required-features'], ['admin']);
   assert.equal(lookup.requestBody.required, true);
+  assert.deepEqual(
+    lookup.responses[502].content['application/json'].schema.properties.reason.enum,
+    ['unparseable_response', 'missing_title_source'],
+  );
   assert.ok(!lookup.parameters.some((parameter) => parameter.in === 'path'));
   const dir = await mkdtemp(join(tmpdir(), 'pa-openapi-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

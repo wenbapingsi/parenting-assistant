@@ -65,11 +65,18 @@ import { LocalPilotOperationCancelledError } from '../operation-signal.js';
 
 export { isPilotApiErrorCode as isLoggablePilotErrorCode };
 
+export const BOOK_CATALOG_INVALID_REASONS = [
+  'unparseable_response',
+  'missing_title_source',
+] as const;
+type BookCatalogInvalidReason = (typeof BOOK_CATALOG_INVALID_REASONS)[number];
+
 export class PilotApiError extends Error {
   constructor(
     readonly statusCode: 400 | 401 | 403 | 404 | 406 | 409 | 429 | 502 | 503 | 504,
     readonly code: PilotApiErrorCode,
     readonly safeMessage: string,
+    readonly catalogReason?: BookCatalogInvalidReason,
   ) {
     super(code);
     this.name = 'PilotApiError';
@@ -78,13 +85,23 @@ export class PilotApiError extends Error {
 
 export function mapError(error: unknown): Readonly<{
   statusCode: 400 | 401 | 403 | 404 | 406 | 409 | 429 | 500 | 502 | 503 | 504;
-  payload: Readonly<{ code: PilotApiErrorCode; message: string }>;
+  payload: Readonly<{
+    code: PilotApiErrorCode;
+    message: string;
+    reason?: BookCatalogInvalidReason;
+  }>;
 }> {
   if (error instanceof PilotApiError) {
     return {
       statusCode: error.statusCode,
       payload: isPilotApiErrorCode(error.code)
-        ? { code: error.code, message: error.safeMessage }
+        ? {
+            code: error.code,
+            message: error.safeMessage,
+            ...(error.code === 'catalog_response_invalid' && error.catalogReason !== undefined
+              ? { reason: error.catalogReason }
+              : {}),
+          }
         : { code: 'internal_error', message: 'Request failed' },
     };
   }
