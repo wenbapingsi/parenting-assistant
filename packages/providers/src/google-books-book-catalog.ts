@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   CATALOG_LOOKUP_CAPABILITY_ID,
   parseBookCatalogCandidate,
+  suppliedBookCover,
   bookCatalogLookupRequestSchema,
   normalizeIsbn,
   truncateUtf8Text,
@@ -70,6 +71,8 @@ const volumeSchema = z
     volumeInfo: volumeInfoSchema,
   })
   .passthrough();
+const rawVolumeSchema = z.object({ volumeInfo: z.looseObject({}) });
+const rawIdentifierSchema = z.object({ type: z.string(), identifier: z.unknown() });
 const responseSchema = z
   .object({
     totalItems: z.number().int().nonnegative(),
@@ -139,21 +142,24 @@ export class GoogleBooksBookCatalogLookupProvider implements BookCatalogLookupPr
       throw invalidCatalogOutput('Google Books');
     }
     const candidates = new Map<string, BookCatalogCandidate>();
+    let hasDiscardedCandidates = false;
     for (const rawVolume of envelope.data.items ?? []) {
       const volume = volumeSchema.safeParse(rawVolume);
-      if (!volume.success) continue;
-      const candidate = candidateFromVolume(volume.data);
-      if (candidate !== null && !candidates.has(candidate.externalId)) {
+      const candidate = volume.success
+        ? candidateFromVolume(volume.data, rawVolumeSchema.parse(rawVolume).volumeInfo)
+        : null;
+      if (candidate === null) hasDiscardedCandidates = true;
+      else if (!candidates.has(candidate.externalId))
         candidates.set(candidate.externalId, candidate);
-      }
     }
-    if ((envelope.data.items?.length ?? 0) > 0 && candidates.size === 0) {
+    if (hasDiscardedCandidates && candidates.size === 0) {
       throw invalidCatalogOutput('Google Books');
     }
     return Object.freeze({
       provider: this.provider,
       descriptor: this.descriptor,
       candidates: Object.freeze([...candidates.values()]),
+      ...(hasDiscardedCandidates ? { hasDiscardedCandidates: true as const } : {}),
       latencyMs: Math.max(0, this.#now() - startedAt),
       correlationId: parsed.correlationId,
     });
@@ -197,7 +203,10 @@ function lookupUrl(
   return url.toString();
 }
 
-function candidateFromVolume(volume: z.infer<typeof volumeSchema>): BookCatalogCandidate | null {
+function candidateFromVolume(
+  volume: z.infer<typeof volumeSchema>,
+  supplied: Record<string, unknown>,
+): BookCatalogCandidate | null {
   const info = volume.volumeInfo;
   const source = sourceFor(volume.id, info.title);
   const isbn10 = identifierOfType(info.industryIdentifiers, 'ISBN_10', 10);
@@ -247,7 +256,35 @@ function candidateFromVolume(volume: z.infer<typeof volumeSchema>): BookCatalogC
     coverUrl,
     sources: Object.freeze([source]),
   };
-  return parseBookCatalogCandidate(rawCandidate, provenanceFor(source.sourceId, fields));
+  const identifiers = Array.isArray(supplied['industryIdentifiers'])
+    ? supplied['industryIdentifiers'].map((value: unknown) => rawIdentifierSchema.safeParse(value))
+    : [];
+  const rawIsbn = (type: string) =>
+    identifiers.flatMap((identifier) =>
+      identifier.success &&
+      identifier.data.type.toUpperCase() === type &&
+      identifier.data.identifier != null
+        ? [identifier.data.identifier]
+        : [],
+    );
+  return parseBookCatalogCandidate(rawCandidate, provenanceFor(source.sourceId, fields), {
+    subtitle: supplied['subtitle'],
+    authors: supplied['authors'],
+    publishers: supplied['publisher'],
+    publishedDate: supplied['publishedDate'],
+    pageCount: supplied['pageCount'],
+    languages: supplied['language'],
+    isbn10: rawIsbn('ISBN_10'),
+    isbn13: rawIsbn('ISBN_13'),
+    subjects: supplied['categories'],
+    summary: supplied['description'],
+    coverUrl: suppliedBookCover(supplied['imageLinks'], [
+      'medium',
+      'thumbnail',
+      'small',
+      'smallThumbnail',
+    ]),
+  });
 }
 
 function identifierOfType(

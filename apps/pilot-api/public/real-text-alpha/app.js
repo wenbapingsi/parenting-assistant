@@ -19466,6 +19466,7 @@ function catalogCandidatesFromPayload(payload, kind) {
     provider: payload.provider,
     descriptor: Object.freeze({ ...payload.descriptor }),
     candidates: Object.freeze(candidates),
+    hasDiscardedCandidates: kind === 'book' && payload.hasDiscardedCandidates === true,
     latencyMs: Number.isFinite(payload.latencyMs) ? payload.latencyMs : null,
     correlationId: stringValue(payload.correlationId),
   });
@@ -19547,6 +19548,42 @@ function appendCandidateSources(container, candidate) {
   container.append(list);
 }
 
+const omittedBookFieldLabels = new Map(
+  Object.entries({
+    subtitle: '副标题',
+    authors: '作者',
+    translators: '译者',
+    illustrators: '绘者',
+    publishers: '出版社',
+    publishedDate: '出版日期',
+    editionStatement: '版次',
+    binding: '装帧',
+    pageCount: '页数',
+    languages: '语言',
+    isbn10: 'ISBN-10',
+    isbn13: 'ISBN-13',
+    series: '系列',
+    volume: '卷册',
+    subjects: '主题',
+    audienceAge: '建议月龄',
+    summary: '简介',
+    coverUrl: '封面链接',
+  }),
+);
+
+function omittedBookFieldsMessage(candidate) {
+  if (!Array.isArray(candidate.omittedFields)) return '';
+  const labels = [
+    ...new Set(
+      candidate.omittedFields
+        .slice(0, omittedBookFieldLabels.size)
+        .map((field) => omittedBookFieldLabels.get(field))
+        .filter(Boolean),
+    ),
+  ];
+  return labels.length === 0 ? '' : `未采用的字段：${labels.join('、')}。`;
+}
+
 function renderLookupCandidates(kind) {
   const isToy = kind === 'toy';
   const candidates = isToy ? clientState.toyLookupCandidates : clientState.bookLookupCandidates;
@@ -19603,6 +19640,10 @@ function renderLookupCandidates(kind) {
           createElement('p', 'catalog-candidate__ability', `可能支持练习：${abilityText}`),
         );
       }
+    }
+    if (!isToy) {
+      const omissionMessage = omittedBookFieldsMessage(data);
+      if (omissionMessage) card.append(createElement('p', undefined, omissionMessage));
     }
     appendCandidateSources(card, candidate);
     container.append(card);
@@ -22023,13 +22064,16 @@ async function handleCatalogLookup(event, kind) {
       !isToy && result.candidates.length === 0
         ? renderBookLookupRetrySuggestion(provider, query)
         : false;
+    const partialNotes = [];
+    if (!isToy && result.hasDiscardedCandidates) partialNotes.push('部分候选未采用。');
+    if (!isToy && result.candidates.some((candidate) => omittedBookFieldsMessage(candidate))) {
+      partialNotes.push('部分字段未采用，详情见候选卡片。');
+    }
     setText(
       status,
       result.candidates.length === 0
         ? catalogNoCandidatesMessage(kind, provider, query, qwenRetryAvailable)
-        : isToy
-          ? `找到 ${result.candidates.length} 个联网资料候选。请选择一项预填并核对网络来源；当前尚未保存。`
-          : `找到 ${result.candidates.length} 个可用图书候选。仅显示通过校验的资料，请选择一项预填并核对来源；当前尚未保存。`,
+        : `找到 ${result.candidates.length} 个联网资料候选。${partialNotes.join('')}请选择一项预填并核对网络来源；当前尚未保存。`,
     );
   } catch (error) {
     if (!clientState.authenticated || generation !== clientState[generationKey]) return;

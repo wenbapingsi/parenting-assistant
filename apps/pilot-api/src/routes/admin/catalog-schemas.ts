@@ -1,5 +1,6 @@
 import {
   MAX_BOOK_CATALOG_CANDIDATES,
+  BOOK_CATALOG_OPTIONAL_FIELDS,
   MAX_RESOURCE_PHOTO_BYTES,
   MAX_RESOURCE_PHOTO_CANDIDATES,
   MAX_RESOURCE_PHOTO_TOTAL_BYTES,
@@ -304,6 +305,13 @@ const bookCatalogCandidateResponseSchema = strictObjectSchema(
     summary: nullableCatalogTextSchema,
     coverUrl: nullableCatalogTextSchema,
     sources: { type: 'array', minItems: 1, maxItems: 12, items: catalogLookupSourceResponseSchema },
+    omittedFields: {
+      type: 'array',
+      minItems: 1,
+      maxItems: BOOK_CATALOG_OPTIONAL_FIELDS.length,
+      uniqueItems: true,
+      items: { type: 'string', enum: [...BOOK_CATALOG_OPTIONAL_FIELDS] },
+    },
     fieldProvenance: {
       type: 'array',
       maxItems: 40,
@@ -325,6 +333,7 @@ export const bookCatalogLookupResponseSchema = strictObjectSchema(
       maxItems: MAX_BOOK_CATALOG_CANDIDATES,
       items: bookCatalogCandidateResponseSchema,
     },
+    hasDiscardedCandidates: { type: 'boolean', const: true },
     latencyMs: { type: 'number', minimum: 0 },
     correlationId: { type: 'string' },
   },

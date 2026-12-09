@@ -2777,10 +2777,19 @@ describe('local Alpha generation provider administration', () => {
     const empty = await lookup();
     expect(empty.statusCode).toBe(200);
     expect(empty.json()).toMatchObject({ candidates: [] });
+    expect(empty.json()).not.toHaveProperty('hasDiscardedCandidates');
     const partial = await lookup();
     expect(partial.statusCode).toBe(200);
     expect(partial.json()).toMatchObject({
-      candidates: [{ title: '合成图书', pageCount: null, publishers: ['示例出版社'] }],
+      hasDiscardedCandidates: true,
+      candidates: [
+        {
+          title: '合成图书',
+          pageCount: null,
+          publishers: ['示例出版社'],
+          omittedFields: ['pageCount'],
+        },
+      ],
     });
     const unusable = await lookup();
     expect(unusable.statusCode).toBe(502);

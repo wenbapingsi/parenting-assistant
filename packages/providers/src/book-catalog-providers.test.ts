@@ -44,12 +44,14 @@ describe('structured book catalog providers', () => {
     expect(result.candidates).toMatchObject([
       {
         externalId: 'google-books:partial',
+        omittedFields: ['pageCount'],
         pageCount: null,
         publishers: ['示例出版社'],
         fieldProvenance: [{ field: 'title' }, { field: 'publishers' }],
       },
       { externalId: 'google-books:complete', pageCount: 48 },
     ]);
+    expect(result.candidates[1]).not.toHaveProperty('omittedFields');
     expect(fetcher).toHaveBeenCalledOnce();
   });
 
@@ -274,6 +276,7 @@ describe('structured book catalog providers', () => {
     expect(result.candidates).toMatchObject([
       {
         editionId: 'openlibrary:OL200M',
+        omittedFields: ['subjects'],
         coverUrl: null,
         subjects: [],
         publishers: ['示例出版社'],
@@ -281,6 +284,7 @@ describe('structured book catalog providers', () => {
       },
       { editionId: 'openlibrary:OL201M', coverUrl: null },
     ]);
+    expect(result.candidates[1]).not.toHaveProperty('omittedFields');
     expect(result.candidates.flatMap(({ fieldProvenance }) => fieldProvenance)).not.toContainEqual(
       expect.objectContaining({ field: 'coverUrl' }),
     );

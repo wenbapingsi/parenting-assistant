@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   CATALOG_LOOKUP_CAPABILITY_ID,
   parseBookCatalogCandidate,
+  suppliedBookCover,
   bookCatalogLookupRequestSchema,
   normalizeIsbn,
   truncateUtf8Text,
@@ -30,6 +31,8 @@ export const MAX_OPEN_LIBRARY_RESPONSE_BYTES = 1_024 * 1_024;
 const boundedString = (maximum: number): z.ZodString => z.string().trim().min(1).max(maximum);
 const optionalStringArray = (maximumItems: number, maximumLength: number) =>
   z.array(boundedString(maximumLength)).max(maximumItems).optional().catch(undefined);
+
+const rawEntrySchema = z.looseObject({});
 
 const searchEditionSchema = z
   .object({
@@ -161,7 +164,7 @@ export class OpenLibraryBookCatalogLookupProvider implements BookCatalogLookupPr
     const normalizedIsbn =
       parsed.query.isbn === undefined ? undefined : normalizeIsbn(parsed.query.isbn);
     if (normalizedIsbn === null) throw inputError();
-    const candidates = await runAbortable(
+    const result = await runAbortable(
       parsed.timeoutMs,
       async (operationSignal) => {
         if (normalizedIsbn !== undefined) {
@@ -171,7 +174,10 @@ export class OpenLibraryBookCatalogLookupProvider implements BookCatalogLookupPr
             parsed.timeoutMs,
             operationSignal,
           );
-          return candidatesFromBooksApi(decoded, normalizedIsbn);
+          return {
+            candidates: candidatesFromBooksApi(decoded, normalizedIsbn),
+            hasDiscardedCandidates: false,
+          };
         }
 
         const decoded = await fetchOpenLibraryJson(
@@ -187,7 +193,8 @@ export class OpenLibraryBookCatalogLookupProvider implements BookCatalogLookupPr
     return Object.freeze({
       provider: this.provider,
       descriptor: this.descriptor,
-      candidates: Object.freeze(candidates),
+      candidates: Object.freeze(result.candidates),
+      ...(result.hasDiscardedCandidates ? { hasDiscardedCandidates: true as const } : {}),
       latencyMs: Math.max(0, this.#now() - startedAt),
       correlationId: parsed.correlationId,
     });
@@ -278,7 +285,10 @@ async function fetchOpenLibraryJson(
   });
 }
 
-function candidatesFromSearch(decoded: unknown, limit: number): readonly BookCatalogCandidate[] {
+function candidatesFromSearch(
+  decoded: unknown,
+  limit: number,
+): Readonly<{ candidates: readonly BookCatalogCandidate[]; hasDiscardedCandidates: boolean }> {
   const envelope = searchEnvelopeSchema.safeParse(decoded);
   if (!envelope.success || envelope.data.docs.length > limit) {
     throw invalidCatalogOutput('Open Library');
@@ -286,14 +296,14 @@ function candidatesFromSearch(decoded: unknown, limit: number): readonly BookCat
 
   const candidates: BookCatalogCandidate[] = [];
   const seenEditionKeys = new Set<string>();
-  let hadUnusableResults = false;
+  let hasDiscardedCandidates = false;
   for (const rawDocument of envelope.data.docs) {
     const document = searchDocumentSchema.safeParse(rawDocument);
     const workKey = document.success
       ? normalizeOpenLibraryScopedKey(document.data.key, 'works')
       : null;
     if (!document.success || workKey === null) {
-      hadUnusableResults = true;
+      hasDiscardedCandidates = true;
       continue;
     }
     for (const rawEdition of document.data.editions?.docs ?? []) {
@@ -302,13 +312,18 @@ function candidatesFromSearch(decoded: unknown, limit: number): readonly BookCat
         ? normalizeOpenLibraryScopedKey(edition.data.key, 'books')
         : null;
       if (!edition.success || editionKey === null) {
-        hadUnusableResults = true;
+        hasDiscardedCandidates = true;
         continue;
       }
       if (seenEditionKeys.has(editionKey)) continue;
-      const candidate = candidateFromSearchEdition(edition.data, editionKey, workKey);
+      const candidate = candidateFromSearchEdition(
+        edition.data,
+        editionKey,
+        workKey,
+        rawEntrySchema.parse(rawEdition),
+      );
       if (candidate === null) {
-        hadUnusableResults = true;
+        hasDiscardedCandidates = true;
         continue;
       }
       seenEditionKeys.add(editionKey);
@@ -316,13 +331,14 @@ function candidatesFromSearch(decoded: unknown, limit: number): readonly BookCat
       break;
     }
   }
-  if (hadUnusableResults && candidates.length === 0) throw invalidCatalogOutput('Open Library');
-  return Object.freeze(candidates);
+  if (hasDiscardedCandidates && candidates.length === 0) throw invalidCatalogOutput('Open Library');
+  return { candidates, hasDiscardedCandidates };
 }
 function candidateFromSearchEdition(
   item: z.infer<typeof searchEditionSchema>,
   editionKey: string,
   workKey: string,
+  supplied: Record<string, unknown>,
 ): BookCatalogCandidate | null {
   const languages = (item.language ?? [])
     .map((language) => normalizeOpenLibraryScopedKey(language, 'languages'))
@@ -394,6 +410,23 @@ function candidateFromSearchEdition(
       sources: Object.freeze([source]),
     },
     provenanceFor(source.sourceId, fields),
+    {
+      subtitle: supplied['subtitle'],
+      authors: supplied['author_name'],
+      publishers: supplied['publisher'],
+      publishedDate: supplied['publish_date'],
+      editionStatement: supplied['edition_name'],
+      binding: supplied['physical_format'],
+      pageCount: supplied['number_of_pages_median'],
+      languages: supplied['language'],
+      isbn10: rawIsbnByLength(supplied['isbn'], 10),
+      isbn13: rawIsbnByLength(supplied['isbn'], 13),
+      subjects: supplied['subject'],
+      coverUrl:
+        typeof supplied['cover_i'] === 'number' && supplied['cover_i'] <= 0
+          ? null
+          : supplied['cover_i'],
+    },
   );
 }
 
@@ -412,6 +445,8 @@ function candidatesFromBooksApi(
   const parsed = booksApiEntrySchema.safeParse(entries[0][1]);
   if (!parsed.success) throw invalidCatalogOutput('Open Library');
   const item = parsed.data;
+  const supplied = rawEntrySchema.parse(entries[0][1]);
+  const ids = rawEntrySchema.safeParse(supplied['identifiers']);
   const editionKey = normalizeOpenLibraryKey(item.identifiers?.openlibrary?.[0]);
   const externalKey = editionKey ?? normalizedIsbn;
   const sourceUrl =
@@ -468,6 +503,17 @@ function candidatesFromBooksApi(
         ? []
         : ['coverUrl' as const]),
     ]),
+    {
+      subtitle: supplied['subtitle'],
+      authors: supplied['authors'],
+      publishers: supplied['publishers'],
+      publishedDate: supplied['publish_date'],
+      pageCount: supplied['number_of_pages'],
+      isbn10: ids.success ? ids.data['isbn_10'] : undefined,
+      isbn13: ids.success ? ids.data['isbn_13'] : undefined,
+      subjects: supplied['subjects'],
+      coverUrl: suppliedBookCover(supplied['cover'], ['medium', 'large', 'small']),
+    },
   );
   if (candidate === null) throw invalidCatalogOutput('Open Library');
   return Object.freeze([candidate]);
@@ -493,6 +539,14 @@ function normalizeOpenLibraryScopedKey(
   }
   const candidate = segments.at(-1);
   return candidate !== undefined && /^[A-Za-z0-9._-]{1,120}$/u.test(candidate) ? candidate : null;
+}
+
+function rawIsbnByLength(values: unknown, length: 10 | 13): readonly string[] {
+  if (!Array.isArray(values)) return [];
+  return values.filter(
+    (value: unknown): value is string =>
+      typeof value === 'string' && value.replace(/[ -]/gu, '').length === length,
+  );
 }
 
 function firstNormalizedIsbn(

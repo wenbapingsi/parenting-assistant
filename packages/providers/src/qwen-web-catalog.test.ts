@@ -446,6 +446,7 @@ describe('Qwen web catalog providers', () => {
     expect(result.candidates).toMatchObject([
       { title: book.title, isbn13: null, pageCount: null, subjects: [], authors: book.authors },
     ]);
+    expect(result.candidates[0]?.omittedFields).toEqual(['pageCount', 'isbn13', 'subjects']);
     expect(result.candidates[0]?.fieldProvenance.map(({ field }) => field)).toEqual(
       book.fieldProvenance
         .map(({ field }) => field)

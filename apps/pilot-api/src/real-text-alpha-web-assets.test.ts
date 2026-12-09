@@ -7423,7 +7423,7 @@ describe('local real-text Alpha browser assets', () => {
         bookRequestGeneration: 0, bookLookupGeneration: 0,
       };
       const requests = [];
-      let failLookup = true;
+      let lookupMode = 'failure';
       const event = { preventDefault() {} };
       function candidateData(value) { return value; }
       function valueFromCandidate(data, ...keys) {
@@ -7467,8 +7467,11 @@ describe('local real-text Alpha browser assets', () => {
       async function requestJson(path, { method, body }) {
         requests.push({ path, method, body: JSON.parse(body) });
         if (path.endsWith(':lookup')) {
-          if (failLookup) throw { status: 502, code: 'catalog_response_invalid' };
-          return { provider, descriptor: {}, candidates: [candidate] };
+          if (lookupMode === 'failure') throw { status: 502, code: 'catalog_response_invalid' };
+          const results = lookupMode === 'partial'
+            ? [{ ...candidate, omittedFields: ['isbn13', 'pageCount'] }]
+            : [candidate];
+          return { provider, descriptor: {}, candidates: results, hasDiscardedCandidates: lookupMode === 'partial' };
         }
         if (path !== '/pilot/v1/books/original' || method !== 'PATCH') {
           throw new Error('Expected original book update');
@@ -7489,6 +7492,7 @@ describe('local real-text Alpha browser assets', () => {
       function stringValue(value) { return typeof value === 'string' ? value : ''; }
       ${sourceSection(script, 'function catalogCandidatesFromPayload(', 'function safeExternalUrl(')}
       ${sourceSection(script, 'function catalogErrorMessage(', 'function providerIdFromStatus(')}
+      ${sourceSection(script, 'const omittedBookFieldLabels =', 'function renderLookupCandidates(')}
       ${sourceSection(script, 'function candidateFieldSources(', 'function renderCandidateFieldReview(')}
       ${sourceSection(script, 'function prefillBookCandidate(', 'function fillToyEditor(')}
       ${sourceSection(script, 'async function handleCatalogLookup(', 'async function handleGoogleBooksConfig(')}
@@ -7496,7 +7500,8 @@ describe('local real-text Alpha browser assets', () => {
       ${sourceSection(script, 'async function handleBookSave(', 'async function mutateResourceLifecycle(')}
       ({
         lookup: () => handleCatalogLookup(event, 'book'),
-        retry: () => { failLookup = false; },
+        retry: (mode) => { lookupMode = mode; },
+        omission: () => omittedBookFieldsMessage(clientState.bookLookupCandidates[0]),
         status: () => elements.bookLookupStatus.textContent,
         publisher: () => elements.bookPublisher.value,
         adopt: () => prefillBookCandidate(clientState.bookLookupCandidates[0]),
@@ -7509,7 +7514,8 @@ describe('local real-text Alpha browser assets', () => {
       });
     `).runInNewContext({ AbortController }) as {
       lookup: () => Promise<void>;
-      retry: () => void;
+      retry: (mode: 'normal' | 'partial') => void;
+      omission: () => string;
       status: () => string;
       publisher: () => string;
       adopt: () => void;
@@ -7524,9 +7530,16 @@ describe('local real-text Alpha browser assets', () => {
     expect(harness.records.get('original')).toMatchObject({ version: 1, publisher: null });
     expect(harness.requests).toHaveLength(1);
 
-    harness.retry();
+    harness.retry('normal');
     await harness.lookup();
-    expect(harness.status()).toContain('1 个可用图书候选');
+    expect(harness.status()).toContain('1 个联网资料候选');
+    expect(harness.omission()).toBe('');
+
+    harness.retry('partial');
+    await harness.lookup();
+    expect(harness.status()).toContain('部分候选未采用');
+    expect(harness.status()).toContain('部分字段未采用');
+    expect(harness.omission()).toBe('未采用的字段：ISBN-13、页数。');
     expect(harness.publisher()).toBe('');
     expect(harness.records.get('original')).toMatchObject({ version: 1, publisher: null });
     harness.adopt();
@@ -7535,7 +7548,8 @@ describe('local real-text Alpha browser assets', () => {
 
     expect(harness.requests[0]?.body).toMatchObject({ provider: 'qwen_web_book_enrichment' });
     expect(harness.requests[1]?.body).toMatchObject({ provider: 'qwen_web_book_enrichment' });
-    expect(harness.requests[2]).toMatchObject({
+    expect(harness.requests[2]?.body).toMatchObject({ provider: 'qwen_web_book_enrichment' });
+    expect(harness.requests[3]).toMatchObject({
       path: '/pilot/v1/books/original',
       method: 'PATCH',
       body: { expectedVersion: 1 },

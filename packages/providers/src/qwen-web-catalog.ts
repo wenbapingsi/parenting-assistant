@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import {
   CATALOG_LOOKUP_CAPABILITY_ID,
+  BOOK_CATALOG_OPTIONAL_FIELDS,
   BOOK_CATALOG_PROVENANCE_FIELDS,
   MAX_BOOK_CATALOG_CANDIDATES,
   MAX_TOY_CATALOG_CANDIDATES,
@@ -53,7 +54,9 @@ const toyOutputSchema = z
   .strict();
 const bookOutputSchema = z
   .object({
-    candidates: z.array(bookCatalogCandidateSchema).max(MAX_BOOK_CATALOG_CANDIDATES),
+    candidates: z
+      .array(bookCatalogCandidateSchema.omit({ omittedFields: true }))
+      .max(MAX_BOOK_CATALOG_CANDIDATES),
   })
   .strict();
 const toyCandidateCollectionSchema = z
@@ -213,7 +216,7 @@ export class QwenWebToyCatalogLookupProvider
       'toy_catalog_candidates',
       TOY_LOOKUP_INSTRUCTIONS,
     );
-    const candidates = decodeStructuredCandidates(
+    const { candidates } = decodeStructuredCandidates(
       decoded,
       toyCandidateCollectionSchema,
       sanitizeToyCandidate,
@@ -261,7 +264,7 @@ export class QwenWebBookEnrichmentProvider
       'book_catalog_candidates',
       BOOK_LOOKUP_INSTRUCTIONS,
     );
-    const candidates = decodeStructuredCandidates(
+    const { candidates, hasDiscardedCandidates } = decodeStructuredCandidates(
       decoded,
       bookCandidateCollectionSchema,
       sanitizeBookCandidate,
@@ -272,6 +275,7 @@ export class QwenWebBookEnrichmentProvider
       provider: this.provider,
       descriptor: this.descriptor,
       candidates: freezeCandidates(candidates),
+      ...(hasDiscardedCandidates ? { hasDiscardedCandidates: true as const } : {}),
       latencyMs: Math.max(0, this.now() - startedAt),
       correlationId: parsed.correlationId,
     });
@@ -363,7 +367,7 @@ function decodeStructuredCandidates<T extends Readonly<{ externalId: string }>>(
   sanitizeCandidate: (candidate: unknown) => T | null,
   maximumCandidates: number,
   providerName: string,
-): readonly T[] {
+): Readonly<{ candidates: readonly T[]; hasDiscardedCandidates: boolean }> {
   const envelope = qwenResponseEnvelopeSchema.safeParse(decoded);
   const choice = envelope.success ? envelope.data.choices[0] : undefined;
   if (
@@ -386,16 +390,21 @@ function decodeStructuredCandidates<T extends Readonly<{ externalId: string }>>(
   if (originalCandidates.length > maximumCandidates) throw invalidCatalogOutput(providerName);
   const candidateIds = new Set<string>();
   const candidates: T[] = [];
+  let hasDiscardedCandidates = false;
   for (const value of originalCandidates) {
     const candidate = sanitizeCandidate(value);
-    if (candidate === null || candidateIds.has(candidate.externalId)) continue;
+    if (candidate === null) {
+      hasDiscardedCandidates = true;
+      continue;
+    }
+    if (candidateIds.has(candidate.externalId)) continue;
     candidateIds.add(candidate.externalId);
     candidates.push(candidate);
   }
   if (originalCandidates.length > 0 && candidates.length === 0) {
     throw invalidCatalogOutput(providerName);
   }
-  return candidates;
+  return { candidates, hasDiscardedCandidates };
 }
 
 const TOY_NULLABLE_PROVENANCE_FIELDS = [
@@ -411,29 +420,6 @@ const TOY_NULLABLE_PROVENANCE_FIELDS = [
   'imageUrl',
 ] as const;
 const TOY_ARRAY_PROVENANCE_FIELDS = ['toyTypes'] as const;
-const BOOK_NULLABLE_PROVENANCE_FIELDS = [
-  'subtitle',
-  'publishedDate',
-  'editionStatement',
-  'binding',
-  'pageCount',
-  'isbn10',
-  'isbn13',
-  'series',
-  'volume',
-  'audienceAge',
-  'summary',
-  'coverUrl',
-] as const;
-const BOOK_ARRAY_PROVENANCE_FIELDS = [
-  'authors',
-  'translators',
-  'illustrators',
-  'publishers',
-  'languages',
-  'subjects',
-] as const;
-
 /**
  * The catalog model may return a structurally valid candidate while omitting
  * provenance for some optional claims. Keep only claims that remain backed by
@@ -488,12 +474,12 @@ function sanitizeBookCandidate(value: unknown): BookCatalogCandidate | null {
   if (!fieldHasCompleteProvenance('title', wire.data.title, provenance)) return null;
 
   const candidate: Record<string, unknown> = { ...wire.data };
-  for (const field of [...BOOK_NULLABLE_PROVENANCE_FIELDS, ...BOOK_ARRAY_PROVENANCE_FIELDS]) {
+  for (const field of BOOK_CATALOG_OPTIONAL_FIELDS) {
     if (!fieldHasCompleteProvenance(field, candidate[field], provenance)) {
       candidate[field] = null;
     }
   }
-  return parseBookCatalogCandidate(candidate, provenance);
+  return parseBookCatalogCandidate(candidate, provenance, wire.data);
 }
 
 function sanitizeFieldProvenance(
