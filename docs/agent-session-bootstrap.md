@@ -509,7 +509,7 @@ TARGET_QA_SHA: N/A
 TARGET_ARTIFACT_SHA: <full handoff SHA>
 ISSUE: <GitHub Issue URL>
 EVIDENCE: <非敏感测试与文档证据引用>
-DEPENDENCY_AUDIT: <如适用，两个完整比较 SHA、适用时的 PR 测试合并双亲与控制面摘要、判定器摘要、离线状态与退出码、在线授权依据及实际结果或 N/A>
+DEPENDENCY_AUDIT: <如适用，两个完整比较 SHA、适用时的 PR 测试合并双亲、判定器来源和摘要、控制面处置、离线状态与退出码、在线授权依据及实际结果或 N/A>
 ACTION: 校验并持久化 IMPLEMENTED。
 ```
 

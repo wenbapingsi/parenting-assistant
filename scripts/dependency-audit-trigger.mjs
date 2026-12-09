@@ -1,3 +1,4 @@
+// dependency-audit protocol 1
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -294,14 +295,31 @@ function fingerprint(sha) {
   );
 }
 
-function main([base, head, expectedDigest, ...extra]) {
+function main([base, head, expectedDigest, mode, ...extra]) {
   try {
     requireInput(extra.length === 0 && /^[0-9a-f]{64}$/u.test(expectedDigest));
+    requireInput(mode === undefined || mode === '--base-detector');
     const self = readFileSync(new URL(import.meta.url));
     const digest = createHash('sha256').update(self).digest('hex');
     requireInput(expectedDigest === digest);
-    const candidate = readBlob(readTree(head), 'scripts/dependency-audit-trigger.mjs');
-    requireInput(candidate.equals(self));
+    const detectorPath = 'scripts/dependency-audit-trigger.mjs';
+    const headTree = readTree(head);
+    if (mode === '--base-detector') {
+      const baseTree = readTree(base);
+      requireInput(readBlob(baseTree, detectorPath).equals(self));
+      for (const path of ['.github/workflows/ci.yml', detectorPath]) {
+        readBlob(baseTree, path);
+        const previous = baseTree.get(path);
+        const candidate = headTree.get(path);
+        if (previous.mode !== candidate?.mode || previous.oid !== candidate.oid) {
+          process.stdout.write('CONTROL_CHANGE_BLOCKED\n');
+          process.exitCode = 1;
+          return;
+        }
+      }
+    } else {
+      requireInput(readBlob(headTree, detectorPath).equals(self));
+    }
     process.stdout.write((fingerprint(base) === fingerprint(head) ? unchanged : triggered) + '\n');
   } catch {
     process.stdout.write(blocked + '\n');

@@ -53,8 +53,7 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_AFTER_SHA: ${{ github.event.after }}
           PUSH_DELETED: ${{ github.event.deleted }}
-          APPROVED_CONTROL_SHA256: ${{ vars.PA_DEPENDENCY_AUDIT_APPROVED_CONTROL_SHA256 }}
-          CLASSIFIER_SHA256: 75213d5412aa38a5ec4590963bc03b805c0a8c63ad04f2cb16e9c7698f385eaf
+          BOOTSTRAP_DETECTOR_SHA256: e2b02363f0c011a05e17338d59d6faae1bb4532df699f01a4c1985a595645ad8
         run: |
           blocked() { echo INDETERMINATE_BLOCKED; exit 1; }
           git_local() { git --no-replace-objects --no-lazy-fetch "$@"; }
@@ -80,19 +79,46 @@ jobs:
           esac
 
           classifier=scripts/dependency-audit-trigger.mjs
-          control=(.github/workflows/ci.yml "$classifier")
-          base_control=$(git_local ls-tree "$BASE_SHA" -- "${control[@]}") || blocked
-          candidate_control=$(git_local ls-tree "$CANDIDATE_SHA" -- "${control[@]}") || blocked
-          if [[ "$base_control" != "$candidate_control" ]]; then
-            # A repository-level pin admits a reviewed bootstrap or control change.
-            control_digest=$(printf '%s\n' "$candidate_control" | sha256sum | cut -d ' ' -f 1) || blocked
-            [[ "$control_digest" == "$APPROVED_CONTROL_SHA256" ]] || blocked
+          workflow=.github/workflows/ci.yml
+          canonical_base=96779691d4c63368dbd24d99664076da567e8049
+          base_entry=$(git_local ls-tree "$BASE_SHA" -- "$classifier") || blocked
+          source_sha=$BASE_SHA
+          mode=(--base-detector)
+          if [[ -z "$base_entry" ]]; then
+            [[ "$BASE_SHA" == "$canonical_base" ]] || blocked
+            source_sha=$CANDIDATE_SHA
+            mode=()
           fi
-          [[ -f "$classifier" && ! -L "$classifier" ]] || blocked
-          [[ "$(sha256sum < "$classifier" | cut -d ' ' -f 1)" == "$CLASSIFIER_SHA256" ]] || blocked
-          HEAD_SHA=$CANDIDATE_SHA
-          result=$(node "$classifier" "$BASE_SHA" "$HEAD_SHA" "$CLASSIFIER_SHA256") ||
+
+          detector_entry=$(git_local ls-tree "$source_sha" -- "$classifier") || blocked
+          [[ "$detector_entry" == "100644 blob "* ]] || blocked
+          work_dir=$(mktemp -d) || blocked
+          trap 'rm -rf -- "$work_dir"' EXIT
+          detector=$work_dir/detector.mjs
+          git_local cat-file blob "$source_sha:$classifier" > "$detector" || blocked
+          [[ "$(head -n 1 "$detector")" == '// dependency-audit protocol 1' ]] || blocked
+          detector_digest=$(sha256sum < "$detector" | cut -d ' ' -f 1) || blocked
+          node --check "$detector" || blocked
+
+          if [[ -z "$base_entry" ]]; then
+            git_local cat-file blob "$BASE_SHA:$workflow" >/dev/null || blocked
+            git_local cat-file blob "$CANDIDATE_SHA:$workflow" >/dev/null || blocked
+            [[ "$detector_digest" == "$BOOTSTRAP_DETECTOR_SHA256" ]] || blocked
+            [[ -f "$classifier" && ! -L "$classifier" ]] || blocked
+            cmp -s "$detector" "$classifier" || blocked
+            probe=$(node "$detector" "$CANDIDATE_SHA" "$CANDIDATE_SHA" "$detector_digest") || blocked
+            [[ "$probe" == NOT_TRIGGERED_DEPENDENCY_UNCHANGED ]] || blocked
+            echo DETECTOR_SOURCE=BOOTSTRAP
+          else
+            echo DETECTOR_SOURCE=BASE
+          fi
+          if ! result=$(node "$detector" "$BASE_SHA" "$CANDIDATE_SHA" "$detector_digest" "${mode[@]}"); then
+            if [[ "$result" == CONTROL_CHANGE_BLOCKED ]]; then
+              echo "$result"
+              exit 1
+            fi
             blocked
+          fi
           case "$result" in
             TRIGGERED_DEPENDENCY_CHANGE|NOT_TRIGGERED_DEPENDENCY_UNCHANGED)
               echo "$result"

@@ -25,6 +25,8 @@ const digest = createHash('sha256').update(script).digest('hex');
 const triggered = 'TRIGGERED_DEPENDENCY_CHANGE';
 const unchanged = 'NOT_TRIGGERED_DEPENDENCY_UNCHANGED';
 const blocked = 'INDETERMINATE_BLOCKED';
+const controlBlocked = 'CONTROL_CHANGE_BLOCKED';
+const canonicalBase = '96779691d4c63368dbd24d99664076da567e8049';
 const root = { name: 'fixture', workspaces: ['apps/*', 'packages/*'] };
 const workspace = { name: 'one', version: '1.0.0' };
 const rootLock = {
@@ -83,6 +85,7 @@ function fixture(t) {
   write('package.json', root);
   write('package-lock.json', rootLock);
   write('apps/one/package.json', workspace);
+  write(workflowPath, 'name: legacy fixture CI\n');
   const base = commit(); // The initial adoption base has no classifier.
   write(scriptPath, script);
   write(workflowPath, workflow);
@@ -229,7 +232,9 @@ test('verify binds audit to the exact checkout and propagates audit failure', ()
   assert.match(verifyJob, /PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/u);
   assert.match(verifyJob, /PUSH_BEFORE_SHA: \$\{\{ github\.event\.before \}\}/u);
   assert.match(verifyJob, /PUSH_AFTER_SHA: \$\{\{ github\.event\.after \}\}/u);
-  assert.ok(verifyJob.includes('CLASSIFIER_SHA256: ' + digest));
+  assert.ok(verifyJob.includes('BOOTSTRAP_DETECTOR_SHA256: ' + digest));
+  assert.ok(ciGate.includes('canonical_base=' + canonicalBase));
+  assert.doesNotMatch(verifyJob, /vars\./u);
   assert.doesNotMatch(verifyJob, /continue-on-error/u);
   assert.match(
     verifyJob,
@@ -242,11 +247,13 @@ test('verify binds audit to the exact checkout and propagates audit failure', ()
   assert.equal(workflow.match(/run: npm audit\b/gu)?.length, 1);
 });
 
-function runCiGate(f, event, expected, cwd = f.dir) {
+function runCiGate(f, event, expected, { cwd = f.dir, bootstrapBase, source } = {}) {
   const output = join(dirname(f.dir), f.dir.split('/').at(-1) + '.output');
   writeFileSync(output, '');
   try {
-    const execution = spawnSync('bash', ['-eo', 'pipefail', '-c', ciGate], {
+    // Substitute only the immutable bootstrap constant to test a wholly synthetic graph.
+    const gate = bootstrapBase ? ciGate.replace(canonicalBase, bootstrapBase) : ciGate;
+    const execution = spawnSync('bash', ['-eo', 'pipefail', '-c', gate], {
       cwd,
       encoding: 'utf8',
       env: {
@@ -258,18 +265,17 @@ function runCiGate(f, event, expected, cwd = f.dir) {
         PUSH_BEFORE_SHA: '',
         PUSH_AFTER_SHA: '',
         PUSH_DELETED: '',
-        APPROVED_CONTROL_SHA256: '',
-        CLASSIFIER_SHA256: digest,
+        BOOTSTRAP_DETECTOR_SHA256: digest,
         GITHUB_OUTPUT: output,
         ...event,
       },
     });
-    assert.equal(execution.stdout.trim(), expected, execution.stderr);
-    assert.equal(execution.status, expected === blocked ? 1 : 0);
-    assert.equal(
-      readFileSync(output, 'utf8'),
-      expected === blocked ? '' : 'decision=' + expected + '\n',
-    );
+    const lines = execution.stdout.trim().split('\n');
+    assert.equal(lines.at(-1), expected, execution.stderr);
+    if (source) assert.deepEqual(lines, ['DETECTOR_SOURCE=' + source, expected]);
+    const failed = [blocked, controlBlocked].includes(expected);
+    assert.equal(execution.status, failed ? 1 : 0);
+    assert.equal(readFileSync(output, 'utf8'), failed ? '' : 'decision=' + expected + '\n');
   } finally {
     rmSync(output);
   }
@@ -353,7 +359,7 @@ test('blocks stale, missing, shallow and misidentified PR merge commits', (t) =>
 
   const shallow = join(f.dir, 'shallow');
   f.git('clone', '--depth=1', 'file://' + f.dir, shallow);
-  runCiGate(f, event, blocked, shallow);
+  runCiGate(f, event, blocked, { cwd: shallow });
 
   const extraParent = f.git(
     'commit-tree',
@@ -408,38 +414,71 @@ test('push classifies exact event trees, including diverged force pushes', (t) =
   push(rewritten, triggered, { PUSH_BEFORE_SHA: dependency });
 });
 
-test('control changes require an independently approved candidate control digest', (t) => {
-  const f = fixture(t);
-  const push = (before, after, approval, expected, classifierPin = digest) =>
-    runCiGate(
-      f,
-      {
-        EVENT_NAME: 'push',
-        PUSH_BEFORE_SHA: before,
-        PUSH_AFTER_SHA: after,
-        CANDIDATE_SHA: after,
-        PUSH_DELETED: 'false',
-        APPROVED_CONTROL_SHA256: approval,
-        CLASSIFIER_SHA256: classifierPin,
-      },
-      expected,
-    );
-  const approval = (sha) =>
-    createHash('sha256')
-      .update(f.git('ls-tree', sha, '--', workflowPath, scriptPath) + '\n')
-      .digest('hex');
-  push(f.base, f.start, '', blocked);
-  const bootstrap = approval(f.start);
-  push(f.base, f.start, bootstrap, unchanged);
+function pushEvent(before, after) {
+  return {
+    EVENT_NAME: 'push',
+    PUSH_BEFORE_SHA: before,
+    PUSH_AFTER_SHA: after,
+    CANDIDATE_SHA: after,
+    PUSH_DELETED: 'false',
+  };
+}
 
+test('first push and first PR use the pinned bootstrap detector without repository variables', (t) => {
+  const f = fixture(t);
+  const push = pushEvent(f.base, f.start);
+  runCiGate(f, push, blocked); // Synthetic base cannot match the production bootstrap SHA.
+  runCiGate(f, push, unchanged, { bootstrapBase: f.base, source: 'BOOTSTRAP' });
+
+  lockChange(f);
+  const rawHead = f.commit();
+  f.git('switch', '-q', '--detach', f.base);
+  f.git('merge', '--no-ff', '--no-edit', rawHead);
+  runCiGate(
+    f,
+    {
+      EVENT_NAME: 'pull_request',
+      PR_BASE_SHA: f.base,
+      PR_HEAD_SHA: rawHead,
+      CANDIDATE_SHA: f.git('rev-parse', 'HEAD'),
+    },
+    triggered,
+    { bootstrapBase: f.base, source: 'BOOTSTRAP' },
+  );
+});
+
+test('bootstrap blocks an incorrect detector blob, worktree mismatch or incompatible protocol', (t) => {
+  const f = fixture(t);
+  f.write(scriptPath, script.toString('utf8') + '// dirty worktree\n');
+  runCiGate(f, pushEvent(f.base, f.start), blocked, { bootstrapBase: f.base });
+  const different = f.commit();
+  runCiGate(f, pushEvent(f.base, different), blocked, { bootstrapBase: f.base });
+
+  const incompatible = script.toString('utf8').replace('protocol 1', 'protocol 2');
+  f.write(scriptPath, incompatible);
+  const invalid = f.commit();
+  const incompatibleDigest = createHash('sha256').update(incompatible).digest('hex');
+  runCiGate(
+    f,
+    { ...pushEvent(f.base, invalid), BOOTSTRAP_DETECTOR_SHA256: incompatibleDigest },
+    blocked,
+    { bootstrapBase: f.base },
+  );
+  runCiGate(f, pushEvent(invalid, invalid), blocked);
+});
+
+test('subsequent push and PR execute the detector from BASE and flag control changes', (t) => {
+  const f = fixture(t);
+  const event = integration(f, lockChange, (f) => f.write('README.md', 'PR docs'));
+  f.write(scriptPath, 'throw new Error("candidate worktree detector must not run");');
+  runCiGate(f, event, unchanged, { source: 'BASE' });
+  runCiGate(f, pushEvent(event.PR_BASE_SHA, event.CANDIDATE_SHA), unchanged, { source: 'BASE' });
+
+  const changedDetector = f.commit();
+  runCiGate(f, pushEvent(event.CANDIDATE_SHA, changedDetector), controlBlocked, { source: 'BASE' });
+
+  f.write(scriptPath, script);
   f.write(workflowPath, workflow + '# control change\n');
   const changedWorkflow = f.commit();
-  push(f.start, changedWorkflow, bootstrap, blocked);
-  push(f.start, changedWorkflow, approval(changedWorkflow), unchanged);
-
-  const tamperedScript = '// unreviewed replacement\n' + script.toString('utf8');
-  f.write(scriptPath, tamperedScript);
-  const changedClassifier = f.commit();
-  const changedPin = createHash('sha256').update(tamperedScript).digest('hex');
-  push(changedWorkflow, changedClassifier, '', blocked, changedPin);
+  runCiGate(f, pushEvent(event.CANDIDATE_SHA, changedWorkflow), controlBlocked, { source: 'BASE' });
 });

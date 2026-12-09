@@ -24,7 +24,7 @@ CI and independent QA SHALL use the same offline classifier over two exact Git c
 
 ### Requirement: Verify CI candidate identity before audit
 
-CI SHALL apply the decision within verify on the exact tested checkout. Control-file changes SHALL require an independently approved digest before classification.
+CI SHALL apply the decision within verify on the exact tested checkout. CI SHALL execute the detector from the event base after bootstrapping.
 
 #### Scenario: PR is behind its event base
 
@@ -37,6 +37,17 @@ CI SHALL apply the decision within verify on the exact tested checkout. Control-
 - **WHEN** both event endpoints exist and the checkout equals the event after SHA
 - **THEN** CI compares before and after even if they are not in an ancestor relationship
 - **AND** missing, zero or deleted event endpoints block verify
+
+#### Scenario: Bootstrap the detector on the canonical base
+
+- **WHEN** the event base is the canonical pre-detector commit and contains no detector
+- **THEN** verify validates the candidate detector blob, protocol, pinned digest and comparison behavior before classifying
+- **AND** CI requires no repository variable for adoption
+
+#### Scenario: Control files drift after adoption
+
+- **WHEN** the BASE detector observes a change to the detector or CI workflow
+- **THEN** it returns `CONTROL_CHANGE_BLOCKED` without a dependency decision
 
 ### Requirement: Disable implicit npm audit in automated dependency operations
 
