@@ -291,46 +291,77 @@ describe('structured book catalog providers', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it('reports unclassifiable Search ISBN lengths without assigning an ISBN standard', async () => {
-    const editions = [
-      { title: '异常 ISBN', isbn: ['123'] },
-      { title: '混合 ISBN', isbn: ['1'.repeat(30), '978-0-306-40615-7'] },
-      { title: '无 ISBN' },
-      { title: '空 ISBN', isbn: [] },
-      { title: '正常 ISBN', isbn: ['978-0-306-40615-7'] },
-      { title: '校验位错误', isbn: ['9780306406158'] },
-    ];
-    const provider = new OpenLibraryBookCatalogLookupProvider({
-      testOnlyFetch: vi.fn<CatalogLookupFetch>().mockResolvedValue(
-        jsonResponse({
-          docs: editions.map((edition, index) => ({
-            key: `/works/OL${index}W`,
-            editions: { docs: [{ key: `/books/OL${index}M`, ...edition }] },
-          })),
-        }),
-      ),
-    });
-    const { candidates } = await provider.lookup({
-      query: { title: '合成图书', locale: 'zh-CN' },
-      limit: 6,
-      correlationId: 'open-library-isbn-length',
-      timeoutMs: 100,
-    });
+  it.each([
+    { label: 'missing', raw: undefined, isbn13: null, omitted: false },
+    { label: 'null', raw: null, isbn13: null, omitted: false },
+    { label: 'empty', raw: [], isbn13: null, omitted: false },
+    { label: 'valid', raw: ['978-0-306-40615-7'], isbn13: '9780306406157', omitted: false },
+    { label: 'short', raw: ['123'], isbn13: null, omitted: true },
+    { label: 'checksum', raw: ['9780306406158'], isbn13: null, omitted: true },
+    {
+      label: 'long and valid',
+      raw: ['1'.repeat(30), '9780306406157'],
+      isbn13: '9780306406157',
+      omitted: true,
+    },
+    {
+      label: 'checksum and valid',
+      raw: ['9780306406158', '9780306406157'],
+      isbn13: '9780306406157',
+      omitted: true,
+    },
+    {
+      label: 'mixed types',
+      raw: [123, { ignored: true }, '9780306406157'],
+      isbn13: '9780306406157',
+      omitted: true,
+    },
+    { label: 'scalar string', raw: '9780306406157', isbn13: null, omitted: true },
+    { label: 'scalar number', raw: 123, isbn13: null, omitted: true },
+    { label: 'scalar object', raw: { ignored: true }, isbn13: null, omitted: true },
+  ])(
+    'reports Search ISBN omissions only after discarding raw data ($label)',
+    async ({ raw, isbn13, omitted }) => {
+      const provider = new OpenLibraryBookCatalogLookupProvider({
+        testOnlyFetch: vi.fn<CatalogLookupFetch>().mockResolvedValue(
+          jsonResponse({
+            docs: [
+              {
+                key: '/works/OL1W',
+                editions: { docs: [{ key: '/books/OL1M', title: '合成图书', isbn: raw }] },
+              },
+              {
+                key: '/works/OL2W',
+                editions: {
+                  docs: [{ key: '/books/OL2M', title: '有效同批图书', isbn: ['9780306406157'] }],
+                },
+              },
+            ],
+          }),
+        ),
+      });
+      const { candidates } = await provider.lookup({
+        query: { title: '合成图书', locale: 'zh-CN' },
+        limit: 2,
+        correlationId: 'open-library-raw-isbn',
+        timeoutMs: 100,
+      });
 
-    expect(candidates.map(({ title }) => title)).toEqual(editions.map(({ title }) => title));
-    expect(candidates[0]).toMatchObject({
-      isbn10: null,
-      isbn13: null,
-      omittedFields: ['isbn'],
-      sources: [{ url: 'https://openlibrary.org/books/OL0M' }],
-      fieldProvenance: [{ field: 'title' }],
-    });
-    expect(candidates[1]).toMatchObject({ isbn13: '9780306406157', omittedFields: ['isbn'] });
-    for (const candidate of candidates.slice(2, 5)) {
-      expect(candidate).not.toHaveProperty('omittedFields');
-    }
-    expect(candidates[5]).toMatchObject({ isbn13: null, omittedFields: ['isbn13'] });
-  });
+      expect(candidates).toHaveLength(2);
+      expect(candidates[0]).toMatchObject({
+        title: '合成图书',
+        isbn10: null,
+        isbn13,
+        sources: [{ url: 'https://openlibrary.org/books/OL1M' }],
+        fieldProvenance:
+          isbn13 === null ? [{ field: 'title' }] : [{ field: 'title' }, { field: 'isbn13' }],
+      });
+      if (omitted) expect(candidates[0]?.omittedFields).toEqual(['isbn']);
+      else expect(candidates[0]).not.toHaveProperty('omittedFields');
+      expect(candidates[1]).toMatchObject({ title: '有效同批图书', isbn13: '9780306406157' });
+      expect(candidates[1]).not.toHaveProperty('omittedFields');
+    },
+  );
 
   it('emits provenance only for present Open Library ISBN fields', async () => {
     const fetcher = vi.fn<CatalogLookupFetch>().mockResolvedValue(

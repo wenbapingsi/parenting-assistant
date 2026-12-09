@@ -34,6 +34,9 @@ const optionalStringArray = (maximumItems: number, maximumLength: number) =>
 
 const rawEntrySchema = z.looseObject({});
 
+const MAX_SEARCH_ISBNS = 128;
+const searchIsbnSchema = boundedString(24).refine((value) => normalizeIsbn(value) !== null);
+
 const searchEditionSchema = z
   .object({
     key: boundedString(160),
@@ -47,8 +50,8 @@ const searchEditionSchema = z
       .catch(undefined),
     number_of_pages_median: z.number().int().min(1).max(100_000).optional().catch(undefined),
     isbn: z
-      .array(boundedString(24).optional().catch(undefined))
-      .max(128)
+      .array(searchIsbnSchema.optional().catch(undefined))
+      .max(MAX_SEARCH_ISBNS)
       .transform((values) => values.filter((value) => value !== undefined))
       .optional()
       .catch(undefined),
@@ -388,9 +391,12 @@ function candidateFromSearchEdition(
   ];
 
   const rawIsbn = supplied['isbn'];
-  const rawIsbns = Array.isArray(rawIsbn)
-    ? rawIsbn.filter((value: unknown): value is string => typeof value === 'string')
-    : [];
+  const omittedIsbn =
+    rawIsbn !== undefined &&
+    rawIsbn !== null &&
+    (!Array.isArray(rawIsbn) ||
+      rawIsbn.length > MAX_SEARCH_ISBNS ||
+      rawIsbn.some((value: unknown) => !searchIsbnSchema.safeParse(value).success));
   const candidate = parseBookCatalogCandidate(
     {
       externalId: `openlibrary:${editionKey}`,
@@ -428,8 +434,6 @@ function candidateFromSearchEdition(
       binding: supplied['physical_format'],
       pageCount: supplied['number_of_pages_median'],
       languages: supplied['language'],
-      isbn10: rawIsbns.filter((isbn) => rawIsbnLength(isbn) === 10),
-      isbn13: rawIsbns.filter((isbn) => rawIsbnLength(isbn) === 13),
       subjects: supplied['subject'],
       coverUrl:
         typeof supplied['cover_i'] === 'number' && supplied['cover_i'] <= 0
@@ -437,7 +441,7 @@ function candidateFromSearchEdition(
           : supplied['cover_i'],
     },
   );
-  if (candidate === null || rawIsbns.every((isbn) => [10, 13].includes(rawIsbnLength(isbn)))) {
+  if (candidate === null || !omittedIsbn) {
     return candidate;
   }
   return Object.freeze({
@@ -555,10 +559,6 @@ function normalizeOpenLibraryScopedKey(
   }
   const candidate = segments.at(-1);
   return candidate !== undefined && /^[A-Za-z0-9._-]{1,120}$/u.test(candidate) ? candidate : null;
-}
-
-function rawIsbnLength(value: string): number {
-  return value.replace(/[ -]/gu, '').length;
 }
 
 function firstNormalizedIsbn(

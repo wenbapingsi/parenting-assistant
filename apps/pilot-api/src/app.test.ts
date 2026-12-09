@@ -2748,7 +2748,7 @@ describe('local Alpha generation provider administration', () => {
                     key: '/books/OL2M',
                     title: '合成图书',
                     number_of_pages_median: 0,
-                    isbn: ['123'],
+                    isbn: { discarded: 'synthetic-isbn-marker' },
                     publisher: ['示例出版社'],
                   },
                 ],
@@ -2792,6 +2792,7 @@ describe('local Alpha generation provider administration', () => {
         },
       ],
     });
+    expect(partial.body).not.toContain('synthetic-isbn-marker');
     const unusable = await lookup();
     expect(unusable.statusCode).toBe(502);
     expectApiError(unusable.json(), {
