@@ -29,12 +29,16 @@ jobs:
     env:
       PA_DB_MIGRATION_TEST_URL: postgresql://parenting:parenting-ci-only@127.0.0.1:5432/parenting
     steps:
-      - name: Check out the dependency audit event head
+      - name: Check out the exact CI candidate
+        id: candidate-checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.event.after }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Report an unavailable CI candidate
+        if: failure() && steps.candidate-checkout.outcome == 'failure'
+        run: echo INDETERMINATE_BLOCKED
       - uses: actions/setup-node@v4
         with:
           node-version: 24.18.0
@@ -42,20 +46,53 @@ jobs:
         id: dependency-inputs
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
-          # Update this digest only alongside review of the complete classifier.
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_AFTER_SHA: ${{ github.event.after }}
+          PUSH_DELETED: ${{ github.event.deleted }}
+          APPROVED_CONTROL_SHA256: ${{ vars.PA_DEPENDENCY_AUDIT_APPROVED_CONTROL_SHA256 }}
           CLASSIFIER_SHA256: 75213d5412aa38a5ec4590963bc03b805c0a8c63ad04f2cb16e9c7698f385eaf
         run: |
+          blocked() { echo INDETERMINATE_BLOCKED; exit 1; }
+          git_local() { git --no-replace-objects --no-lazy-fetch "$@"; }
+          commit_exists() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ && "$1" != 0000000000000000000000000000000000000000 ]] &&
+              [[ "$(git_local cat-file -t "$1")" == commit ]]
+          }
+
+          commit_exists "$CANDIDATE_SHA" || blocked
+          [[ "$(git_local rev-parse HEAD)" == "$CANDIDATE_SHA" ]] || blocked
+          case "$EVENT_NAME" in
+            pull_request)
+              BASE_SHA=$PR_BASE_SHA
+              commit_exists "$BASE_SHA" && commit_exists "$PR_HEAD_SHA" || blocked
+              [[ "$(git_local rev-list --parents -n 1 "$CANDIDATE_SHA")" == "$CANDIDATE_SHA $BASE_SHA $PR_HEAD_SHA" ]] || blocked
+              ;;
+            push)
+              BASE_SHA=$PUSH_BEFORE_SHA
+              [[ "$PUSH_DELETED" == false && "$PUSH_AFTER_SHA" == "$CANDIDATE_SHA" ]] || blocked
+              commit_exists "$BASE_SHA" || blocked
+              ;;
+            *) blocked ;;
+          esac
+
           classifier=scripts/dependency-audit-trigger.mjs
-          if [[ ! -f "$classifier" || -L "$classifier" ]] ||
-            [[ "$(sha256sum < "$classifier" | cut -d ' ' -f 1)" != "$CLASSIFIER_SHA256" ]] ||
-            [[ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]]; then
-            echo INDETERMINATE_BLOCKED
-            exit 1
+          control=(.github/workflows/ci.yml "$classifier")
+          base_control=$(git_local ls-tree "$BASE_SHA" -- "${control[@]}") || blocked
+          candidate_control=$(git_local ls-tree "$CANDIDATE_SHA" -- "${control[@]}") || blocked
+          if [[ "$base_control" != "$candidate_control" ]]; then
+            # A repository-level pin admits a reviewed bootstrap or control change.
+            control_digest=$(printf '%s\n' "$candidate_control" | sha256sum | cut -d ' ' -f 1) || blocked
+            [[ "$control_digest" == "$APPROVED_CONTROL_SHA256" ]] || blocked
           fi
+          [[ -f "$classifier" && ! -L "$classifier" ]] || blocked
+          [[ "$(sha256sum < "$classifier" | cut -d ' ' -f 1)" == "$CLASSIFIER_SHA256" ]] || blocked
+          HEAD_SHA=$CANDIDATE_SHA
           result=$(node "$classifier" "$BASE_SHA" "$HEAD_SHA" "$CLASSIFIER_SHA256") ||
-            { echo INDETERMINATE_BLOCKED; exit 1; }
+            blocked
           case "$result" in
             TRIGGERED_DEPENDENCY_CHANGE|NOT_TRIGGERED_DEPENDENCY_UNCHANGED)
               echo "$result"
@@ -69,8 +106,6 @@ jobs:
       - name: Audit changed dependencies at high severity
         if: steps.dependency-inputs.outputs.decision == 'TRIGGERED_DEPENDENCY_CHANGE'
         run: npm audit --audit-level=high
-      - name: Check out the CI integration ref
-        uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24.18.0

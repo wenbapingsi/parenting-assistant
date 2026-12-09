@@ -8,6 +8,17 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { URL } from 'node:url';
 
+const workflowPath = '.github/workflows/ci.yml';
+const workflow = readFileSync(new URL('../' + workflowPath, import.meta.url), 'utf8');
+const verifyJob = workflow.slice(
+  workflow.indexOf('  verify:'),
+  workflow.indexOf('  managed-postgres:'),
+);
+const ciGate = verifyJob
+  .split('      - name: Classify dependency inputs\n')[1]
+  .split('        run: |\n')[1]
+  .split('      - name: Audit changed dependencies at high severity')[0]
+  .replace(/^ {10}/gmu, '');
 const scriptPath = 'scripts/dependency-audit-trigger.mjs';
 const script = readFileSync(new URL('./dependency-audit-trigger.mjs', import.meta.url));
 const digest = createHash('sha256').update(script).digest('hex');
@@ -67,11 +78,14 @@ function fixture(t) {
   }
   git('init', '-q');
   git('config', 'commit.gpgsign', 'false');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.test');
   write('package.json', root);
   write('package-lock.json', rootLock);
   write('apps/one/package.json', workspace);
   const base = commit(); // The initial adoption base has no classifier.
   write(scriptPath, script);
+  write(workflowPath, workflow);
   const start = commit();
   return { dir, git, write, commit, classify, base, start };
 }
@@ -178,24 +192,47 @@ test('blocks missing objects, zero SHA, shallow history and an untrusted classif
   f.classify(f.base, tampered, blocked);
 });
 
-test('CI pins the classifier and gates the separate audit on the exact event head', () => {
-  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const auditJob = workflow.slice(
-    workflow.indexOf('      - name: Check out the dependency audit event head'),
-    workflow.indexOf('      - name: Check out the CI integration ref'),
-  );
+test('distinguishes lock dependency identity from presentation metadata', (t) => {
+  const f = fixture(t);
+  const entry = {
+    version: '1.0.0',
+    resolved: 'https://example.test/sample.tgz',
+    integrity: 'sha512-YQ==',
+    dependencies: { child: '^1.0.0' },
+    license: 'MIT',
+    funding: { url: 'https://example.test/original' },
+  };
+  function writeLock(sample) {
+    f.write('package-lock.json', {
+      ...rootLock,
+      packages: { ...rootLock.packages, 'node_modules/sample': sample },
+    });
+  }
+  writeLock(entry);
+  const base = f.commit();
+  writeLock({ ...entry, license: 'BSD-2-Clause', funding: { url: 'https://example.test/new' } });
+  f.classify(base, f.commit(), unchanged);
+  for (const change of [
+    { dependencies: { child: '^2.0.0' } },
+    { version: '1.1.0' },
+    { resolved: 'https://example.test/different.tgz' },
+    { integrity: 'sha512-Yg==' },
+  ]) {
+    writeLock({ ...entry, ...change });
+    f.classify(base, f.commit(), triggered);
+  }
+});
+
+test('verify binds audit to the exact checkout and propagates audit failure', () => {
+  assert.match(verifyJob, /ref: \$\{\{ github\.sha \}\}/u);
+  assert.match(verifyJob, /PR_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/u);
+  assert.match(verifyJob, /PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/u);
+  assert.match(verifyJob, /PUSH_BEFORE_SHA: \$\{\{ github\.event\.before \}\}/u);
+  assert.match(verifyJob, /PUSH_AFTER_SHA: \$\{\{ github\.event\.after \}\}/u);
+  assert.ok(verifyJob.includes('CLASSIFIER_SHA256: ' + digest));
+  assert.doesNotMatch(verifyJob, /continue-on-error/u);
   assert.match(
-    auditJob,
-    /ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.event\.after \}\}/u,
-  );
-  assert.match(
-    auditJob,
-    /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/u,
-  );
-  assert.ok(auditJob.includes('CLASSIFIER_SHA256: ' + digest));
-  assert.match(auditJob, /sha256sum[\s\S]+node "\$classifier"/u);
-  assert.match(
-    auditJob,
+    verifyJob,
     /if: steps\.dependency-inputs\.outputs\.decision == 'TRIGGERED_DEPENDENCY_CHANGE'\n\s+run: npm audit --audit-level=high/u,
   );
   assert.deepEqual(
@@ -203,4 +240,206 @@ test('CI pins the classifier and gates the separate audit on the exact event hea
     Array(3).fill('- run: npm ci --ignore-scripts --no-audit'),
   );
   assert.equal(workflow.match(/run: npm audit\b/gu)?.length, 1);
+});
+
+function runCiGate(f, event, expected, cwd = f.dir) {
+  const output = join(dirname(f.dir), f.dir.split('/').at(-1) + '.output');
+  writeFileSync(output, '');
+  try {
+    const execution = spawnSync('bash', ['-eo', 'pipefail', '-c', ciGate], {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        EVENT_NAME: '',
+        PR_BASE_SHA: '',
+        PR_HEAD_SHA: '',
+        CANDIDATE_SHA: '',
+        PUSH_BEFORE_SHA: '',
+        PUSH_AFTER_SHA: '',
+        PUSH_DELETED: '',
+        APPROVED_CONTROL_SHA256: '',
+        CLASSIFIER_SHA256: digest,
+        GITHUB_OUTPUT: output,
+        ...event,
+      },
+    });
+    assert.equal(execution.stdout.trim(), expected, execution.stderr);
+    assert.equal(execution.status, expected === blocked ? 1 : 0);
+    assert.equal(
+      readFileSync(output, 'utf8'),
+      expected === blocked ? '' : 'decision=' + expected + '\n',
+    );
+  } finally {
+    rmSync(output);
+  }
+}
+
+function integration(f, changeBase, changePr) {
+  changeBase(f);
+  const base = f.commit();
+  f.git('switch', '-q', '--detach', f.start);
+  changePr(f);
+  const head = f.commit();
+  f.git('switch', '-q', '--detach', base);
+  f.git('merge', '--no-ff', '--no-edit', head);
+  return {
+    EVENT_NAME: 'pull_request',
+    PR_BASE_SHA: base,
+    PR_HEAD_SHA: head,
+    CANDIDATE_SHA: f.git('rev-parse', 'HEAD'),
+  };
+}
+
+function lockChange(f) {
+  f.write('package-lock.json', {
+    ...rootLock,
+    packages: { ...rootLock.packages, 'node_modules/sample': { version: '1.0.0' } },
+  });
+}
+
+const baseOnlyCases = [
+  ['lock change and PR docs', lockChange, (f) => f.write('README.md', 'docs')],
+  [
+    'workspace dependency and PR scripts',
+    changes['workspace dependencies'],
+    (f) => f.write('package.json', { ...root, scripts: { test: 'node --test' } }),
+  ],
+];
+for (const [name, changeBase, changePr] of baseOnlyCases) {
+  test('ignores base-only ' + name, (t) => {
+    const f = fixture(t);
+    const event = integration(f, changeBase, changePr);
+    f.classify(event.PR_BASE_SHA, event.PR_HEAD_SHA, triggered);
+    runCiGate(f, event, unchanged);
+  });
+}
+
+const prChanges = [
+  'root dependencies',
+  'workspace dependencies',
+  'lock-only change',
+  'root overrides',
+  'workspace addition',
+];
+for (const name of prChanges) {
+  test('triggers on integrated PR ' + name, (t) => {
+    const f = fixture(t);
+    const event = integration(f, (f) => f.write('README.md', 'base docs'), changes[name]);
+    runCiGate(f, event, triggered);
+  });
+}
+
+test('compares only the PR net effect when both sides changed dependencies', (t) => {
+  const f = fixture(t);
+  const event = integration(f, lockChange, changes['workspace dependencies']);
+  runCiGate(f, event, triggered);
+});
+
+test('blocks stale, missing, shallow and misidentified PR merge commits', (t) => {
+  const f = fixture(t);
+  const event = integration(f, lockChange, (f) => f.write('README.md', 'PR docs'));
+  runCiGate(f, { ...event, PR_HEAD_SHA: f.start }, blocked);
+  runCiGate(f, { ...event, PR_BASE_SHA: f.start }, blocked);
+  runCiGate(
+    f,
+    { ...event, PR_BASE_SHA: event.PR_HEAD_SHA, PR_HEAD_SHA: event.PR_BASE_SHA },
+    blocked,
+  );
+  runCiGate(f, { ...event, PR_HEAD_SHA: 'a'.repeat(40) }, blocked);
+  runCiGate(f, { ...event, CANDIDATE_SHA: '' }, blocked);
+  runCiGate(f, { ...event, CANDIDATE_SHA: 'a'.repeat(40) }, blocked);
+  runCiGate(f, { ...event, CANDIDATE_SHA: f.start }, blocked);
+
+  const shallow = join(f.dir, 'shallow');
+  f.git('clone', '--depth=1', 'file://' + f.dir, shallow);
+  runCiGate(f, event, blocked, shallow);
+
+  const extraParent = f.git(
+    'commit-tree',
+    'HEAD^{tree}',
+    '-p',
+    event.PR_BASE_SHA,
+    '-p',
+    event.PR_HEAD_SHA,
+    '-p',
+    f.start,
+    '-m',
+    'extra parent',
+  );
+  f.git('switch', '-q', '--detach', extraParent);
+  runCiGate(f, { ...event, CANDIDATE_SHA: extraParent }, blocked);
+
+  f.git('switch', '-q', '--detach', event.PR_HEAD_SHA);
+  runCiGate(f, { ...event, CANDIDATE_SHA: event.PR_HEAD_SHA }, blocked);
+});
+
+test('blocks a PR without a test merge when synthetic branches conflict', (t) => {
+  const f = fixture(t);
+  f.write('README.md', 'base');
+  const base = f.commit();
+  f.git('switch', '-q', '--detach', f.start);
+  f.write('README.md', 'PR');
+  const head = f.commit();
+  f.git('switch', '-q', '--detach', base);
+  assert.throws(() => f.git('merge', '--no-ff', '--no-edit', head));
+  runCiGate(f, { EVENT_NAME: 'pull_request', PR_BASE_SHA: base, PR_HEAD_SHA: head }, blocked);
+});
+
+test('push classifies exact event trees, including diverged force pushes', (t) => {
+  const f = fixture(t);
+  const event = { EVENT_NAME: 'push', PUSH_BEFORE_SHA: f.start, PUSH_DELETED: 'false' };
+  function push(after, expected, options = {}) {
+    runCiGate(f, { ...event, CANDIDATE_SHA: after, PUSH_AFTER_SHA: after, ...options }, expected);
+  }
+  f.write('README.md', 'docs');
+  const docs = f.commit();
+  push(docs, unchanged);
+  push(docs, blocked, { PUSH_BEFORE_SHA: '0'.repeat(40) });
+  push(docs, blocked, { PUSH_BEFORE_SHA: 'a'.repeat(40) });
+  push(docs, blocked, { PUSH_DELETED: 'true' });
+  push(docs, blocked, { PUSH_AFTER_SHA: '' });
+  lockChange(f);
+  const dependency = f.commit();
+  push(dependency, triggered);
+  f.git('switch', '-q', '--detach', f.start);
+  f.write('README.md', 'rewritten branch');
+  const rewritten = f.commit();
+  push(rewritten, triggered, { PUSH_BEFORE_SHA: dependency });
+});
+
+test('control changes require an independently approved candidate control digest', (t) => {
+  const f = fixture(t);
+  const push = (before, after, approval, expected, classifierPin = digest) =>
+    runCiGate(
+      f,
+      {
+        EVENT_NAME: 'push',
+        PUSH_BEFORE_SHA: before,
+        PUSH_AFTER_SHA: after,
+        CANDIDATE_SHA: after,
+        PUSH_DELETED: 'false',
+        APPROVED_CONTROL_SHA256: approval,
+        CLASSIFIER_SHA256: classifierPin,
+      },
+      expected,
+    );
+  const approval = (sha) =>
+    createHash('sha256')
+      .update(f.git('ls-tree', sha, '--', workflowPath, scriptPath) + '\n')
+      .digest('hex');
+  push(f.base, f.start, '', blocked);
+  const bootstrap = approval(f.start);
+  push(f.base, f.start, bootstrap, unchanged);
+
+  f.write(workflowPath, workflow + '# control change\n');
+  const changedWorkflow = f.commit();
+  push(f.start, changedWorkflow, bootstrap, blocked);
+  push(f.start, changedWorkflow, approval(changedWorkflow), unchanged);
+
+  const tamperedScript = '// unreviewed replacement\n' + script.toString('utf8');
+  f.write(scriptPath, tamperedScript);
+  const changedClassifier = f.commit();
+  const changedPin = createHash('sha256').update(tamperedScript).digest('hex');
+  push(changedWorkflow, changedClassifier, '', blocked, changedPin);
 });
