@@ -18,6 +18,41 @@ function jsonResponse(value: unknown, init: ResponseInit = {}): Response {
 }
 
 describe('structured book catalog providers', () => {
+  it('keeps valid Google Books volumes and clears only malformed optional fields', async () => {
+    const fetcher = vi.fn<CatalogLookupFetch>().mockResolvedValue(
+      jsonResponse({
+        totalItems: 3,
+        items: [
+          {
+            id: 'partial',
+            volumeInfo: { title: '合成图书', pageCount: 0, publisher: '示例出版社' },
+          },
+          { id: 'invalid', volumeInfo: { title: 42 } },
+          { id: 'complete', volumeInfo: { title: '另一合成图书', pageCount: 48 } },
+        ],
+      }),
+    );
+    const provider = new GoogleBooksBookCatalogLookupProvider({ testOnlyFetch: fetcher });
+
+    const result = await provider.lookup({
+      query: { title: '合成图书', locale: 'zh-CN' },
+      limit: 3,
+      correlationId: 'google-partial-volumes',
+      timeoutMs: 100,
+    });
+
+    expect(result.candidates).toMatchObject([
+      {
+        externalId: 'google-books:partial',
+        pageCount: null,
+        publishers: ['示例出版社'],
+        fieldProvenance: [{ field: 'title' }, { field: 'publishers' }],
+      },
+      { externalId: 'google-books:complete', pageCount: 48 },
+    ]);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it('looks up one concrete Open Library edition by normalized ISBN', async () => {
     const fetcher = vi.fn<CatalogLookupFetch>().mockResolvedValue(
       jsonResponse({
@@ -211,7 +246,13 @@ describe('structured book catalog providers', () => {
             editions: {
               docs: [
                 { key: '/books/OL-BAD-M', title: 42 },
-                { key: '/books/OL200M', title: '无封面版本', cover_i: -1 },
+                {
+                  key: '/books/OL200M',
+                  title: '无封面版本',
+                  cover_i: -1,
+                  subject: ['中'.repeat(34)],
+                  publisher: ['示例出版社'],
+                },
               ],
             },
           },
@@ -231,7 +272,13 @@ describe('structured book catalog providers', () => {
     });
 
     expect(result.candidates).toMatchObject([
-      { editionId: 'openlibrary:OL200M', coverUrl: null },
+      {
+        editionId: 'openlibrary:OL200M',
+        coverUrl: null,
+        subjects: [],
+        publishers: ['示例出版社'],
+        fieldProvenance: [{ field: 'title' }, { field: 'publishers' }],
+      },
       { editionId: 'openlibrary:OL201M', coverUrl: null },
     ]);
     expect(result.candidates.flatMap(({ fieldProvenance }) => fieldProvenance)).not.toContainEqual(

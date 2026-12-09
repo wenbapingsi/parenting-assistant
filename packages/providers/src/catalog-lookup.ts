@@ -522,6 +522,29 @@ function isPopulatedCatalogValue(value: unknown): boolean {
   return true;
 }
 
+// Validate provider metadata field by field while keeping the public candidate schema strict.
+export function parseBookCatalogCandidate(
+  value: Readonly<Record<string, unknown>>,
+  provenance: readonly CatalogFieldProvenance[],
+): BookCatalogCandidate | null {
+  const candidate = { ...value };
+  const retainedFields = new Set<string>(['title']);
+  for (const field of BOOK_CATALOG_PROVENANCE_FIELDS) {
+    if (field === 'title' || field.includes('.')) continue;
+    const schema = bookCatalogCandidateSchema.shape[field as keyof BookCatalogCandidate];
+    const parsed = schema.safeParse(candidate[field]);
+    candidate[field] = parsed.success ? parsed.data : schema instanceof z.ZodArray ? [] : null;
+    if (isPopulatedCatalogValue(candidate[field])) retainedFields.add(field);
+  }
+  candidate['fieldProvenance'] = provenance.filter(({ field }) =>
+    retainedFields.has(field.split('.')[0] ?? ''),
+  );
+  const parsed = bookCatalogCandidateSchema.safeParse(candidate);
+  return parsed.success && validateBookCatalogCandidateReferences(parsed.data)
+    ? Object.freeze(parsed.data)
+    : null;
+}
+
 export function validateBookCatalogCandidateReferences(candidate: BookCatalogCandidate): boolean {
   return (
     validateCatalogCandidateReferences(candidate) &&

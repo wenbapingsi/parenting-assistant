@@ -183,7 +183,7 @@ SHALL NOT 经 UTC 转换造成前后一天漂移；无效或非本地午夜值 S
 系统 SHALL 支持通过 ISBN，或书名加可选作者/出版社，调用明确选择的 book lookup provider。响应 SHALL
 最多包含 10 个具体版本候选及字段来源。系统 SHALL 按候选逐项隔离基础结构无效的结果。必填 `title`
 SHALL 携带引用同一候选有效来源的字段级 provenance，否则整个候选 SHALL 被拒绝；其他非空可采用字段
-缺失 provenance 或引用悬空来源时，系统 SHALL 清空该可选字段并移除无效 provenance，SHALL NOT 补造
+格式、长度或校验位无效，或缺失有效 provenance 时，系统 SHALL 清空该可选字段及其 provenance，SHALL NOT 补造
 来源或将其改标为人工值。结构化书目 provider 与 Qwen 联网补全 SHALL 是独立、显式选择
 的适配器，不得静默串联。应用候选 SHALL 只填当前为空的表单字段；任何已有值只显示差异，不得由候选
 默认覆盖。用户选择候选并确认后才可保存规范化字段与必要 provenance。
@@ -238,14 +238,22 @@ SHALL NOT 被照片推荐覆盖。
 
 - **WHEN** Qwen 候选的 `title` 有有效来源，但某个可选书目字段缺少 provenance 或引用悬空来源
 - **THEN** 系统保留该候选和有来源的 `title`，并清空该可选字段及其无效 provenance
-- **AND** 只有 `title` 缺少有效来源时才丢弃整个图书候选
+- **AND** 缺少有效主标识、`title` 或其有效来源时，系统丢弃该候选
 - **AND** 同批其他有效候选仍可继续审阅
+
+#### Scenario: 书目响应包含有效和不可采用资料
+
+- **WHEN** Qwen 返回校验位错误的可选 ISBN、Google Books 返回非正页数，或 Open Library 返回超长主题
+- **THEN** 系统只清空该可选字段及其 provenance，保留通过主标识和来源校验的候选及其他有效字段
+- **AND** 有可用候选、零命中、整批候选不可用、供应商请求失败及输入校验失败有各自的结果或错误呈现
 
 #### Scenario: 已保存图书重新查询
 
 - **WHEN** 家长对已经人工修正的图书重新联网查询
 - **THEN** 系统只显示字段差异建议
 - **AND** 不得默认覆盖任何已有表单值，不论其既有来源为何
+- **AND** 查询失败不保存任何修改；重试后采纳同名候选，只给实际补入的空白字段记录联网来源，已有书名保留原来源
+- **AND** 确认保存更新原图书 ID 并保留阅读历史，馆藏数量不增加
 
 ### Requirement: Lookup capability SHALL remain separate and minimize disclosure
 

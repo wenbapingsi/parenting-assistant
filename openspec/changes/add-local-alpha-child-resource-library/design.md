@@ -138,7 +138,7 @@ API Key；Google Books API Key 只能由管理员在独立 catalog 配置中保�
 
 系统不设置隐式 fallback。一个适配器失败时保留输入并返回可操作错误，用户可以手工填写或明确改用另一个
 已配置适配器。不同供应商结果只能通过统一、严格、有界的候选合同进入 WebUI。
-Open Library 标题查询采用 Search API 按当前查询条件排序的 `editions.docs[0]`，不得把 work 的
+Open Library 标题查询在 Search API 按当前查询条件排序的 `editions.docs` 中采用首个可用版本，不得把 work 的
 `edition_key` 第一项当作命中版本。书名查询在一个有界 Search API 请求中取得具体 edition 字段投影，
 不为每个 edition 或 author 发 N+1 请求；无封面哨兵与单个畸形候选只降级对应字段/候选。
 locale 通过 `lang` 作为版本排序偏好，不以 `language` 硬过滤缺少语言元数据的版本。Google Books

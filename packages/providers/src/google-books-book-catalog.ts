@@ -2,11 +2,10 @@ import { z } from 'zod';
 
 import {
   CATALOG_LOOKUP_CAPABILITY_ID,
-  bookCatalogCandidateSchema,
+  parseBookCatalogCandidate,
   bookCatalogLookupRequestSchema,
   normalizeIsbn,
   truncateUtf8Text,
-  validateBookCatalogCandidateReferences,
   type BookCatalogCandidate,
   type BookCatalogLookupProvider,
   type BookCatalogLookupRequest,
@@ -38,26 +37,27 @@ const industryIdentifierSchema = z
 const volumeInfoSchema = z
   .object({
     title: boundedString(300),
-    subtitle: boundedString(300).optional(),
-    authors: z.array(boundedString(160)).max(64).optional(),
-    publisher: boundedString(200).optional(),
-    publishedDate: boundedString(40).optional(),
-    description: boundedString(100_000).optional(),
-    industryIdentifiers: z.array(industryIdentifierSchema).max(64).optional(),
-    pageCount: z.number().int().min(1).max(100_000).optional(),
-    printType: boundedString(80).optional(),
-    categories: z.array(boundedString(100)).max(128).optional(),
-    language: boundedString(35).optional(),
+    subtitle: boundedString(300).optional().catch(undefined),
+    authors: z.array(boundedString(160)).max(64).optional().catch(undefined),
+    publisher: boundedString(200).optional().catch(undefined),
+    publishedDate: boundedString(40).optional().catch(undefined),
+    description: boundedString(100_000).optional().catch(undefined),
+    industryIdentifiers: z.array(industryIdentifierSchema).max(64).optional().catch(undefined),
+    pageCount: z.number().int().min(1).max(100_000).optional().catch(undefined),
+    printType: boundedString(80).optional().catch(undefined),
+    categories: z.array(boundedString(100)).max(128).optional().catch(undefined),
+    language: boundedString(35).optional().catch(undefined),
     imageLinks: z
       .object({
-        smallThumbnail: z.string().max(4_096).optional(),
-        thumbnail: z.string().max(4_096).optional(),
-        small: z.string().max(4_096).optional(),
-        medium: z.string().max(4_096).optional(),
-        large: z.string().max(4_096).optional(),
+        smallThumbnail: z.string().max(4_096).optional().catch(undefined),
+        thumbnail: z.string().max(4_096).optional().catch(undefined),
+        small: z.string().max(4_096).optional().catch(undefined),
+        medium: z.string().max(4_096).optional().catch(undefined),
+        large: z.string().max(4_096).optional().catch(undefined),
       })
       .passthrough()
-      .optional(),
+      .optional()
+      .catch(undefined),
   })
   .passthrough();
 const volumeSchema = z
@@ -73,7 +73,7 @@ const volumeSchema = z
 const responseSchema = z
   .object({
     totalItems: z.number().int().nonnegative(),
-    items: z.array(volumeSchema).max(40).optional(),
+    items: z.array(z.unknown()).max(40).optional(),
   })
   .passthrough();
 
@@ -138,16 +138,22 @@ export class GoogleBooksBookCatalogLookupProvider implements BookCatalogLookupPr
     if (!envelope.success || (envelope.data.items?.length ?? 0) > parsed.limit) {
       throw invalidCatalogOutput('Google Books');
     }
-    const candidates = Object.freeze(
-      (envelope.data.items ?? []).map((volume) => candidateFromVolume(volume)),
-    );
-    if (new Set(candidates.map((candidate) => candidate.externalId)).size !== candidates.length) {
+    const candidates = new Map<string, BookCatalogCandidate>();
+    for (const rawVolume of envelope.data.items ?? []) {
+      const volume = volumeSchema.safeParse(rawVolume);
+      if (!volume.success) continue;
+      const candidate = candidateFromVolume(volume.data);
+      if (candidate !== null && !candidates.has(candidate.externalId)) {
+        candidates.set(candidate.externalId, candidate);
+      }
+    }
+    if ((envelope.data.items?.length ?? 0) > 0 && candidates.size === 0) {
       throw invalidCatalogOutput('Google Books');
     }
     return Object.freeze({
       provider: this.provider,
       descriptor: this.descriptor,
-      candidates,
+      candidates: Object.freeze([...candidates.values()]),
       latencyMs: Math.max(0, this.#now() - startedAt),
       correlationId: parsed.correlationId,
     });
@@ -191,7 +197,7 @@ function lookupUrl(
   return url.toString();
 }
 
-function candidateFromVolume(volume: z.infer<typeof volumeSchema>): BookCatalogCandidate {
+function candidateFromVolume(volume: z.infer<typeof volumeSchema>): BookCatalogCandidate | null {
   const info = volume.volumeInfo;
   const source = sourceFor(volume.id, info.title);
   const isbn10 = identifierOfType(info.industryIdentifiers, 'ISBN_10', 10);
@@ -240,13 +246,8 @@ function candidateFromVolume(volume: z.infer<typeof volumeSchema>): BookCatalogC
     summary: info.description === undefined ? null : truncateUtf8Text(info.description, 4_000),
     coverUrl,
     sources: Object.freeze([source]),
-    fieldProvenance: provenanceFor(source.sourceId, fields),
   };
-  const candidate = bookCatalogCandidateSchema.safeParse(rawCandidate);
-  if (!candidate.success || !validateBookCatalogCandidateReferences(candidate.data)) {
-    throw invalidCatalogOutput('Google Books');
-  }
-  return Object.freeze(candidate.data);
+  return parseBookCatalogCandidate(rawCandidate, provenanceFor(source.sourceId, fields));
 }
 
 function identifierOfType(

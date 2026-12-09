@@ -12,7 +12,7 @@ import {
   toyAbilityCandidateSchema,
   toyCatalogCandidateSchema,
   toyCatalogLookupRequestSchema,
-  validateBookCatalogCandidateReferences,
+  parseBookCatalogCandidate,
   validateToyCatalogCandidateReferences,
   type BookCatalogCandidate,
   type BookCatalogLookupProvider,
@@ -66,9 +66,10 @@ const toyCandidateWireSchema = toyCatalogCandidateSchema.extend({
   fieldProvenance: z.array(z.unknown()).max(64),
   abilities: z.array(z.unknown()).max(32),
 });
-const bookCandidateWireSchema = bookCatalogCandidateSchema.extend({
-  fieldProvenance: z.array(z.unknown()).max(80),
-});
+const bookCandidateWireSchema = bookCatalogCandidateSchema
+  .pick({ externalId: true, workId: true, editionId: true, title: true, sources: true })
+  .extend({ fieldProvenance: z.array(z.unknown()).max(80) })
+  .passthrough();
 const qwenResponseEnvelopeSchema = z
   .object({
     choices: z
@@ -487,27 +488,12 @@ function sanitizeBookCandidate(value: unknown): BookCatalogCandidate | null {
   if (!fieldHasCompleteProvenance('title', wire.data.title, provenance)) return null;
 
   const candidate: Record<string, unknown> = { ...wire.data };
-  const retainedFields = new Set<string>(['title']);
-  for (const field of BOOK_NULLABLE_PROVENANCE_FIELDS) {
-    if (fieldHasCompleteProvenance(field, candidate[field], provenance)) {
-      if (isPopulatedCatalogValue(candidate[field])) retainedFields.add(field);
-    } else {
+  for (const field of [...BOOK_NULLABLE_PROVENANCE_FIELDS, ...BOOK_ARRAY_PROVENANCE_FIELDS]) {
+    if (!fieldHasCompleteProvenance(field, candidate[field], provenance)) {
       candidate[field] = null;
     }
   }
-  for (const field of BOOK_ARRAY_PROVENANCE_FIELDS) {
-    if (fieldHasCompleteProvenance(field, candidate[field], provenance)) {
-      if (isPopulatedCatalogValue(candidate[field])) retainedFields.add(field);
-    } else {
-      candidate[field] = [];
-    }
-  }
-  candidate['fieldProvenance'] = provenance.filter(({ field }) =>
-    retainedFields.has(topLevelProvenanceField(field)),
-  );
-
-  const parsed = bookCatalogCandidateSchema.safeParse(candidate);
-  return parsed.success && validateBookCatalogCandidateReferences(parsed.data) ? parsed.data : null;
+  return parseBookCatalogCandidate(candidate, provenance);
 }
 
 function sanitizeFieldProvenance(

@@ -19991,7 +19991,15 @@ function prefillBookCandidate(candidate) {
   );
   setCandidateValue(elements.bookDescription, valueFromCandidate(data, 'description', 'summary'));
   setCandidateValue(elements.bookCoverUrl, valueFromCandidate(data, 'coverUrl', 'imageUrl'));
-  clientState.bookCandidatePrefill = Object.freeze({ changes: Object.freeze(changes) });
+  const prefilledValues = currentResourceFormValues('book');
+  const adoptedFields = Object.keys(prefilledValues).filter(
+    (field) =>
+      sourceValueComparable(prefilledValues[field]) !== sourceValueComparable(currentValues[field]),
+  );
+  clientState.bookCandidatePrefill = Object.freeze({
+    changes: Object.freeze(changes),
+    adoptedFields: Object.freeze(adoptedFields),
+  });
   renderCandidateFieldReview('book', candidate, currentValues);
   setText(
     elements.bookFormStatus,
@@ -22019,7 +22027,9 @@ async function handleCatalogLookup(event, kind) {
       status,
       result.candidates.length === 0
         ? catalogNoCandidatesMessage(kind, provider, query, qwenRetryAvailable)
-        : `找到 ${result.candidates.length} 个联网资料候选。请选择一项预填并核对网络来源；当前尚未保存。`,
+        : isToy
+          ? `找到 ${result.candidates.length} 个联网资料候选。请选择一项预填并核对网络来源；当前尚未保存。`
+          : `找到 ${result.candidates.length} 个可用图书候选。仅显示通过校验的资料，请选择一项预填并核对来源；当前尚未保存。`,
     );
   } catch (error) {
     if (!clientState.authenticated || generation !== clientState[generationKey]) return;
@@ -22360,6 +22370,7 @@ function buildFieldSources(kind, payload) {
         : canonicalBookCandidate(candidate);
   const previousSources = Array.isArray(editing?.fieldSources) ? editing.fieldSources : [];
   const fields = flattenedResourceFields(payload);
+  const previousFields = editing === null ? {} : flattenedResourceFields(editing);
   return Object.entries(fields)
     .filter(([, value]) => {
       if (value === null) return false;
@@ -22367,7 +22378,12 @@ function buildFieldSources(kind, payload) {
       return value !== '';
     })
     .map(([field, value]) => {
+      const previousValue = previousFields[field];
+      const unchanged = sourceValueComparable(previousValue) === sourceValueComparable(value);
+      const adoptedBookField =
+        !unchanged && clientState.bookCandidatePrefill?.adoptedFields.includes(field) === true;
       const candidateMatches =
+        (isToy || adoptedBookField) &&
         candidate !== undefined &&
         sourceValueComparable(candidateValues[field]) === sourceValueComparable(value);
       const candidateSourceUrl =
@@ -22383,12 +22399,7 @@ function buildFieldSources(kind, payload) {
         };
       }
       const previous = previousSources.find((source) => isRecord(source) && source.field === field);
-      const previousValue = editing === null ? undefined : flattenedResourceFields(editing)[field];
-      if (
-        previous !== undefined &&
-        sourceValueComparable(previousValue) === sourceValueComparable(value) &&
-        ['user', 'catalog'].includes(previous.origin)
-      ) {
+      if (previous !== undefined && unchanged && ['user', 'catalog'].includes(previous.origin)) {
         return {
           field,
           origin: previous.origin,
@@ -22438,6 +22449,7 @@ function catalogSourceForForm(kind, payload) {
       const candidateValue = candidateValues[field];
       if (!isMeaningfulIdentityValue(candidateValue)) return false;
       return (
+        (isToy || clientState.bookCandidatePrefill?.adoptedFields.includes(field) === true) &&
         sourceValueComparable(savedValues[field]) === sourceValueComparable(candidateValue) &&
         sourceValueComparable(previousValues[field]) !== sourceValueComparable(savedValues[field])
       );
