@@ -7472,6 +7472,188 @@ describe('local real-text Alpha browser assets', () => {
     expect(harness.status).toContain('现有手工值和照片线索均未覆盖');
   });
 
+  it('after failed lookup only saves the adopted publisher to the original book', async () => {
+    const script = await asset('app.js');
+    const harness = new Script(`
+      const records = new Map([['original', {
+        bookId: 'original', version: 1, title: '合成图书', publisher: null,
+        readingHistory: ['synthetic-reading'],
+        fieldSources: [{ field: 'title', origin: 'user', providerId: null, sourceUrl: null }],
+      }]]);
+      const candidate = {
+        externalId: 'synthetic-candidate',
+        title: '合成图书',
+        publishers: ['示例出版社'],
+        fieldProvenance: [
+          { field: 'title', sourceIds: ['synthetic-source'] },
+          { field: 'publishers', sourceIds: ['synthetic-source'] },
+        ],
+      };
+      const provider = 'qwen_web_book_enrichment';
+      const BOOK_LOOKUP_PROVIDERS = new Set([provider]);
+      const TOY_LOOKUP_PROVIDER = 'qwen_web_toy_lookup';
+      const elements = new Proxy({}, {
+        get(target, key) {
+          return target[key] ??= { value: '', checked: false, focus() {} };
+        },
+      });
+      elements.bookTitle.value = '合成图书';
+      elements.bookLookupProviderSelect.value = provider;
+      const clientState = {
+        authenticated: true, bookBusy: false, bookEditing: records.get('original'),
+        bookRequestGeneration: 0, bookLookupGeneration: 0,
+      };
+      const requests = [];
+      let lookupMode = 'failure';
+      const event = { preventDefault() {} };
+      function candidateData(value) { return value; }
+      function valueFromCandidate(data, ...keys) {
+        return keys.map(key => key.split('.').reduce((value, part) => value?.[part], data))
+          .find(value => value !== undefined && value !== null);
+      }
+      function namedValue(value, keys) { return valueFromCandidate(value, ...keys) ?? ''; }
+      function optionalTrimmedValue(value) { return value.trim() || null; }
+      function utf8ByteLength(value) { return value.length; }
+      function normalizedCatalogIsbn() { return null; }
+      function optionalIntegerValue() { return null; }
+      function commaSeparatedValues(value) { return value ? value.split(',') : []; }
+      function joinedValues(value) { return value?.join(','); }
+      function validOptionalPublicationDate() { return true; }
+      function rollbackCandidatePrefill() { return new Set(); }
+      function clearLookupCandidates() { clientState.bookLookupCandidates = []; }
+      function setInputValue(element, value) { element.value = String(value); }
+      function setText(element, value) { element.textContent = value; }
+      function showToast() {}
+      function updateResourceLibraryAvailability() {}
+      function renderCandidateFieldReview() {}
+      function renderLookupCandidates() {}
+      function catalogProviderLabel() { return 'Qwen 中文联网补全'; }
+      function bookLookupQuery() { return { title: elements.bookTitle.value, locale: 'zh-CN' }; }
+      function providerStatus() { return { ready: true }; }
+      function postHeaders() { return {}; }
+      const CATALOG_LOOKUP_REQUEST_TIMEOUT_MS = 45000;
+      const catalogFailurePresentations = { catalog_response_invalid: '无法采用的候选' };
+      function normalizeError(error) { return error; }
+      function safeExternalUrl(url) { return url; }
+      function rawCandidateSources() { return [{ sourceId: 'synthetic-source' }]; }
+      function sourceUrlsForIds(_candidate, ids) {
+        return ids?.includes('synthetic-source') ? ['https://example.org/book'] : [];
+      }
+      function clearResourceCreateAttempt() {}
+      function resourceMutationIsCurrent() { return true; }
+      function resourceIdentifier(value, field) { return value[field]; }
+      function resetBookEditor() {}
+      async function loadResourceCollection() {}
+      async function loadBookDetail() {}
+      async function requestJson(path, { method, body }) {
+        requests.push({ path, method, body: JSON.parse(body) });
+        if (path.endsWith(':lookup')) {
+          if (lookupMode === 'failure') throw { status: 502, code: 'catalog_response_invalid' };
+          const results = lookupMode === 'partial'
+            ? [{ ...candidate, omittedFields: ['isbn13', 'pageCount', 'isbn'] }]
+            : [candidate];
+          return { provider, descriptor: {}, candidates: results, hasDiscardedCandidates: lookupMode === 'partial' };
+        }
+        if (path !== '/pilot/v1/books/original' || method !== 'PATCH') {
+          throw new Error('Expected original book update');
+        }
+        const next = { ...records.get('original'), ...JSON.parse(body).book, version: 2 };
+        records.set('original', next);
+        return { book: next };
+      }
+      function bookFormValue() {
+        const book = {
+          title: elements.bookTitle.value,
+          publisher: optionalTrimmedValue(elements.bookPublisher.value),
+        };
+        book.fieldSources = buildFieldSources('book', book);
+        return book;
+      }
+      ${sourceSection(script, 'function isRecord(', 'function setText(')}
+      function stringValue(value) { return typeof value === 'string' ? value : ''; }
+      ${sourceSection(script, 'function catalogCandidatesFromPayload(', 'function safeExternalUrl(')}
+      ${sourceSection(script, 'function catalogErrorMessage(', 'function providerIdFromStatus(')}
+      ${sourceSection(script, 'const omittedBookFieldLabels =', 'function renderLookupCandidates(')}
+      ${sourceSection(script, 'function candidateFieldSources(', 'function renderCandidateFieldReview(')}
+      ${sourceSection(script, 'function prefillBookCandidate(', 'function fillToyEditor(')}
+      ${sourceSection(script, 'async function handleCatalogLookup(', 'async function handleGoogleBooksConfig(')}
+      ${sourceSection(script, 'function sourceValueComparable(', 'function catalogSourceForForm(')}
+      ${sourceSection(script, 'async function handleBookSave(', 'async function mutateResourceLifecycle(')}
+      ({
+        lookup: () => handleCatalogLookup(event, 'book'),
+        retry: (mode) => { lookupMode = mode; },
+        omission: () => omittedBookFieldsMessage(clientState.bookLookupCandidates[0]),
+        status: () => elements.bookLookupStatus.textContent,
+        publisher: () => elements.bookPublisher.value,
+        adopt: () => prefillBookCandidate(clientState.bookLookupCandidates[0]),
+        save: () => {
+          elements.bookCandidateConfirmed.checked = true;
+          return handleBookSave(event);
+        },
+        records,
+        requests,
+      });
+    `).runInNewContext({ AbortController }) as {
+      lookup: () => Promise<void>;
+      retry: (mode: 'normal' | 'partial') => void;
+      omission: () => string;
+      status: () => string;
+      publisher: () => string;
+      adopt: () => void;
+      save: () => Promise<void>;
+      records: Map<string, unknown>;
+      requests: Array<{ path: string; method: string; body: unknown }>;
+    };
+
+    await harness.lookup();
+    expect(harness.status()).toContain('无法采用的候选');
+    expect(harness.publisher()).toBe('');
+    expect(harness.records.get('original')).toMatchObject({ version: 1, publisher: null });
+    expect(harness.requests).toHaveLength(1);
+
+    harness.retry('normal');
+    await harness.lookup();
+    expect(harness.status()).toContain('1 个联网资料候选');
+    expect(harness.omission()).toBe('');
+
+    harness.retry('partial');
+    await harness.lookup();
+    expect(harness.status()).toContain('部分候选未采用');
+    expect(harness.status()).toContain('部分字段未采用');
+    expect(harness.omission()).toBe('未采用的字段：ISBN-13、页数、ISBN。');
+    expect(harness.publisher()).toBe('');
+    expect(harness.records.get('original')).toMatchObject({ version: 1, publisher: null });
+    harness.adopt();
+    expect(harness.publisher()).toBe('示例出版社');
+    await harness.save();
+
+    expect(harness.requests[0]?.body).toMatchObject({ provider: 'qwen_web_book_enrichment' });
+    expect(harness.requests[1]?.body).toMatchObject({ provider: 'qwen_web_book_enrichment' });
+    expect(harness.requests[2]?.body).toMatchObject({ provider: 'qwen_web_book_enrichment' });
+    expect(harness.requests[3]).toMatchObject({
+      path: '/pilot/v1/books/original',
+      method: 'PATCH',
+      body: { expectedVersion: 1 },
+    });
+    expect(harness.records.size).toBe(1);
+    expect(harness.records.get('original')).toMatchObject({
+      bookId: 'original',
+      title: '合成图书',
+      publisher: '示例出版社',
+      version: 2,
+      readingHistory: ['synthetic-reading'],
+      fieldSources: [
+        { field: 'title', origin: 'user', providerId: null, sourceUrl: null },
+        {
+          field: 'publisher',
+          origin: 'catalog',
+          providerId: 'qwen_web_book_enrichment',
+          sourceUrl: 'https://example.org/book',
+        },
+      ],
+    });
+  });
+
   it('does not invent a catalog language when a book candidate has no language source', async () => {
     const script = await asset('app.js');
     const harness = new Script(`

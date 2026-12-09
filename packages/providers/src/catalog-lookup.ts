@@ -174,6 +174,32 @@ export const BOOK_CATALOG_PROVENANCE_FIELDS = [
 
 export type BookCatalogProvenanceField = (typeof BOOK_CATALOG_PROVENANCE_FIELDS)[number];
 
+export const BOOK_CATALOG_OPTIONAL_FIELDS = [
+  'subtitle',
+  'authors',
+  'translators',
+  'illustrators',
+  'publishers',
+  'publishedDate',
+  'editionStatement',
+  'binding',
+  'pageCount',
+  'languages',
+  'isbn10',
+  'isbn13',
+  'series',
+  'volume',
+  'subjects',
+  'audienceAge',
+  'summary',
+  'coverUrl',
+] as const;
+
+// Open Library Search can supply an ISBN whose length identifies neither standard.
+export const BOOK_CATALOG_OMISSION_FIELDS = [...BOOK_CATALOG_OPTIONAL_FIELDS, 'isbn'] as const;
+
+type BookCatalogOptionalField = (typeof BOOK_CATALOG_OPTIONAL_FIELDS)[number];
+
 const toyCatalogFieldProvenanceSchema = catalogFieldProvenanceSchema.extend({
   field: z.enum(TOY_CATALOG_PROVENANCE_FIELDS),
 });
@@ -331,7 +357,7 @@ const looseIsbnSchema = z
   .regex(/^[0-9Xx -]+$/u)
   .refine((value) => normalizeIsbn(value) !== null);
 
-export const bookCatalogCandidateSchema = z
+const bookCatalogCandidateDataSchema = z
   .object({
     externalId: identifierSchema,
     workId: identifierSchema.nullable(),
@@ -362,6 +388,15 @@ export const bookCatalogCandidateSchema = z
       .superRefine(uniqueFieldProvenance),
   })
   .strict();
+
+export const bookCatalogCandidateSchema = bookCatalogCandidateDataSchema.extend({
+  omittedFields: z
+    .array(z.enum(BOOK_CATALOG_OMISSION_FIELDS))
+    .min(1)
+    .max(BOOK_CATALOG_OMISSION_FIELDS.length)
+    .readonly()
+    .optional(),
+});
 
 export type BookCatalogCandidate = Readonly<z.infer<typeof bookCatalogCandidateSchema>>;
 
@@ -411,6 +446,7 @@ export type BookCatalogLookupResult = Readonly<{
   provider: string;
   descriptor: CatalogLookupProviderDescriptor;
   candidates: readonly BookCatalogCandidate[];
+  hasDiscardedCandidates?: true;
   latencyMs: number;
   correlationId: string;
 }>;
@@ -520,6 +556,40 @@ function isPopulatedCatalogValue(value: unknown): boolean {
   if (value === null || value === undefined) return false;
   if (Array.isArray(value)) return value.length > 0;
   return true;
+}
+
+export function suppliedBookCover(value: unknown, keys: readonly string[]): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
+  const links = value as Record<string, unknown>;
+  return keys.map((key) => links[key]).find((link) => link !== null && link !== undefined);
+}
+
+// Validate provider metadata field by field while keeping the public candidate schema strict.
+export function parseBookCatalogCandidate(
+  value: Readonly<Record<string, unknown>>,
+  provenance: readonly CatalogFieldProvenance[],
+  supplied: Readonly<Record<string, unknown>> = value,
+): BookCatalogCandidate | null {
+  const candidate = { ...value };
+  const retainedFields = new Set<string>(['title']);
+  const omittedFields: BookCatalogOptionalField[] = [];
+  for (const field of BOOK_CATALOG_OPTIONAL_FIELDS) {
+    const schema = bookCatalogCandidateDataSchema.shape[field];
+    const parsed = schema.safeParse(candidate[field]);
+    candidate[field] = parsed.success ? parsed.data : schema instanceof z.ZodArray ? [] : null;
+    if (isPopulatedCatalogValue(candidate[field])) retainedFields.add(field);
+    else if (isPopulatedCatalogValue(supplied[field])) omittedFields.push(field);
+  }
+  candidate['fieldProvenance'] = provenance.filter(({ field }) =>
+    retainedFields.has(field.split('.')[0] ?? ''),
+  );
+  const parsed = bookCatalogCandidateDataSchema.safeParse(candidate);
+  return parsed.success && validateBookCatalogCandidateReferences(parsed.data)
+    ? Object.freeze({
+        ...parsed.data,
+        ...(omittedFields.length > 0 ? { omittedFields: Object.freeze(omittedFields) } : {}),
+      })
+    : null;
 }
 
 export function validateBookCatalogCandidateReferences(candidate: BookCatalogCandidate): boolean {

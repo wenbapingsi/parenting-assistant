@@ -409,6 +409,51 @@ describe('Qwen web catalog providers', () => {
     );
   });
 
+  it('keeps a sourced Qwen book title when optional values fail validation', async () => {
+    const book = bookCandidate();
+    const fetcher = vi.fn<CatalogLookupFetch>().mockResolvedValue(
+      qwenResponse({
+        candidates: [
+          { ...book, externalId: '', title: '无标识' },
+          {
+            ...book,
+            isbn13: '9780306406158',
+            pageCount: 0,
+            subjects: ['中'.repeat(34)],
+            fieldProvenance: [
+              ...book.fieldProvenance,
+              ...['isbn13', 'pageCount', 'subjects'].map((field) => ({
+                field,
+                sourceIds: [book.sources[0]!.sourceId],
+              })),
+            ],
+          },
+        ],
+      }),
+    );
+    const provider = new QwenWebBookEnrichmentProvider({
+      apiKey: 'synthetic',
+      testOnlyFetch: fetcher,
+    });
+
+    const result = await provider.lookup({
+      query: { title: book.title, locale: 'zh-CN' },
+      limit: 3,
+      correlationId: 'optional-book-fields',
+      timeoutMs: 100,
+    });
+
+    expect(result.candidates).toMatchObject([
+      { title: book.title, isbn13: null, pageCount: null, subjects: [], authors: book.authors },
+    ]);
+    expect(result.candidates[0]?.omittedFields).toEqual(['pageCount', 'isbn13', 'subjects']);
+    expect(result.candidates[0]?.fieldProvenance.map(({ field }) => field)).toEqual(
+      book.fieldProvenance
+        .map(({ field }) => field)
+        .filter((field) => !['isbn13', 'pageCount', 'subjects'].includes(field)),
+    );
+  });
+
   it('rejects a book candidate when its required title lacks source provenance', async () => {
     const candidate = bookCandidate();
     const fetcher = vi.fn<CatalogLookupFetch>().mockResolvedValue(

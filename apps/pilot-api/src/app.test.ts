@@ -2733,6 +2733,89 @@ describe('local Alpha generation provider administration', () => {
     expect(fetchInputUrl(fetcher.mock.calls[0]![0])).toContain('openlibrary.org/api/books');
   });
 
+  it('distinguishes empty, partial, unusable, and upstream book lookup results', async () => {
+    const harness = await createProviderAdminHarness(alphaPrincipal('wife'));
+    const credentials = credentialsFrom(await login(harness.app));
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ docs: [] }))
+      .mockResolvedValueOnce(
+        Response.json({
+          docs: [
+            { key: '/works/OL1W', editions: { docs: [{ key: '/books/OL1M' }] } },
+            {
+              key: '/works/OL2W',
+              editions: {
+                docs: [
+                  {
+                    key: '/books/OL2M',
+                    title: '合成图书',
+                    number_of_pages_median: 0,
+                    isbn: { discarded: 'synthetic-isbn-marker' },
+                    publisher: ['示例出版社'],
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          docs: [{ key: '/works/OL1W', editions: { docs: [{ key: '/books/OL1M' }] } }],
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 500 }));
+    vi.stubGlobal('fetch', fetcher);
+    const lookup = () =>
+      harness.app.inject({
+        method: 'POST',
+        url: '/pilot/v1/book-catalog:lookup',
+        headers: providerMutationHeaders(credentials),
+        payload: {
+          provider: 'open_library_book_lookup',
+          query: { title: '合成图书', locale: 'zh-CN' },
+        },
+      });
+
+    const empty = await lookup();
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json()).toMatchObject({ candidates: [] });
+    expect(empty.json()).not.toHaveProperty('hasDiscardedCandidates');
+    const partial = await lookup();
+    expect(partial.statusCode).toBe(200);
+    expect(partial.json()).toMatchObject({
+      hasDiscardedCandidates: true,
+      candidates: [
+        {
+          title: '合成图书',
+          pageCount: null,
+          publishers: ['示例出版社'],
+          omittedFields: ['pageCount', 'isbn'],
+        },
+      ],
+    });
+    expect(partial.body).not.toContain('synthetic-isbn-marker');
+    const unusable = await lookup();
+    expect(unusable.statusCode).toBe(502);
+    expectApiError(unusable.json(), {
+      code: 'catalog_response_invalid',
+      message: 'Catalog provider returned an invalid response',
+    });
+    const upstream = await lookup();
+    expect(upstream.statusCode).toBe(502);
+    expectApiError(upstream.json(), {
+      code: 'catalog_upstream_error',
+      message: 'Catalog lookup failed',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(
+      fetcher.mock.calls.every(([url]) =>
+        fetchInputUrl(url).startsWith('https://openlibrary.org/'),
+      ),
+    ).toBe(true);
+  });
+
   it('uses the separately configured Qwen catalog path for barcode-only toy queries', async () => {
     const harness = await createProviderAdminHarness(alphaPrincipal('husband'));
     const credentials = credentialsFrom(await login(harness.app));

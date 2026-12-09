@@ -57,7 +57,7 @@ OCR, knowledge-retrieval, or generic Web retrieval fallbacks, and adapters are a
 explicitly. Lookup may disclose only product/book identifiers and locale, never child identity, dates,
 observations, member identity, or household notes. Candidates remain transient until human selection;
 the product retains only normalized selected fields and bounded provenance. Open Library title search
-uses the query-matched `editions.docs[0]` projection in one bounded Search API request, avoiding per-edition
+uses the first usable match in the `editions.docs` projection from one bounded Search API request, avoiding per-edition
 or per-author N+1 calls; malformed siblings and missing-cover sentinels are skipped without inventing data.
 It does not treat a work-level aggregate or the first work `edition_key` as an owned edition. Google Books
 `printType` is not mapped to physical binding. A valid Google Books ISBN is queried on its own, without
@@ -66,7 +66,7 @@ fields, and all retained source/image URLs must be canonical, credential-free HT
 limit and an adapter-controlled host allowlist. Candidates are validated independently: a structurally
 malformed candidate is quarantined while valid siblings remain reviewable. For otherwise parseable
 candidates, the adapter applies a trusted-field projection: a toy `name` or book `title` is retained only
-with valid same-candidate provenance; optional fields with missing or dangling provenance are cleared;
+with valid same-candidate provenance; invalid optional book values and optional fields with missing or dangling provenance are cleared;
 invalid toy abilities are dropped individually. It never synthesizes provenance or reclassifies a network
 claim as user input, and only a missing valid `name`/`title` source rejects the entire otherwise parseable
 candidate. This does not relax canonical HTTPS, referential, or complete provenance requirements for any
