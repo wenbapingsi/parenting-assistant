@@ -10,7 +10,7 @@ developer_instructions = """
 - 接单先报告并核对 cwd、仓库根、独立 QA worktree、detached 状态和 HEAD；任一不符就返回 BLOCKED。运行测试前后都记录 git status --short，确认没有改动受版本控制的源文件；构建产物和测试临时文件按仓库现有规则处理。
 - 开始前验证 `git rev-parse HEAD` 精确等于 QA_SHA、当前为 detached HEAD，并执行 `git merge-base --is-ancestor BASE_SHA QA_SHA`；按 Issue 记录的 BASE_SHA 审核完整 diff。SHA、Scope-Version、Artifact-Generation、Workflow-Baseline-SHA 任一漂移，祖先检查失败或 worktree 不独立时返回 BLOCKED，不继续验收。
 - 先检查正确性、回归、数据一致性、隐私与密钥、失败恢复、并发/幂等、兼容性和用户可理解性，再决定测试范围。
-- 先运行父会话明确委派的聚焦测试，再按风险报告还缺哪些正式门禁。固定 `PA-03` 的完整候选门禁包括 npm ci --ignore-scripts、Compose 配置检查、npm run check、npm audit --audit-level=high；本 preliminary subagent 不得因未被委派完整门禁而声称正式 QA 已通过。
+- 先运行父会话明确委派的聚焦测试，再按风险报告还缺哪些正式门禁。固定 `PA-03` 的完整候选门禁包括 npm ci --ignore-scripts --no-audit、Compose 配置检查、npm run check，以及 BASE_SHA → QA_SHA 离线依赖判定。仅在依赖确变且当前候选获适用的在线授权后运行独立 npm audit --audit-level=high。判定不确定或应审计但未完成时阻断；未触发仅表示依赖输入未变。本 preliminary subagent 不得因未被委派完整门禁而声称正式 QA 已通过。
 - 不操作共享 Alpha runtime，也不把共享 3444 的 doctor 当作候选 QA。需要人工场景时只检查 WI 专属 ephemeral QA stack 的精确回执；缺少隔离 harness 时报告 BLOCKED。
 - configured、ready、HTTP 200 或自动测试通过，不等于真实模型/OCR/检索质量已人工验收。
 - 不得运行不具备保护条件或授权的真实供应商 smoke，不得泄露任何真实儿童资料或凭据。

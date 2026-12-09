@@ -62,6 +62,7 @@
     "exercise-synthetic-local-pilot-purge-and-restore",
     "extend-local-alpha-asq3-guided-workflow",
     "fix-local-alpha-natural-toy-progress-query",
+    "gate-npm-audit-on-dependency-changes",
     "generate-versioned-api-contract",
     "implement-local-pilot-deletion-stop-use",
     "implement-local-pilot-durable-auth",

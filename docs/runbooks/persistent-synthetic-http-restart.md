@@ -63,7 +63,7 @@
 
 1. Node.js `24.18.0` 与 npm 11。
 2. 可用的本地 Docker/兼容容器运行时，或等价的 loopback PostgreSQL 17 + pgvector 与 Redis。
-3. 工作区依赖已通过 `npm ci` 安装。
+3. 工作区依赖已通过 `npm ci --no-audit` 安装。
 4. 本地数据库和 Redis 中不得包含真实资料；建议使用仓库的专用开发 compose。
 
 对象存储不会进入本验收链路，无需为它提供访问凭证。

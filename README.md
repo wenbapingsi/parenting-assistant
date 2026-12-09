@@ -264,7 +264,7 @@ packages/
 nvm use
 node --version
 npm --version
-npm ci
+npm ci --no-audit
 ```
 
 期望版本范围也记录在 `.node-version`、`.nvmrc` 和 `package.json#engines`。不要使用 Python 环境安装新的产品依赖。

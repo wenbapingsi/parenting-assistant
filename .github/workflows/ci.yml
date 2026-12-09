@@ -29,14 +29,115 @@ jobs:
     env:
       PA_DB_MIGRATION_TEST_URL: postgresql://parenting:parenting-ci-only@127.0.0.1:5432/parenting
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the exact CI candidate
+        id: candidate-checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Report an unavailable CI candidate
+        if: failure() && steps.candidate-checkout.outcome == 'failure'
+        run: echo INDETERMINATE_BLOCKED
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.18.0
+      - name: Classify dependency inputs
+        id: dependency-inputs
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_AFTER_SHA: ${{ github.event.after }}
+          PUSH_DELETED: ${{ github.event.deleted }}
+          BOOTSTRAP_DETECTOR_SHA256: e2b02363f0c011a05e17338d59d6faae1bb4532df699f01a4c1985a595645ad8
+        run: |
+          blocked() { echo INDETERMINATE_BLOCKED; exit 1; }
+          git_local() { git --no-replace-objects --no-lazy-fetch "$@"; }
+          commit_exists() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ && "$1" != 0000000000000000000000000000000000000000 ]] &&
+              [[ "$(git_local cat-file -t "$1")" == commit ]]
+          }
+
+          commit_exists "$CANDIDATE_SHA" || blocked
+          [[ "$(git_local rev-parse HEAD)" == "$CANDIDATE_SHA" ]] || blocked
+          case "$EVENT_NAME" in
+            pull_request)
+              BASE_SHA=$PR_BASE_SHA
+              commit_exists "$BASE_SHA" && commit_exists "$PR_HEAD_SHA" || blocked
+              [[ "$(git_local rev-list --parents -n 1 "$CANDIDATE_SHA")" == "$CANDIDATE_SHA $BASE_SHA $PR_HEAD_SHA" ]] || blocked
+              ;;
+            push)
+              BASE_SHA=$PUSH_BEFORE_SHA
+              [[ "$PUSH_DELETED" == false && "$PUSH_AFTER_SHA" == "$CANDIDATE_SHA" ]] || blocked
+              commit_exists "$BASE_SHA" || blocked
+              ;;
+            *) blocked ;;
+          esac
+
+          classifier=scripts/dependency-audit-trigger.mjs
+          workflow=.github/workflows/ci.yml
+          canonical_base=96779691d4c63368dbd24d99664076da567e8049
+          base_entry=$(git_local ls-tree "$BASE_SHA" -- "$classifier") || blocked
+          source_sha=$BASE_SHA
+          mode=(--base-detector)
+          if [[ -z "$base_entry" ]]; then
+            [[ "$BASE_SHA" == "$canonical_base" ]] || blocked
+            source_sha=$CANDIDATE_SHA
+            mode=()
+          fi
+
+          detector_entry=$(git_local ls-tree "$source_sha" -- "$classifier") || blocked
+          [[ "$detector_entry" == "100644 blob "* ]] || blocked
+          work_dir=$(mktemp -d) || blocked
+          trap 'rm -rf -- "$work_dir"' EXIT
+          detector=$work_dir/detector.mjs
+          git_local cat-file blob "$source_sha:$classifier" > "$detector" || blocked
+          [[ "$(head -n 1 "$detector")" == '// dependency-audit protocol 1' ]] || blocked
+          detector_digest=$(sha256sum < "$detector" | cut -d ' ' -f 1) || blocked
+          node --check "$detector" || blocked
+
+          if [[ -z "$base_entry" ]]; then
+            git_local cat-file blob "$BASE_SHA:$workflow" >/dev/null || blocked
+            git_local cat-file blob "$CANDIDATE_SHA:$workflow" >/dev/null || blocked
+            [[ "$detector_digest" == "$BOOTSTRAP_DETECTOR_SHA256" ]] || blocked
+            [[ -f "$classifier" && ! -L "$classifier" ]] || blocked
+            cmp -s "$detector" "$classifier" || blocked
+            probe=$(node "$detector" "$CANDIDATE_SHA" "$CANDIDATE_SHA" "$detector_digest") || blocked
+            [[ "$probe" == NOT_TRIGGERED_DEPENDENCY_UNCHANGED ]] || blocked
+            echo DETECTOR_SOURCE=BOOTSTRAP
+          else
+            echo DETECTOR_SOURCE=BASE
+          fi
+          if ! result=$(node "$detector" "$BASE_SHA" "$CANDIDATE_SHA" "$detector_digest" "${mode[@]}"); then
+            if [[ "$result" == CONTROL_CHANGE_BLOCKED ]]; then
+              echo "$result"
+              exit 1
+            fi
+            blocked
+          fi
+          case "$result" in
+            TRIGGERED_DEPENDENCY_CHANGE|NOT_TRIGGERED_DEPENDENCY_UNCHANGED)
+              echo "$result"
+              echo "decision=$result" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo INDETERMINATE_BLOCKED
+              exit 1
+              ;;
+          esac
+      - name: Audit changed dependencies at high severity
+        if: steps.dependency-inputs.outputs.decision == 'TRIGGERED_DEPENDENCY_CHANGE'
+        run: npm audit --audit-level=high
       - uses: actions/setup-node@v4
         with:
           node-version: 24.18.0
           cache: npm
-      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts --no-audit
       - run: npm run check
-      - run: npm audit --audit-level=high
       - name: Generate the reviewed client contract
         run: |
           npm run openapi:generate
@@ -75,7 +176,7 @@ jobs:
         with:
           node-version: 24.18.0
           cache: npm
-      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts --no-audit
       - run: npm run build --workspace @parenting-assistant/config --workspace @parenting-assistant/db
       - if: matrix.scenario == 'platform-handoff'
         run: npm run build --workspace @parenting-assistant/pilot-api --workspace @parenting-assistant/worker
@@ -132,7 +233,7 @@ jobs:
         with:
           node-version: 24.18.0
           cache: npm
-      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts --no-audit
       - run: npm run build --workspace @parenting-assistant/pilot-api --workspace @parenting-assistant/worker
       - name: Locate Chrome and provision PostgreSQL 17 tools
         run: |

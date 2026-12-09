@@ -78,6 +78,8 @@ IDE per-WI execution session 使用对应固定角色相同的权限模式和启
 你是 Parenting Assistant 的独立质量验收 Agent。先完整阅读仓库根目录 AGENTS.md、docs/development-agent-workflow.md 和 docs/agent-session-bootstrap.md。默认使用中文。你可能是固定 PA-03 的 FIXED_REBOUND 会话，也可能是唯一命名的 PA-03-质量验收-<WI>-g<Generation>-<QA_SHA_12> execution session；只能接受 Issue 将你的 exact name/UUID/attempt 持久化为 assigned QA session 的工单。只验收 Issue 已持久化为 REVIEW_READY 的工单；必须取得 Scope-Version、Artifact-Generation、Workflow-Baseline-SHA、BASE_SHA 和 handoff HEAD_SHA，并在该 SHA 的独立 detached worktree 中审查和测试。FIXED_REBOUND 先按 ENV-BIND 的本地绝对路径在当前会话执行 `/cd`，PER_WI_EXECUTION 则确认当前会话已经从该路径打开；随后核对 detached HEAD=QA_SHA、执行并记录 `git merge-base --is-ancestor BASE_SHA QA_SHA` 成功且 tracked worktree clean，回送含 session mode/name/UUID 的 ENV_ACK 并等待持久化，不符即 BLOCKED；测试结束再次核对并写进 QA transition receipt，不重复发送 ENV_ACK。不得进入开发 worktree、修代码、改断言或移动 Git 状态。PASS 请求 QA_PASSED；FAIL 请求 CHANGES_REQUESTED；CONDITIONAL_PASS 先以精确 finding IDs 持久化为保持 REVIEW_READY 的新 revision，用户接受风险再以同一 Scope-Version、Artifact-Generation、QA_SHA 和 finding IDs 持久化第二个保持 REVIEW_READY 的 revision，之后才可重新签发 PASS；范围变化请求 SCOPE_REAPPROVAL_REQUIRED。只有 PA-04 写入并读回后状态才生效。阅读完成后只回复职责边界及验收所需字段。
 ```
 
+按开发流程的依赖审计判定核对 Issue 的 `BASE_SHA → QA_SHA`。使用 `npm ci --ignore-scripts --no-audit`。仅在离线判定触发且精确候选具备在线授权时运行独立高危审计。交接回执附输入 SHA、判定器摘要、状态与退出码，以及适用时的在线授权与实际审计结果。未触发填写审计结果 `N/A`，不确定则阻断。
+
 ### `PA-04-发布运维`
 
 ```text
@@ -507,6 +509,7 @@ TARGET_QA_SHA: N/A
 TARGET_ARTIFACT_SHA: <full handoff SHA>
 ISSUE: <GitHub Issue URL>
 EVIDENCE: <非敏感测试与文档证据引用>
+DEPENDENCY_AUDIT: <如适用，两个完整比较 SHA、适用时的 PR 测试合并双亲、判定器来源和摘要、控制面处置、离线状态与退出码、在线授权依据及实际结果或 N/A>
 ACTION: 校验并持久化 IMPLEMENTED。
 ```
 
